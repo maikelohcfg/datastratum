@@ -84,6 +84,23 @@ fn reviewed_cross_engine_copy_and_migration() {
             .unwrap();
         let fields = material.fields.clone();
         let mut pg_live = material.connect(None).await.unwrap();
+        begin(&mut pg_live.session, true).await.unwrap();
+        command(
+            &mut pg_live.session,
+            "DECLARE ds_movement_source NO SCROLL CURSOR FOR
+             SELECT i, to_json(repeat('x', 320000)) FROM generate_series(1,16) AS i",
+        )
+        .await
+        .unwrap();
+        let inline = blobs::fetch_headers(&mut pg_live.session).await.unwrap();
+        assert_eq!(inline.len(), 16);
+        for (i, row) in inline.into_iter().enumerate() {
+            assert!(
+                matches!(row.as_slice(), [Value::Int64(id), Value::Json(data)]
+                if id == &(i + 1).to_string() && data.len() == 320002)
+            );
+        }
+        command(&mut pg_live.session, "ROLLBACK").await.unwrap();
         command(&mut pg_live.session, &format!("CREATE SCHEMA {pg_schema}"))
             .await
             .unwrap();
@@ -207,7 +224,9 @@ fn reviewed_cross_engine_copy_and_migration() {
             .into_editor()
             .await
             .unwrap();
-        let result = edit.execute(uuid::Uuid::new_v4(), &format!(
+        let operation = uuid::Uuid::new_v4();
+        edit.cancel_handle().arm(operation).unwrap();
+        let result = edit.execute(operation, &format!(
             "UPDATE {mysql_schema}.movement_large_target SET label='family-local edit', payload=0x00FE
              WHERE id=1 AND BINARY label=CONCAT(REPEAT(0xCEBBF09F93A65A, 149796), 0x656E6420) AND payload=REPEAT(0x00FF80A5, 262144)"
         )).await;

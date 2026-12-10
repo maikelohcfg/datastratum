@@ -37,7 +37,7 @@ struct Request {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Task {
     Probe,
     Apply {

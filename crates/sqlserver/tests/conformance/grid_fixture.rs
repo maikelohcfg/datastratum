@@ -9,6 +9,66 @@ use tokio::sync::mpsc;
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_transfer_counts_binary_pages_by_decoded_bytes() {
+    let mut writer = Session::connect(fixture()).await.unwrap();
+    let name = format!("movement_binary_page_{}", writer.identity().spid);
+    run(
+        &mut writer,
+        &format!(
+            "CREATE TABLE dbo.{name} (id BIGINT PRIMARY KEY, payload VARBINARY(4096) NOT NULL)"
+        ),
+    )
+    .await;
+    let object = writer
+        .objects_matching(0, 1, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = writer.grid_table(object.id).await.unwrap();
+    let columns = ["id".into(), "payload".into()];
+    let rows = (1..=253)
+        .map(|id: u16| {
+            let mut bytes = vec![b'q'; 4096];
+            bytes[..2].copy_from_slice(&id.to_be_bytes());
+            vec![Value::Int64(id.to_string()), Value::Bytes(bytes)]
+        })
+        .collect::<Vec<_>>();
+    let plan = GridPlan::movement_keyed(&table, &columns, &rows, Mode::InsertMissing).unwrap();
+    let (applied, dispositions) = writer.grid_apply_keyed(&plan).await;
+    assert_eq!(
+        applied.state,
+        TableApplyState::Committed,
+        "{:?}",
+        applied.error
+    );
+    assert_eq!(dispositions, [Disposition::Inserted; 253]);
+    let mut reader = Session::connect(fixture()).await.unwrap();
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &rows)
+            .await
+            .unwrap(),
+        253
+    );
+    let browse = reader
+        .grid_page(
+            &table,
+            &TableQuery {
+                limit: 250,
+                ..TableQuery::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    run(&mut writer, &format!("DROP TABLE dbo.{name}")).await;
+    assert!(browse.next.is_some() && browse.rows.len() < 250);
+    assert!(serde_json::to_vec(&browse.rows).unwrap().len() <= 2 * 1024 * 1024);
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
 async fn sqlserver_transfer_uses_native_text_and_uuid_key_equality() {
     let mut setup = Session::connect(fixture()).await.unwrap();
     let first_uuid = "aa000000-0000-4000-8000-000000000001";

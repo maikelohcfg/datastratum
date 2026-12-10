@@ -1,5 +1,5 @@
 use super::{
-    GridPosition, GridTable, READ_TIMEOUT, Statement,
+    GridPosition, GridTable, READ_TIMEOUT, RowBudget, Statement,
     edit::{control, observe_row},
     meta, page_statement, select_rows,
 };
@@ -423,7 +423,15 @@ impl Session {
                 return Err(Error::new(Kind::TargetChanged));
             }
             for key in keys {
-                let observed = observe_row(&mut client, &self.budget, table, key, false).await?;
+                let observed = observe_row(
+                    &mut client,
+                    &self.budget,
+                    table,
+                    key,
+                    false,
+                    RowBudget::Decoded,
+                )
+                .await?;
                 observe(
                     observed.map(|row| indexes.iter().map(|&index| row[index].clone()).collect()),
                 );
@@ -474,7 +482,15 @@ impl Session {
                     .iter()
                     .map(|index| row[*index].clone())
                     .collect();
-                let observed = observe_row(&mut client, &self.budget, table, &key, false).await?;
+                let observed = observe_row(
+                    &mut client,
+                    &self.budget,
+                    table,
+                    &key,
+                    false,
+                    RowBudget::Decoded,
+                )
+                .await?;
                 let matched = match skipped_exists {
                     Some(expected) => observed.is_some() == expected,
                     None => observed.as_ref().is_some_and(|observed| {

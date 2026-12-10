@@ -9,8 +9,9 @@ use super::{
     mapping, recovery, schema,
 };
 use datastratum_core::{
-    DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementRow, MovementSpool,
-    MovementStep, MovementTablePhase, MovementTableReceipt, MovementWriteMode, Row,
+    DiagramObjectRef, MOVEMENT_BLOB_CHUNK_BYTES, MovementBlobKind, MovementEngine, MovementPhase,
+    MovementReceipt, MovementRow, MovementSpool, MovementStep, MovementTablePhase,
+    MovementTableReceipt, MovementWriteMode, Row, Value,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -330,26 +331,29 @@ fn source_error(database: &str, table: &DiagramObjectRef, error: ReadError) -> E
     }
 }
 
+fn inline_cell_bytes(cell: &Value) -> usize {
+    let bytes = match cell {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Bytes(bytes) | Value::NativeBinary(bytes) => bytes.len(),
+        Value::Int64(value)
+        | Value::UInt64(value)
+        | Value::Decimal(value)
+        | Value::Float(value)
+        | Value::Text(value)
+        | Value::Temporal(value)
+        | Value::Uuid(value)
+        | Value::Json(value)
+        | Value::NativeText(value) => value.len(),
+    };
+    bytes.saturating_add(16)
+}
+
 fn valid_page(rows: &[MovementRow], database: &str, table: &DiagramObjectRef) -> Result<()> {
     let bytes = rows
         .iter()
         .flat_map(|row| &row.values)
         .try_fold(0_usize, |size, cell| {
-            use datastratum_core::Value;
-            let cell_size = match cell {
-                Value::Null | Value::Bool(_) => 8,
-                Value::Bytes(bytes) | Value::NativeBinary(bytes) => bytes.len(),
-                Value::Int64(value)
-                | Value::UInt64(value)
-                | Value::Decimal(value)
-                | Value::Float(value)
-                | Value::Text(value)
-                | Value::Temporal(value)
-                | Value::Uuid(value)
-                | Value::Json(value)
-                | Value::NativeText(value) => value.len(),
-            };
-            size.checked_add(cell_size.saturating_add(16))
+            size.checked_add(inline_cell_bytes(cell))
         });
     if rows.is_empty() {
         return Err(End::Failed(
@@ -387,12 +391,197 @@ fn valid_page(rows: &[MovementRow], database: &str, table: &DiagramObjectRef) ->
 
 const SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const SNAPSHOT_ERROR: &str = "The desktop could not read or save the private transfer snapshot. Check available disk space and access to the local application data folder.";
+const MANIFEST_VERSION: &str = "v2:";
 
 struct Snapshot {
     file: BufReader<File>,
     spool: MovementSpool,
-    digest: String,
+    manifest: Manifest,
     bytes: u64,
+}
+
+struct Manifest {
+    current: String,
+    legacy: Option<String>,
+}
+
+impl Manifest {
+    fn matches(&self, previous: &str) -> bool {
+        self.current == previous || self.legacy.as_deref() == Some(previous)
+    }
+}
+
+struct ManifestHasher {
+    current: Sha256,
+    legacy: Option<Sha256>,
+}
+
+impl ManifestHasher {
+    fn new(previous: Option<&str>) -> Self {
+        Self {
+            current: Sha256::new(),
+            legacy: previous
+                .filter(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .map(|_| Sha256::new()),
+        }
+    }
+
+    fn row(&mut self, row: &MovementRow, spool: &MovementSpool) -> Result<()> {
+        let encoded = if row.blobs.is_empty() {
+            serde_json::to_vec(&row.values)
+        } else {
+            let fingerprints = row
+                .blobs
+                .iter()
+                .map(|(&index, blob)| (index, blob.fingerprint()))
+                .collect::<BTreeMap<_, _>>();
+            serde_json::to_vec(&(&row.values, fingerprints))
+        }
+        .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+        frame_row(&mut self.current, &encoded);
+        if let Some(legacy) = &mut self.legacy {
+            if row.blobs.is_empty() {
+                frame_row(legacy, &encoded);
+            } else if let Some(rows) = legacy_rows(std::slice::from_ref(row), spool)? {
+                let encoded =
+                    serde_json::to_vec(&rows[0]).map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+                frame_row(legacy, &encoded);
+            } else {
+                self.legacy = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Manifest {
+        Manifest {
+            current: format!("{MANIFEST_VERSION}{:x}", self.current.finalize()),
+            legacy: self.legacy.map(|digest| format!("{:x}", digest.finalize())),
+        }
+    }
+}
+
+fn frame_row(digest: &mut Sha256, encoded: &[u8]) {
+    digest.update((encoded.len() as u64).to_be_bytes());
+    digest.update(encoded);
+}
+
+/// Recover the old representation only if these values could have fit in an
+/// original inline page. A larger value proves the old snapshot has changed.
+fn legacy_rows(rows: &[MovementRow], spool: &MovementSpool) -> Result<Option<Vec<Row>>> {
+    let mut remaining = adapter::PAGE_BYTES as u64;
+    for row in rows {
+        for (index, value) in row.values.iter().enumerate() {
+            let bytes = row.blobs.get(&index).map_or_else(
+                || inline_cell_bytes(value) as u64,
+                |blob| blob.length.saturating_add(16),
+            );
+            let Some(budget) = remaining.checked_sub(bytes) else {
+                return Ok(None);
+            };
+            remaining = budget;
+        }
+    }
+    let mut restored = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut values = row.values.clone();
+        for (&index, blob) in &row.blobs {
+            let value = values
+                .get_mut(index)
+                .ok_or_else(|| SNAPSHOT_ERROR.to_owned())?;
+            let mut bytes = vec![0; blob.length as usize];
+            let mut offset = 0;
+            for chunk in bytes.chunks_mut(MOVEMENT_BLOB_CHUNK_BYTES) {
+                let read = spool
+                    .read(blob, offset, chunk)
+                    .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+                if read != chunk.len() {
+                    return Err(End::Failed(SNAPSHOT_ERROR.into()));
+                }
+                offset += read as u64;
+            }
+            *value = match blob.kind {
+                MovementBlobKind::Text => {
+                    Value::Text(String::from_utf8(bytes).map_err(|_| SNAPSHOT_ERROR.to_owned())?)
+                }
+                MovementBlobKind::Bytes => Value::Bytes(bytes),
+            };
+        }
+        restored.push(values);
+    }
+    Ok(Some(restored))
+}
+
+#[test]
+fn movement_resume_matches_legacy_materialized_values_only_when_bytes_match() {
+    let spool = MovementSpool::new(tempfile::tempfile().unwrap(), 512 * 1024);
+    let text = "📦\t\"\n\0".repeat(4096);
+    let bytes = [0, 255, 128, 165].repeat(8192);
+    assert_eq!(text.len(), 32 * 1024);
+    assert_eq!(bytes.len(), 32 * 1024);
+    let inline = vec![
+        Value::Int64("1".into()),
+        Value::Text(text.clone()),
+        Value::Bytes(bytes.clone()),
+        Value::Null,
+    ];
+    let original_json = serde_json::to_vec(&inline).unwrap();
+    let mut old = Sha256::new();
+    old.update((original_json.len() as u64).to_be_bytes());
+    old.update(&original_json);
+    let old = format!("{:x}", old.finalize());
+
+    let put = |kind, data: &[u8]| {
+        let mut writer = spool.start(kind, data.len() as u64).unwrap();
+        writer.push(data).unwrap();
+        writer.finish().unwrap()
+    };
+    let new_row = |binary: &[u8]| MovementRow {
+        values: vec![
+            Value::Int64("1".into()),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ],
+        blobs: BTreeMap::from([
+            (1, put(MovementBlobKind::Text, text.as_bytes())),
+            (2, put(MovementBlobKind::Bytes, binary)),
+        ]),
+    };
+    let hash = |row: &MovementRow, previous: &str| {
+        let mut manifest = ManifestHasher::new(Some(previous));
+        assert!(manifest.row(row, &spool).is_ok());
+        manifest.finish()
+    };
+    let unchanged = new_row(&bytes);
+    let restored = legacy_rows(std::slice::from_ref(&unchanged), &spool)
+        .ok()
+        .flatten()
+        .unwrap();
+    assert_eq!(restored, vec![inline]);
+    let checked = hash(&unchanged, &old);
+    assert!(checked.matches(&old));
+    assert!(checked.current.starts_with(MANIFEST_VERSION));
+
+    let offset_changed = new_row(&bytes);
+    let resumed_again = hash(&offset_changed, &checked.current);
+    assert!(resumed_again.legacy.is_none());
+    assert!(resumed_again.matches(&checked.current));
+
+    let mut changed = bytes;
+    changed[0] ^= 1;
+    let changed = new_row(&changed);
+    let checked_changed = hash(&changed, &old);
+    assert!(!checked_changed.matches(&old));
+    assert!(!checked_changed.matches(&checked.current));
+    assert!(
+        legacy_rows(&vec![unchanged; 16], &spool)
+            .ok()
+            .unwrap()
+            .is_none()
+    );
 }
 
 impl Snapshot {
@@ -452,17 +641,41 @@ async fn verify_previous(
                 .proof
                 .as_ref()
                 .ok_or_else(|| "The previous write has no verification evidence.".to_owned())?;
-            let matched = destination
-                .verify_rows(
-                    &copy.to,
-                    &copy.match_columns,
-                    &copy.mapping.columns,
-                    &applied,
-                    proof,
-                    copy.mode != MovementWriteMode::Append,
-                    &snapshot.spool,
-                )
-                .await?;
+            let keyed = copy.mode != MovementWriteMode::Append;
+            let matched = if !report.chunked && applied.iter().any(|row| !row.blobs.is_empty()) {
+                // Old proofs describe the original inline request. Keep their
+                // native verification path after the snapshot manifest upgrades.
+                let rows = legacy_rows(&applied, &snapshot.spool)?.ok_or_else(|| {
+                    "A previous write exceeds its saved inline verification budget.".to_owned()
+                })?;
+                if keyed {
+                    destination
+                        .verify_keyed(
+                            &copy.to,
+                            &copy.match_columns,
+                            &copy.mapping.columns,
+                            &rows,
+                            proof,
+                        )
+                        .await?
+                } else {
+                    destination
+                        .verify(&copy.to, &copy.mapping.columns, &rows, proof)
+                        .await?
+                }
+            } else {
+                destination
+                    .verify_rows(
+                        &copy.to,
+                        &copy.match_columns,
+                        &copy.mapping.columns,
+                        &applied,
+                        proof,
+                        keyed,
+                        &snapshot.spool,
+                    )
+                    .await?
+            };
             if matched != applied.len() as u64 {
                 return Err(End::Failed("A previously verified destination row changed. No further rows were sent for this resume.".into()));
             }
@@ -506,6 +719,7 @@ async fn snapshot(
     table: &Table,
     copy: Option<&batch::Copy>,
     capacity: u64,
+    previous_manifest: Option<&str>,
 ) -> Result<Snapshot> {
     let file = running.app.journal()?.spool()?;
     let spool = MovementSpool::new(running.app.journal()?.spool()?, capacity);
@@ -524,7 +738,7 @@ async fn snapshot(
     };
     let write = async {
         let mut snapshot = BufWriter::new(file);
-        let mut manifest = Sha256::new();
+        let mut manifest = ManifestHasher::new(previous_manifest);
         // The temporary index holds only hashes of keys and closes with the staging pass.
         let distinct = if copy.is_some_and(|copy| copy.mode != MovementWriteMode::Append) {
             let connection =
@@ -573,22 +787,8 @@ async fn snapshot(
             spool
                 .reserve_inline(encoded.len() as u64 + 1)
                 .map_err(|_| source_limit(database, &table.object, ReadLimit::Snapshot))?;
-            // Preserve the inline digest format of existing checkpoints. Chunk
-            // descriptors contribute their typed fingerprint, never a spool offset.
             for row in &rows {
-                let encoded = if row.blobs.is_empty() {
-                    serde_json::to_vec(&row.values)
-                } else {
-                    let fingerprints = row
-                        .blobs
-                        .iter()
-                        .map(|(&index, blob)| (index, blob.fingerprint()))
-                        .collect::<BTreeMap<_, _>>();
-                    serde_json::to_vec(&(&row.values, fingerprints))
-                }
-                .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
-                manifest.update((encoded.len() as u64).to_be_bytes());
-                manifest.update(encoded);
+                manifest.row(row, &spool)?;
             }
             snapshot
                 .write_all(&encoded)
@@ -599,18 +799,18 @@ async fn snapshot(
             .into_inner()
             .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
         file.rewind().map_err(|_| SNAPSHOT_ERROR.to_owned())?;
-        Ok((BufReader::new(file), format!("{:x}", manifest.finalize())))
+        Ok((BufReader::new(file), manifest.finish()))
     };
     let (read, write) = tokio::join!(read, write);
     if spool.limit_reached() {
         return Err(source_limit(database, &table.object, ReadLimit::Snapshot));
     }
-    let (file, digest) = write?;
+    let (file, manifest) = write?;
     read?;
     let bytes = spool.bytes().map_err(|_| SNAPSHOT_ERROR.to_owned())?;
     Ok(Snapshot {
         file,
-        digest,
+        manifest,
         bytes,
         spool,
     })
@@ -755,15 +955,20 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
         running.check_stop()?;
         running.active_table = Some(copy.index);
         check_pair(source, destination, &copy.from, &copy.to).await?;
-        let mut snapshot = snapshot(running, source, &copy.from, Some(copy), remaining).await?;
+        let checkpoint = &running.batch.as_ref().expect("retained batch state").tables[copy.index];
+        let previous_manifest = checkpoint.manifest.as_deref();
+        let mut snapshot = snapshot(
+            running,
+            source,
+            &copy.from,
+            Some(copy),
+            remaining,
+            previous_manifest,
+        )
+        .await?;
         remaining -= snapshot.bytes;
         check_text_keys(running, destination, copy, &mut snapshot).await?;
-        let checkpoint = &running.batch.as_ref().expect("retained batch state").tables[copy.index];
-        if checkpoint
-            .manifest
-            .as_ref()
-            .is_some_and(|digest| digest != &snapshot.digest)
-        {
+        if previous_manifest.is_some_and(|digest| !snapshot.manifest.matches(digest)) {
             return Err(End::Failed("The reviewed source snapshot differs from the saved transfer. Return to review before making another write decision.".into()));
         }
         if checkpoint.processed != 0 {
@@ -777,7 +982,7 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
             .await?;
         }
         running.batch.as_mut().expect("retained batch state").tables[copy.index].manifest =
-            Some(snapshot.digest.clone());
+            Some(snapshot.manifest.current.clone());
         snapshots.push(snapshot);
         running.active_table = None;
     }
@@ -800,19 +1005,25 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
                 "A source definition changed or a create destination appeared after review.".into(),
             ));
         }
-        let snapshot = snapshot(running, source, &definition.source.table, None, remaining).await?;
+        let checkpoint = &running.batch.as_ref().expect("retained batch state").tables[index];
+        let previous_manifest = checkpoint.manifest.as_deref();
+        let snapshot = snapshot(
+            running,
+            source,
+            &definition.source.table,
+            None,
+            remaining,
+            previous_manifest,
+        )
+        .await?;
         remaining -= snapshot.bytes;
-        let checkpoint = &mut running.batch.as_mut().expect("retained batch state").tables[index];
-        if checkpoint
-            .manifest
-            .as_ref()
-            .is_some_and(|digest| digest != &snapshot.digest)
-        {
+        if previous_manifest.is_some_and(|digest| !snapshot.manifest.matches(digest)) {
             return Err(End::Failed(
                 "A source table selected for creation no longer matches the saved transfer.".into(),
             ));
         }
-        checkpoint.manifest = Some(snapshot.digest.clone());
+        running.batch.as_mut().expect("retained batch state").tables[index].manifest =
+            Some(snapshot.manifest.current.clone());
         creation_snapshots.insert(definition.source.table.object.clone(), snapshot);
         running.active_table = None;
     }
@@ -1050,6 +1261,7 @@ async fn dispatch_copy(
         start: checkpoint.processed,
         rows: dispositions,
         proof: write.proof,
+        chunked: applied.iter().any(|row| !row.blobs.is_empty()),
     };
     checkpoint.processed += rows.len() as u64;
     state.in_flight = None;
@@ -1096,7 +1308,7 @@ async fn copy(
     let snapshot = match snapshot {
         Some(snapshot) => snapshot,
         None => {
-            staged = self::snapshot(running, source, from, None, SNAPSHOT_LIMIT).await?;
+            staged = self::snapshot(running, source, from, None, SNAPSHOT_LIMIT, None).await?;
             &mut staged
         }
     };
@@ -1273,7 +1485,7 @@ async fn migrate(
         let table = &definition.source.table;
         if !snapshots.contains_key(&table.object) {
             running.check_stop()?;
-            let checked = snapshot(running, source, table, None, remaining).await?;
+            let checked = snapshot(running, source, table, None, remaining, None).await?;
             remaining -= checked.bytes;
             snapshots.insert(table.object.clone(), checked);
         }

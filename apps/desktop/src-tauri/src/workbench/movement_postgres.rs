@@ -273,6 +273,16 @@ async fn query(
     bindings: &[&(dyn ToSql + Sync)],
     limit: usize,
 ) -> Result<Vec<Row>, String> {
+    query_bounded(session, sql, bindings, limit, 4 * PAGE_BYTES).await
+}
+
+async fn query_bounded(
+    session: &mut Session,
+    sql: &str,
+    bindings: &[&(dyn ToSql + Sync)],
+    limit: usize,
+    byte_limit: usize,
+) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     let mut bytes = 0;
     session
@@ -286,7 +296,7 @@ async fn query(
             |event| {
                 if let Event::Page(page) = event {
                     bytes += page.encoded_bytes;
-                    if rows.len() + page.rows.len() > limit || bytes > 4 * PAGE_BYTES {
+                    if rows.len() + page.rows.len() > limit || bytes > byte_limit {
                         return ready(Err(Error::RowTooLarge));
                     }
                     rows.extend(page.rows);

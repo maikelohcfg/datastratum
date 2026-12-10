@@ -13,6 +13,8 @@ Example with a running project fixture and its exported credentials:
 
 The command after the container may be a wrapper that passes its arguments to
 the test binary. The script creates and drops two uniquely named fixture schemas.
+SQL Server uses VARBINARY for the same payload bytes because the desktop does
+not offer a verified lossless conversion for non-Unicode VARCHAR columns.
 """
 
 import argparse
@@ -95,38 +97,43 @@ class Fixture:
 
     def seed(self):
         schemas = (self.source, self.destination)
+        payload_type = "VARCHAR(4096)" if self.engine == "postgres" else "VARBINARY(4096)"
         if self.engine == "postgres":
             statements = [f"CREATE SCHEMA {schema}" for schema in schemas]
         else:
             statements = [f"EXEC(N'CREATE SCHEMA {schema} AUTHORIZATION dbo')" for schema in schemas]
         for number, table in enumerate(TABLES, 1):
             statements.extend(
-                f"CREATE TABLE {schema}.{table} (id BIGINT PRIMARY KEY, payload VARCHAR(4096) NOT NULL)"
+                f"CREATE TABLE {schema}.{table} (id BIGINT PRIMARY KEY, payload {payload_type} NOT NULL)"
                 for schema in schemas
             )
             source = f"{self.source}.{table}"
             if number != 1:
-                payload = f"{number:q>32}"
-                statements.append(f"INSERT INTO {source} VALUES (1,'{payload}')")
+                payload = self.payload_value(f"'{number:q>32}'")
+                statements.append(f"INSERT INTO {source} VALUES (1,{payload})")
             elif self.engine == "postgres":
                 statements.append(
                     f"INSERT INTO {source} SELECT id,LPAD(id::text,8,'0') || REPEAT('q',4088) "
                     f"FROM generate_series(1,{LARGE_TABLE_ROWS}) AS id"
                 )
             else:
+                payload = self.payload_value("RIGHT('00000000' + CONVERT(varchar(8),@id),8) + REPLICATE('q',4088)")
                 statements.append(
                     f"DECLARE @id bigint=1; WHILE @id<={LARGE_TABLE_ROWS} BEGIN "
-                    f"INSERT INTO {source} VALUES (@id,RIGHT('00000000' + CONVERT(varchar(8),@id),8) "
-                    "+ REPLICATE('q',4088)); SET @id=@id+1; END"
+                    f"INSERT INTO {source} VALUES (@id,{payload}); SET @id=@id+1; END"
                 )
         self.transaction(statements)
 
     def prepare_repeat(self):
+        edited = self.payload_value(f"'{LOCAL_EDIT}'")
+        local = self.payload_value(f"'{DESTINATION_ONLY}'")
+        new = self.payload_value(
+            f"'{LARGE_TABLE_ROWS + 1:08}' {self.concat} {self.repeat_function}('q',4088)"
+        )
         self.transaction([
-            f"UPDATE {self.destination}.scale_01 SET payload='{LOCAL_EDIT}' WHERE id=2",
-            f"INSERT INTO {self.destination}.scale_01 VALUES (-1,'{DESTINATION_ONLY}')",
-            f"INSERT INTO {self.source}.scale_01 VALUES ({LARGE_TABLE_ROWS + 1},"
-            f"'{LARGE_TABLE_ROWS + 1:08}' {self.concat} {self.repeat_function}('q',4088))",
+            f"UPDATE {self.destination}.scale_01 SET payload={edited} WHERE id=2",
+            f"INSERT INTO {self.destination}.scale_01 VALUES (-1,{local})",
+            f"INSERT INTO {self.source}.scale_01 VALUES ({LARGE_TABLE_ROWS + 1},{new})",
         ])
 
     @property
@@ -137,8 +144,11 @@ class Fixture:
     def repeat_function(self):
         return "REPEAT" if self.engine == "postgres" else "REPLICATE"
 
-    def bytes(self, text):
-        return f"convert_to({text},'UTF8')" if self.engine == "postgres" else f"CONVERT(varbinary(max),{text})"
+    def payload_value(self, sql_text):
+        return sql_text if self.engine == "postgres" else f"CONVERT(VARBINARY(4096),{sql_text})"
+
+    def bytes(self, value):
+        return f"convert_to({value},'UTF8')" if self.engine == "postgres" else value
 
     def length(self, text):
         return f"OCTET_LENGTH({text})" if self.engine == "postgres" else f"DATALENGTH({text})"
@@ -153,8 +163,8 @@ class Fixture:
             source = f"{self.source}.{table}"
             destination = f"{self.destination}.{table}"
             same = self.identical("s.payload", "d.payload")
-            edited = self.identical("d.payload", f"'{LOCAL_EDIT}'")
-            local = self.identical("d.payload", f"'{DESTINATION_ONLY}'")
+            edited = self.identical("d.payload", self.payload_value(f"'{LOCAL_EDIT}'"))
+            local = self.identical("d.payload", self.payload_value(f"'{DESTINATION_ONLY}'"))
             join_order = "OPTION (MERGE JOIN, MAXDOP 1)" if self.engine == "sqlserver" else ""
             statements.append(f"""
                 SELECT {number},COUNT(s.id),COUNT(d.id),COALESCE(SUM({self.length('s.payload')}),0),
@@ -231,6 +241,7 @@ def main():
         "os": platform.system(), "architecture": platform.machine(), "engine": args.engine,
         "version": fixture.sql(version_query),
         "transport": "verified TLS" if args.engine == "sqlserver" else "plaintext loopback",
+        "payload_type": "VARBINARY(4096)" if args.engine == "sqlserver" else "VARCHAR(4096)",
     }), flush=True)
     fixture.seed()
     try:

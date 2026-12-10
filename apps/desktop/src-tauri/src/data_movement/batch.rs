@@ -79,6 +79,8 @@ pub(super) struct VerifiedPage {
     pub start: u64,
     pub rows: Vec<RowDisposition>,
     pub proof: Option<serde_json::Value>,
+    #[serde(default)]
+    pub chunked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

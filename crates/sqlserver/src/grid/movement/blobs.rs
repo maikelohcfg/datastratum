@@ -4,7 +4,7 @@ use super::{
     mapped_columns, matches_cells, meta, select_rows, timeout,
 };
 use crate::grid::{
-    GRID_COLUMN_LIMIT,
+    GRID_COLUMN_LIMIT, RowBudget,
     edit::key_condition,
     page_statement_with_projection,
     value::{Binding, Parameter},
@@ -221,6 +221,7 @@ impl Session {
                         &statement,
                         usize::from(query.limit),
                         GRID_COLUMN_LIMIT + 1,
+                        RowBudget::Decoded,
                     ),
                 )
                 .await
@@ -730,9 +731,15 @@ async fn observe_header(
         projection.header(table)?,
         table.address()
     ));
-    let result =
-        super::super::select_projected_rows(client, budget, &statement, 2, GRID_COLUMN_LIMIT + 1)
-            .await?;
+    let result = super::super::select_projected_rows(
+        client,
+        budget,
+        &statement,
+        2,
+        GRID_COLUMN_LIMIT + 1,
+        RowBudget::Decoded,
+    )
+    .await?;
     let mut rows = result.rows;
     if result.limited || rows.len() > 1 {
         return Err(Error::new(Kind::Limit));

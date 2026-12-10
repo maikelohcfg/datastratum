@@ -582,10 +582,13 @@ impl MysqlConnection {
                 let exists = mode != Append && bounded(async {
                     Ok(self.conn.exec_first::<u8, _, _>(&lookup, key.clone()).await?.is_some())
                 }).await?;
-                if (mode == InsertMissing && exists)
-                    || (mode == UpdateOnly && !exists)
-                    || (exists && updates.is_empty())
-                {
+                let skip = match mode {
+                    Append => false,
+                    InsertMissing => exists,
+                    UpdateOnly => !exists || updates.is_empty(),
+                    Upsert => exists && updates.is_empty(),
+                };
+                if skip {
                     dispositions.push(Skipped);
                     continue;
                 }

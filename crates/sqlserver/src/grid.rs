@@ -113,13 +113,57 @@ struct Rows {
     limited: bool,
 }
 
+#[derive(Clone, Copy)]
+enum RowBudget {
+    Encoded,
+    Decoded,
+}
+
+impl RowBudget {
+    fn size(self, row: &Row) -> Result<usize, Error> {
+        match self {
+            Self::Encoded => serde_json::to_vec(row)
+                .map(|value| value.len())
+                .map_err(|_| Error::new(Kind::Limit)),
+            Self::Decoded => Ok(movement_row_bytes(row)),
+        }
+    }
+}
+
+fn movement_row_bytes(row: &Row) -> usize {
+    row.iter().fold(0usize, |bytes, value| {
+        let payload = match value {
+            Value::Null | Value::Bool(_) => 8,
+            Value::Bytes(value) | Value::NativeBinary(value) => value.len(),
+            Value::Int64(value)
+            | Value::UInt64(value)
+            | Value::Decimal(value)
+            | Value::Float(value)
+            | Value::Text(value)
+            | Value::Temporal(value)
+            | Value::Uuid(value)
+            | Value::Json(value)
+            | Value::NativeText(value) => value.len(),
+        };
+        bytes.saturating_add(payload.saturating_add(16))
+    })
+}
+
 async fn select_rows(
     client: &mut Tds,
     budget: &Budget,
     statement: &Statement,
     limit: usize,
 ) -> Result<Rows, Error> {
-    select_projected_rows(client, budget, statement, limit, GRID_COLUMN_LIMIT).await
+    select_projected_rows(
+        client,
+        budget,
+        statement,
+        limit,
+        GRID_COLUMN_LIMIT,
+        RowBudget::Encoded,
+    )
+    .await
 }
 
 async fn select_projected_rows(
@@ -128,6 +172,7 @@ async fn select_projected_rows(
     statement: &Statement,
     limit: usize,
     column_limit: usize,
+    row_budget: RowBudget,
 ) -> Result<Rows, Error> {
     budget.reset(RESPONSE_LIMIT);
     let mut query = Query::new(statement.sql.as_str());
@@ -142,7 +187,7 @@ async fn select_projected_rows(
     }
     let mut stream = query.query(client).await?;
     let mut rows = Vec::new();
-    let mut bytes = 2;
+    let mut bytes = 2usize;
     let mut limited = false;
     let mut columns = None;
     while let Some(item) = stream.try_next().await? {
@@ -164,10 +209,7 @@ async fn select_projected_rows(
                         .into_iter()
                         .map(types::value)
                         .collect::<Result<Row, _>>()?;
-                    bytes += serde_json::to_vec(&row)
-                        .map_err(|_| Error::new(Kind::Limit))?
-                        .len()
-                        + 1;
+                    bytes = bytes.saturating_add(row_budget.size(&row)?.saturating_add(1));
                     if bytes <= BYTE_LIMIT {
                         rows.push(row);
                         continue;

@@ -1,4 +1,7 @@
-use super::{GRID_EDIT_LIMIT, GridTable, READ_TIMEOUT, Statement, meta, quote, select_rows};
+use super::{
+    GRID_COLUMN_LIMIT, GRID_EDIT_LIMIT, GridTable, READ_TIMEOUT, RowBudget, Statement, meta,
+    movement_row_bytes, quote, select_projected_rows, select_rows,
+};
 use crate::{Error, Kind, Session, Tds, net::Budget, observe};
 use datastratum_core::{
     MovementRowDisposition, MovementWriteMode, Row, TableApplyState, TableEditRequest,
@@ -18,6 +21,7 @@ pub struct GridPlan {
     table: GridTable,
     changes: Vec<Change>,
     movement_mode: MovementWriteMode,
+    row_budget: RowBudget,
 }
 
 struct Change {
@@ -40,6 +44,7 @@ pub struct GridApply {
 pub struct VerificationPlan {
     table: GridTable,
     rows: Vec<(Row, Option<Row>)>,
+    row_budget: RowBudget,
 }
 
 #[derive(Clone, Serialize, ts_rs::TS)]
@@ -146,6 +151,7 @@ impl GridPlan {
             table: table.clone(),
             changes,
             movement_mode: MovementWriteMode::Append,
+            row_budget: RowBudget::Encoded,
         })
     }
 
@@ -167,9 +173,11 @@ impl GridPlan {
         {
             return Err(Error::new(Kind::Invalid));
         }
-        let bytes = serde_json::to_vec(rows)
-            .map_err(|_| Error::new(Kind::Limit))?
-            .len();
+        // Movement pages stay native. The decimal-array JSON representation of
+        // binary data is not part of their write-plan memory budget.
+        let bytes = rows.iter().fold(0usize, |bytes, row| {
+            bytes.saturating_add(movement_row_bytes(row))
+        });
         if bytes > super::BYTE_LIMIT {
             return Err(Error::new(Kind::Limit));
         }
@@ -259,6 +267,7 @@ impl GridPlan {
             table: table.clone(),
             changes,
             movement_mode: mode,
+            row_budget: RowBudget::Decoded,
         })
     }
 
@@ -332,7 +341,9 @@ impl Session {
                 let mut write = &change.write;
                 let mut existing = change.original.is_some();
                 if let Some(key) = &change.movement_key {
-                    let current = observe_row(&mut client, &self.budget, table, key, true).await?;
+                    let current =
+                        observe_row(&mut client, &self.budget, table, key, true, plan.row_budget)
+                            .await?;
                     existing = current.is_some();
                     let disposition = match (plan.movement_mode, existing, &change.movement_update)
                     {
@@ -355,7 +366,15 @@ impl Session {
                 }
                 if let Some(original) = &change.original {
                     let key = key_values(table, original);
-                    let current = observe_row(&mut client, &self.budget, table, &key, true).await?;
+                    let current = observe_row(
+                        &mut client,
+                        &self.budget,
+                        table,
+                        &key,
+                        true,
+                        plan.row_budget,
+                    )
+                    .await?;
                     if !current
                         .as_ref()
                         .is_some_and(|row| unchanged(table, original, row))
@@ -387,9 +406,17 @@ impl Session {
                 }
             }
             let mut observed_rows = Vec::with_capacity(keys.len());
-            let mut bytes = 0;
+            let mut bytes = 0usize;
             for (key, deleted, change, movement_update) in keys {
-                let observed = observe_row(&mut client, &self.budget, table, &key, true).await?;
+                let observed = observe_row(
+                    &mut client,
+                    &self.budget,
+                    table,
+                    &key,
+                    true,
+                    plan.row_budget,
+                )
+                .await?;
                 if deleted != observed.is_none() {
                     // A trigger changed the reviewed row identity or resurrected a deleted key.
                     return Ok(TableApplyState::Conflict);
@@ -411,9 +438,14 @@ impl Session {
                 {
                     return Ok(TableApplyState::Conflict);
                 }
-                bytes += serde_json::to_vec(&(&key, &observed))
-                    .map_err(|_| Error::new(Kind::Limit))?
-                    .len();
+                let observed_bytes = match plan.row_budget {
+                    RowBudget::Encoded => serde_json::to_vec(&(&key, &observed))
+                        .map_err(|_| Error::new(Kind::Limit))?
+                        .len(),
+                    RowBudget::Decoded => movement_row_bytes(&key)
+                        .saturating_add(observed.as_ref().map_or(0, movement_row_bytes)),
+                };
+                bytes = bytes.saturating_add(observed_bytes);
                 if bytes > super::BYTE_LIMIT {
                     return Err(Error::new(Kind::Limit));
                 }
@@ -422,6 +454,7 @@ impl Session {
             verification = Some(VerificationPlan {
                 table: table.clone(),
                 rows: observed_rows,
+                row_budget: plan.row_budget,
             });
             commit = true;
             control(&mut client, &self.budget, "COMMIT TRANSACTION;").await?;
@@ -526,7 +559,15 @@ impl Session {
                 spid: self.identity.spid,
             };
             for (key, expected) in &plan.rows {
-                let current = observe_row(&mut client, &self.budget, table, key, false).await?;
+                let current = observe_row(
+                    &mut client,
+                    &self.budget,
+                    table,
+                    key,
+                    false,
+                    plan.row_budget,
+                )
+                .await?;
                 if &current == expected {
                     evidence.matching += 1;
                 } else if current.is_none() {
@@ -569,6 +610,7 @@ pub(super) async fn observe_row(
     table: &GridTable,
     key: &Row,
     lock: bool,
+    row_budget: RowBudget,
 ) -> Result<Option<Row>, Error> {
     let mut statement = Statement::new("");
     let condition = key_condition(table, &mut statement, key)?;
@@ -578,7 +620,8 @@ pub(super) async fn observe_row(
         table.projection(),
         table.address()
     );
-    let result = select_rows(client, budget, &statement, 2).await?;
+    let result =
+        select_projected_rows(client, budget, &statement, 2, GRID_COLUMN_LIMIT, row_budget).await?;
     if result.limited || result.rows.len() > 1 {
         return Err(Error::new(Kind::Limit));
     }

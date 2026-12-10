@@ -1,7 +1,7 @@
 use super::{
-    CHANGED, Counts, DataType, Evidence, KeyedWrite, NativeTable, PostgresMovement, ReadError,
-    ReadLimit, Relational, Row, RowDisposition, Session, Table, Value, bound_query, command,
-    commit, describe, query, quote, reject_batch, transferred_values_equal,
+    CHANGED, Counts, DataType, Evidence, KeyedWrite, NativeTable, PAGE_BYTES, PostgresMovement,
+    ReadError, ReadLimit, Relational, Row, RowDisposition, Session, Table, Value, bound_query,
+    command, commit, describe, query, query_bounded, quote, reject_batch, transferred_values_equal,
 };
 use crate::workbench::movement_rows::MovementRows;
 use datastratum_core::{
@@ -14,6 +14,13 @@ use tokio::sync::mpsc;
 
 const SOURCE_FETCH: usize = 16;
 const SPOOL_ERROR: &str = "The private PostgreSQL transfer value could not be read or staged.";
+
+pub(super) async fn fetch_headers(session: &mut Session) -> Result<Vec<Row>, String> {
+    let sql = format!("FETCH FORWARD {SOURCE_FETCH} FROM ds_movement_source");
+    // The driver keeps its existing 1 MiB page limit. A bounded cursor fetch can
+    // contain one full driver page per row before the next slice lookup.
+    query_bounded(session, &sql, &[], SOURCE_FETCH, SOURCE_FETCH * PAGE_BYTES).await
+}
 
 fn blob_kind(data_type: &DataType) -> Option<MovementBlobKind> {
     match data_type {
@@ -183,10 +190,9 @@ impl PostgresMovement {
             "DECLARE ds_movement_source NO SCROLL CURSOR FOR SELECT {}, ctid::pg_catalog.text FROM ONLY {from}{order}",
             projection.header()
         )).await.map_err(|error| error.to_string())?;
-        let fetch = format!("FETCH FORWARD {SOURCE_FETCH} FROM ds_movement_source");
         let mut pages = MovementRows::default();
         loop {
-            let headers = query(session, &fetch, &[], SOURCE_FETCH).await?;
+            let headers = fetch_headers(session).await?;
             let done = headers.len() < SOURCE_FETCH;
             for mut header in headers {
                 let tid = header.pop().ok_or(CHANGED.to_owned())?;
