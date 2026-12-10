@@ -431,9 +431,9 @@ impl Session {
         let mut reusable = result
             .as_ref()
             .map_or_else(|e| e.kind == Kind::Server, |_| true);
-        if let Err(error) = &result
-            && matches!(error.kind, Kind::Cancelled | Kind::TimedOut)
-        {
+        let interrupted =
+            matches!(&result, Err(error) if matches!(error.kind, Kind::Cancelled | Kind::TimedOut));
+        if interrupted {
             reusable = matches!(
                 timeout(Duration::from_secs(2), client.cancel_query()).await,
                 Ok(Ok(()))
@@ -455,14 +455,13 @@ impl Session {
                     self.transaction = state;
                     self.client = Some(client);
                 }
-                Ok(Ok(_)) => {
+                Ok(Ok(_)) if !interrupted => {
                     result = Err(Error::new(Kind::TargetChanged));
                 }
-                _ => {
-                    if result.is_ok() {
-                        result = Err(Error::new(Kind::OutcomeUnknown));
-                    }
+                _ if interrupted || result.is_ok() => {
+                    result = Err(Error::new(Kind::OutcomeUnknown));
                 }
+                _ => {}
             }
         }
         result.map(|()| completed_batches).map_err(|mut err| {
