@@ -90,8 +90,31 @@ The Linux desktop host passed all 179 standard tests and skipped 119 opt-in fixt
 
 ## Large-value transfers and receipt repair
 
+The earlier per-cell measurements above describe the inline transfer path before large text and binary values gained chunked transfer support. The current limits depend on the value type, native engine and available row identity. [Transfer guide](../../apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
+
 Linux x86-64 driver fixtures on MySQL 8.4.13 and MariaDB 11.6.2 transferred 1 MiB each of UTF-8 text, Latin-1 text and binary data over verified TLS. The checks covered a supplementary character crossing a chunk boundary, embedded zero and FF bytes, empty and NULL values, a changed value of equal length, and a repeat Insert missing. SQL Server 2022 CU20 and SQLite completed the desktop transfer in both directions with exact text, binary and a BIGINT beyond JavaScript's safe integer range. Independent reads checked the values after the first job and after a destination edit and repeat.
+
+The desktop fixtures also copied PostgreSQL 16.16 to and from MySQL 8.4.13 and MariaDB 11.6.2. They compared the full 1 MiB text and binary values after transfer, repeated Insert missing with a destination edit and verified the migrated foreign key. [Cross-engine fixture](../../apps/desktop/src-tauri/src/workbench/movement_postgres/tests.rs)
 
 MongoDB 8.0.20 preserved raw BSON, including a 1 MiB string and a 1 MiB custom binary subtype. Redis 7.4.12 and Valkey 8.1.3 preserved an exact 1 MiB native value and its absolute expiry. The native driver fixtures covered duplicate handling, preservation of destination edits, independent readback and rejection at the encoded record limit.
 
 The production Chromium repair fixture checked 20 tables, including two Upsert policies. The live receipt and the reopened receipt retained the other 19 table mappings, keys and write modes. A different destination blocked approval. Escape and Back issued no write. At widths of 390, 795 and 1,280 pixels the approval dialog kept the destination, affected table, checkpoint summary and approval controls visible together. The SQLite desktop command test exercised the same repair through native review and start, including rejection of a stale second approval and a preserved prior receipt.
+
+The same Linux desktop build passed all 183 standard tests. Its local fixtures copied 1 MiB text and binary values between SQLite and DuckDB in both directions and from Parquet to SQLite. They compared destination values by key and checked that a second Insert missing preserved a destination edit. A checkpoint compatibility test checked that a transfer captured by an older build can recognize the same value after the upgrade and detect a one-byte change of equal length.
+
+SQL Server transfer pages previously counted the size of binary data after JSON encoding. The live driver regression committed 253 rows of 4 KiB each and compared every payload over a fresh connection. A separate grid read in the same fixture still paginated at the grid's 2 MiB display limit. [SQL Server conformance test](../../crates/sqlserver/tests/conformance/grid_fixture.rs)
+
+The rest of the Rust workspace passed 403 tests. Its default run skipped 153 opt-in tests, and the desktop default run skipped 122. The engine fixtures described above ran separately. The production renderer build, three Chromium transfer suites, both bindings checks, Rust formatting, workspace Clippy excluding the desktop host and the Rust license bundle check passed.
+
+## PostgreSQL and SQL Server transfer benchmarks
+
+The Linux x86-64 desktop test host ran Insert missing twice on each engine. Each initial transfer selected 64 tables and copied 16,447 rows with 67,110,880 logical payload bytes. Before the repeat, an independent client edited a destination row, added a destination-only row and inserted a new source row. Timings come from one run per case with the unoptimized test build. PostgreSQL 16.16 used text on a plaintext loopback connection. SQL Server 2022 CU20 used the same payload bytes as binary over verified TLS.
+
+| Destination | Run | Review | Approval to verified receipt | Source capture and preflight | Native write or skip | Fresh-session readback | Dispatch and other work | Independent SQL comparison |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| PostgreSQL | Initial | 31.29 s | 176.38 s | 56.27 s | 63.29 s | 33.83 s | 22.99 s | 0.31 s |
+| PostgreSQL | Repeat | 29.70 s | 135.57 s | 50.50 s | 57.26 s | 0.18 s | 27.62 s | 0.27 s |
+| SQL Server | Initial | 28.00 s | 262.51 s | 51.79 s | 130.26 s | 44.25 s | 36.20 s | 1.79 s |
+| SQL Server | Repeat | 7.98 s | 123.45 s | 54.54 s | 32.33 s | 0.05 s | 36.52 s | 1.09 s |
+
+Both initial receipts reported 16,447 rows inserted and verified. Each repeat inserted and verified the one new row and skipped 16,447 existing keys. A separate SQL client compared every selected payload and confirmed both the edited value and the destination-only row survived. The unselected 65th destination table stayed empty. The independent comparison is timed separately from the desktop receipt. [Reproducible fixture](../../scripts/fixtures/benchmark-data-movement.py)
