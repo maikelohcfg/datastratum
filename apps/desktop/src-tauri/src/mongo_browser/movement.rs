@@ -38,11 +38,15 @@ impl MongoBrowser {
             _ => return None,
         };
         self.validate(&connection).await.ok()?;
-        Some(network_endpoint(
-            workspace,
-            MovementEngine::Mongodb,
-            &connection.target,
-        ))
+        Some(
+            network_endpoint(
+                workspace,
+                MovementEngine::Mongodb,
+                &connection.target,
+                connection.profile.as_ref().map(|(profiles, _)| profiles),
+            )
+            .await,
+        )
     }
 
     pub(crate) async fn movement_native(

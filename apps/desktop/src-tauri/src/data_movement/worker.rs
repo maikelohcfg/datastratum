@@ -5,7 +5,7 @@ use super::{
     },
     batch,
     journal::Boundary,
-    mapping, schema,
+    mapping, recovery, schema,
 };
 use datastratum_core::{
     DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementStep,
@@ -60,6 +60,9 @@ impl Running {
         boundary: Boundary,
         evidence: Option<&batch::VerifiedPage>,
     ) -> Result<()> {
+        if boundary != Boundary::Dispatch && self.receipt.phase != MovementPhase::OutcomeUnknown {
+            self.receipt.verification_target = None;
+        }
         self.receipt.message = message.into();
         self.app
             .publish(
@@ -68,6 +71,32 @@ impl Running {
                 boundary,
                 self.batch.as_ref(),
                 evidence,
+                None,
+            )
+            .map_err(End::from)
+    }
+
+    fn dispatch_rows(
+        &mut self,
+        destination: &dyn Relational,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        mode: MovementWriteMode,
+    ) -> Result<()> {
+        let recovery =
+            recovery::Evidence::capture(destination, table, match_columns, columns, rows, mode);
+        self.receipt.verification_target = recovery.as_ref().map(recovery::Evidence::target);
+        self.receipt.message = "Dispatching an approved row batch.".into();
+        self.app
+            .publish(
+                self.id,
+                &self.receipt,
+                Boundary::Dispatch,
+                self.batch.as_ref(),
+                None,
+                recovery.as_ref(),
             )
             .map_err(End::from)
     }
@@ -397,21 +426,10 @@ async fn snapshot(
     let stop = running.stop.clone();
     let (sender, mut pages) = mpsc::channel(1);
     let read = async { source.stream(table, sender).await.map_err(End::from) };
-    let key_positions =
-        if let Some(copy) = copy.filter(|copy| copy.mode != MovementWriteMode::Append) {
-            copy.match_columns
-                .iter()
-                .map(|key| {
-                    copy.mapping
-                        .columns
-                        .iter()
-                        .position(|name| name == key)
-                        .ok_or_else(|| "The reviewed match key has no source binding.".to_owned())
-                })
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            vec![]
-        };
+    let key_positions = match copy.filter(|copy| copy.mode != MovementWriteMode::Append) {
+        Some(copy) => match_key_positions(copy)?,
+        None => vec![],
+    };
     let write = async move {
         let mut snapshot = BufWriter::new(file);
         let mut manifest = Sha256::new();
@@ -453,9 +471,7 @@ async fn snapshot(
                             .map_err(|_| SNAPSHOT_ERROR.to_owned())?
                             != 1
                         {
-                            return Err(End::Failed(
-                                "Two source rows have the same mapped match key.".into(),
-                            ));
+                            return Err(End::Failed(adapter::DUPLICATE_MATCH_KEY.into()));
                         }
                     }
                 }
@@ -495,6 +511,19 @@ async fn snapshot(
     Ok(snapshot)
 }
 
+fn match_key_positions(copy: &batch::Copy) -> Result<Vec<usize>> {
+    copy.match_columns
+        .iter()
+        .map(|key| {
+            copy.mapping
+                .columns
+                .iter()
+                .position(|name| name == key)
+                .ok_or_else(|| End::Failed("The reviewed match key has no source binding.".into()))
+        })
+        .collect()
+}
+
 fn key_digest(row: &Row, positions: &[usize]) -> Result<[u8; 32]> {
     use datastratum_core::Value;
     let invalid = || {
@@ -503,17 +532,84 @@ fn key_digest(row: &Row, positions: &[usize]) -> Result<[u8; 32]> {
     let mut digest = Sha256::new();
     for position in positions {
         match &row[*position] {
-            Value::Bool(value) => digest.update([u8::from(*value)]),
+            Value::Bool(value) => digest.update([0, u8::from(*value)]),
             Value::Int64(value) => {
+                digest.update([1]);
                 digest.update(value.parse::<i64>().map_err(|_| invalid())?.to_be_bytes())
             }
             Value::UInt64(value) => {
+                digest.update([2]);
                 digest.update(value.parse::<u64>().map_err(|_| invalid())?.to_be_bytes())
+            }
+            Value::Text(value) => {
+                digest.update([3]);
+                digest.update((value.len() as u64).to_be_bytes());
+                digest.update(value.as_bytes());
+            }
+            Value::Uuid(value) => {
+                digest.update([4]);
+                digest.update(Uuid::parse_str(value).map_err(|_| invalid())?.as_bytes());
             }
             _ => return Err(invalid()),
         }
     }
     Ok(digest.finalize().into())
+}
+
+#[test]
+fn movement_key_digest_frames_composite_text_and_normalizes_uuid() {
+    use datastratum_core::Value::{Text, Uuid};
+    let first = vec![Text("ab".into()), Text("c".into())];
+    let second = vec![Text("a".into()), Text("bc".into())];
+    assert_ne!(
+        key_digest(&first, &[0, 1]).ok(),
+        key_digest(&second, &[0, 1]).ok()
+    );
+    let uuid = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6";
+    assert_eq!(
+        key_digest(&vec![Uuid(uuid.into())], &[0]).ok(),
+        key_digest(&vec![Uuid(uuid.to_ascii_uppercase())], &[0]).ok(),
+    );
+    assert!(key_digest(&vec![Uuid("invalid".into())], &[0]).is_err());
+}
+
+async fn check_text_keys(
+    running: &Running,
+    destination: &dyn Relational,
+    copy: &batch::Copy,
+    snapshot: &mut Snapshot,
+) -> Result<()> {
+    if copy.mode == MovementWriteMode::Append
+        || destination.text_key_check_description().is_none()
+        || !copy.to.has_text_key(&copy.match_columns)
+    {
+        return Ok(());
+    }
+    let positions = match_key_positions(copy)?;
+    let (sender, receiver) = mpsc::channel(1);
+    let input = &mut *snapshot;
+    let stream = async move {
+        while let Some(rows) = input.page()? {
+            running.check_stop()?;
+            let keys = rows
+                .iter()
+                .map(|row| positions.iter().map(|&index| row[index].clone()).collect())
+                .collect();
+            if sender.send(keys).await.is_err() {
+                break;
+            }
+        }
+        Ok::<_, End>(())
+    };
+    let check = destination.check_text_keys(&copy.to, &copy.match_columns, receiver);
+    let (streamed, checked) = tokio::join!(stream, check);
+    streamed?;
+    checked?;
+    snapshot
+        .file
+        .rewind()
+        .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+    Ok(())
 }
 
 async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()> {
@@ -530,6 +626,7 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
         check_pair(source, destination, &copy.from, &copy.to).await?;
         let mut snapshot = snapshot(running, source, &copy.from, Some(copy), remaining).await?;
         remaining -= snapshot.bytes;
+        check_text_keys(running, destination, copy, &mut snapshot).await?;
         let checkpoint = &running.batch.as_ref().expect("retained batch state").tables[copy.index];
         if checkpoint
             .manifest
@@ -653,7 +750,19 @@ async fn dispatch_copy(
         .as_mut()
         .expect("retained batch state")
         .in_flight = Some(index);
-    running.update("Dispatching an approved row batch.", Boundary::Dispatch)?;
+    let match_columns = if keyed {
+        &copy.match_columns
+    } else {
+        &copy.to.primary_key
+    };
+    running.dispatch_rows(
+        destination,
+        &copy.to,
+        match_columns,
+        &copy.mapping.columns,
+        rows,
+        copy.mode,
+    )?;
     let outcome = if keyed {
         destination
             .write_keyed(
@@ -687,6 +796,20 @@ async fn dispatch_copy(
             return Err(End::Failed(reason));
         }
     };
+    #[cfg(test)]
+    if write.outcome == Commit::Committed
+        && running
+            .app
+            .lose_ack_for
+            .lock()
+            .expect("test acknowledgement")
+            .as_ref()
+            == Some(&running.id)
+    {
+        return Err(End::Unknown(
+            "The test dropped the native commit acknowledgement.".into(),
+        ));
+    }
     if write.outcome == Commit::Rejected {
         running
             .batch
@@ -755,7 +878,7 @@ async fn dispatch_copy(
         }
     };
     if write.outcome == Commit::Unknown {
-        return Err(unknown_commit(&write, verify.await.ok()));
+        return Err(unknown_commit(&write, None));
     }
     let table = running.table_receipt(index);
     count(&mut table.rows_inserted, inserted);
@@ -839,8 +962,18 @@ async fn copy(
             valid_page(&rows)?;
             source.check_current().await?;
             destination.check_current().await?;
-            running.update("Dispatching an approved row batch.", Boundary::Dispatch)?;
+            running.dispatch_rows(
+                destination,
+                to,
+                &to.primary_key,
+                &mapping.columns,
+                &rows,
+                MovementWriteMode::Append,
+            )?;
             let write = destination.append(to, &mapping.columns, &rows).await?;
+            if write.outcome == Commit::Unknown {
+                return Err(unknown_commit(&write, None));
+            }
             let count = rows.len() as u64;
             if write.outcome == Commit::Committed
                 && let Some(index) = running.active_table
@@ -848,16 +981,6 @@ async fn copy(
                 self::count(&mut running.table_receipt(index).rows_inserted, count);
             }
             let proof = write_evidence(running, &write, count)?;
-            if write.outcome == Commit::Unknown {
-                let checked = match proof {
-                    Some(proof) if destination.check_current().await.is_ok() => destination
-                        .verify(to, &mapping.columns, &rows, proof)
-                        .await
-                        .ok(),
-                    _ => None,
-                };
-                return Err(unknown_commit(&write, checked));
-            }
             let proof = proof.ok_or_else(|| {
                 End::Failed(
                     "The destination committed a batch without returning verifiable evidence."

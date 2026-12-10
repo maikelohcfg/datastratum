@@ -332,9 +332,8 @@ impl Session {
                 let mut write = &change.write;
                 let mut existing = change.original.is_some();
                 if let Some(key) = &change.movement_key {
-                    existing = observe_row(&mut client, &self.budget, table, key, true)
-                        .await?
-                        .is_some();
+                    let current = observe_row(&mut client, &self.budget, table, key, true).await?;
+                    existing = current.is_some();
                     let disposition = match (plan.movement_mode, existing, &change.movement_update)
                     {
                         (InsertMissing, true, _) | (UpdateOnly, false, _) | (_, true, None) => {
@@ -342,7 +341,9 @@ impl Session {
                         }
                         (_, true, Some(update)) => {
                             write = update;
-                            keys.push((key.clone(), false, change));
+                            let stored_key =
+                                key_values(table, current.as_ref().expect("existing row"));
+                            keys.push((stored_key, false, change, true));
                             Updated
                         }
                         (_, false, _) => Inserted,
@@ -361,7 +362,7 @@ impl Session {
                     {
                         return Ok(TableApplyState::Conflict);
                     }
-                    keys.push((key, change.delete, change));
+                    keys.push((key, change.delete, change, false));
                 }
                 writes = true;
                 let output = select_rows(&mut client, &self.budget, write, 2).await?;
@@ -382,21 +383,31 @@ impl Session {
                     if key.len() != table.key.len() || key.contains(&Value::Null) {
                         return Err(Error::new(Kind::UnsupportedType));
                     }
-                    keys.push((key, false, change));
+                    keys.push((key, false, change, false));
                 }
             }
             let mut observed_rows = Vec::with_capacity(keys.len());
             let mut bytes = 0;
-            for (key, deleted, change) in keys {
+            for (key, deleted, change, movement_update) in keys {
                 let observed = observe_row(&mut client, &self.budget, table, &key, true).await?;
                 if deleted != observed.is_none() {
                     // A trigger changed the reviewed row identity or resurrected a deleted key.
                     return Ok(TableApplyState::Conflict);
                 }
                 if let Some(expected) = &change.expected
-                    && !observed
-                        .as_ref()
-                        .is_some_and(|row| super::movement::matches_cells(row, expected))
+                    && !observed.as_ref().is_some_and(|row| {
+                        if movement_update {
+                            key_values(table, row) == key
+                                && super::movement::matches_cells(
+                                    row,
+                                    expected
+                                        .iter()
+                                        .filter(|(index, _)| !table.key.contains(index)),
+                                )
+                        } else {
+                            super::movement::matches_cells(row, expected)
+                        }
+                    })
                 {
                     return Ok(TableApplyState::Conflict);
                 }

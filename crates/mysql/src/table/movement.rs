@@ -248,7 +248,10 @@ async fn movement_unique_keys(
                 column.name == field
                     && !column.nullable
                     && !column.generated
-                    && matches!(column.kind, Kind::Signed | Kind::Unsigned | Kind::Boolean)
+                    && matches!(
+                        column.kind,
+                        Kind::Signed | Kind::Unsigned | Kind::Boolean | Kind::Text | Kind::Uuid
+                    )
             })
         {
             parts.push(field);
@@ -425,9 +428,85 @@ impl<'a> Bindings<'a> {
             })
             .collect()
     }
+
+    fn matches(&self, actual: &Row, expected: &Row, equivalent_keys: bool) -> bool {
+        actual
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .all(|(i, (left, right))| {
+                left == right
+                    || equivalent_keys
+                        && self.keys.contains(&i)
+                        && self.fields[i].kind == Kind::Text
+            })
+    }
 }
 
 impl MysqlConnection {
+    /// Uses a session-local unique index so padding and equivalence are the
+    /// same as on the reviewed InnoDB index, even for collations with expansions.
+    pub async fn movement_check_text_keys(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        mut keys: mpsc::Receiver<Vec<Row>>,
+    ) -> Res<()> {
+        let name = quoted(&format!("ds_movement_{}", uuid::Uuid::new_v4().simple()));
+        let stage = format!("{}.{name}", quoted(&expected.shape.db));
+        self.table_begin(true).await?;
+        let mut created = false;
+        let result = async {
+            let admitted = self.movement_admit(expected).await?;
+            let binding = Bindings::new(&admitted, match_columns, match_columns)?;
+            let mut names = Vec::with_capacity(binding.fields.len());
+            let mut declarations = Vec::with_capacity(binding.fields.len());
+            for (i, field) in binding.fields.iter().enumerate() {
+                let column = format!("k{i}");
+                let declaration = match field.kind {
+                    Kind::Signed => "BIGINT".into(),
+                    Kind::Unsigned => "BIGINT UNSIGNED".into(),
+                    Kind::Boolean => "BIT(1)".into(),
+                    Kind::Uuid => "UUID".into(),
+                    Kind::Text => {
+                        let width = field.text_chars.ok_or(TableFailure::Invalid)?;
+                        let charset = field.charset.as_deref().ok_or(TableFailure::Invalid)?;
+                        let collation = field.collation.as_deref().ok_or(TableFailure::Invalid)?;
+                        format!("VARCHAR({width}) CHARACTER SET {} COLLATE {}", quoted(charset), quoted(collation))
+                    }
+                    _ => return Err(TableFailure::Invalid.into()),
+                };
+                declarations.push(format!("{column} {declaration} NOT NULL"));
+                names.push(column);
+            }
+            command(&mut self.conn, &format!(
+                "CREATE TEMPORARY TABLE {stage} ({}, PRIMARY KEY ({})) ENGINE=InnoDB ROW_FORMAT=DYNAMIC",
+                declarations.join(", "), names.join(", ")
+            )).await?;
+            created = true;
+            let marks = format!("({})", binding.fields.iter().map(|field| field.kind.bound()).collect::<Vec<_>>().join(", "));
+            while let Some(page) = keys.recv().await {
+                if !(1..=PAGE_ROWS).contains(&page.len()) {
+                    return Err(TableFailure::Invalid.into());
+                }
+                let mut parameters = Vec::new();
+                for row in &page {
+                    parameters.extend(binding.key(&binding.values(row)?)?);
+                }
+                let insert = format!("INSERT INTO {stage} VALUES {}", vec![marks.as_str(); page.len()].join(", "));
+                bounded(async { self.conn.exec_drop(insert, parameters).await.map_err(Into::into) }).await?;
+            }
+            Ok(())
+        }.await;
+        let cleanup = if created {
+            command(&mut self.conn, &format!("DROP TEMPORARY TABLE {stage}")).await
+        } else {
+            Ok(())
+        };
+        let rollback = self.table_rollback().await;
+        result.and(cleanup).and(rollback)
+    }
+
     pub async fn movement_table(&mut self, name: &str) -> Res<Option<MovementTable>> {
         let db = self.table_database()?.to_owned();
         // Review and execution must observe metadata with the same session
@@ -660,7 +739,7 @@ impl MysqlConnection {
                         }
                     };
                     let observed = read_row(&mut self.conn, &binding.fields, &binding.lookup, &keys).await?;
-                    if observed.as_ref() != Some(&values) { return Err(TableFailure::Changed.into()); }
+                    if !observed.as_ref().is_some_and(|actual| binding.matches(actual, &values, disposition == Updated)) { return Err(TableFailure::Changed.into()); }
                     Ok(disposition)
                 }).await?);
             }
@@ -688,7 +767,7 @@ impl MysqlConnection {
         columns: &[String],
         rows: &[Row],
     ) -> Res<u64> {
-        self.movement_verify_keyed(expected, &expected.primary_key, columns, rows)
+        self.movement_verify_rows(expected, &expected.primary_key, columns, rows, false)
             .await
     }
 
@@ -698,6 +777,18 @@ impl MysqlConnection {
         match_columns: &[String],
         columns: &[String],
         rows: &[Row],
+    ) -> Res<u64> {
+        self.movement_verify_rows(expected, match_columns, columns, rows, true)
+            .await
+    }
+
+    async fn movement_verify_rows(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[Row],
+        equivalent_keys: bool,
     ) -> Res<u64> {
         self.movement_snapshot().await?;
         let admitted = self.movement_admit(expected).await?;
@@ -712,12 +803,55 @@ impl MysqlConnection {
                 &binding.key(&expected)?,
             ))
             .await?;
-            if observed.as_ref() == Some(&expected) {
+            if observed
+                .as_ref()
+                .is_some_and(|actual| binding.matches(actual, &expected, equivalent_keys))
+            {
                 verified += 1;
             }
         }
         self.table_rollback().await?;
         Ok(verified)
+    }
+
+    pub async fn movement_observe(
+        &mut self,
+        expected: &MovementTable,
+        match_columns: &[String],
+        columns: &[String],
+        keys: &[Row],
+        mut observe: impl FnMut(Option<Row>) + Send,
+    ) -> Res<()> {
+        if !(1..=PAGE_ROWS).contains(&keys.len()) {
+            return Err(TableFailure::Limit.into());
+        }
+        self.movement_snapshot().await?;
+        let admitted = self.movement_admit(expected).await?;
+        let binding = Bindings::new(&admitted, match_columns, columns)?;
+        for key in keys {
+            if key.len() != binding.keys.len() {
+                return Err(TableFailure::Invalid.into());
+            }
+            let key = key
+                .iter()
+                .zip(&binding.keys)
+                .map(|(value, &index)| {
+                    if value == &Value::Null {
+                        return Err(TableFailure::Invalid.into());
+                    }
+                    parameter(&canonical(binding.fields[index], value)?)
+                })
+                .collect::<Res<Vec<_>>>()?;
+            let observed = bounded(read_row(
+                &mut self.conn,
+                &binding.fields,
+                &binding.lookup,
+                &key,
+            ))
+            .await?;
+            observe(observed);
+        }
+        self.table_rollback().await
     }
 
     pub async fn movement_verify_skipped(

@@ -2,6 +2,7 @@ use super::{
     State, Workbench, duckdb_writer::Writer, movement_rows::Rows, movement_sqlite::constant,
     state_cell::StateGuard,
 };
+use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
@@ -10,8 +11,8 @@ use crate::{
     workspaces::Workspace,
 };
 use datastratum_core::{
-    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementStep,
-    MovementWriteMode, Row, Value,
+    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEngine, MovementObjects,
+    MovementStep, MovementWriteMode, Row, Value,
 };
 use datastratum_duckdb::{
     Selection, Session,
@@ -145,6 +146,7 @@ impl Endpoint {
             object: relation.object.clone(),
             physical_identity: relation.physical_identity.clone(),
             revision: relation.revision.clone(),
+            setup_revision: None,
             columns: relation
                 .columns
                 .iter()
@@ -160,7 +162,9 @@ impl Endpoint {
                 .collect(),
             primary_key: relation.primary_key.clone(),
             unique_keys: Vec::new(),
-            write_blocker: self.endpoint.write_blocker.clone(),
+            write_blocker: self.endpoint.write_blocker.clone().or_else(|| {
+                (!relation.supports_text_match()).then(|| "A DuckDB table with a text match key and a declared collation has no verified index equality for movement.".into())
+            }),
         }
     }
 
@@ -380,6 +384,45 @@ impl Relational for Endpoint {
         };
         self.write(move |writer| writer.verify_movement(batch).map_err(|error| error.message))
             .await
+    }
+
+    fn can_observe_destination(&self) -> bool {
+        self.endpoint.engine == MovementEngine::Duckdb
+    }
+
+    async fn observe_destination(
+        &self,
+        table: &Table,
+        evidence: &Evidence,
+    ) -> Result<Counts, String> {
+        if evidence.match_columns != table.primary_key {
+            return Err(
+                "The retained DuckDB match columns differ from the native primary key.".into(),
+            );
+        }
+        let relation = self.resolve(table).await?;
+        let columns = evidence.columns.clone();
+        let keys = evidence.keys.clone();
+        let observed = if self.writer.is_some() {
+            self.write(move |writer| {
+                writer
+                    .observe_movement(relation, columns, keys)
+                    .map_err(|error| error.message)
+            })
+            .await?
+        } else {
+            self.read(move |session| {
+                session
+                    .movement_observe(&relation, &columns, &keys)
+                    .map_err(|error| error.to_string())
+            })
+            .await?
+        };
+        let mut counts = Counts::default();
+        for row in observed {
+            evidence.observe(&mut counts, row);
+        }
+        Ok(counts)
     }
 
     async fn verify_skipped(

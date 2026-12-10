@@ -12,6 +12,8 @@ export const movement = {
   review: (request: MovementRequest) => invoke<MovementReview>("data_movement_review", { request }),
   start: (reviewId: string) => invoke<MovementReceipt>("data_movement_start", { reviewId }),
   status: (reviewId: string) => invoke<MovementReceipt | null>("data_movement_status", { reviewId }),
+  verify: (reviewId: string, destination: MovementEndpointId) =>
+    invoke<MovementReceipt>("data_movement_verify", { reviewId, destination }),
   stop: (reviewId: string) => invoke<MovementReceipt>("data_movement_stop", { reviewId }),
   history: (mode: MovementMode) => invoke<MovementHistory[]>("data_movement_history", { mode }),
 };

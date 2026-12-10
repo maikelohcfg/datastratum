@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Save named multi-table transfer setups, repair changed mappings before running them again, and use supported text or UUID match keys. Eligible uncertain write receipts can compare current destination rows with the expected values. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
+
 Transfer data across multiple tables in one reviewed job, with per-table mappings and write policies. The workbench can resume eligible transfers, export an entire captured query result, open databases under a saved SQL Server connection, browse keyless tables and review relationship changes in the database diagram. [Desktop guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data) · [Verification](docs/verification/workbench-data-workflows.md)
 
 The desktop Explorer groups databases under their saved server. Connect once to open any database your account can access, including with an existing profile. Open a query, table, or collection from the tree to work on it alongside documents from other databases. Saved server profiles have independent encryption and authentication settings, including plain text and engine-supported passwordless access. [Desktop guide](apps/desktop/README.md#work-with-several-connections)

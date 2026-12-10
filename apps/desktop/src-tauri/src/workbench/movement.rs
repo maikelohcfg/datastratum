@@ -1,4 +1,4 @@
-use super::{State, Workbench};
+use super::{EditorSource, State, Workbench};
 use crate::{data_movement::endpoints::network_endpoint, workspaces::Workspace};
 use datastratum_core::{
     DuckdbSourceKind, MovementEndpoint, MovementEndpointId, MovementEngine, SqliteFileAccess,
@@ -26,37 +26,50 @@ impl Workbench {
                 database: database.into(),
                 environment: "Local".into(),
                 write_blocker,
+                setup_binding: None,
             }
         };
-        match &*state {
-            State::Connected(connection) => Some(network_endpoint(
-                workspace,
-                MovementEngine::Postgres,
-                &connection.target,
-            )),
+        let (engine, target, profiles) = match &*state {
+            State::Connected(connection) => {
+                let profiles = match &connection.editors.source {
+                    EditorSource::Saved(profiles, ..) => Some(profiles.clone()),
+                    EditorSource::Launcher(_) => None,
+                };
+                (
+                    MovementEngine::Postgres,
+                    connection.target.clone(),
+                    profiles,
+                )
+            }
             State::Mysql(connection) => {
                 let engine = match connection.client.report().family? {
                     Family::Mysql => MovementEngine::Mysql,
                     Family::Mariadb => MovementEngine::Mariadb,
                 };
-                Some(network_endpoint(workspace, engine, &connection.target))
+                (
+                    engine,
+                    connection.target.clone(),
+                    Some(connection.profiles.clone()),
+                )
             }
-            State::SqlServer(connection) => Some(network_endpoint(
-                workspace,
+            State::SqlServer(connection) => (
                 MovementEngine::Sqlserver,
-                &connection.target,
-            )),
-            State::Sqlite(file) => Some(local(
-                &file.receipt.session_id,
-                &file.receipt.name,
-                "main",
-                MovementEngine::Sqlite,
-                (file.receipt.access == SqliteFileAccess::ReadOnly)
-                    .then(|| "The SQLite file was opened read-only.".into()),
-            )),
+                connection.target.clone(),
+                Some(connection.source.profiles.clone()),
+            ),
+            State::Sqlite(file) => {
+                return Some(local(
+                    &file.receipt.session_id,
+                    &file.receipt.name,
+                    "main",
+                    MovementEngine::Sqlite,
+                    (file.receipt.access == SqliteFileAccess::ReadOnly)
+                        .then(|| "The SQLite file was opened read-only.".into()),
+                ));
+            }
             State::Duckdb(file) => {
                 let parquet = file.receipt.kind == DuckdbSourceKind::Parquet;
-                Some(local(
+                return Some(local(
                     &file.receipt.session_id,
                     &file.receipt.name,
                     &file.receipt.database_name,
@@ -71,9 +84,11 @@ impl Workbench {
                         (!file.receipt.writable)
                             .then(|| "The DuckDB file was opened read-only.".into())
                     },
-                ))
+                ));
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        drop(state);
+        Some(network_endpoint(workspace, engine, &target, profiles.as_ref()).await)
     }
 }

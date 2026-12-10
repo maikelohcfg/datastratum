@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 pub struct MovementIdentity {
     pub physical: String,
     pub revision: String,
+    pub setup_revision: String,
     pub write_blocker: Option<&'static str>,
 }
 
@@ -71,6 +72,13 @@ impl Table {
                 self.definition
             ))
         );
+        let setup_revision = format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{}:{}\n{encoding}\n{objects}\n{triggers}\n{uncertain_key_order}\n{:?}",
+                self.database_oid, self.oid, self.definition
+            ))
+        );
         let write_blocker = if !self.mutable_relation() || key.is_none() {
             Some(
                 "This PostgreSQL relation lacks the privileges or stable primary key required to verify a copy.",
@@ -85,6 +93,7 @@ impl Table {
         Ok(MovementIdentity {
             physical,
             revision,
+            setup_revision,
             write_blocker,
         })
     }

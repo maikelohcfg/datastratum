@@ -40,6 +40,7 @@ fn reviewed_cross_engine_copy_and_migration() {
             data_movement::data_movement_review,
             data_movement::data_movement_start,
             data_movement::data_movement_status,
+            data_movement::data_movement_verify,
         ])
         .build(crate::desktop_context())
         .unwrap();
@@ -95,6 +96,15 @@ fn reviewed_cross_engine_copy_and_migration() {
             "CREATE INDEX movement_fixture_by_parent ON public.movement_fixture_child(parent_id)",
             "INSERT INTO public.movement_fixture_parent (id) VALUES (1)",
             "INSERT INTO public.movement_fixture_child (id,parent_id) VALUES (2,1)",
+            "CREATE TABLE public.movement_text_input (tenant INTEGER NOT NULL, code VARCHAR(32) NOT NULL, label VARCHAR(32) NOT NULL, PRIMARY KEY (tenant, code))",
+            "INSERT INTO public.movement_text_input VALUES (7,'case','source case'),(7,'Pad ','source pad'),(8,'Case','different tenant'),(9,'keep','source label')",
+            "CREATE TABLE public.movement_text_repeat (seq INTEGER PRIMARY KEY, tenant INTEGER NOT NULL, code VARCHAR(32) NOT NULL, label VARCHAR(32) NOT NULL)",
+            "INSERT INTO public.movement_text_repeat SELECT id,1,'other-' || id,'filler' FROM generate_series(2,271) AS id",
+            "INSERT INTO public.movement_text_repeat VALUES (1,0,'A','first'),(272,0,'a','last')",
+            "CREATE TABLE public.movement_uuid_input (token UUID NOT NULL, code VARCHAR(32) NOT NULL, label VARCHAR(32) NOT NULL, PRIMARY KEY (token,code))",
+            "CREATE TABLE public.movement_uuid_return (LIKE public.movement_uuid_input INCLUDING ALL)",
+            "INSERT INTO public.movement_uuid_input VALUES ('AA000000-0000-4000-8000-000000000001','Case','source label'),('aa000000-0000-4000-8000-000000000001','Pad ','source pad'),('aa000000-0000-4000-8000-000000000002','Case','source uuid')",
+            "INSERT INTO public.movement_uuid_return VALUES ('aa000000-0000-4000-8000-000000000001','Case','local uuid'),('aa000000-0000-4000-8000-000000000001','Pad','local pad')",
         ] {
             let statement = statement.replace("public.", &format!("{pg_schema}."));
             command(&mut pg_live.session, &statement).await.unwrap();
@@ -180,6 +190,56 @@ fn reviewed_cross_engine_copy_and_migration() {
         "3",
         0,
     );
+    for (source, schema, from, destination, target_schema, to) in [
+        (
+            &pg,
+            pg_schema.as_str(),
+            "movement_fixture_source",
+            &other,
+            mysql_schema.as_str(),
+            "movement_fixture_target",
+        ),
+        (
+            &other,
+            mysql_schema.as_str(),
+            "movement_fixture_target",
+            &pg,
+            pg_schema.as_str(),
+            "movement_fixture_return",
+        ),
+    ] {
+        let review = call(
+            &window,
+            "data_movement_review",
+            json!({"request":{
+                "mode":"copy","source":source,"destination":destination,"sourceObjects":[],
+                "destinationObject":null,"destinationNamespace":null,"mappings":null,
+                "tables":[{
+                    "source":{"schema":schema,"name":from},
+                    "destination":{"schema":target_schema,"name":to},
+                    "action":"copy","writeMode":"insert_missing","matchColumns":["id"],"mappings":null
+                }]
+            }}),
+        );
+        assert_eq!(review["issues"], json!([]), "{}", review["issues"]);
+        let id = review["id"].as_str().unwrap();
+        app.state::<DataMovement>()
+            .lose_acknowledgement_for(uuid::Uuid::parse_str(id).unwrap());
+        let (receipt, _) = reach_boundary(&window, &review);
+        assert_eq!(receipt["phase"], "outcome_unknown", "{receipt:?}");
+        let checked = call(
+            &window,
+            "data_movement_verify",
+            json!({"reviewId":id,"destination":destination}),
+        );
+        assert_eq!(checked["phase"], "outcome_unknown");
+        assert_eq!(checked["rowsCommitted"], "0");
+        assert_eq!(checked["rowsVerified"], "0");
+        assert_eq!(checked["resumable"], false);
+        assert_eq!(checked["destinationObservation"]["matched"], 3);
+        assert_eq!(checked["destinationObservation"]["different"], 0);
+        assert_eq!(checked["destinationObservation"]["missing"], 0);
+    }
     run_review(
         &window,
         json!({
@@ -220,6 +280,83 @@ fn reviewed_cross_engine_copy_and_migration() {
         0,
     );
     assert_eq!(updated["tables"][0]["rowsUpdated"], "3");
+    let keyed_request =
+        |source: &str, target: &str, schema: &str, destination: &Json, keys: [&str; 2]| {
+            json!({
+                "mode":"copy","source":pg,"destination":destination,"sourceObjects":[],
+                "tables":[{
+                    "source":{"schema":pg_schema,"name":source},
+                    "destination":{"schema":schema,"name":target},
+                    "action":"copy","writeMode":"insert_missing","matchColumns":keys,
+                }]
+            })
+        };
+    for (target, inserted, skipped) in [
+        ("movement_text_binary", "3", "1"),
+        ("movement_text_folded", "1", "3"),
+    ] {
+        let request = keyed_request(
+            "movement_text_input",
+            target,
+            &mysql_schema,
+            &other,
+            ["tenant", "code"],
+        );
+        let first = run_review(&window, request.clone(), inserted, 0);
+        assert_eq!(first["tables"][0]["rowsSkipped"], skipped);
+        let second = run_review(&window, request, "0", 0);
+        assert_eq!(second["tables"][0]["rowsSkipped"], "4");
+    }
+    let request = keyed_request(
+        "movement_text_repeat",
+        "movement_text_folded",
+        &mysql_schema,
+        &other,
+        ["tenant", "code"],
+    );
+    let (duplicate, _) = run_to_boundary(&window, request);
+    assert_eq!(duplicate["phase"], "failed", "{duplicate}");
+    assert_eq!(duplicate["rowsCommitted"], "0", "{duplicate}");
+    assert!(
+        duplicate["message"]
+            .as_str()
+            .unwrap()
+            .contains("same mapped match key"),
+        "{duplicate}"
+    );
+
+    let uuid = keyed_request(
+        "movement_uuid_input",
+        "movement_uuid_return",
+        &pg_schema,
+        &pg,
+        ["token", "code"],
+    );
+    assert_eq!(
+        run_review(&window, uuid.clone(), "2", 0)["tables"][0]["rowsSkipped"],
+        "1"
+    );
+    assert_eq!(
+        run_review(&window, uuid, "0", 0)["tables"][0]["rowsSkipped"],
+        "3"
+    );
+    if family == ProfileEngine::Mariadb {
+        let uuid = keyed_request(
+            "movement_uuid_input",
+            "movement_uuid_text",
+            &mysql_schema,
+            &other,
+            ["token", "code"],
+        );
+        assert_eq!(
+            run_review(&window, uuid.clone(), "2", 0)["tables"][0]["rowsSkipped"],
+            "1"
+        );
+        assert_eq!(
+            run_review(&window, uuid, "0", 0)["tables"][0]["rowsSkipped"],
+            "3"
+        );
+    }
     run_review(
         &window,
         json!({
@@ -238,6 +375,19 @@ fn reviewed_cross_engine_copy_and_migration() {
         let mut live = material.connect(None).await.unwrap();
         let difference = query(&mut live.session, &format!("SELECT COUNT(*) FROM ((TABLE {pg_schema}.movement_fixture_source EXCEPT ALL TABLE {pg_schema}.movement_fixture_return) UNION ALL (TABLE {pg_schema}.movement_fixture_return EXCEPT ALL TABLE {pg_schema}.movement_fixture_source)) AS discrepancies"), &[], 1).await.unwrap();
         assert_eq!(difference, vec![vec![Value::Int64("0".into())]]);
+        let labels = query(
+            &mut live.session,
+            &format!("SELECT label FROM {pg_schema}.movement_uuid_return ORDER BY label"),
+            &[],
+            4,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            labels,
+            ["local pad", "local uuid", "source pad", "source uuid"]
+                .map(|label| vec![Value::Text(label.into())])
+        );
         let migrated = query(&mut live.session, &format!("SELECT p.label,c.label FROM {pg_schema}.movement_mysql_child c JOIN {pg_schema}.movement_mysql_parent p ON p.id=c.parent_id"), &[], 1).await.unwrap();
         assert_eq!(
             migrated,
@@ -254,8 +404,23 @@ fn call(window: &WebviewWindow<MockRuntime>, name: &str, arguments: Json) -> Jso
 }
 
 fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, steps: u64) -> Json {
+    let (receipt, args) = run_to_boundary(window, request);
+    assert_eq!(receipt["phase"], "verified", "{}", receipt["message"]);
+    assert_eq!(receipt["rowsCommitted"], rows);
+    assert_eq!(receipt["rowsVerified"], rows);
+    assert_eq!(receipt["stepsCommitted"], steps);
+    assert_eq!(receipt["stepsVerified"], steps);
+    assert_eq!(call(window, "data_movement_start", args), receipt);
+    receipt
+}
+
+fn run_to_boundary(window: &WebviewWindow<MockRuntime>, request: Json) -> (Json, Json) {
     let review = call(window, "data_movement_review", json!({"request":request}));
     assert_eq!(review["issues"], json!([]), "{}", review["issues"]);
+    reach_boundary(window, &review)
+}
+
+fn reach_boundary(window: &WebviewWindow<MockRuntime>, review: &Json) -> (Json, Json) {
     let args = json!({"reviewId":review["id"]});
     let receipt = call(window, "data_movement_start", args.clone());
     assert_eq!(receipt["phase"], "running");
@@ -263,13 +428,7 @@ fn run_review(window: &WebviewWindow<MockRuntime>, request: Json, rows: &str, st
     loop {
         let receipt = call(window, "data_movement_status", args.clone());
         if receipt["phase"] != "running" {
-            assert_eq!(receipt["phase"], "verified", "{}", receipt["message"]);
-            assert_eq!(receipt["rowsCommitted"], rows);
-            assert_eq!(receipt["rowsVerified"], rows);
-            assert_eq!(receipt["stepsCommitted"], steps);
-            assert_eq!(receipt["stepsVerified"], steps);
-            assert_eq!(call(window, "data_movement_start", args), receipt);
-            return receipt;
+            return (receipt, args);
         }
         assert!(
             Instant::now() < deadline,

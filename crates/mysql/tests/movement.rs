@@ -150,6 +150,19 @@ async fn wide_source_and_destination_preserve_keyed_write_boundaries() {
             .unwrap(),
         1
     );
+    let mut observed = Vec::new();
+    open()
+        .await
+        .movement_observe(
+            &table,
+            &["code".into()],
+            &columns,
+            &[vec![update[1].clone()], vec![missing[1].clone()]],
+            |row| observed.push(row),
+        )
+        .await
+        .unwrap();
+    assert_eq!(observed, [Some(update.clone()), None]);
 
     let mut conflict = rows[1].clone();
     conflict[1] = Value::Int64("10".into());

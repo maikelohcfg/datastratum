@@ -2,8 +2,12 @@ pub(crate) mod adapter;
 mod batch;
 pub(crate) mod endpoints;
 mod journal;
+#[cfg(all(test, feature = "fixtures"))]
+mod key_match_fixture;
 mod mapping;
+pub(crate) mod recovery;
 mod schema;
+pub(crate) mod setups;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -72,6 +76,7 @@ struct Draft {
     request: Option<MovementRequest>,
     batch: Option<batch::State>,
     resume: Option<MovementReceipt>,
+    setup: Option<setups::Seed>,
 }
 
 struct Job {
@@ -91,6 +96,10 @@ struct Pool {
 pub(crate) struct DataMovement {
     pool: Arc<Mutex<Pool>>,
     journal: Arc<Result<Journal>>,
+    verifying: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    lose_ack_for: Arc<Mutex<Option<Uuid>>>,
+    setups: Arc<Result<setups::Store>>,
 }
 
 impl DataMovement {
@@ -98,11 +107,24 @@ impl DataMovement {
         Self {
             pool: Arc::default(),
             journal: Arc::new(Journal::open(directory)),
+            verifying: Arc::default(),
+            #[cfg(test)]
+            lose_ack_for: Arc::default(),
+            setups: Arc::new(setups::Store::open(directory)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lose_acknowledgement_for(&self, id: Uuid) {
+        *self.lose_ack_for.lock().expect("test acknowledgement") = Some(id);
     }
 
     fn journal(&self) -> Result<&Journal> {
         self.journal.as_ref().as_ref().map_err(Clone::clone)
+    }
+
+    fn setups(&self) -> Result<&setups::Store> {
+        self.setups.as_ref().as_ref().map_err(Clone::clone)
     }
 
     fn pool(&self) -> Result<std::sync::MutexGuard<'_, Pool>> {
@@ -113,12 +135,12 @@ impl DataMovement {
 
     fn review(
         &self,
-        id: Uuid,
         owner: &str,
         plan: Plan,
         review: &MovementReview,
         batch: Option<batch::State>,
         resume: Option<MovementReceipt>,
+        setup: Option<setups::Seed>,
     ) -> Result<()> {
         let mut pool = self.pool()?;
         let now = Instant::now();
@@ -161,7 +183,7 @@ impl DataMovement {
             label(&review.destination)
         };
         pool.drafts.insert(
-            id,
+            id(&review.id)?,
             Draft {
                 owner: owner.into(),
                 expires: now + REVIEW_LIFETIME,
@@ -176,6 +198,7 @@ impl DataMovement {
                     .map(|_| review.request.clone()),
                 batch,
                 resume,
+                setup,
             },
         );
         Ok(())
@@ -188,6 +211,7 @@ impl DataMovement {
         boundary: Boundary,
         batch: Option<&batch::State>,
         evidence: Option<&batch::VerifiedPage>,
+        recovery: Option<&recovery::Evidence>,
     ) -> Result<()> {
         let mut pool = self.pool()?;
         let job = pool.jobs.get_mut(&id).ok_or(STALE)?;
@@ -195,7 +219,7 @@ impl DataMovement {
         history.receipt = receipt.clone();
         let saved = self
             .journal()?
-            .save_with_batch(&history, boundary, batch, evidence);
+            .save_with_batch(&history, boundary, batch, evidence, recovery);
         if saved.is_ok() {
             job.history.receipt = history.receipt;
         } else if boundary == Boundary::Terminal {
@@ -691,17 +715,42 @@ pub(crate) async fn data_movement_review(
     workspaces: State<'_, Workspaces>,
     sqlserver: State<'_, SqlServer>,
     movement: State<'_, DataMovement>,
-    mut request: MovementRequest,
+    request: MovementRequest,
 ) -> Result<MovementReview> {
+    let (review, _) = review_request(
+        owner.label(),
+        &workspaces,
+        &sqlserver,
+        &movement,
+        request,
+        None,
+    )
+    .await?;
+    Ok(review)
+}
+
+async fn review_request(
+    owner: &str,
+    workspaces: &Workspaces,
+    sqlserver: &SqlServer,
+    movement: &DataMovement,
+    mut request: MovementRequest,
+    saved: Option<&setups::Seed>,
+) -> Result<(MovementReview, Vec<DiagramObjectRef>)> {
     validate(&request)?;
     if let Some(prior) = request.resume_from.as_mut() {
         *prior = id(prior)?.to_string();
     }
-    let source = endpoints::open(&workspaces, &sqlserver, owner.label(), &request.source).await?;
-    let destination =
-        endpoints::open(&workspaces, &sqlserver, owner.label(), &request.destination).await?;
+    let source = endpoints::open(workspaces, sqlserver, owner, &request.source).await?;
+    let destination = endpoints::open(workspaces, sqlserver, owner, &request.destination).await?;
     source.check_current().await?;
     destination.check_current().await?;
+    if let Some(saved) = saved {
+        saved.check_routes(&source, &destination)?;
+    }
+    let bindings = source.setup_binding().zip(destination.setup_binding());
+    let relational =
+        matches!(source, Endpoint::Relational(_)) && matches!(destination, Endpoint::Relational(_));
     let id = Uuid::new_v4();
     let mut review = MovementReview {
         id: id.to_string(),
@@ -714,6 +763,7 @@ pub(crate) async fn data_movement_review(
         steps: vec![],
         issues: vec![],
         tables: None,
+        setup_available: None,
     };
     if let Some(reason) = &review.destination.write_blocker {
         review.issues.push(reason.clone());
@@ -736,13 +786,9 @@ pub(crate) async fn data_movement_review(
         (Endpoint::Relational(source), Endpoint::Relational(destination))
             if review.request.tables.is_some() =>
         {
-            match batch::review(source, destination, &mut review).await? {
-                Some((plan, current)) => {
-                    batch_state = Some(current);
-                    Some(Plan::Batch(Box::new(plan)))
-                }
-                None => None,
-            }
+            let (plan, current) = batch::review(source, destination, &mut review).await?;
+            batch_state = Some(current);
+            plan.map(|plan| Plan::Batch(Box::new(plan)))
         }
         (Endpoint::Relational(source), Endpoint::Relational(destination)) => {
             review_relational(source, destination, &mut review).await?
@@ -750,13 +796,9 @@ pub(crate) async fn data_movement_review(
         (Endpoint::Native(source), Endpoint::Native(destination))
             if review.request.tables.is_some() =>
         {
-            match batch::review_native(source, destination, &mut review).await? {
-                Some((plan, current)) => {
-                    batch_state = Some(current);
-                    Some(Plan::NativeBatch(Box::new(plan)))
-                }
-                None => None,
-            }
+            let (plan, current) = batch::review_native(source, destination, &mut review).await?;
+            batch_state = Some(current);
+            plan.map(|plan| Plan::NativeBatch(Box::new(plan)))
         }
         (Endpoint::Native(source), Endpoint::Native(destination)) => {
             review_native(source, destination, &mut review).await?
@@ -769,6 +811,10 @@ pub(crate) async fn data_movement_review(
             None
         }
     };
+    if let Some(saved) = saved {
+        let changed = saved.mark_changes(&mut review, batch_state.as_ref());
+        return Ok((review, changed));
+    }
     if review.issues.is_empty()
         && let Some(current) = batch_state.as_mut()
         && let Some(prior) = &review.request.resume_from
@@ -776,7 +822,7 @@ pub(crate) async fn data_movement_review(
         let prior = self::id(prior)?;
         let (history, previous) = movement
             .journal()?
-            .read_batch(owner.label(), &prior.to_string())?
+            .read_batch(owner, &prior.to_string())?
             .ok_or_else(|| {
                 "The previous batch receipt is unavailable or cannot be resumed.".to_owned()
             })?;
@@ -805,16 +851,19 @@ pub(crate) async fn data_movement_review(
     if review.issues.is_empty()
         && let Some(plan) = plan
     {
-        movement.review(
-            id,
-            owner.label(),
-            plan,
-            &review,
-            batch_state,
-            resume_receipt,
-        )?;
+        let setup = bindings.and_then(|(source, destination)| {
+            setups::Seed::from_review(
+                &review,
+                batch_state.as_ref()?,
+                source,
+                destination,
+                relational,
+            )
+        });
+        review.setup_available = setup.as_ref().map(|_| true);
+        movement.review(owner, plan, &review, batch_state, resume_receipt, setup)?;
     }
-    Ok(review)
+    Ok((review, vec![]))
 }
 
 fn id(text: &str) -> Result<Uuid> {
@@ -857,6 +906,8 @@ pub(crate) fn data_movement_start(
             .and_then(|request| request.tables.as_ref())
             .map(|tables| batch::receipts(tables)),
         resumable: draft.batch.as_ref().map(|_| false),
+        verification_target: None,
+        destination_observation: None,
     });
     receipt.id = review_id;
     receipt.phase = MovementPhase::Running;
@@ -942,6 +993,42 @@ pub(crate) fn data_movement_status(
         .journal()?
         .read(owner.label(), &review_id)?
         .map(|history| history.receipt))
+}
+
+#[tauri::command]
+pub(crate) async fn data_movement_verify(
+    owner: WindowOwner,
+    workspaces: State<'_, Workspaces>,
+    sqlserver: State<'_, SqlServer>,
+    movement: State<'_, DataMovement>,
+    review_id: String,
+    destination: MovementEndpointId,
+) -> Result<MovementReceipt> {
+    let id = id(&review_id)?;
+    let _verifying = movement
+        .verifying
+        .try_lock()
+        .map_err(|_| "A destination check is already running.")?;
+    let journal = movement.journal()?;
+    let review_id = id.to_string();
+    let evidence = journal.recovery(owner.label(), &review_id)?;
+    let _slot = workspaces.jobs().admit()?;
+    let observation = tokio::time::timeout(Duration::from_secs(30), async {
+        let endpoint =
+            endpoints::open(&workspaces, &sqlserver, owner.label(), &destination).await?;
+        let Endpoint::Relational(endpoint) = endpoint else {
+            return Err(recovery::CHANGED.into());
+        };
+        evidence.check(endpoint.as_ref()).await
+    })
+    .await
+    .map_err(|_| "The read-only destination check timed out.")??;
+    let receipt = journal.record_observation(owner.label(), &review_id, observation)?;
+    if let Some(job) = movement.pool()?.jobs.get_mut(&id) {
+        job.history.receipt.destination_observation = receipt.destination_observation.clone();
+        return Ok(job.history.receipt.clone());
+    }
+    Ok(receipt)
 }
 
 #[tauri::command]

@@ -1,0 +1,8 @@
+.movement-setup-fields { display: grid; gap: 12px; }
+.movement-setup-fields > label { max-width: 360px; }
+.movement-setup-fields small { color: var(--sub); font-weight: 400; overflow-wrap: anywhere; }
+.movement-setup-fields .xf-buttons { margin: 0; }
+.movement-setup-remove { border-top: 1px solid var(--line); padding-top: 10px; }
+.movement-setup-remove p { margin: 0 0 8px; }
+.movement-save-setup { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.movement-save-setup label { flex: 0 1 250px; }

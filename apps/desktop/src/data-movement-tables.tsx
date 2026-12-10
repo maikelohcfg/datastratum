@@ -48,10 +48,10 @@ export function plannedTable(source: DiagramObjectRef, options: TableChoice, des
   const sameName = destinationTables.get(objectKey({ schema: namespace, name: source.name }));
   const action = options.action ?? (sameName ? "copy" : undefined);
   if (action === "skip") {
-    return { source, action, destination: null, writeMode: defaultMode, mappings: null, matchColumns: null };
+    return { source, action, destination: null, writeMode: options.writeMode ?? defaultMode, mappings: null, matchColumns: null };
   }
   const destination = action === "create"
-    ? { schema: namespace, name: options.createName ?? source.name }
+    ? { schema: options.destination?.schema ?? namespace, name: options.createName ?? source.name }
     : options.destination === undefined ? sameName : options.destination;
   if (!action || !destination?.name.trim()) return null;
   const writeMode = action === "create" ? "append" : options.writeMode ?? defaultMode;
@@ -144,6 +144,8 @@ function ColumnEditor({ review, options, update, disabled }: {
             update({ mappings: source ? [...next, { source, destination: column.name }] : next });
           }}>
             <option value="">{column.writable ? "Skip this column" : "Generated or read-only"}</option>
+            {selected && !review.sourceColumns.some(source => source.name === selected) &&
+              <option value={selected} disabled>{selected} (no longer available)</option>}
             {review.sourceColumns.map(source => <option key={source.name} value={source.name}>{source.name} · {source.nativeType}</option>)}
           </select>
           <span className={match?.issue ? "xf-warning-text" : undefined}>{match?.issue ?? (match ? "Exact type mapping" : selected ? "Review this mapping" : "")}</span>
@@ -190,20 +192,30 @@ export function ReviewedSteps({ steps }: { steps: MovementStep[] }) {
 
 type TablePair = { source: DiagramObjectRef; selected: MovementTableRequest | null; options: TableChoice; review?: MovementTableReview };
 
-export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind }: {
+export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind, setupChanges }: {
   pairs: TablePair[]; destinationTables: DiagramObjectRef[]; namespace: string;
   defaultMode: MovementWriteMode; setDefaultMode: (mode: MovementWriteMode) => void;
   edit: (source: DiagramObjectRef, patch: Partial<TableChoice>) => void; remove: (source: DiagramObjectRef) => void;
   disabled: boolean; dirty: boolean; kind: ObjectKind;
+  setupChanges?: Map<string, string[]>;
 }) {
   const [expanded, setExpanded] = useState("");
+  const [showAll, setShowAll] = useState(false);
+  const changed = setupChanges ? pairs.filter(pair => setupChanges.has(objectKey(pair.source))) : [];
+  const shown = changed.length && !showAll ? changed : pairs;
   const descriptions = useId();
   return <section className="xf-panel movement-pairs" aria-label={`${names[kind][2]} mappings`}>
     <header><h3>{names[kind][2]} mappings</h3></header>
     <div className="xf-pad movement-default-mode"><WriteModeSelect name="Default write mode" value={defaultMode}
       choose={mode => mode && setDefaultMode(mode)} disabled={disabled} kind={kind}/></div>
+    {changed.length > 0 && <div className="xf-pad movement-picker-status">
+      <strong>{changed.length} of {pairs.length} {names[kind][1]} changed since saving</strong>
+      {changed.length < pairs.length && <button type="button" className="xf-btn" onClick={() => setShowAll(!showAll)}>
+        {showAll ? `Show changed ${names[kind][1]}` : `Show all ${names[kind][1]}`}
+      </button>}
+    </div>}
     <ol className="movement-pair-list">
-      {pairs.map(({ source, selected, options, review }, index) => {
+      {shown.map(({ source, selected, options, review }, index) => {
         const key = objectKey(source);
         const display = objectName(source);
         const action = options.action ?? selected?.action ?? "";
@@ -223,13 +235,14 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
               aria-describedby={descriptionId} onClick={() => setExpanded(isExpanded ? "" : key)}>
               <span id={descriptionId} hidden>
                 Destination {destinationLabel}. {action !== "skip" && `Write mode ${writeModes[effectiveMode][0]}. `}
-                {!!matchKey?.length && `Match key ${matchKey.join(", ")}. `}{rowStatus}.
+                {!!matchKey?.length && `Match key ${matchKey.join(", ")}. `}{rowStatus}. {setupChanges?.get(key)?.join(" ")}
               </span>
               <span><b>{display}</b><small>{isExpanded ? "Hide mapping" : "Edit mapping"}</small></span>
               <span aria-hidden="true">→</span>
               <span>{destinationLabel}{action === "create" && <small>Create {kind}</small>}</span>
               <span>{action === "skip" ? "Skipped" : writeModes[effectiveMode][0]}
                 <small className={issue && !dirty ? "xf-warning-text" : undefined}>{rowStatus}</small>
+                {setupChanges?.get(key)?.map(reason => <small key={reason} className="xf-warning-text">{reason}</small>)}
                 {!!matchKey?.length && <small>Key · {matchKey.join(", ")}</small>}</span>
             </button>
             <button type="button" className="xf-btn" aria-label={`Remove ${display}`} disabled={disabled} onClick={() => remove(source)}>Remove</button>
@@ -249,6 +262,8 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
                 onChange={event => update({ destination: destinationTables.find(table => objectKey(table) === event.currentTarget.value) ?? null,
                   mappings: null, matchColumns: null })}>
                 <option value="">Choose a {kind}</option>
+                {destination && !destinationTables.some(table => objectKey(table) === objectKey(destination)) &&
+                  <option value={objectKey(destination)} disabled>{objectName(destination)} (no longer available)</option>}
                 {destinationTables.map(table => <option key={objectKey(table)} value={objectKey(table)}>{objectName(table)}</option>)}
               </select></label>}
               {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || !namespace}

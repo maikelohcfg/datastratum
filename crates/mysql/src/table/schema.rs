@@ -40,6 +40,7 @@ pub(super) enum Kind {
     Decimal(u8, u8),
     Bytes,
     Text,
+    Uuid,
     DateTime(u8),
     Timestamp(u8),
     Time(u8),
@@ -104,6 +105,7 @@ impl Kind {
             Self::Time(n) => format!("CAST(? AS TIME({n}))"),
             Self::Boolean => "CAST(? AS UNSIGNED)".into(),
             Self::Date => "CAST(? AS DATE)".into(),
+            Self::Uuid => "CAST(CONVERT(? USING ascii) AS UUID)".into(),
             _ => "?".into(),
         }
     }
@@ -119,7 +121,7 @@ impl Kind {
             Self::Boolean => MysqlTableEditKind::Boolean,
             Self::Enum(_) => MysqlTableEditKind::Enum,
             Self::Json => MysqlTableEditKind::Json,
-            Self::Bytes | Self::Unsupported => return None,
+            Self::Bytes | Self::Uuid | Self::Unsupported => return None,
         })
     }
 }
@@ -440,7 +442,15 @@ impl Shape {
             let charset = nullable(row, 9)?;
             let collation = nullable(row, 10)?;
             let mut kind = native_type.as_ref().map_or(Kind::Unsupported, |ty| {
-                Kind::parse(&data_type, ty, charset.as_deref())
+                if movement
+                    && family == Some(Family::Mariadb)
+                    && data_type == "uuid"
+                    && ty == "uuid"
+                {
+                    Kind::Uuid
+                } else {
+                    Kind::parse(&data_type, ty, charset.as_deref())
+                }
             });
             if kind == Kind::Text && collation.is_none() {
                 kind = Kind::Unsupported;

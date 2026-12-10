@@ -36,6 +36,21 @@ pub struct Relation {
     definition: String,
 }
 
+impl Relation {
+    pub fn supports_text_match(&self) -> bool {
+        // DuckDB's unique index does not necessarily enforce the collation
+        // applied by a text comparison. Refuse a declared collation on key
+        // tables until both sides can be proven to implement the same equality.
+        !self
+            .definition
+            .split_ascii_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("COLLATE"))
+            || !self.columns.iter().any(|column| {
+                column.native_type == "VARCHAR" && self.primary_key.contains(&column.name)
+            })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
@@ -327,6 +342,9 @@ impl Session {
     ) -> Result<(Outcome, Vec<MovementRowDisposition>)> {
         use MovementRowDisposition::{Inserted, Skipped, Updated};
         use MovementWriteMode::{Append, InsertMissing, UpdateOnly};
+        if mode != Append && !batch.relation.supports_text_match() {
+            return Err(Kind::Invalid.into());
+        }
         let statement = Write::new(batch)?;
         let mut dispositions = Vec::with_capacity(batch.rows.len());
         let outcome = self.movement_write(|| {
@@ -400,6 +418,41 @@ impl Session {
         });
         self.status()?;
         verified
+    }
+
+    pub fn movement_observe(
+        &self,
+        relation: &Relation,
+        columns: &[String],
+        keys: &[Row],
+    ) -> Result<Vec<Option<Row>>> {
+        self.status()?;
+        let statement = Write::bind(relation, columns)?;
+        if !(1..=ROWS).contains(&keys.len())
+            || keys
+                .iter()
+                .any(|key| key.len() != statement.keys.len() || key.contains(&Value::Null))
+        {
+            return Err(Kind::Invalid.into());
+        }
+        let result = self.engine.read_for(Duration::from_secs(8), || {
+            self.check_relation(relation)?;
+            let query = statement.lookup(&self.movement_from(&relation.object)?);
+            let mut bytes = 0;
+            let mut observed = Vec::with_capacity(keys.len());
+            for key in keys {
+                let row =
+                    preview::movement_lookup(&self.engine, &query, statement.columns.clone(), key)?;
+                bytes += serde_json::to_vec(&row).map_err(|_| Kind::Invalid)?.len() + 1;
+                if bytes > 7 * PAGE_BYTES {
+                    return Err(Kind::Limit.into());
+                }
+                observed.push(row);
+            }
+            Ok(observed)
+        });
+        self.status()?;
+        result
     }
 
     pub fn movement_verify_skipped(&self, batch: &Batch, mode: MovementWriteMode) -> Result<u64> {
@@ -559,11 +612,9 @@ struct Write {
 
 impl Write {
     fn new(batch: &Batch) -> Result<Self> {
-        if batch.columns.is_empty()
-            || batch.rows.is_empty()
+        let statement = Self::bind(&batch.relation, &batch.columns)?;
+        if batch.rows.is_empty()
             || batch.rows.len() > ROWS
-            || batch.columns.len() > COLUMNS
-            || batch.relation.primary_key.is_empty()
             || batch
                 .rows
                 .iter()
@@ -571,16 +622,53 @@ impl Write {
         {
             return Err(Kind::Invalid.into());
         }
+        let mut size = 0;
+        for row in &batch.rows {
+            if statement
+                .keys
+                .iter()
+                .any(|&index| row[index] == Value::Null)
+            {
+                return Err(Kind::Invalid.into());
+            }
+            for value in row {
+                size += 16
+                    + match value {
+                        Value::Null | Value::Bool(_) => 8,
+                        Value::Bytes(data) | Value::NativeBinary(data) => data.len(),
+                        Value::Int64(text)
+                        | Value::UInt64(text)
+                        | Value::Decimal(text)
+                        | Value::Float(text)
+                        | Value::Text(text)
+                        | Value::Temporal(text)
+                        | Value::Uuid(text)
+                        | Value::Json(text)
+                        | Value::NativeText(text) => text.len(),
+                    };
+                if size > PAGE_BYTES {
+                    return Err(Kind::Limit.into());
+                }
+            }
+        }
+        Ok(statement)
+    }
+
+    fn bind(relation: &Relation, mapped_columns: &[String]) -> Result<Self> {
+        if mapped_columns.is_empty()
+            || mapped_columns.len() > COLUMNS
+            || relation.primary_key.is_empty()
+        {
+            return Err(Kind::Invalid.into());
+        }
         let mut seen = HashSet::new();
-        let columns = batch
-            .columns
+        let columns = mapped_columns
             .iter()
             .map(|name| {
                 if !seen.insert(name) {
                     return Err(Kind::Invalid.into());
                 }
-                batch
-                    .relation
+                relation
                     .columns
                     .iter()
                     .find(|column| {
@@ -592,13 +680,11 @@ impl Write {
                     .ok_or_else(|| Kind::Invalid.into())
             })
             .collect::<Result<Vec<_>>>()?;
-        let keys = batch
-            .relation
+        let keys = relation
             .primary_key
             .iter()
             .map(|name| {
-                batch
-                    .columns
+                mapped_columns
                     .iter()
                     .position(|column| column == name)
                     .ok_or_else(|| Kind::Invalid.into())
@@ -626,31 +712,6 @@ impl Write {
             })
             .collect::<Vec<_>>()
             .join(" AND ");
-        let mut size = 0;
-        for row in &batch.rows {
-            if keys.iter().any(|&index| row[index] == Value::Null) {
-                return Err(Kind::Invalid.into());
-            }
-            for value in row {
-                size += 16
-                    + match value {
-                        Value::Null | Value::Bool(_) => 8,
-                        Value::Bytes(data) | Value::NativeBinary(data) => data.len(),
-                        Value::Int64(text)
-                        | Value::UInt64(text)
-                        | Value::Decimal(text)
-                        | Value::Float(text)
-                        | Value::Text(text)
-                        | Value::Temporal(text)
-                        | Value::Uuid(text)
-                        | Value::Json(text)
-                        | Value::NativeText(text) => text.len(),
-                    };
-                if size > PAGE_BYTES {
-                    return Err(Kind::Limit.into());
-                }
-            }
-        }
         Ok(Self {
             columns,
             names,
@@ -736,6 +797,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn duckdb_movement_accepts_binary_text_with_uuid_and_rejects_declared_key_collation() {
+        use MovementRowDisposition::{Inserted, Skipped};
+        let fixture = tempfile::tempdir().unwrap();
+        let database = fixture.path().join("destination.duckdb");
+        let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+        engine.execute("CREATE TABLE binary_codes(code VARCHAR, id UUID, note VARCHAR, PRIMARY KEY(code,id));
+                        CREATE TABLE collated_codes(code VARCHAR COLLATE NOCASE PRIMARY KEY);").unwrap();
+        drop(engine);
+        let selected = Selection::capture(
+            &database,
+            &fixture.path().join("private"),
+            SourceKind::Database,
+        )
+        .unwrap();
+        let reader = selected.open().unwrap();
+        let relation = reader
+            .movement_inspect(&DiagramObjectRef::new("main", "binary_codes"))
+            .unwrap()
+            .unwrap();
+        let collated = reader
+            .movement_inspect(&DiagramObjectRef::new("main", "collated_codes"))
+            .unwrap()
+            .unwrap();
+        assert!(relation.supports_text_match());
+        assert!(!collated.supports_text_match());
+        reader.close();
+        let row = |code: &str| {
+            vec![
+                Value::Text(code.into()),
+                Value::Uuid("f81d4fae-7dec-11d0-a765-00a0c91e6bf6".into()),
+                Value::Text("payload".into()),
+            ]
+        };
+        let batch = Batch {
+            relation,
+            columns: vec!["code".into(), "id".into(), "note".into()],
+            rows: vec![row("Case"), row("case"), row("case ")],
+        };
+        let writer = selected.open_writer().unwrap();
+        let (_, first) = writer
+            .movement_write_keyed(&batch, MovementWriteMode::InsertMissing)
+            .unwrap();
+        let (_, repeated) = writer
+            .movement_write_keyed(&batch, MovementWriteMode::InsertMissing)
+            .unwrap();
+        assert_eq!(first, [Inserted; 3]);
+        assert_eq!(repeated, [Skipped; 3]);
+        writer.close();
+        assert_eq!(
+            selected
+                .open_verifier()
+                .unwrap()
+                .movement_verify(&batch)
+                .unwrap(),
+            3
+        );
+    }
+
+    #[test]
     fn duckdb_movement_copies_parquet_into_a_pinned_table_and_verifies_from_a_fresh_handle() {
         let fixture = tempfile::tempdir().unwrap();
         let database = fixture.path().join("destination.duckdb");
@@ -816,6 +936,17 @@ mod tests {
         writer.close();
         let readback = selected.open_verifier().unwrap();
         assert_eq!(readback.movement_verify(&batch).unwrap(), 70);
+        let observed = readback
+            .movement_observe(
+                &batch.relation,
+                &batch.columns,
+                &[
+                    vec![batch.rows[0][0].clone()],
+                    vec![Value::Int64("0".into())],
+                ],
+            )
+            .unwrap();
+        assert_eq!(observed, [Some(batch.rows[0].clone()), None]);
         let mut reread = Vec::new();
         readback
             .movement_stream(&batch.relation, |row| {

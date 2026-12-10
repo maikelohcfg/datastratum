@@ -110,11 +110,12 @@ use datastratum_core::{
     MongoValidatorReceipt, MongoValidatorReview,
 };
 use datastratum_core::{
-    MOVEMENT_MAX_TABLES, MovementColumnInfo, MovementColumnMapping, MovementEndpoint,
-    MovementEndpointId, MovementEngine, MovementHistory, MovementMappingReview, MovementMode,
-    MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview, MovementStep,
+    MOVEMENT_MAX_TABLES, MovementColumnInfo, MovementColumnMapping, MovementDestinationObservation,
+    MovementEndpoint, MovementEndpointId, MovementEngine, MovementHistory, MovementMappingReview,
+    MovementMode, MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview,
+    MovementSetupDraft, MovementSetupEndpoint, MovementSetupSummary, MovementStep,
     MovementTableAction, MovementTablePhase, MovementTableReceipt, MovementTableRequest,
-    MovementTableReview, MovementWriteMode,
+    MovementTableReview, MovementVerificationTarget, MovementWriteMode,
 };
 use datastratum_core::{
     McpCatalogEdge, McpCatalogGrant, McpCatalogObject, McpCatalogPair, McpCatalogReview,
@@ -392,9 +393,14 @@ fn main() -> io::Result<()> {
         MovementStep::decl(&config),
         MovementTableReview::decl(&config),
         MovementReview::decl(&config),
+        MovementSetupEndpoint::decl(&config),
+        MovementSetupSummary::decl(&config),
+        MovementSetupDraft::decl(&config),
         MovementPhase::decl(&config),
         MovementTablePhase::decl(&config),
         MovementTableReceipt::decl(&config),
+        MovementVerificationTarget::decl(&config),
+        MovementDestinationObservation::decl(&config),
         MovementReceipt::decl(&config),
         MovementHistory::decl(&config),
         SnapshotCoverage::decl(&config),
