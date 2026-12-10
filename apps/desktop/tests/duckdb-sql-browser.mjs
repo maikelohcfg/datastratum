@@ -85,7 +85,39 @@ function editorHost() {
     throw Error("Unexpected command "+cmd);
   };
 }
+
+function sharedDuckDbHost(){
+  const native=window.__TAURI_INTERNALS__,base=native.invoke.bind(native);
+  native.invoke=async(cmd,args={},options)=>{
+    if(cmd==="workspaces_list")return {keys:["duckdb-workspace"],limit:32,databaseParents:{}};
+    if(cmd==="workbench_window_start")return null;
+    if(cmd.startsWith("duckdb_") && options?.headers?.["datastratum-workspace"]!=="duckdb-workspace")throw "Wrong DuckDB workspace";
+    return base(cmd,args,options);
+  };
+}
+
+async function verifySharedDuckDbEditor(browser,origin,watch){
+  const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try{
+    await page.addInitScript({content:[sourceHost,editorHost,sharedDuckDbHost].map(fn=>"("+fn.toString()+")();").join("")});
+    await page.goto(origin);
+    await button("Create a connection").click();await button("DuckDB").click();await button("Choose file…").click();await button("Open database").click();
+    const explorer=page.getByRole("complementary",{name:"Explorer"});
+    await explorer.getByRole("button",{name:/^analytics.duckdb Open/}).click();
+    await explorer.getByRole("button",{name:"New SQL editor",exact:true}).click();
+    const editor=page.getByRole("textbox",{name:"SQL editor Query 1",exact:true});
+    const tab=page.getByRole("tab",{name:/Query 1.*analytics.duckdb/});
+    await editor.press("F6");
+    assert(await tab.evaluate(el=>el===document.activeElement));
+    assert.equal(await page.getByRole("tabpanel",{name:/Query 1.*analytics.duckdb/}).getAttribute("aria-labelledby"),await tab.getAttribute("id"));
+    await tab.press("F6");
+    assert(await editor.evaluate(el=>el===document.activeElement));
+  }finally{await page.close();}
+}
+
 export async function verifyDuckdbSql(browser,origin,watch) {
+  await verifySharedDuckDbEditor(browser,origin,watch);
   const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
   const button=name=>page.getByRole("button",{name,exact:true}), tab=name=>page.getByRole("tab",{name,exact:true});
   const editor=n=>page.getByRole("textbox",{name:"SQL editor Query "+n,exact:true});

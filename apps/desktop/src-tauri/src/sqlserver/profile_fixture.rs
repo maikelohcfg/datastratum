@@ -120,6 +120,7 @@ fn sqlserver_saved_profile_reuses_login_for_databases_and_windows() {
             super::sqlserver_open,
             super::sqlserver_objects,
             super::sqlserver_execute,
+            super::sqlserver_execution,
         ])
         .build(desktop_context())
         .unwrap();
@@ -177,7 +178,28 @@ fn sqlserver_saved_profile_reuses_login_for_databases_and_windows() {
     .unwrap();
     assert_eq!(tab["identity"]["database"], child_database);
     let sql = json!({"sessionId":tab["sessionId"],"requestId":Uuid::new_v4(),"sequence":1,"sql":"SELECT DB_NAME()","scope":"all","start":0,"end":0});
-    assert!(invoke(&main, child_key, "sqlserver_execute", sql.clone()).is_ok());
+    let session_id = id(tab["sessionId"].as_str().unwrap()).unwrap();
+    let receipt = || {
+        invoke(
+            &main,
+            child_key,
+            "sqlserver_execution",
+            json!({"sessionId":session_id,"sequence":1}),
+        )
+    };
+    {
+        let server = app.state::<SqlServer>();
+        let _catalog_read = server.session(session_id, main.label()).unwrap();
+        let busy = invoke(&main, child_key, "sqlserver_execute", sql.clone()).unwrap_err();
+        assert_eq!(busy["kind"], "busy");
+        assert_eq!(busy["mayHaveEffects"], false);
+        assert_eq!(busy["connectionRetired"], false);
+        assert_eq!(receipt().unwrap(), Value::Null);
+    }
+    let accepted = invoke(&main, child_key, "sqlserver_execute", sql.clone()).unwrap();
+    let duplicate = invoke(&main, child_key, "sqlserver_execute", sql.clone()).unwrap_err();
+    assert!(duplicate.as_str().unwrap().contains("already submitted"));
+    assert_eq!(receipt().unwrap(), accepted);
 
     let other_call = |command, args| invoke(&second, other.key(), command, args);
     let denied = other_call(

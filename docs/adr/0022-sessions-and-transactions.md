@@ -22,6 +22,8 @@ A command that also takes the desktop-wide profile action lock (connect, disconn
 
 ## Sessions and transactions
 
+The SQL Server host returns a typed `busy` error if an execution request cannot claim its session before dispatch. At that point it has neither consumed the request sequence nor sent SQL. The editor can preserve its transaction and previous results. When its own completion lookup holds the session, it can wait with the operator's original selection and cancel the pending submission if the operator leaves the document. A claimed batch follows the existing acknowledgement and uncertain-outcome rules. [Host execution claim](../../apps/desktop/src-tauri/src/sqlserver.rs) · [Workbench verification](../verification/workbench-qa-2026-12-09.md)
+
 A transaction belongs to one editor or data session. That session belongs to one catalog session in one workspace. Switching connections changes only which pane is visible. Every pane stays mounted, hidden and inert, so its documents, results, staged edits and open transactions remain as they were. No native call runs on a switch. Disconnecting a connection ends only that workspace's sessions. Quitting closes every workspace concurrently. Each PostgreSQL workbench shutdown is bounded at two seconds.
 
 The three background job slots and 20 PostgreSQL editor sessions are shared by every workspace. The refusal to open a 21st SQL or Data tab says that the pool is shared and that a tab can be closed in any connection. MySQL and MariaDB keep their limit of eight editor sessions per connection outside that pool. SQLite and DuckDB tabs keep their existing per-source limits.

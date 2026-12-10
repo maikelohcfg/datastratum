@@ -28,9 +28,15 @@ pub(super) async fn pause_after_plan_check() {
 #[test]
 #[ignore = "Run scripts/ai_index_acceptance.py with its disposable PostgreSQL and loopback model"]
 fn reviewed_model_proposal() {
+    const REPLY_CALLBACK: u32 = 42;
     let root = PathBuf::from(env::var_os("DS_INDEX_AI_ROOT").unwrap());
     let state = root.join("state");
     let app = mock_builder()
+        .channel_interceptor(|webview, callback, _, _| {
+            assert_eq!(webview.label(), "main");
+            assert_eq!(callback.0, REPLY_CALLBACK);
+            true
+        })
         .manage(Profiles::with_fixture_ca(
             state.clone(),
             fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
@@ -94,7 +100,8 @@ fn reviewed_model_proposal() {
     let dispatch = |v: &Value| {
         call(
             "ai_context_send",
-            json!({"sessionId":session,"turnId":v["id"],"consentId":v["disclosure"]["id"]}),
+            json!({"sessionId":session,"turnId":v["id"],"consentId":v["disclosure"]["id"],
+                "reply":format!("__CHANNEL__:{REPLY_CALLBACK}")}),
         )
     };
     let save = |name: &str, v: &Value| {

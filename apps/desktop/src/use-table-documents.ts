@@ -3,6 +3,7 @@ import type { ObjectSummary, TableDataInfo, TableQuery } from "../../../packages
 import type { Target } from "./native";
 import { nativeMessage } from "./sql-native";
 import { checkedTable, tableNative } from "./table-native";
+import { useDocumentTabFocus } from "./workspace-documents";
 
 export type TableDocument = ObjectSummary & {
   key: string;
@@ -36,6 +37,7 @@ export function useTableDocuments(
   selected: string | null,
   select: (key: string | null) => void
 ) {
+  const focus = useDocumentTabFocus();
   const [documents, setDocuments] = useState<TableDocument[]>([]);
   const [confirm, setConfirm] = useState<string | null>(null);
   const [message, setMessage] = useState("");
@@ -99,6 +101,7 @@ export function useTableDocuments(
       .find(d => !d.source && d.name === object.name && d.schema === schema);
     if (!fresh && existing) {
       select(existing.key);
+      focus(`object-tab-${existing.key}`);
       if (existing.error) void load(existing);
       return;
     }
@@ -113,6 +116,7 @@ export function useTableDocuments(
     };
     update(docs => [...docs, doc]);
     select(doc.key);
+    focus(`object-tab-${doc.key}`);
     void load(doc);
   }
 
@@ -178,9 +182,8 @@ export function useTableDocuments(
       if (active.current === key || active.current === builderKey(key) || active.current === importKey(key) || active.current === transferKey(key) || active.current === customerCompareKey(key) || active.current === aiContextKey(key)) {
         const next = rest.find(d => d.key === doc.source) ?? rest[Math.min(index, rest.length - 1)];
         select(next?.key ?? null);
-        requestAnimationFrame(() =>
-          document.getElementById(next ? `object-tab-${next.key}` : "workspace-tab")?.focus()
-        );
+        if (next) focus(`object-tab-${next.key}`);
+        else focus("workspace-tab", "workspace-panel");
       }
     } catch (e) {
       if (mounted.current) {

@@ -68,6 +68,7 @@ pub enum Kind {
     Server,
     TargetChanged,
     Closed,
+    Busy,
     Limit,
     UnsupportedType,
     MoneyProjectionRequired,
@@ -90,6 +91,11 @@ pub struct Error {
     pub completed_batches: u16,
 }
 impl Error {
+    /// The session was already in use, so this request did not send SQL.
+    pub fn busy() -> Self {
+        Self::new(Kind::Busy)
+    }
+
     fn new(kind: Kind) -> Self {
         Self {
             kind,

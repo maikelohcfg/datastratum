@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogObject, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
@@ -92,6 +93,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void; newQuery:()=>void; canOpen:boolean;
   openData:(selection:TableSelection)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
 }) {
+  const documentTabId = useDocumentTabId();
   const [page, setPage] = useState<Page>(empty);
   const [search,setSearch] = useState("");
   const [compactDetail,setCompactDetail] = useState(false);
@@ -107,17 +109,20 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   const objectsHeading = useRef<HTMLHeadingElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const selectedButton = useRef<HTMLButtonElement>(null);
-  function focusHeading(ticket:number, which:"objects"|"detail") {
+  function focusHeading(ticket:number, which:"objects"|"detail", origin:Element|null) {
+    const active = document.activeElement;
+    if (active !== origin && active !== document.body) return;
     requestAnimationFrame(() => {
-      if (ticket === generation.current && !document.querySelector("dialog[open]")) (which === "objects" ? objectsHeading : detailHeading).current?.focus({preventScroll:true});
+      if (ticket === generation.current && (document.activeElement === active || document.activeElement === document.body) &&
+          !document.querySelector("dialog[open]")) (which === "objects" ? objectsHeading : detailHeading).current?.focus({preventScroll:true});
     });
   }
-  function fail(ticket:number,reason:unknown, passive=false) {
+  function fail(ticket:number,reason:unknown, origin?:Element|null) {
     if (generation.current !== ticket) return;
     const issue = catalogIssue(reason);
     track.current = {...empty,issue};
     setPage(track.current); setChecking(false); setVersion(null); setCompactDetail(false);
-    if (!passive) focusHeading(ticket,"objects");
+    if (origin !== undefined) focusHeading(ticket,"objects",origin);
     if (issue.kind === "closed") checkCurrent();
   }
   // Passive status checks share the file session's existing visible-window poll.
@@ -145,7 +150,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
         if (ticket !== generation.current) return;
       } while (checkAgain.current);
       setChecking(false); setVersion(objects.schemaVersion);
-    } catch (reason) { fail(ticket,reason,true); }
+    } catch (reason) { fail(ticket,reason); }
     finally { if (validating.current === ticket) validating.current = null; }
   }
   useLayoutEffect(() => {
@@ -156,15 +161,16 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
       }
     }
   }, [checking,visible,confirmed]);
-  function finishRead(ticket:number, next: Page, which:"objects"|"detail") {
+  function finishRead(ticket:number, next: Page, which:"objects"|"detail", origin:Element|null) {
     if (generation.current !== ticket) return;
     track.current = next; setPage(next); setVersion(next.snapshot?.schemaVersion ?? null);
     if (checkAfterRead.current) void verifyCached();
-    else focusHeading(ticket,which);
+    else focusHeading(ticket,which,origin);
   }
   async function readObjects() {
     if (!confirmed || !visible) return;
     const ticket = ++generation.current;
+    const origin = document.activeElement;
     checkAfterRead.current = false; setChecking(false);
     track.current = {...empty,pending:true};
     setPage(track.current); setCompactDetail(false); setVersion(null);
@@ -174,10 +180,10 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
       const snapshot = source;
       while (ticket === generation.current) {
         for (const item of source.objects) inventory.push({source,item});
-        if (!source.hasNext) { finishRead(ticket,{...empty,snapshot,inventory},"objects"); return; }
+        if (!source.hasNext) { finishRead(ticket,{...empty,snapshot,inventory},"objects",origin); return; }
         source = await catalogObjects(receipt.sessionId,source,"next");
       }
-    } catch (reason) { fail(ticket,reason); }
+    } catch (reason) { fail(ticket,reason,origin); }
   }
   async function inspect(selected:ObjectEntry, direction:SqliteCatalogDirection) {
     const current = track.current;
@@ -185,13 +191,14 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
     const prior = direction === "first" ? null : track.current.columns;
     if (!prior && direction !== "first") return;
     const ticket = ++generation.current;
+    const origin = document.activeElement;
     checkAfterRead.current = false; setChecking(false);
     track.current = {...current,columns:null,selected,pending:true};
     setPage(track.current); setCompactDetail(true);
     try {
       const columns = await catalogColumns(selected.source,selected.item,prior,direction);
-      finishRead(ticket,{...current,selected,columns,pending:false},"detail");
-    } catch (reason) { fail(ticket,reason); }
+      finishRead(ticket,{...current,selected,columns,pending:false},"detail",origin);
+    } catch (reason) { fail(ticket,reason,origin); }
   }
   useLayoutEffect(() => {
     if (!confirmed || !visible) {
@@ -220,7 +227,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   const message = ended ? "The selected file moved or its session closed. Check the connection receipt." : !confirmed
     ? "Check the connection receipt to confirm the file session." : issue?.message;
   const access = receipt.access === "read_only" ? "Read only" : "Read and write";
-  return <section id="sqlite-catalog" role="tabpanel" aria-labelledby="sqlite-catalog-tab" className="sqlite-catalog" hidden={!visible}>
+  return <section id="sqlite-catalog" role="tabpanel" aria-labelledby={documentTabId("sqlite-catalog-tab")} className="sqlite-catalog" hidden={!visible}>
     <div className="sc-target"><Icon name="database"/><strong title={receipt.name}>{receipt.name}</strong><span>/</span><code>main</code><small>{access} · SQLite {receipt.sqliteVersion}</small></div>
     <header className="sc-header"><div className="sc-glyph"><Icon name="schema"/></div><div><h1>Database catalog</h1><p>Tables and views in the main schema</p></div>
       <button className="sc-button" disabled={!confirmed || ended || page.pending} onClick={readObjects}><Icon name="refresh"/>Refresh catalog</button><button className="sc-button sc-new-query" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></header>

@@ -27,8 +27,7 @@ class ComparisonSurface(mcp.Surface):
             environment=name,
         )
         ui.progress("Connected saved " + database)
-        self.press("Browse schemas")
-        self.press("dispatch")
+        self.open_schema_overview("dispatch")
         self.press("Capture snapshot…")
         self.press("Capture snapshot")
         self.wait(
@@ -123,7 +122,10 @@ class ComparisonSurface(mcp.Surface):
                 tool("propose_migration", args)["content"][0]["text"]
             ) == {"opened": True}
             self.label("Migration plan")
-            self.press("Step 1 · Add packing_slot")
+            packing = self.wait("plan step to add packing_slot", lambda node:
+                                node.get_role_name() == "toggle button"
+                                and (node.get_name() or "").endswith("· Add column · packing_slot"))
+            self.press(packing.get_name())
             self.label("ADD COLUMN")
             self.press("External clients")
             self.press("Revoke comparison grant…")

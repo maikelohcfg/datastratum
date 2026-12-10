@@ -4,7 +4,7 @@ import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { DiagramObjectRef, SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { CommandPalette } from "./layout";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { SqliteCatalog } from "./sqlite-catalog";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -28,6 +28,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   receipt: FileReceipt; retired: SqliteFileError | null; confirmed: boolean; profiles: ExplorerProfiles;
   accept: (value: WorkbenchContext) => void; checkCurrent: () => void; reselect: () => void;
 }) {
+  const documentTabId = useDocumentTabId();
   const workspace = useContext(WorkspaceKey);
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
@@ -123,6 +124,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const selectedTable = tables.docs.find(doc => doc.snapshot.dataId === panel);
   useActiveExplorerObject(confirmed && selectedTable ? objectIdentity(selectedTable.snapshot.objectName) : null);
   useExplorerAction(action => {
+    if (action.kind === "query" && action.sessionId !== receipt.sessionId) return true;
     if (action.kind === "receipt") { visit("connection"); return true; }
     if (action.kind === "catalog" && confirmed) { visit("catalog"); return true; }
     if (action.kind === "diagram" && confirmed) { visit("diagram"); return true; }
@@ -184,7 +186,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         {queries.closeError || queries.closeWarning || queries.openError || "Opening query session…"}
         {queries.closeError ? <button className="text-action" onClick={queries.retryClose}>Retry close</button> :
           queries.openError && queries.openingId && canOpen && <button className="text-action" onClick={newQuery}>Check query opening</button>}</div>}
-      <div className="sqlite-document" hidden={panel!=="connection"} role="tabpanel" id="sqlite-connection" aria-labelledby="sqlite-connection-tab"><section className="sqlite-receipt" aria-label="SQLite connection receipt">
+      <div className="sqlite-document" hidden={panel!=="connection"} role="tabpanel" id="sqlite-connection" aria-labelledby={documentTabId("sqlite-connection-tab")}><section className="sqlite-receipt" aria-label="SQLite connection receipt">
         <header><span className="title-icon"><Icon name="database"/></span><div><small>SQLite · Local file</small>
           <h1 ref={heading} tabIndex={-1}>{receipt.name}</h1></div></header>
         <h2>{title}</h2>
@@ -203,7 +205,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}
         openData={selection=>{if(window.matchMedia("(max-width:960px)").matches)setSide(false);void tables.open(selection);}}
         canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
-      {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby="sqlite-diagram-tab" hidden={panel !== "diagram"}>
+      {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby={documentTabId("sqlite-diagram-tab")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={receipt.path ? { filePath: receipt.path } : undefined}
           revealObject={revealExplorer ? object => revealExplorer(objectIdentity(object.name)) : undefined}

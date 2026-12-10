@@ -308,7 +308,8 @@ async function checkTwentyTableSetup(page, copy, button) {
     .find(item => item.receipt.tables?.length === 20 && item.receipt.phase === "partial"));
   assert.deepEqual(original.request.tables[18].matchColumns, ["account_id"]);
 
-  await button(repairName, tableReceipts).click();
+  const repairButton = await button(repairName, tableReceipts).elementHandle();
+  await repairButton.click();
   const repair = copy.getByRole("region", { name: "Repair table mapping" });
   const repairHeading = repair.getByRole("heading", { name: repairName, exact: true });
   assert.equal(await repairHeading.evaluate(node => node === document.activeElement), true);
@@ -324,7 +325,7 @@ async function checkTwentyTableSetup(page, copy, button) {
   assert.deepEqual(revised.tables[19].mappings, [{ source: "legacy_id", destination: "id" }]);
   await page.keyboard.press("Escape");
   await button("Cancel repair", repair).click();
-  assert.equal(await button(repairName, tableReceipts).evaluate(node => node === document.activeElement), true);
+  await page.waitForFunction(node => node === document.activeElement, repairButton, { timeout: 2000 });
   assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
 
   await page.evaluate(() => sessionStorage.setItem("repair-reconnect", "1"));
@@ -444,6 +445,11 @@ export async function verifyDataMovement(browser, origin, watch) {
     await button("Update review", copy).click();
     const description = await pair("public.invoices").evaluate(button => document.getElementById(button.getAttribute("aria-describedby")).textContent);
     assert.match(description, /Destination public\.invoices_2026\. Write mode Insert missing\.\s+Match key account_id\./);
+    const reviews = await count("data_movement_review");
+    await openCopy();
+    assert.equal(await pair("public.invoices").evaluate(button => document.getElementById(button.getAttribute("aria-describedby")).textContent), description);
+    assert.equal(await button("Approve transfer…", copy).isEnabled(), true);
+    assert.equal(await count("data_movement_review"), reviews);
     await button("Save transfer setup…", copy).click();
     assert.equal(await copy.getByLabel("Setup name").evaluate(node => node === document.activeElement), true);
     await copy.getByLabel("Setup name").fill("Refresh orders_staging");
@@ -467,6 +473,8 @@ export async function verifyDataMovement(browser, origin, watch) {
     await button("Approve transfer…", copy).click();
     await button("Start copy", dialog).click();
     await copy.getByRole("heading", { name: "Partial", exact: true }).waitFor();
+    await copy.getByRole("table", { name: "Table receipts" }).getByText("Waiting at a verified table boundary.").waitFor();
+    await openCopy();
     await copy.getByRole("table", { name: "Table receipts" }).getByText("Waiting at a verified table boundary.").waitFor();
     assert.equal(await count("data_movement_start"), 1);
     const attempt = await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_review").at(-1).args.request);

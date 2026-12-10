@@ -3,6 +3,7 @@ import {readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
+import {multiHost} from "./multi-connection-browser.mjs";
 
 function extensionsBridge(definition){
   const base=window.__TAURI_INTERNALS__.invoke;
@@ -22,8 +23,8 @@ function extensionsBridge(definition){
     occurrence(){schedule.runs=[{id:"run",occurrence:"2026-12-02T23:00:00Z",phase:"running",reason:null,startedAt:"2026-12-02T23:00:00Z",endedAt:null,archive:null,
       steps:[{id:"snapshot",phase:"completed",detail:"Captured public schema",sqlstate:null,exitCode:null},{id:"backup",phase:"running",detail:null,sqlstate:null,exitCode:null},{id:"verify",phase:"pending",detail:null,sqlstate:null,exitCode:null}]}];window.dispatchEvent(new Event("focus"));}};
   const key=cmd=>cmd.startsWith("schedule_")||cmd.startsWith("plugin_")||cmd.startsWith("portable_")||cmd==="workbench_window_close";
-  window.__TAURI_INTERNALS__.invoke=async(cmd,a={})=>{
-    if(!key(cmd))return base(cmd,a);
+  window.__TAURI_INTERNALS__.invoke=async(cmd,a={},options)=>{
+    if(!key(cmd))return base(cmd,a,options);
     await prepare;f.calls.push({cmd,...a});
     if(cmd==="portable_choose" || cmd==="portable_state")return structuredClone(workspace);
     if(cmd==="schedule_closing")return f.mode==="already-finished" ? [] : ["run"];
@@ -70,9 +71,51 @@ function extensionsBridge(definition){
     throw Error("Unexpected "+cmd);
   };
 }
+
+async function verifySharedSchedules(browser,origin,watch,definition){
+  const page=await browser.newPage({viewport:{width:760,height:640}});watch(page);
+  try{
+    await page.addInitScript({content:[multiHost,mcpEventFixture].map(fn=>"("+fn.toString()+")();").join("")+"("+extensionsBridge.toString()+")("+JSON.stringify(definition)+");"});
+    await page.goto(origin);
+    const explorer=page.getByRole("complementary",{name:"Explorer"});
+    const tabs=page.getByRole("tablist",{name:"Workspace documents"});
+    const prod=explorer.locator(":scope > ul > li").filter({has:page.getByRole("button",{name:/^Orders prod/})});
+    await prod.getByRole("button",{name:/^Orders prod/}).click();
+    await prod.getByRole("button",{name:"orders",exact:true}).click();
+    await explorer.getByRole("button",{name:"New SQL for selected database"}).click();
+    await tabs.getByRole("tab",{name:/query-1.sql.*Orders prod/}).waitFor();
+    const scope=await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls");
+    await explorer.getByRole("button",{name:"Open workspace…",exact:true}).click();
+    const portal=page.locator(".connection-pane:not([hidden])").getByRole("tabpanel",{name:/Workspace/});
+    await portal.getByRole("heading",{name:"Ecommerce",exact:true}).waitFor();
+    assert.equal(await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls"),scope);
+    assert(await portal.locator(".port-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_")).length),0);
+
+    const entry=portal.getByRole("button",{name:"Jobs and schedules",exact:true});
+    await entry.press("Enter");
+    await page.getByRole("heading",{name:"Daily development backup",exact:true}).waitFor();
+    await page.getByText("Workspace / Ecommerce / Jobs and schedules",{exact:true}).waitFor();
+    assert.equal(await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls"),scope);
+    const schedules=tabs.getByRole("tab",{name:/Jobs and schedules.*Orders prod/});
+    await schedules.waitFor();
+    assert(await schedules.evaluate(tab=>tab===document.activeElement));
+    await tabs.getByRole("tab",{name:/^Workspace.*Orders prod/}).click();
+    await entry.click();
+    assert.equal(await schedules.count(),1);
+    assert.equal(await schedules.getAttribute("aria-selected"),"true");
+    const native=await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_") || call.cmd==="portable_connect"));
+    assert(native.some(call=>call.cmd==="schedule_view" && call.jobId==="daily-development-backup"));
+    assert(native.every(call=>["schedule_history_jobs","schedule_view"].includes(call.cmd) && call.workspaceId==="w"));
+    assert.equal(await page.evaluate(()=>window.host.calls.filter(call=>call.cmd==="workspace_open").length),0);
+    console.log("Shared portable workspace opens and reselects its schedules without allocating a workspace or activating a job.");
+  }finally{await page.close();}
+}
+
 export async function verifyM6Extensions(browser,origin,watch){
-  const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
   const def=readFileSync(new URL("../../../docs/design/workspace-schedules-v1/example/jobs/daily-backup.yaml",import.meta.url),"utf8");
+  await verifySharedSchedules(browser,origin,watch,def);
+  const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
   const b=n=>p.getByRole("button",{name:n,exact:true}),h=n=>p.getByRole("heading",{name:n,exact:true});
   const calls=cmd=>p.evaluate(s=>window.extensionsFixture.calls.filter(x=>x.cmd===s),cmd);
   const capture=async name=>{if(process.env.DATASTRATUM_CAPTURE_PLUGINS!=="1")return;await p.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await p.screenshot({path:fileURLToPath(new URL("../../../docs/design/local-export-plugins-v1/"+name,import.meta.url)),animations:"disabled"});};

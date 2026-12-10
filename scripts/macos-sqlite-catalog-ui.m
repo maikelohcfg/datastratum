@@ -48,6 +48,22 @@ static NSString *compactText(NSString *value) {
     return [[value componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] componentsJoinedByString:@""];
 }
 
+static void openCatalogReceipt(NSString *name) {
+    NSString *file = [name stringByAppendingString:@" Open"];
+    id control = await(@"SQLite receipt or Explorer file", ^id {
+        return lookup(@"Browse objects", @"AXButton", NO) ?: lookup(@"Connection details", @"AXButton", NO) ?:
+            lookup(@"Connection", @"AXRadioButton", NO) ?: lookup(@"Connection", @"AXTabButton", NO) ?:
+            lookup(file, @"AXButton", NO) ?: lookup(name, @"AXButton", NO);
+    });
+    AXUIElementRef element = (__bridge AXUIElementRef)control;
+    if (named(element, @"Browse objects", NO)) return;
+    if (named(element, file, NO) || named(element, name, NO)) {
+        if (![attribute(element, kAXExpandedAttribute) boolValue]) press(control);
+        control = waitName(@"Connection details", @"AXButton", NO);
+    }
+    press(control);
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc != 3 || !AXIsProcessTrusted()) return 2;
@@ -71,10 +87,8 @@ int main(int argc, const char *argv[]) {
                 }
                 else if ([op isEqualToString:@"pick"]) chooseFixture(@"Choose file…",action[1],@"open",root);
                 else if ([op isEqualToString:@"text"]) waitName(action[1],nil,NO);
-                else if ([op isEqualToString:@"tab"]) {
-                    id tab = await(action[1], ^id { return lookup(action[1], @"AXTabButton", NO) ?: lookup(action[1], @"AXRadioButton", NO); });
-                    press(tab);
-                } else if ([op isEqualToString:@"objects"]) {
+                else if ([op isEqualToString:@"receipt"]) openCatalogReceipt(action[1]);
+                else if ([op isEqualToString:@"objects"]) {
                     NSArray *actual = catalogObjectNames(), *expected = action[1];
                     require(actual.count == expected.count, @"The catalog object count changed.");
                     for (NSUInteger i = 0; i<expected.count; i++) {

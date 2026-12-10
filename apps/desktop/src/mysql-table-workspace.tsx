@@ -11,7 +11,7 @@ import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-co
 import { MysqlGridInsert, MysqlGridReview } from "./mysql-grid-sheets";
 import { MysqlTableSheet, rowTitle, type Sheet } from "./mysql-table-sheets";
 import { useOnScreen, type Target } from "./native";
-import { useWorkspaceElements } from "./workspace-documents";
+import { useWorkspaceElements, useDocumentTabId } from "./workspace-documents";
 import { TableDialog } from "./table-forms";
 import { projectedTableQuery, TableColumnChooser } from "./table-column-chooser";
 import { postgresInput } from "./table-values";
@@ -26,6 +26,7 @@ type Props = {
 };
 
 export default function MysqlTableWorkspace({initial,target,visible,status,name,update,fresh,openProfile,checkCurrent,revealInExplorer}:Props) {
+  const documentTabId = useDocumentTabId();
   const [s,setSnapshot] = useState(initial);
   const shown = useOnScreen() && visible, workspaceElement = useWorkspaceElements();
   const [selected,select] = useState<Position>({row:0,column:0}), [sheet,setSheet] = useState<Sheet|{kind:"insert"|"delete"|"columns"}|null>(null);
@@ -262,7 +263,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     : s.rows[position.row][position.column]==null ? "The original value is unavailable."
     : !field.editable ? "This field is read-only."
     : draft ? "Save or discard the staged change first." : "";
-  return <section id={"mysql-data-"+s.dataId} role="tabpanel" aria-labelledby={"mysql-tab-"+s.dataId} className="mt-workspace" ref={root} hidden={!visible}>
+  return <section id={"mysql-data-"+s.dataId} role="tabpanel" aria-labelledby={documentTabId("mysql-tab-"+s.dataId)} className="mt-workspace" ref={root} hidden={!visible}>
     <div className="target-bar mc-target mt-target" aria-label="Table Data target"><div><span className="target-tag">{target.environment}</span>
       <strong><bdi>{target.connectionName}</bdi></strong><span>/</span><code><bdi>{target.database}</bdi></code></div><code>{target.mysqlUsername}</code></div>
     <header className="mt-heading"><div><small>{name}</small><h1 aria-label={accessibleIdentifier(s.objectName)}><bdi>{s.objectName}</bdi></h1></div>

@@ -47,6 +47,7 @@ impl Failure {
         match self {
             Self::Local(message) => message.into(),
             Self::Source(message) => message,
+            Self::Native(error) if error.kind == Kind::Busy => BUSY.into(),
             Self::Native(error) => {
                 let mut message = error.to_string();
                 if error.may_have_effects {
@@ -197,7 +198,7 @@ impl SqlServer {
             .connection
             .clone()
             .try_lock_owned()
-            .map_err(|_| Failure::Local(BUSY))?;
+            .map_err(|_| Error::busy())?;
         if !session.is_open() {
             return Err(Failure::Local(GONE));
         }
@@ -487,7 +488,7 @@ fn check_run(tab: &Editor, sequence: u32, previous: Option<Uuid>) -> Result<()> 
         return Err(Failure::Local(DUPLICATE));
     }
     if tab.executing.is_some() {
-        return Err(Failure::Local(BUSY));
+        return Err(Error::busy().into());
     }
     if previous.is_some()
         && !matches!(tab.latest, Some(Latest::Complete(id, _)) if Some(id) == previous)
@@ -957,8 +958,8 @@ async fn read_page(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_execution(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_execution<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     sequence: u32,

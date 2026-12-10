@@ -1,9 +1,10 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {EditorScope,EditorRange} from "../../../packages/contracts/src/index";
-import {blankDraft,createEditor,isSameDraft,markEditorScope,readDraft,replaceWithFormat,type CatalogCompletion,type Draft} from "./sql-editor";
+import {blankDraft,createEditor,isSameDraft,markEditorScope,readDraft,replaceWithFormat,useSqlEditorActivation,type CatalogCompletion,type Draft} from "./sql-editor";
 import {nativeMessage,rangeLabel,type EditorKey} from "./sql-native";
 import type {LocalSqlInput} from "./local-sql-native";
 import {useOnScreen} from "./native";
+import {useDocumentTabId} from "./workspace-documents";
 
 type Scope = {ranges:EditorRange[];message:string};
 type Preview = Scope & {draft:Draft;scope:EditorScope};
@@ -23,7 +24,7 @@ type DraftOptions={
 };
 export function useLocalSqlDraft({id,name,engine,starter,visible,available,closing,busy,lost,uncertain,owner,bridge,start,catalog}:DraftOptions) {
   const host=useRef<HTMLDivElement>(null);
-  const queryId=engine+"-query-"+id, tabId=engine+"-tab-"+id;
+  const queryId=engine+"-query-"+id, tabId=useDocumentTabId()(engine+"-tab-"+id);
   const editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const [draft,setDraft]=useState<Draft>(blankDraft), [preview,setPreview]=useState<Preview|null>(null);
   const [settled,setSettled]=useState<{scope:EditorScope;label:string}|null>(null);
@@ -66,10 +67,9 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     return ()=>{formatJob.current?.abort();history.dispose();editor.current=null;instance.dispose();};
   },[id,name,starter,engine]);
   useLayoutEffect(()=>{editor.current?.view.updateOptions({readOnly:closing});},[closing]);
+  useSqlEditorActivation(visible && onScreen, editor);
   useEffect(()=>{
     if(!visible || !onScreen){setMenu(null);formatJob.current?.abort();return;}
-    const frame=requestAnimationFrame(()=>{if(!document.querySelector("dialog[open]")) {editor.current?.view.layout();editor.current?.view.focus();}});
-    return ()=>cancelAnimationFrame(frame);
   },[visible,onScreen]);
   useEffect(()=>{
     if(!visible || !onScreen || !available || lost || busy || !hasText || oversized) {setPreview(null);return;}
@@ -164,5 +164,5 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     confirmedLabel ?? (!exact && settled?.scope===context ? settled.label :
       !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement");
 
-  return {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation};
+  return {host,tabId,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation};
 }

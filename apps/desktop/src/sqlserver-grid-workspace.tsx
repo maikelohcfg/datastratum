@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { useEffect, useRef, useState } from "react";
 import type {
   SqlServerGridDirection, SqlServerGridOpened, SqlServerGridReceipt, SqlServerGridVerification,
@@ -26,6 +27,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   keep: () => void; remove: () => void; newQuery: () => void; revealInExplorer?: () => void;
   transport: string;
 }) {
+  const documentTabId = useDocumentTabId();
   const { identity, columnOptions, columnLimit } = opened, sessionId = opened.table.tabId;
   const [{table, valueTypes}, setProjection] = useState({table:opened.table,valueTypes:opened.valueTypes});
   const [page, setPage] = useState(opened.page), [query, setQuery] = useState(initialTableQuery);
@@ -257,7 +259,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <div className="tds-source"><Icon name="database"/><div><strong>{text(identity.database)}</strong><small>SQL Server · SPID {identity.spid}</small></div></div>
       <div className="tds-nav"><span className="tree-item active"><Icon name={table.kind === "view" ? "view" : "table"}/>{target}</span></div>
     </aside>
-    <section ref={root} className="tds-pane mt-workspace tds-grid-workspace" role="tabpanel" aria-labelledby={"tds-tab-" + sessionId}>
+    <section ref={root} className="tds-pane mt-workspace tds-grid-workspace" role="tabpanel" aria-labelledby={documentTabId("tds-tab-" + sessionId)}>
       <header className="mt-heading"><div><small>Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : transport}</span></header>
       <div className="mt-tools">
         <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => void turn("refresh")}><Icon name="refresh"/>Refresh rows</button>

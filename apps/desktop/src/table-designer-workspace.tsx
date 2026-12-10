@@ -123,8 +123,8 @@ function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:
       <Button run={()=>open(true)} disabled={!!busy}>{creating?"Check the name again":"Read current table"}</Button></Heading>
       {error && <div className="dsnr-card"><Notice title="Review closed">{errorText(error)}</Notice></div>}</> : uncertain ? <><Heading title="Check transaction receipt" description="A new read can recover the reviewed operation.">
       <Button run={()=>void operate("Reading transaction receipt",()=>designerAction("status",view),()=>setUncertain(true))} disabled={!!busy}>Read transaction receipt</Button></Heading></> :
-      readOnly && creating ? <><Heading title="Create a table" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="CREATE privilege required">
-        {view.error?errorText(view.error):"The effective role cannot create tables in this schema."}</Notice></div></> :
+      readOnly && creating ? <><Heading title="Create a table" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table creation unavailable">
+        {view.error?errorText(view.error):"This connection cannot create a table in the selected schema."}</Notice></div></> :
       editor && draft.create ? <><Heading title="Create a table" description="Define the columns, keys and comment. Nothing is sent until you review and confirm the SQL.">
         <Button disabled={!!busy} run={()=>rename("",draft.create!)}>Rename…</Button>
         <Button primary disabled={!!busy || !sql?.sql.length} run={()=>{if(sql && active)void operate("Reviewing exact SQL",()=>reviewDesigner(source,view.baselineId,draft,sql.sql));}}>Review SQL…</Button></Heading>
@@ -132,8 +132,8 @@ function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:
           <div className="dsnr-error" aria-live="polite">{sql?.error?errorText(sql.error):tableReady(draft.create)?"":"Name every column and enter each default value."}</div></div>
         <div className="dsnr-card dsnr-below"><Sql statements={sql?.sql??[]} empty="Name every column to preview SQL."/><CreateImpact table={draft.create} baseline={view.baseline}/></div>
         <footer className="dsnr-foot"><span>Local draft</span><span>0 statements sent</span></footer></> :
-      readOnly ? <><Heading title="Table details" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table ownership required">
-        {view.error?errorText(view.error):"This connection can inspect the table. The effective role cannot alter its definition."}</Notice><Catalog b={view.baseline} expanded/></div></> :
+      readOnly ? <><Heading title="Table details" description={"Connected as "+safe(view.baseline.role)+"."}/><div className="dsnr-card"><Notice title="Table changes unavailable">
+        {view.error?errorText(view.error):"This connection can inspect the table’s definition."}</Notice><Catalog b={view.baseline} expanded/></div></> :
       editor ? <><Heading title="Add a column" description="Stage one nullable column on the selected table.">
         <Button primary disabled={!!busy || !sql?.sql.length} run={()=>{if(sql && active)void operate("Reviewing exact SQL",()=>reviewDesigner(source,view.baselineId,draft,sql.sql));}}>Review SQL…</Button></Heading>
         <div className="dsnr-layout"><div className="dsnr-card"><h3>Column definition</h3>

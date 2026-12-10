@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { KeyGridQuery, KeyHashSource } from "../../../packages/contracts/src/index";
 import { base64, escapedKey, hex, replacementBytes } from "./key-bytes";
@@ -105,6 +106,7 @@ function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
     {!s.ended && !detail.reading && <p className="kb-observation"><Icon name="info"/>Field names and values are read separately.</p>}</>;
 }
 export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active:boolean;revealInExplorer?:()=>void}) {
+  const documentTabId = useDocumentTabId();
   const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
   const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
   const options=useRef<HTMLDivElement>(null),h=useRef<HTMLHeadingElement>(null),scroll=useRef<HTMLDivElement>(null);
@@ -185,7 +187,7 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
   const initial=s.phase === "ready";
   const announcement=s.detail?.receipt?.value.kind === "bytes" ? byteCount(s.detail.receipt.value.bytes.length)+" returned."
     : s.detail?.error ? s.detail.error.message : info.status+". "+info.count;
-  return <section id="hash-work" role="tabpanel" aria-labelledby="hash-tab" hidden={!active}>
+  return <section id="hash-work" role="tabpanel" aria-labelledby={documentTabId("hash-tab")} hidden={!active}>
     <header className="kb-heading kh-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="table"/></span>
       <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
       <div className="kb-heading-actions">{grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain field write</button>}

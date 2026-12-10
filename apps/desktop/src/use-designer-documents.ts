@@ -2,11 +2,13 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 import type { DesignerTableDraft, DesignerView } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import type { TableDocument } from "./use-table-documents";
+import { useDocumentTabFocus } from "./workspace-documents";
 
 /// `create` marks a table that does not exist yet; its `table` stays empty until it is named.
 export type DesignerDocument = {key:string;target:Target;schema:string;table:string;seed:DesignerView|null;create?:boolean;columns?:DesignerTableDraft};
 export type HeldDesigner = {document:DesignerDocument;active:boolean};
 export function useDesignerDocuments(held:RefObject<HeldDesigner|null>,selected:string|null,show:(key:string|null)=>void) {
+  const focus = useDocumentTabFocus();
   const [docs,setDocs]=useState<DesignerDocument[]>(()=>held.current?[held.current.document]:[]);
   const active=docs.find(d=>d.key===selected);
   useLayoutEffect(()=>{
@@ -17,12 +19,12 @@ export function useDesignerDocuments(held:RefObject<HeldDesigner|null>,selected:
     const existing=docs.find(d=>!d.create && d.target.sessionId===object.target.sessionId && d.schema===object.schema && d.table===object.name);
     const key=existing?.key ?? "pg-designer-"+crypto.randomUUID();
     if (!existing) setDocs(all=>[...all,{key,target:object.target,schema:object.schema,table:object.name,seed:null}]);
-    show(key); requestAnimationFrame(()=>document.getElementById("tab-"+key)?.focus());
+    show(key); focus("tab-"+key);
   }
   function create(target:Target,schema:string) {
     const key="pg-designer-"+crypto.randomUUID();
     setDocs(all=>[...all,{key,target,schema,table:"",seed:null,create:true}]);
-    show(key); requestAnimationFrame(()=>document.getElementById("tab-"+key)?.focus());
+    show(key); focus("tab-"+key);
   }
   /// Name a new table, or return to naming with the columns entered so far.
   function rename(key:string,table:string,columns?:DesignerTableDraft) {
@@ -37,7 +39,7 @@ export function useDesignerDocuments(held:RefObject<HeldDesigner|null>,selected:
   }
   function close(key:string) {
     setDocs(all=>all.filter(d=>d.key!==key));
-    if(active?.key===key){show(null);requestAnimationFrame(()=>document.getElementById("workspace-tab")?.focus());}
+    if(active?.key===key){show(null);focus("workspace-tab","workspace-panel");}
   }
   return {docs,active,open,create,rename,adopt,retain,close};
 }

@@ -48,7 +48,7 @@ class ChangeSurface(paired.Surface):
             })
             denied("get_credentials", {})
             print("Paired companion refused ungranted metadata, an ungranted write and a credential request.", flush=True)
-            self.press("orders")
+            self.press_schema_action("public", "orders")
             grid = self.wait("Table Data grid", lambda n: n.get_name() == "Table data"
                              and n.get_role_name() in ("table", "tree table"))
             cell = self.wait("first row status", lambda n: n.get_role_name() == "table cell"

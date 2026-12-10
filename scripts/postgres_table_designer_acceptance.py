@@ -132,6 +132,11 @@ def check_storage(path, _result):
         "column": COLUMN,
         "dataType": "text",
         "uniqueName": UNIQUE,
+        "length": None,
+        "precision": None,
+        "scale": None,
+        "default": None,
+        "create": None,
     }
     assert len(receipt["sql"]) == 2
     print(

@@ -35,6 +35,7 @@ fn fixture(
         _ => "result.csv",
     });
     let destination = Destination::capture(&path, format).unwrap();
+    let path = destination.path().to_path_buf();
     let Admission::New(run) = store
         .admit(
             id,

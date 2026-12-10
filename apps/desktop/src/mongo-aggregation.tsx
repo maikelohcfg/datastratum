@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { invoke } from "./native";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MongoAggregateResult, MongoAggregateRun, MongoAggregateSpec, MongoDesktopError } from "../../../packages/contracts/src/index";
@@ -43,6 +44,7 @@ export function MongoAggregation({ tab, visible, held, ready, stale, setSpec, re
   tab: AggregateTab; visible: boolean; held: boolean; ready: boolean; stale: () => void; setSpec: (spec: MongoAggregateSpec) => void;
   reopen: () => void; setLease: (lease: string | null) => void;
 }) {
+  const documentTabId = useDocumentTabId();
   const spec = tab.spec;
   const [preview, setPreview] = useState<Preview | null>(null), [refresh, setRefresh] = useState(0);
   const [stage, setStage] = useState<Stage | null>(null), [pane, setPane] = useState<Pane>(held ? "results" : "stages");
@@ -125,7 +127,7 @@ export function MongoAggregation({ tab, visible, held, ready, stale, setSpec, re
   function viewPipeline() { setPane("pipeline"); setSource("last"); focus("agg-code-last"); }
   function renew() { setSource("draft"); setPane("stages"); setOutcome(emptyRun); reopen(); focus("aggregation-run"); }
   const code = source === "last" && capture ? capture.pipeline : projection?.text;
-  return <section className="mg-panel agg-panel" hidden={!visible} id="aggregation-view" role="tabpanel" aria-labelledby="tab-aggregation">
+  return <section className="mg-panel agg-panel" hidden={!visible} id="aggregation-view" role="tabpanel" aria-labelledby={documentTabId("tab-aggregation")}>
     <header className="mg-heading agg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="pipeline"/></span>
       <div><h1>Aggregation</h1><p><MongoIcon name="collection"/><code>{tab.collection}</code><span className="agg-compact-read">· Read only</span></p></div></div>
       <div className="agg-actions"><span className="mg-read-only"><Icon name="shield"/>Read only</span>

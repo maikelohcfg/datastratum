@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import type { MongoDesktopError, MongoDesktopPage, MongoDocumentSummary, MongoEqualityFilter, MongoGridChange, MongoGridComparison, MongoGridSort } from "../../../packages/contracts/src/index";
@@ -128,6 +129,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   target: Target; name: string; hold: boolean; reopen: () => void; stale: () => void; back: () => void;
   edit: MongoEditing; aggregate: () => void; hidden: boolean; sourceReady: (ready: boolean) => void; revealInExplorer?: () => void;
 }) {
+  const documentTabId = useDocumentTabId();
   const { page, number, before, busy, error, next, open, reset } = useMongoRead(target.sessionId, "collection");
   const [applied, setApplied] = useState<MongoEqualityFilter | null>(null), [limit, setLimit] = useState(25);
   const [filtering, setFiltering] = useState<{ kind: "filter" | "identity"; field?: string; valueEjson?: string } | null>(null);
@@ -185,7 +187,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const status = hold || error ? "Cursor unavailable" : busy ? (data ? "Reading next page…" : "Reading first page…")
     : end === "document_too_large" ? "Cursor ended · document limit"
     : end === "unrepresentable" ? "Cursor ended · BSON representation" : end === "more" ? "Forward cursor available" : "End of this read";
-  return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby="tab-collection">
+  return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby={documentTabId("tab-collection")}>
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
       <div><h1 title={name}>{name}</h1><p>Collection</p></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">

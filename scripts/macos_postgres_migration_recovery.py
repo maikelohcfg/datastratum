@@ -27,11 +27,12 @@ def run(package, fixture, screenshot):
             ("orders_dev", "ds_shell_reader"),
             ("orders_staging", "ds_migrator"),
         }
-        [(phase, sequence)] = db.execute(
-            "SELECT json_extract(m.status,'$.phase'),c.sequence FROM migration_runs m "
+        [(phase, sequence, step_count)] = db.execute(
+            "SELECT json_extract(m.status,'$.phase'),c.sequence,json_extract(m.status,'$.stepCount') FROM migration_runs m "
             "JOIN captures c ON c.id=m.target_id WHERE json_extract(m.status,'$.verification')='expected'"
         ).fetchall()
         assert phase in ("committed", "unknown")
+        assert step_count in (3, 7)
     with (
         tempfile.TemporaryDirectory(prefix="ds-pg-snapshot-") as temp,
         package_executable(package.resolve()) as binary,
@@ -58,10 +59,9 @@ def run(package, fixture, screenshot):
             "-o",
             str(driver),
         )
-        result = (
-            "3 changes verified" if phase == "committed" else "Planned changes observed"
-        )
-        steps = [["offline"], *resume(sequence, result)]
+        result = f"{step_count} changes verified" if phase == "committed" else "Planned changes observed"
+        remaining = "tracking_note" if step_count == 3 else "delivery_zones"
+        steps = [["offline"], *resume(sequence, result, remaining)]
         if phase == "unknown":
             steps.append(["contains", "The original commit outcome remains unknown"])
         steps.append(["screenshot"])

@@ -73,6 +73,10 @@ export function mysqlProfileHost(shared = false) {
         const objects=matches.slice(0,25).map(name=>({name,objectType:"BASE TABLE",engine:"InnoDB"}));
         return {source:args.source,after:args.after,nextAfter:matches.length>25?objects.at(-1).name:null,pageId:"reporting-page",objects};
       }
+      if (command === "mysql_editor_open") {
+        if (workspace !== child || args.source.sessionId !== f.child?.sessionId) throw "Wrong editor workspace.";
+        return {source:clone(args.source),editorId:"shared-editor",available:true,sqlMode:"",autocommit:true,transaction:"idle",batch:null};
+      }
     }
     if (command === "profiles_list") return [...saved.values()].map(d=>({id:d.profileId,revision:d.revision,fields:clone(d.fields),credentialAttached:!!d.binding}));
     if (command === "profile_disconnect") {
@@ -371,6 +375,14 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
       await strip.getByRole("button",{name:"Close connection details",exact:true}).click();
       await page.getByRole("heading",{name:"Database catalog",exact:true}).waitFor();
       assert.equal((await calls("workspace_close")).length,0);
+      await explorer.getByRole("button",{name:"New SQL for selected database"}).click();
+      const editor=page.getByRole("textbox",{name:"SQL editor Query 1",exact:true});
+      const tab=strip.getByRole("tab",{name:/Query 1.*Warehouse server.*reporting/});
+      await editor.press("F6");
+      assert(await tab.evaluate(el=>el===document.activeElement));
+      assert.equal(await page.getByRole("tabpanel",{name:/Query 1.*Warehouse server.*reporting/}).getAttribute("aria-labelledby"),await tab.getAttribute("id"));
+      await tab.press("F6");
+      assert(await editor.evaluate(el=>el===document.activeElement));
     }
     const entries = await calls("profile_credential");
     assert.equal(entries.length, 1);

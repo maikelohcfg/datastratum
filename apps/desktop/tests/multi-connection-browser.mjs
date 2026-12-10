@@ -15,8 +15,11 @@ export function multiHost() {
     host.spaces.set(key, { current, parent });
     return key;
   };
-  create({ state: "connected", target: t("dev", "Orders dev", "orders", "development") });
-  if (!window.hostLaunchFixture) create({ state: "connected", target: t("prod", "Orders prod", "orders", "production") });
+  if (window.hostBlankFixture) create({ state: "disconnected" });
+  else {
+    create({ state: "connected", target: t("dev", "Orders dev", "orders", "development") });
+    if (!window.hostLaunchFixture) create({ state: "connected", target: t("prod", "Orders prod", "orders", "production") });
+  }
   const grants = new Map();
   const names = (names, limited = false, message = null) => ({ names, next: null, limited, message });
   window.__TAURI_INTERNALS__ = { async invoke(cmd, args = {}, options) {
@@ -125,6 +128,8 @@ export function multiHost() {
           sqliteVersion: "3.54.1", sizeBytes: "8192" } };
         return structuredClone(space.current);
       }
+      case "sqlite_editor_open": return { sessionId: session, requestId: args.requestId, editorId: "sqlite-editor", access: space.current.receipt.access,
+        transaction: "idle", autocommit: true, available: true, batch: null };
       default: throw "Not available in this synthetic host: " + cmd;
     }
   } };
@@ -141,11 +146,36 @@ export async function verifyMultiConnection(browser, origin, watch) {
   const prod = explorer.locator(":scope > ul > li").filter({ has: page.getByRole("button", { name: /^Orders prod/ }) });
   const visible = page.locator(".connection-pane:not([hidden])");
   const query = explorer.getByRole("button", { name: "New SQL for selected database" });
+  const splitter = page.getByRole("separator", { name: "Explorer width" });
   const calls = command => page.evaluate(cmd => window.host.calls.filter(call => call.cmd === cmd), command);
   try {
     await page.addInitScript(multiHost);
     await page.goto(origin);
     await dev.getByRole("button", { name: /^Orders dev/ }).waitFor();
+    const width = () => explorer.evaluate(element => element.getBoundingClientRect().width);
+    const initialWidth = await width();
+    assert.equal(await splitter.getAttribute("aria-controls"), "window-explorer");
+    await splitter.press("ArrowLeft");
+    assert.equal(await width(), initialWidth - 16);
+    const handle = await splitter.boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 25, handle.y + handle.height / 2);
+    await page.mouse.up();
+    assert.equal(await width(), initialWidth + 9);
+    await page.reload();
+    await dev.getByRole("button", { name: /^Orders dev/ }).waitFor();
+    assert.equal(await width(), initialWidth + 9);
+    for (const [width, height, expectedMax] of [[1100, 760, 363], [760, 500, 200]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(max => document.querySelector('[aria-label="Explorer width"]')?.getAttribute("aria-valuemax") === String(max), expectedMax);
+      await splitter.press("End");
+      assert.equal(await splitter.getAttribute("aria-valuenow"), await splitter.getAttribute("aria-valuemax"));
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    await splitter.press("Home");
+    assert.equal(await splitter.getAttribute("aria-valuenow"), await splitter.getAttribute("aria-valuemin"));
+    await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await tabs.count(), 0);
     assert.equal((await calls("connection_databases")).length, 0);
     assert.equal((await calls("schema_objects")).length, 0);
@@ -217,6 +247,17 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await dev.getByRole("button", { name: "Open database", exact: true }).click();
     await dev.getByRole("button", { name: "Disconnect database reporting" }).waitFor();
     assert.notEqual(await page.evaluate(() => window.host.order.at(-1)), reportingKey);
+    assert.equal(await query.getAttribute("title"), "New SQL · Orders dev / reporting");
+    const editorCount = (await calls("editor_open")).length;
+    await page.evaluate(() => {
+      const space = window.host.spaces.get(window.host.order.at(-1));
+      space.current.target.sessionId += "-reconnected";
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.waitForFunction(() => document.querySelector('[aria-label="New SQL for selected database"]')?.disabled);
+    assert.equal((await calls("editor_open")).length, editorCount);
+    await dev.getByRole("button", { name: "reporting", exact: true }).click();
+    assert.equal(await query.getAttribute("title"), "New SQL · Orders dev / reporting");
 
     await prod.locator('summary[aria-label="Actions for Orders prod"]').click();
     await prod.getByRole("button", { name: "Open in New Window" }).click();
@@ -224,6 +265,57 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal((await calls("workbench_window_open")).length, 1);
   } finally {
     await page.close();
+  }
+
+  const blank = await browser.newPage();
+  watch(blank);
+  let releaseSqlite;
+  const sqliteLoading = new Promise(resolve => { releaseSqlite = resolve; });
+  try {
+    await blank.addInitScript({ content: "window.hostBlankFixture = true; (" + multiHost.toString() + ")();" });
+    await blank.route(/\/assets\/sqlite-workbench-[^/]+\.js$/, async route => {
+      await sqliteLoading;
+      await route.continue();
+    });
+    await blank.goto(origin);
+    await blank.getByRole("button", { name: "Create a connection", exact: true }).click();
+    const sheet = blank.getByRole("dialog", { name: "New connection" });
+    await sheet.getByRole("button", { name: "SQLite", exact: true }).waitFor();
+    const commands = await blank.evaluate(() => window.host.calls.map(call => call.cmd));
+    assert.ok(!commands.some(cmd => /^(workspace_open|profile_connect|profile_credential|sqlite_file_pick)$/.test(cmd)));
+    await sheet.getByRole("button", { name: "SQLite", exact: true }).click();
+    const fileSheet = blank.getByRole("dialog", { name: "Open database file" });
+    await fileSheet.getByRole("button", { name: "Choose file…", exact: true }).click();
+    await fileSheet.getByRole("button", { name: "Open database", exact: true }).click();
+    const local = blank.getByRole("complementary", { name: "Explorer" });
+    const localBranch = local.getByRole("button", { name: /^local.sqlite3 Open/ });
+    const localQuery = local.getByRole("button", { name: "New SQL for selected database" });
+    await localBranch.click();
+    await localQuery.click();
+    assert.equal(await blank.locator(".sqlite-shell").count(), 0, "the original SQL request has no mounted consumer yet");
+    const replacement = await blank.evaluate(() => {
+      const { receipt } = window.host.spaces.get(window.host.order[0]).current;
+      receipt.sessionId += "-replacement";
+      window.dispatchEvent(new Event("focus"));
+      return receipt.sessionId;
+    });
+    await blank.waitForFunction(() => document.querySelector('[aria-label="New SQL for selected database"]')?.disabled);
+    releaseSqlite();
+    await blank.locator(".sqlite-shell").waitFor();
+    assert.equal(await blank.evaluate(() => window.host.calls.filter(call => call.cmd === "sqlite_editor_open").length), 0);
+    await localBranch.click();
+    await localQuery.click();
+    await blank.waitForFunction(sessionId => window.host.calls.some(call => call.cmd === "sqlite_editor_open" && call.args.sessionId === sessionId), replacement);
+    const editor = blank.getByRole("textbox", { name: "SQL editor Query 1", exact: true });
+    const tab = blank.getByRole("tab", { name: /Query 1.*local.sqlite3/ });
+    await editor.press("F6");
+    assert(await tab.evaluate(el => el === document.activeElement));
+    assert.equal(await blank.getByRole("tabpanel", { name: /Query 1.*local.sqlite3/ }).getAttribute("aria-labelledby"), await tab.getAttribute("id"));
+    await tab.press("F6");
+    assert(await editor.evaluate(el => el === document.activeElement));
+  } finally {
+    releaseSqlite();
+    await blank.close();
   }
 
   const launch = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -261,6 +353,10 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const strip = navigation.getByRole("tablist", { name: "Workspace documents" });
     const lateTab = strip.getByRole("tab", { name: "sales.z_item · Orders dev / reporting", exact: true });
     await lateTab.waitFor();
+    const waitFocus = async tab => navigation.waitForFunction(id => document.activeElement?.id === id, await tab.getAttribute("id"));
+    await waitFocus(lateTab);
+    const latePanel = navigation.getByRole("tabpanel", { name: "sales.z_item · Orders dev / reporting", exact: true });
+    assert.equal(await latePanel.getAttribute("aria-labelledby"), await lateTab.getAttribute("id"));
     assert.equal(await late.getAttribute("aria-current"), "true");
 
     await production.getByRole("button", { name: /^Orders prod/ }).click();
@@ -268,6 +364,17 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await button(production, "public").click();
     const prodItems = button(production, "items");
     await prodItems.click();
+    const prodTab = strip.getByRole("tab", { name: "public.items · Orders prod / orders", exact: true });
+    await waitFocus(prodTab);
+    await button(production, "New table…").click();
+    const designerTab = strip.getByRole("tab", { name: /New table.*Orders prod/ });
+    await waitFocus(designerTab);
+    const designerPanel = navigation.getByRole("tabpanel", { name: /New table.*Orders prod/ });
+    assert.equal(await designerPanel.getAttribute("aria-labelledby"), await designerTab.getAttribute("id"));
+    await designerTab.press("Delete");
+    await designerTab.waitFor({ state: "detached" });
+    await navigation.waitForFunction(() => document.activeElement?.id === "workspace-panel" && !!document.activeElement.closest('.connection-pane:not([hidden])'));
+    await prodTab.click();
     assert.equal(await prodItems.getAttribute("aria-current"), "true");
     assert.equal(await sales.locator('[aria-current="true"][data-object-row]').count(), 0);
     await lateTab.click();
@@ -284,6 +391,13 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await late.getAttribute("aria-current"), "true");
     assert.equal(await prodItems.getAttribute("aria-current"), null);
     assert.equal(await lateTab.getAttribute("aria-selected"), "true");
+    const devItems = button(sales, "items");
+    await devItems.click();
+    const devItemsTab = strip.getByRole("tab", { name: "sales.items · Orders dev / reporting", exact: true });
+    await waitFocus(devItemsTab);
+    await devItemsTab.press("Delete");
+    await devItemsTab.waitFor({ state: "detached" });
+    await waitFocus(lateTab);
     const opened = await navigation.evaluate(() => window.host.calls.filter(call => call.cmd === "workspace_open_database"));
     assert.equal(opened.length, 1);
 
@@ -304,6 +418,31 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const reportingScope = await navigation.evaluate(() => [...window.host.spaces].find(([, space]) => space.current.target.database === "reporting")[0]);
     assert.equal(source.workspaceId, reportingScope);
     assert.match(source.sessionId, /^session-dev-reporting-/);
+    const destination = copy.getByLabel("Destination connection");
+    await destination.selectOption({ label: "Orders prod · orders · PostgreSQL" });
+    const destinationKey = await destination.inputValue();
+    await lateTab.click();
+    await button(tree, "Transfer data…").click();
+    assert.equal(await preselected.isChecked(), true);
+    assert.equal(await destination.inputValue(), destinationKey);
+    await button(sales, "Actions for sales.z_item").tap();
+    await navigation.getByRole("menuitem", { name: "Transfer data…" }).click();
+    assert.equal(await preselected.isChecked(), true);
+    assert.equal(await navigation.getByRole("dialog", { name: "Switch data movement?" }).count(), 0);
+    await button(development, "Actions for reporting").tap();
+    await navigation.getByRole("menuitem", { name: "Migrate schema and data…" }).click();
+    const switchReview = navigation.getByRole("dialog", { name: "Switch data movement?" });
+    await button(switchReview, "Keep current work").click();
+    assert.equal(await destination.inputValue(), destinationKey);
+    await button(development, "Actions for reporting").tap();
+    await navigation.getByRole("menuitem", { name: "Migrate schema and data…" }).click();
+    await button(switchReview, "Open new migration").click();
+    const newMigration = navigation.getByRole("region", { name: "Migrate schema and data" });
+    await newMigration.getByLabel("Add a source object").waitFor();
+    assert.equal(await newMigration.getByLabel("Destination connection").inputValue(), "");
+    await button(tree, "Transfer data…").click();
+    await copy.getByLabel("Source connection").waitFor();
+    assert.equal(await switchReview.count(), 0, "an unconfigured handoff can switch immediately");
     await copy.getByRole("button", { name: "Close", exact: true }).click();
     await button(development, "Actions for reporting").tap();
     await navigation.getByRole("menuitem", { name: "Transfer data…" }).click();

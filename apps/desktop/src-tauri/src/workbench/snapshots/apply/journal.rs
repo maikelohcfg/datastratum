@@ -226,18 +226,43 @@ pub(super) async fn proof_page(
     section: Section,
     offset: u32,
 ) -> Result<(Vec<Item>, Option<u32>)> {
-    snaps.local()?.call(move |db|{
-        let mut query=db.prepare_cached("SELECT item FROM migration_observations WHERE run_id=?1 AND section=?2 AND ordinal>=?3 ORDER BY ordinal LIMIT 33").map_err(|_|storage())?;
-        let results=query.query_map(params![run,section_key(section).1,offset],|r|r.get::<_,String>(0)).map_err(|_|storage())?;
-        let mut page=Vec::new();
-        let mut bytes=0;
-        for item in results {
-            let item=item.map_err(|_|storage())?;
-            if page.len()==32 || (bytes+item.len()>512*1024 && !page.is_empty()){return Ok((page.clone(),Some(offset+page.len() as u32)))}
-            bytes+=item.len(); page.push(decode(item)?);
+    snaps
+        .local()?
+        .call(move |db| read_proof_page(db, &run, section, offset))
+        .await
+}
+
+fn read_proof_page(
+    db: &Connection,
+    run: &str,
+    section: Section,
+    offset: u32,
+) -> Result<(Vec<Item>, Option<u32>)> {
+    // Several reviewed steps can produce the same final observation. Collapse
+    // identical stored facts before paging, without altering the receipt.
+    let mut query = db
+        .prepare_cached(
+            "SELECT item FROM migration_observations WHERE run_id=?1 AND section=?2
+             GROUP BY item COLLATE BINARY ORDER BY min(ordinal) LIMIT 33 OFFSET ?3",
+        )
+        .map_err(|_| storage())?;
+    let results = query
+        .query_map(params![run, section_key(section).1, offset], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|_| storage())?;
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for item in results {
+        let item = item.map_err(|_| storage())?;
+        if page.len() == 32 || (bytes + item.len() > 512 * 1024 && !page.is_empty()) {
+            let next = offset + page.len() as u32;
+            return Ok((page, Some(next)));
         }
-        Ok((page,None))
-    }).await
+        bytes += item.len();
+        page.push(decode(item)?);
+    }
+    Ok((page, None))
 }
 
 pub(super) async fn sql_page(
@@ -295,7 +320,78 @@ pub(super) async fn sql_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use datastratum_core::{MigrationBlocking, MigrationDataAccess, MigrationStepKind};
+    use datastratum_core::{
+        ComparisonKind, ComparisonObject, MigrationBlocking, MigrationDataAccess, MigrationStepKind,
+    };
+
+    #[test]
+    fn fresh_evidence_pages_keep_distinct_facts_in_first_observation_order() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE captures(id TEXT PRIMARY KEY);
+             INSERT INTO captures VALUES('ref'),('target');",
+        )
+        .unwrap();
+        db.execute_batch(include_str!("journal.sql")).unwrap();
+        db.execute_batch(
+            "INSERT INTO migration_runs(id,reference_id,target_id,plan_hash,physical_scope,open_scope,status,writer,script,plan)
+             VALUES('run','ref','target','plan','fixture',0,'{}','{}',x'00','{}');",
+        )
+        .unwrap();
+        let indexed = |name: String| Item {
+            object: ComparisonObject {
+                table: "orders".into(),
+                kind: ComparisonKind::Index,
+                name,
+            },
+            label: "Rebuild · Drop · Rename".into(),
+            expected: "CREATE INDEX …".into(),
+            observed: Some("CREATE INDEX …".into()),
+            matches: Some(true),
+        };
+        let mut stored: Vec<_> = (0..32)
+            .map(|n| (Section::Steps, indexed(format!("index_{n}"))))
+            .collect();
+        let original = stored[0].1.clone();
+        let conflict = Item {
+            observed: Some("Absent".into()),
+            matches: Some(false),
+            ..original.clone()
+        };
+        let last = indexed("final_index".into());
+        stored.extend([
+            (Section::Steps, original.clone()),
+            (Section::Steps, conflict.clone()),
+            (Section::Steps, last.clone()),
+            (Section::Omissions, original.clone()),
+        ]);
+        put_proof(&db, "run", &stored).unwrap();
+
+        let (first, cursor) = read_proof_page(&db, "run", Section::Steps, 0).unwrap();
+        assert_eq!(
+            first,
+            stored[..32]
+                .iter()
+                .map(|(_, item)| item.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(cursor, Some(32));
+        assert_eq!(
+            read_proof_page(&db, "run", Section::Steps, cursor.unwrap()).unwrap(),
+            (vec![conflict, last], None)
+        );
+        assert_eq!(
+            read_proof_page(&db, "run", Section::Omissions, 0).unwrap(),
+            (vec![original], None)
+        );
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM migration_observations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, stored.len() as i64);
+    }
 
     /// A run stored by an earlier build must still decode, or its plan can no
     /// longer be verified and its open scope blocks later runs on the target.

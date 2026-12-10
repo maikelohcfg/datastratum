@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { useLayoutEffect, type RefObject } from "react";
 import {completionLookup,pgCompletionScope,type CatalogLookup,type CompletionDialect} from "./pg-completion";
 import {catalogText} from "./catalog-identifier";
 import type {Column} from "../../../packages/contracts/src/index";
@@ -34,6 +35,28 @@ monaco.editor.defineTheme("datastratum-dark",{
 const editorTheme=()=>document.documentElement.dataset.appearance==="dark"?"datastratum-dark":"datastratum";
 window.addEventListener("datastratum:appearance",()=>monaco.editor.setTheme(editorTheme()));
 export type SqlEditor = monaco.editor.IStandaloneCodeEditor;
+
+export function useSqlEditorActivation(visible: boolean, editor: RefObject<{ view: SqlEditor } | null>) {
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const previous = document.activeElement;
+    const editingOtherField = previous instanceof HTMLElement &&
+      (previous.matches("input, textarea, select") || previous.isContentEditable);
+    const frame = requestAnimationFrame(() => {
+      const view = editor.current?.view;
+      if (!view) return;
+      const host = view.getDomNode();
+      if (!host?.getClientRects().length || host.closest("[inert]")) return;
+      view.layout();
+      const active = document.activeElement;
+      const paneLostFocus = active === document.body && previous instanceof HTMLElement &&
+        (!previous.isConnected || !previous.getClientRects().length || !!previous.closest("[inert]"));
+      if ((paneLostFocus || !editingOtherField && active === previous) && !document.querySelector("dialog[open]")) view.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visible, editor]);
+}
+
 export type Draft = { source: string; from: number; to: number; caret: number; line: number; column: number; version: number };
 export const blankDraft: Draft = { source: "", from: 0, to: 0, caret: 0, line: 1, column: 1, version: 0 };
 const modelSources = new WeakMap<monaco.editor.ITextModel, Pick<Draft, "source" | "version">>();

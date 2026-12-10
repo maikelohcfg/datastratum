@@ -10,13 +10,16 @@ from postgres_migration_apply_acceptance import (
     READER,
     WRITER,
     PROFILE,
+    REVIEWED_SQL,
+    VERIFIED_OBJECTS,
+    approval,
     capture,
+    digest,
     pair,
+    planned_catalogs,
     observe,
     seed,
     stored,
-    example,
-    fixture,
     sql,
     drive_steps,
     exercise_package,
@@ -51,17 +54,17 @@ def synchronous_wait(db, enabled):
 
 def walk(root, db, command, env, password=None):
     observed = {}
+    expected = planned_catalogs(db)
     steps = [
-        ["connect", DEV, READER],
-        *capture("ref"),
+        ["saved-reader"],
+        *capture("ref", expected),
         ["saved-writer"],
-        *capture("target"),
+        *capture("target", expected),
         *pair(1),
         ["press", "Prepare apply…"],
         ["press", "Connect to " + PROFILE],
         ["press", "Check live target"],
-        ["press", "Review and apply…"],
-        ["read-script", "SQL to approve"],
+        *approval(),
         ["checkpoint", "arm"],
         ["press", "Apply to " + PROFILE],
         ["contains", "Waiting for commit acknowledgement"],
@@ -76,15 +79,16 @@ def walk(root, db, command, env, password=None):
         ["press", "Verify on fresh connection"],
         ["contains", "Planned changes observed"],
         ["contains", "The original commit outcome remains unknown"],
+        ["verified-objects", *VERIFIED_OBJECTS],
         ["press", "Inspect remaining differences"],
-        ["contains", "tracking_note"],
+        ["contains", "delivery_zones"],
         ["screenshot"],
         ["checkpoint", "verified"],
     ]
 
     def checkpoint(stage):
         if stage == "arm":
-            assert (root / "reviewed.sql").read_text() == example["fullSql"]
+            assert (root / "reviewed.sql").read_text() == REVIEWED_SQL
             synchronous_wait(db, True)
         elif stage == "waiting":
             wait_for(
@@ -106,12 +110,7 @@ def walk(root, db, command, env, password=None):
                 if stage == "ref"
                 else observe(db, STAGE, WRITER)
             )
-            assert (
-                fixture.digest(now)
-                == example["captures"]["deferred" if stage == "verified" else stage][
-                    "fingerprint"
-                ]
-            )
+            assert digest(now) == digest(expected[stage])
             observed[stage] = now
         print("Independent COMMIT recovery checkpoint", stage, flush=True)
 

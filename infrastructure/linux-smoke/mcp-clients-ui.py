@@ -77,6 +77,11 @@ class ExternalClient:
 
 
 class Surface(transfer.TransferSurface):
+    def save_profile(self, engine, name, host, database, role, secret, environment=None):
+        super().save_profile(engine, name, host, database, role, secret, environment)
+        if engine == "PostgreSQL":
+            self.open_database_tree(name, database)
+
     def read_config(self):
         def config_text(node):
             if node.get_text_iface() is None:

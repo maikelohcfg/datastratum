@@ -172,9 +172,9 @@ export function MongoInspector({ page, index, onBack, onStale, enterDetails, edi
   const mode = edit.state.mode, lastMode = useRef(mode);
   useLayoutEffect(() => {
     if (mode === "browse" && lastMode.current !== "browse") {
-      const destination = document.getElementById("mg-review-change") ?? document.getElementById("mg-edit-field");
+      const destination = region.current?.querySelector<HTMLButtonElement>("#mg-review-change") ?? region.current?.querySelector<HTMLButtonElement>("#mg-edit-field");
       if (destination instanceof HTMLButtonElement && !destination.disabled) destination.focus();
-      else document.getElementById("fields-tab")?.focus();
+      else region.current?.querySelector<HTMLElement>("#fields-tab")?.focus();
     }
     lastMode.current = mode;
   }, [mode]);

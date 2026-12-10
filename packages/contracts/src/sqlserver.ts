@@ -7,7 +7,7 @@ export type SqlServerIdentity = { spid: number, database: string, login: string,
 
 export type SqlServerTransaction = { depth: number, state: number, };
 
-export type SqlServerErrorKind = "invalid" | "connection" | "tls" | "server" | "target_changed" | "closed" | "limit" | "unsupported_type" | "money_projection_required" | "cancelled" | "timed_out" | "outcome_unknown";
+export type SqlServerErrorKind = "invalid" | "connection" | "tls" | "server" | "target_changed" | "closed" | "busy" | "limit" | "unsupported_type" | "money_projection_required" | "cancelled" | "timed_out" | "outcome_unknown";
 
 export type SqlServerNativeError = { kind: SqlServerErrorKind, number: number | null, state: number | null, severity: number | null, line: number | null, transaction: SqlServerTransaction | null, connectionRetired: boolean, mayHaveEffects: boolean, completedBatches: number, };
 

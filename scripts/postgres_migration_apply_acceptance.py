@@ -1,7 +1,9 @@
 """Exercise migration approval in an installed Debian package against a disposable PostgreSQL target."""
 
 import argparse
+from collections import Counter
 from contextlib import closing
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -28,6 +30,37 @@ from postgres_snapshot_acceptance import check_storage
 WRITER = "ds_migrator"
 TABLE = 'dispatch."Order Lines"'
 PROFILE = "Staging migration"
+LINE_ITEMS = "Order Lines"
+REPLACED_INDEX = "Line price lookup"
+VERIFIED_OBJECTS = ("tracking_note", "packing_slot", "quantity", REPLACED_INDEX, "Packing slot lookup")
+PLANNED_OBJECTS = {
+    (LINE_ITEMS, "columns", name) for name in VERIFIED_OBJECTS[:3]
+} | {
+    (LINE_ITEMS, "indexes", name) for name in VERIFIED_OBJECTS[3:]
+}
+REVIEWED_SQL = """BEGIN;
+
+ALTER TABLE ONLY "dispatch"."Order Lines"
+  DROP COLUMN "tracking_note";
+
+ALTER TABLE ONLY "dispatch"."Order Lines"
+  ADD COLUMN "packing_slot" pg_catalog.int2;
+
+ALTER TABLE ONLY "dispatch"."Order Lines"
+  ALTER COLUMN "quantity" SET DEFAULT 1;
+
+CREATE INDEX "Line price lookup_ds_replacement"
+  ON "dispatch"."Order Lines" USING btree ("Order ID", "Unit Price" DESC);
+
+DROP INDEX "dispatch"."Line price lookup";
+
+ALTER INDEX "dispatch"."Line price lookup_ds_replacement"
+  RENAME TO "Line price lookup";
+
+CREATE INDEX "Packing slot lookup"
+  ON "dispatch"."Order Lines" USING btree ("packing_slot");
+
+COMMIT;"""
 
 
 def seed(db):
@@ -45,14 +78,50 @@ def seed(db):
     return password
 
 
-def capture(code):
+def digest(capture):
+    # The current application fingerprints table-level constraint coverage.
+    # Keep the design fixture's earlier fingerprints intact for its own walkthrough.
+    return fixture.digest({**capture, "tableConstraints": True})
+
+
+def planned_catalogs(db):
+    reference = observe(db, DEV, READER)
+    target = observe(db, STAGE, WRITER)
+    for code, value in (("ref", reference), ("target", target)):
+        assert fixture.digest(value) == example["captures"][code]["fingerprint"]
+
+    def items(catalog):
+        table, = (table for table in catalog["tables"] if table["name"] == LINE_ITEMS)
+        return table
+
+    def quantity(table, value):
+        column, = (column for column in table["columns"] if column[0] == "quantity")
+        column[3] = value
+
+    newer = deepcopy(target)
+    quantity(items(newer), "7")
+    assert fixture.digest(newer) == example["captures"]["newer"]["fingerprint"]
+    verified = deepcopy(newer)
+    target_table, reference_table = items(verified), items(reference)
+    quantity(target_table, "1")
+    packing_slot, = (column for column in reference_table["columns"] if column[0] == "packing_slot")
+    target_table["columns"] = [column for column in target_table["columns"] if column[0] != "tracking_note"]
+    target_table["columns"].append(deepcopy(packing_slot))
+    replacement = [index for index in reference_table["indexes"] if index[0] in VERIFIED_OBJECTS[3:]]
+    assert len(replacement) == 2
+    target_table["indexes"] = sorted(
+        [index for index in target_table["indexes"] if index[0] != REPLACED_INDEX] + deepcopy(replacement)
+    )
+    return {"ref": reference, "target": target, "newer": newer, "verified": verified}
+
+
+def capture(code, expected):
     return [
-        ["press", "Browse schemas"],
-        ["press", "dispatch"],
+        ["schema-overview", "dispatch"],
         ["press", "Capture snapshot…"],
         ["contains", "Capture schema snapshot"],
         ["press", "Capture snapshot"],
-        ["contains", "SHA-256 " + example["captures"][code]["fingerprint"][:12] + "…"],
+        ["contains", "SHA-256 " + digest(expected[code])[:12] + "…"],
         ["checkpoint", code],
     ]
 
@@ -67,34 +136,40 @@ def pair(sequence):
     ]
 
 
-def resume(sequence, result="3 changes verified"):
+def resume(sequence, result, remaining, *, check_observations=False):
     return [
         ["press", "Saved schema snapshots"],
         *pair(sequence),
         ["press", "Return to apply"],
         ["contains", result],
+        *([["verified-objects", *VERIFIED_OBJECTS]] if check_observations else []),
         ["press", "Inspect remaining differences"],
-        ["contains", "tracking_note"],
+        ["contains", remaining],
     ]
 
 
-def recipe():
-    check = [["press", "Connect to " + PROFILE], ["press", "Check live target"]]
-    approve = [
+def approval():
+    return [
         ["press", "Review and apply…"],
-        ["contains", "Apply 3 statements?"],
+        ["contains", "Apply 7 statements?"],
         ["read-script", "SQL to approve"],
+        ["disabled", "Apply to " + PROFILE],
+        ["press", "Remove these objects from Staging migration. A dropped column’s values and a dropped definition cannot be recovered from the target."],
     ]
+
+
+def recipe(expected):
+    check = [["press", "Connect to " + PROFILE], ["press", "Check live target"]]
     submit = ["press", "Apply to " + PROFILE]
     return [
-        ["connect", DEV, READER],
-        *capture("ref"),
+        ["saved-reader"],
+        *capture("ref", expected),
         ["saved-writer"],
-        *capture("target"),
+        *capture("target", expected),
         *pair(1),
         ["press", "Prepare apply…"],
         *check,
-        *approve,
+        *approval(),
         ["checkpoint", "drift"],
         submit,
         ["contains", "Target changed before DDL"],
@@ -104,40 +179,41 @@ def recipe():
         ["press", "Review migration plan"],
         ["press", "Prepare apply…"],
         *check,
-        *approve,
+        *approval(),
         ["checkpoint", "approved"],
         submit,
         ["contains", "Commit acknowledged"],
         ["checkpoint", "committed"],
         ["press", "Verify on fresh connection"],
-        ["contains", "3 changes verified"],
+        ["contains", "7 changes verified"],
+        ["verified-objects", *VERIFIED_OBJECTS],
         ["press", "Inspect remaining differences"],
-        ["contains", "tracking_note"],
+        ["contains", "delivery_zones"],
         ["screenshot"],
         ["checkpoint", "verified"],
         ["offline"],
-        *resume(2),
+        *resume(2, "7 changes verified", "delivery_zones", check_observations=True),
         ["checkpoint", "reopened"],
     ]
 
 
 def walk(root, db, command, env, password=None):
     observed = {}
-    reference = observe(db, DEV, READER)
-    sums = example["captures"]
+    expected = planned_catalogs(db)
+    reference = expected["ref"]
 
     def checkpoint(stage):
         now = observe(db, STAGE, WRITER)
-        current = fixture.digest(now)
+        current = digest(now)
         if stage in ("ref", "target"):
             observed[stage] = reference if stage == "ref" else now
-            assert fixture.digest(observed[stage]) == sums[stage]["fingerprint"]
+            assert digest(observed[stage]) == digest(expected[stage])
         elif stage in ("drift", "approved"):
             script = (root / "reviewed.sql").read_text()
-            assert script == example["fullSql"]
+            assert script == REVIEWED_SQL
             assert (
                 current
-                == sums["target" if stage == "drift" else "newer"]["fingerprint"]
+                == digest(expected["target" if stage == "drift" else "newer"])
             )
             if stage == "drift":
                 sql(
@@ -146,16 +222,15 @@ def walk(root, db, command, env, password=None):
                     STAGE,
                 )
         elif stage == "stale":
-            assert current == sums["newer"]["fingerprint"]
+            assert current == digest(expected["newer"])
             observed[stage] = now
         else:
             assert stage in ("committed", "verified", "reopened")
-            assert current == sums["deferred"]["fingerprint"]
+            assert current == digest(expected["verified"])
             original = model["differences"](reference, observed["target"])
             remaining = model["differences"](reference, now)
-            resolved = {(s["table"], s["section"], s["name"]) for s in example["steps"]}
-            assert len(original) == 8 and len(remaining) == 5
-            assert remaining == {k: v for k, v in original.items() if k not in resolved}
+            assert len(original) == 8 and len(remaining) == 3
+            assert remaining == {k: v for k, v in original.items() if k not in PLANNED_OBJECTS}
             if stage == "committed":
                 sql(
                     db,
@@ -171,7 +246,7 @@ def walk(root, db, command, env, password=None):
             observed["verified"] = now
         print("Independent PostgreSQL apply checkpoint", stage, flush=True)
 
-    steps = recipe()
+    steps = recipe(expected)
     drive_steps(root, steps, command, env, password, checkpoint)
     print(
         f"Passed {len(steps)} installed desktop actions, including drift after approval and reopening the verified receipt.",
@@ -181,14 +256,14 @@ def walk(root, db, command, env, password=None):
 
 
 def stored(path, observed, export=None, *, phase="committed"):
-    known = {fixture.digest(v): v for v in observed.values()}
+    known = {digest(v): {**v, "tableConstraints": True} for v in observed.values()}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         receipts = [
             json.loads(row[0])
             for row in db.execute("SELECT receipt FROM captures ORDER BY seq")
         ]
         assert any(
-            r["fingerprint"] == fixture.digest(observed["verified"]) for r in receipts
+            r["fingerprint"] == digest(observed["verified"]) for r in receipts
         )
         for r in receipts:
             assert (r["database"], r["role"]) in ((DEV, READER), (STAGE, WRITER))
@@ -209,19 +284,18 @@ def stored(path, observed, export=None, *, phase="committed"):
                 target,
             )
             assert status["planFingerprint"] == plan
-            assert script == example["fullSql"].encode("utf-8")
+            assert script == REVIEWED_SQL.encode("utf-8")
             assert status["sqlHash"] == hashlib.sha256(script).hexdigest()
             if status["phase"] == "stale":
                 assert status["completedSteps"] == 0
-                assert status["freshTarget"]["fingerprint"] == fixture.digest(
+                assert status["freshTarget"]["fingerprint"] == digest(
                     observed["stale"]
                 )
                 continue
-            assert (
-                status["verification"] == "expected" and status["completedSteps"] == 3
-            )
-            assert status["omissionCount"] == 5 and status["unexpectedCount"] == 0
-            assert status["freshTarget"]["fingerprint"] == fixture.digest(
+            assert status["verification"] == "expected" and status["executedSteps"] == 7
+            assert status["completedSteps"] == (7 if phase == "committed" else 0)
+            assert status["omissionCount"] == 3 and status["unexpectedCount"] == 0
+            assert status["freshTarget"]["fingerprint"] == digest(
                 observed["verified"]
             )
             kinds = {
@@ -230,21 +304,27 @@ def stored(path, observed, export=None, *, phase="committed"):
                 "keys": "key",
                 "table": "table",
             }
-            expected_objects = {
-                (section, r["table"], kinds[r["section"]], r["name"])
-                for section in ("steps", "omissions")
-                for r in example[section]
-            }
+            original = model["differences"](observed["ref"], observed["target"])
+            expected_rows = Counter()
+            for table, section, name in original:
+                bucket = "steps" if (table, section, name) in PLANNED_OBJECTS else "omissions"
+                expected_rows[(bucket, table, kinds[section], name)] += 1
+            replaced = ("steps", LINE_ITEMS, "index", REPLACED_INDEX)
+            assert expected_rows[replaced] == 1
+            expected_rows[replaced] = 3
+            actual_rows, repeated_items = Counter(), set()
             for section, item in db.execute(
                 "SELECT section,item FROM migration_observations WHERE run_id=?", (run,)
             ):
                 row = json.loads(item)
                 assert row["matches"] is True and row["observed"] == row["expected"]
                 obj = row["object"]
-                expected_objects.remove(
-                    (section, obj["table"], obj["kind"], obj["name"])
-                )
-            assert not expected_objects
+                key = (section, obj["table"], obj["kind"], obj["name"])
+                actual_rows[key] += 1
+                if key == replaced:
+                    repeated_items.add(item)
+            assert actual_rows == expected_rows
+            assert len(repeated_items) == 1
     check_storage(
         path,
         [known[r["fingerprint"]] for r in receipts],

@@ -1,7 +1,7 @@
 .connection-shell {
   height: 100vh; height: 100dvh; display: grid;
   --window-rail-width: 64px;
-  grid-template-columns: var(--window-rail-width) clamp(205px, 22vw, 272px) minmax(0, 1fr);
+  grid-template-columns: var(--window-rail-width) var(--window-explorer-width) minmax(0, 1fr);
 }
 .connection-shell[data-explorer-open=false] { grid-template-columns: var(--window-rail-width) 0 minmax(0, 1fr); }
 .connection-shell::before { content: ""; grid-column: 1; grid-row: 1; background: var(--rail); }
@@ -11,6 +11,7 @@
   grid-column: 2; grid-row: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--side);
   border-right: 1px solid var(--line);
 }
+.connection-shell > .side-splitter { grid-row: 1; z-index: 5; }
 .window-explorer .side-heading {
   position: sticky; top: 0; z-index: 4; height: 53px; margin-bottom: 11px;
   background: var(--side); border-bottom: 1px solid var(--line);
@@ -70,7 +71,7 @@
 .connection-pane .workbench[data-shared-explorer=true] > .side-panel { display: none; }
 .connection-pane .workbench[data-shared-explorer=true] > .side-splitter { display: none; }
 @media (max-width: 760px) {
-  .connection-shell { --window-rail-width: 51px; grid-template-columns: var(--window-rail-width) min(35vw, 205px) minmax(0, 1fr); }
+  .connection-shell { --window-rail-width: 51px; }
 }
 
 .explorer-tool-group summary { cursor: pointer; user-select: none; }

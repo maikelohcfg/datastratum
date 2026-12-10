@@ -38,7 +38,11 @@ Each database session opens its own private OpenSSH channel. This includes MySQL
 
 ## Work with several connections
 
+From the disconnected workbench, choose **Create connection** to open connection setup. Drag the right edge of Explorer to see longer names. You can also focus the **Explorer width** separator and use the arrow keys. The workbench remembers the width and adjusts it to fit smaller windows.
+
 Explorer shows the saved servers in one tree. Connect a server and expand it to see the databases visible to the login. Expand a database to browse its schemas, tables, collections or keys, as supported by the engine. If a login can use a known database but cannot list it, enter its name directly. Standalone Redis and Valkey take a logical database number.
+
+On PostgreSQL, a connection opened with `--connect-env` browses the schema selected at launch. Connect through a saved profile to discover and capture other schemas from the same workbench.
 
 Opening a query or data view creates a document for that server and database. Selecting a different node in Explorer chooses the target for new work. Look at the document's target before running SQL or applying a change. Its session, transaction and pending edits stay attached to that target while you browse elsewhere. Choose **Open in New Window** when you want another workbench.
 
@@ -348,11 +352,13 @@ In **Explorer → New connection**, choose **SQLite** and use **Choose file…**
 
 To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
 
-The **Connection** tab shows the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, the session closes and **Choose file again** starts a fresh selection. [Approved file workflow](../../docs/design/sqlite-file-v1/review.md)
+Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**. [Approved file workflow](../../docs/design/sqlite-file-v1/review.md)
 
 ## Browse a SQLite database catalog
 
-Open a SQLite file and select **Browse objects** on its **Connection** tab. The **Database catalog** lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
+In the shared Explorer, searching a SQLite file filters the objects loaded so far. Choose **Search more objects** to read the next page. Once Explorer has read the last page, an empty search result covers the entire catalog.
+
+Open a SQLite file, expand it in Explorer and choose **Database catalog**. You can also choose **Browse objects** from its connection details. The catalog lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
 
 If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released. [Approved catalog design](../../docs/design/sqlite-catalog-v1/review.md)
 
@@ -554,6 +560,8 @@ If a CHECK validation fails on existing rows, the run ends as **First transactio
 
 Open the source and destination in the same workbench window. In Explorer, choose **Transfer data…** from a database or table. Select the destination database once, search the source catalog, and check up to 64 objects. Selecting a different search filter keeps the tables already checked. Review the proposed destination for each source. You can map to an existing table, create a supported missing table, or skip it.
 
+Choose **Transfer data…** again to return to an open transfer with its selections, mappings and review. If you choose a different source or switch between a transfer and a migration, the workbench asks before replacing configured work. Switching opens the setup. Starting a database write still requires its own review and approval.
+
 Choose a write mode for the selection and override it for individual tables where needed.
 
 | Write mode | When the key is new | When the key exists |
@@ -689,7 +697,7 @@ To open a saved query, resolve its connection reference to a saved PostgreSQL pr
 
 ### Run and inspect a workspace schedule
 
-Open a workspace that declares a job and inspect its schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../docs/design/workspace-schedules-v1/example/datastratum.yaml) · [CLI usage](../cli/README.md) · [Verification](../../docs/verification/workspace-jobs-plugins-cli.md)
+Open a portable workspace and choose **Jobs and schedules** beside the workspace name. Inspect a job's schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../docs/design/workspace-schedules-v1/example/datastratum.yaml) · [CLI usage](../cli/README.md) · [Verification](../../docs/verification/workspace-jobs-plugins-cli.md)
 
 ### Export a query page with a local formatter
 
@@ -700,6 +708,8 @@ Build or obtain a `.dsplugin` for your operating system and CPU. Open **Export f
 Choose **New connection**, then **SQL Server**. Enter the database host and port, an optional database name and your SQL login. An empty database field starts in `master`. Enter the password through **Open native entry**, then choose **Test connection**, **Save profile** and **Connect**. Verified TLS checks the database certificate and hostname. Choose a private CA under **Transport & trust** when needed. **Plain text** requests an unencrypted database connection, subject to the server’s encryption policy. The test and connection show the transport negotiated with the server.
 
 Expand the connected server in Explorer to choose an accessible database. Opening another database or choosing **Open in New Window** uses the saved login while its credential is available. SQL editors and Table Data open their own sessions for the selected database. Each editor tracks its own transaction and supports T-SQL batches, ordered result sets and cancellation.
+
+If you choose **Run** while the SQL editor is still looking up completion suggestions, the editor shows that it is waiting. **Cancel**, switching away, or starting to close the tab cancels a waiting submission. Once the batch reaches SQL Server, check the execution receipt and transaction state before deciding whether to run anything again.
 
 The environment launcher remains available with `datastratum-desktop --connect-env --engine sqlserver`. The Linux x64 workbench fixture uses SQL Server 2022 CU20. SQL Server 2025 qualification remains open. [Environment settings](../cli/README.md) · [Driver limits and conformance](../../crates/sqlserver/README.md)
 

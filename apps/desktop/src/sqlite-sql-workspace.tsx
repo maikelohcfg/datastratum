@@ -33,7 +33,7 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
       sessionId:receipt.sessionId,table:scope.kind==="columns" ? scope.table : null,prefix,
     }),
   }),[receipt.sessionId]);
-  const {host,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation}=useLocalSqlDraft({
+  const {host,tabId,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation}=useLocalSqlDraft({
     id,name,engine:"sqlite",starter:"",visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,catalog,
   });
   const dirty=!!draft.source;
@@ -45,7 +45,7 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
     requestAnimationFrame(()=>void run.start({sql,start:0,end:0,scope:"statement"},()=>current.current
       && issued===activation.current && !document.querySelector("dialog[open]")));
   }
-  return <section role="tabpanel" className="sql-document mysql-query" id={"sqlite-query-"+id} aria-labelledby={"sqlite-tab-"+id} hidden={!visible}>
+  return <section role="tabpanel" className="sql-document mysql-query" id={"sqlite-query-"+id} aria-labelledby={tabId} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
       <span className={available && !lost?"target-tag":"target-tag inactive"}><span className="connection-dot"/>{receipt.access==="read_only" ? "Read only" : "Read and write"}</span><Icon name="database"/>
       <strong className="target-connection"><bdi>{receipt.name}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>main</bdi></code></div>

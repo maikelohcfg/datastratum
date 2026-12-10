@@ -18,6 +18,15 @@ class QuerySurface(paired.Surface):
                          (node.get_name() or "").startswith(f"SQL editor query-{number}.sql")
                          and node.get_state_set().contains(ui.Atspi.StateType.EDITABLE))
 
+    def select_prior_editor(self):
+        name = "query-1.sql"
+        tab = self.wait("previous SQL editor tab", lambda node:
+                        node.get_role_name() == "page tab" and
+                        (node.get_name() == name or node.get_name().startswith(name + " ")))
+        self.key_action(tab.get_name())
+        self.wait("previous SQL editor selected", lambda node:
+                  node.get_name() == tab.get_name() and node.get_state_set().contains(ui.Atspi.StateType.SELECTED))
+
     def exact_plan(self):
         summary = self.wait("exact client response", lambda n:
                             (n.get_name() or "").startswith("Exact client response") and n.get_n_actions() > 0)
@@ -65,7 +74,7 @@ class QuerySurface(paired.Surface):
         assert self.editor(1).grab_focus()
         assert self.copy_focused_sql() == prior
         receipts = ui.sql_receipts()
-        self.press("orders")
+        self.press_schema_action("public", "orders")
         self.press("External clients")
         client = paired.ExternalClient(self.read_config())
 
@@ -109,7 +118,7 @@ class QuerySurface(paired.Surface):
                       (n.get_name() or "").startswith("Value for $1") and n.get_text_iface()
                       and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
             self.action("Close Parameters")
-            self.key_action("query-1.sql")
+            self.select_prior_editor()
             assert self.editor(1).grab_focus() and self.copy_focused_sql() == prior
             self.press("External clients")
             self.label("SQL draft opened")

@@ -12,7 +12,7 @@ import { duckdbDataRelations, duckdbSource, sameSource, sourceLabel, sourceProbl
 import { Icon } from "./icons";
 import { RailBrand } from "./brand";
 import {CommandPalette} from "./layout";
-import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation} from "./workspace-documents";
+import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import {CloseReview} from "./workbench";
 import {useDuckdbQueryTabs} from "./use-duckdb-query-tabs";
 import {liveDiagram} from "./live-diagram-native";
@@ -25,6 +25,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   receipt: DuckdbSourceReceipt; confirmed: boolean; retired: DuckdbSourceError | null;
   accept: (next: WorkbenchContext) => void; reselect: () => void;
 }) {
+  const documentTabId = useDocumentTabId();
   const workspace = useContext(WorkspaceKey);
   const shared = useContext(WorkspacePresentation);
   const [receiptOpen, setReceiptOpen] = useState(!shared);
@@ -211,6 +212,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const problem = retired && sourceProblem(retired,receipt.kind);
   const status = retired ? "Session ended" : live ? "Connected" : "Session unconfirmed";
   useExplorerAction(action => {
+    if (action.kind === "query" && action.sessionId !== receipt.sessionId) return true;
     if (action.kind === "receipt") { focusReceipt(); return true; }
     if (action.kind === "diagram" && live) { openDiagram(); return true; }
     if (action.kind === "diagram-object" && live) {
@@ -262,7 +264,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
       {(dataPending||dataProblem) && <p className="sqlite-query-notice" role="status">{dataProblem||"Opening table data…"}</p>}
       {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
-      <div hidden={panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby="duck-tab">
+      <div hidden={panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby={documentTabId("duck-tab")}>
         <section className="duck-receipt" aria-label="DuckDB connection receipt">
           <header className="duck-head"><span className="duck-badge"><Icon name={database ? "database" : "table"}/></span>
             <div><small>DuckDB · {sourceLabel[receipt.kind]}</small><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
@@ -286,7 +288,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
             choose={id=>{queries.invalidate();choose(id);}} newQuery={newQuery} canOpen={!!canOpen} browseData={()=>void browseData()}/>}
         </section>
       </div>
-      {diagramOpen && <div className="live-diagram-panel" id="duck-diagram" role="tabpanel" aria-labelledby="duck-diagram-tab" hidden={panel !== "diagram"}>
+      {diagramOpen && <div className="live-diagram-panel" id="duck-diagram" role="tabpanel" aria-labelledby={documentTabId("duck-diagram-tab")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={database && receipt.path ? {filePath: receipt.path} : undefined}
           catalogKind={database ? "table" : "file"}

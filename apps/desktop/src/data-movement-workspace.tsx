@@ -16,7 +16,13 @@ import "./transfer.css";
 import "./data-movement.css";
 
 type InitialSource = { workspaceId?: string; sessionId?: string; schema?: string; object?: string };
-type Props = { mode: MovementMode; initialSource?: InitialSource; close?: () => void };
+export type MovementWorkspaceStatus = {
+  configured: boolean;
+  executing: boolean;
+  source: MovementEndpointId | null;
+  objects: DiagramObjectRef[];
+};
+type Props = { mode: MovementMode; initialSource?: InitialSource; close?: () => void; report?: (status: MovementWorkspaceStatus) => void };
 
 const engine = {
   postgres: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", sqlite: "SQLite", duckdb: "DuckDB",
@@ -257,7 +263,7 @@ function ReviewDetails({ review }: { review: MovementReview }) {
 type Repair = { original: MovementTableRequest; choice: TableChoice; metadata?: MovementTableReview; edited: boolean };
 type ResumePlan = { id: string; request: MovementRequest; sourceKey: string; destinationKey: string; repair?: Repair };
 
-export default function DataMovementWorkspace({ mode, initialSource, close }: Props) {
+export default function DataMovementWorkspace({ mode, initialSource, close, report }: Props) {
   const migration = mode === "migrate";
   const title = migration ? "Migrate schema and data" : "Transfer data";
   const [endpoints, setEndpoints] = useState<MovementEndpoint[]>([]);
@@ -310,6 +316,10 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   const canReviewTables = destinationMatches && !destination?.writeBlocker && !!namespace && !destinationCatalog.loading && !destinationCatalog.error
     && readyTables.length === sources.length && readyTables.some(table => table.action !== "skip");
   const executing = receipt?.phase === "running" || awaiting !== null;
+  const configured = !!(review || receipt || resume || awaiting || setupDraft || loadedSetup || dirty || destinationKey
+    || (source && !initialMatch(source, initialSource)) || (migration && sources.length));
+  const configuredSource = receiptRequest?.source ?? source?.id ?? null;
+  const configuredObjects = receiptRequest?.sourceObjects ?? sources;
   const disabled = !!busy || executing;
   const uncertain = history.find(item => item.receipt.phase === "outcome_unknown");
   const resumable = !!receipt?.resumable && !!receiptRequest?.tables?.length;
@@ -327,6 +337,10 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
     const reasons = setupDraft.review.tables?.find(row => objectKey(row.table.source) === key)?.issues;
     return [key, reasons?.length ? reasons : ["The table schema changed. Check the saved mappings and match key."]];
   }));
+
+  useLayoutEffect(() => {
+    report?.({ configured, executing, source: configuredSource, objects: configuredObjects });
+  }, [report, configured, executing, configuredSource, configuredObjects]);
 
   useEffect(() => {
     live.current = true;

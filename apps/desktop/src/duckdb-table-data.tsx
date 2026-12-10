@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import {useLayoutEffect, useRef, useState} from "react";
 import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTableDirection, TableEditRequest} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
@@ -41,6 +42,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   initial:DuckdbDataPage; receipt:DuckdbSourceReceipt; name:string; schema?:string; visible:boolean; available:boolean; check:()=>void;
   update:(page:DuckdbDataPage)=>void; revealInExplorer?:()=>void;
 }) {
+  const documentTabId = useDocumentTabId();
   const [page,setPage]=useState(initial),[position,setPosition]=useState<Position>({row:0,column:0});
   const [pending,setPending]=useState(false),[problem,setProblem]=useState(""),[uncertain,setUncertain]=useState(false);
   const [modal,setModal]=useState<"inspect"|"insert"|"batch"|"columns"|null>(null);
@@ -141,7 +143,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     : page.columnOptions?.length>columns.length?"Editing requires all table columns. This column selection is read-only."
     :"Editing requires supported stored columns.";
   return <section className="mt-workspace st-workspace duck-data-workspace" role="tabpanel" ref={root}
-    hidden={!visible} aria-labelledby={"duck-data-tab-"+page.dataId} id={"duck-data-"+page.dataId}>
+    hidden={!visible} aria-labelledby={documentTabId("duck-data-tab-"+page.dataId)} id={"duck-data-"+page.dataId}>
     <div className="sc-target"><Icon name="database"/><strong>{catalogText(receipt.name).text}</strong>
       {schema && <><span>/</span><code>{catalogText(schema).text}</code></>}<small>{page.canWrite?"Read and write":"Read only"}</small>
     </div>

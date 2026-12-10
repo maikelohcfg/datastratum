@@ -16,6 +16,8 @@ Review up to 50 staged inserts, updates and deletions before applying them in on
 
 The live diagram can review table and column renames, added columns and ordered foreign keys. The driver checks the selected tables’ native definitions under a transaction lock before executing the reviewed SQL.
 
+Schema migration requires SQL Server `VIEW DEFINITION` on each table whose schema DataStratum reviews. The driver blocks schema migration when SQL Server withholds the definition or reports a feature that cannot be represented exactly.
+
 ## Disposable x64 conformance
 
 On the licensed, supported x64 host, start this checkout’s optional SQL Server service using the instructions in [fixtures/README.md](../../fixtures/README.md). Then run this command from the checkout:
@@ -26,7 +28,7 @@ python3 crates/sqlserver/tests/fixture.py
 
 The runner verifies the checkout-specific Compose labels and loopback port. It creates a two-day private CA and localhost leaf certificate, temporarily configures and restarts that fixture service, provisions a disposable database and limited logins, runs conformance, then restores the original server TLS configuration and removes the generated database and logins. It refuses to reuse an existing database or interrupted qualification directory. Pass `--desktop` to also exercise the saved connection profile and native file export worker against the same fixture. The stock Compose image is SQL Server 2022. Use `--major 17` on a separately provisioned 2025 service. Requirements are Docker Compose, OpenSSL 1.1.1 or newer, Python 3 and the project Rust toolchain.
 
-For a manually provisioned server, the ignored integration test requires a project-owned local SQL Server Developer 2022 or 2025 running on a supported x64 host. The operator provisions the server and handles licensing. Provide a private TLS CA outside system trust and a server certificate with the single DNS SAN `localhost`. Forward the instance to localhost TCP port 11433. In this disposable instance create an empty database named `datastratum_driver_fixture`. Grant the fixture login `CREATE TABLE` on the database and `ALTER`, `SELECT`, `INSERT`, `UPDATE`, `DELETE` and `REFERENCES` on its `dbo` schema. Store its password and the CA PEM in local private files. The repository supplies a pinned optional SQL Server 2022 fixture under the `sqlserver-x64` compose profile.
+For a manually provisioned server, the ignored integration test requires a project-owned local SQL Server Developer 2022 or 2025 running on a supported x64 host. The operator provisions the server and handles licensing. Provide a private TLS CA outside system trust and a server certificate with the single DNS SAN `localhost`. Forward the instance to localhost TCP port 11433. In this disposable instance create an empty database named `datastratum_driver_fixture`. Grant the fixture login `CREATE TABLE` on the database and `ALTER`, `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `REFERENCES` and `VIEW DEFINITION` on its `dbo` schema. Store its password and the CA PEM in local private files. The repository supplies a pinned optional SQL Server 2022 fixture under the `sqlserver-x64` compose profile.
 
 Set the variables below on the fixture host. Use major version 16 for SQL Server 2022 and 17 for 2025. The test prints only the observed version, edition and client platform.
 

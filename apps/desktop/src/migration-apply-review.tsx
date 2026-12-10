@@ -56,9 +56,9 @@ export function ReviewedChanges({ status, section = "steps", fresh = false }: {
     {page.error ? <ReadError text={page.error} retry={page.retry}/> : !page.value ? <p className="snap-notice" role="status">Reading migration evidence…</p> :
     <>
       {fresh ? <table><thead><tr><th scope="col">Object</th><th scope="col">Expected</th><th scope="col">Observed</th></tr></thead>
-        <tbody>{page.value.items.map(row => <tr key={JSON.stringify(row.object)}><td>{row.label}<br/><code>{identifier(row.object.table)} · {identifier(row.object.name)}</code></td>
+        <tbody>{page.value.items.map((row,i) => <tr key={cursor.offset+i}><td>{row.label}<br/><code>{identifier(row.object.table)} · {identifier(row.object.name)}</code></td>
           <td><code>{catalogText(row.expected).text}</code></td><td><code>{row.observed === null ? "Unavailable" : catalogText(row.observed).text}</code>{row.matches === false && <p>Differs</p>}</td></tr>)}</tbody></table> :
-        <ol className="ma-list" start={cursor.offset + 1}>{page.value.items.map((row,i) => <li key={JSON.stringify(row.object)}>
+        <ol className="ma-list" start={cursor.offset + 1}>{page.value.items.map((row,i) => <li key={cursor.offset+i}>
           <span className="ma-marker" aria-hidden="true">{cursor.offset + i + 1}</span>
           <div><h3>{row.label} · <code>{identifier(row.object.name)}</code>{status.destructiveSteps.includes(cursor.offset + i + 1) &&
             <span className="mp-risk mp-destructive">Destructive</span>}</h3><p>{catalogText(row.expected).text}</p></div></li>)}</ol>}

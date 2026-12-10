@@ -20,6 +20,25 @@ def label_text(value):
 
 
 class Catalog(sqlite_files.LocalFile):
+    def receipt(self, filename):
+        def available(node):
+            label = node.get_name() or ""
+            return node.get_role_name() in ("push button", "page tab", "radio button") and (
+                label in ("Browse objects", "Connection details", "Connection")
+                or label == filename
+                or label.startswith(filename + " Open")
+            )
+
+        control = self.wait("SQLite receipt or Explorer file", available)
+        label = control.get_name()
+        if label == "Browse objects":
+            return
+        if label == filename or label.startswith(filename + " Open"):
+            if not control.get_state_set().contains(ui.Atspi.StateType.EXPANDED):
+                self.action(label)
+            label = "Connection details"
+        self.action(label)
+
     def catalog_text(self, expected):
         page = re.fullmatch(r"(Objects|Columns) (\d+)–(\d+)", expected)
         if page:
@@ -55,12 +74,49 @@ class Catalog(sqlite_files.LocalFile):
             ),
         )
 
-    def object_names(self):
-        return [
-            n.get_name()
-            for n in ui.accessible_nodes(self.application)
-            if n.get_role_name() == "push button" and (n.get_name() or "").startswith("Inspect ")
-        ]
+    def catalog_snapshot(self):
+        pending = [self.application]
+        headings, names, columns = set(), [], False
+        while pending:
+            node = pending.pop()
+            if node is None:
+                return None
+            node.clear_cache()
+            role = node.get_role_name()
+            label = node.get_name() or ""
+            if role == "heading":
+                headings.add(label)
+            elif role == "push button" and label.startswith("Inspect "):
+                names.append(label_text(label))
+            if label == "Column definitions":
+                columns = True
+            pending.extend(node.get_child_at_index(i) for i in reversed(range(node.get_child_count())))
+        if {"Database catalog", "Objects"} <= headings:
+            return names, columns
+        return None
+
+    def assert_objects(self, expected, columns_absent=False):
+        expected = [label_text(name) for name in expected]
+        deadline = time.monotonic() + ui.WAIT
+        observed = None
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError("The desktop exited while reading the SQLite catalog")
+            while ui.GLib.MainContext.default().iteration(False):
+                pass
+            try:
+                # A retired AT-SPI node invalidates the entire sample, including an
+                # apparently empty catalog. Start again with the live application tree.
+                snapshot = self.catalog_snapshot()
+            except ui.GLib.Error:
+                snapshot = None
+            if snapshot is not None:
+                observed = snapshot
+                names, columns = snapshot
+                if names == expected and (not columns_absent or not columns):
+                    return
+            time.sleep(0.12)
+        raise RuntimeError(f"Catalog objects or columns differ from the fixture. Expected names: {expected}. Last complete sample: {observed}.")
 
     def rows(self, count, expected):
         last = {}
@@ -113,18 +169,10 @@ class Catalog(sqlite_files.LocalFile):
                 self.pick("Choose file…", args[0], "open")
             elif op == "text":
                 self.catalog_text(args[0])
-            elif op == "tab":
-                tab = self.wait(
-                    args[0] + " tab", lambda n: n.get_name() == args[0] and n.get_role_name() == "page tab"
-                )
-                if not tab.grab_focus():
-                    raise RuntimeError("Cannot focus the chosen catalog tab")
-                self.keyboard.keys("space")
+            elif op == "receipt":
+                self.receipt(args[0])
             elif op == "objects":
-                if [label_text(name) for name in self.object_names()] != [label_text(name) for name in args[0]]:
-                    raise RuntimeError(
-                        "Visible catalog objects differ from the independently queried SQLite object page"
-                    )
+                self.assert_objects(args[0])
             elif op == "rows":
                 self.rows(*args)
             elif op == "facts":
@@ -133,10 +181,7 @@ class Catalog(sqlite_files.LocalFile):
                 if any("".join((label + value).split()) not in content for label, value in args[0]):
                     raise RuntimeError("Native SQLite table flags differ from the expected object metadata")
             elif op == "withdrawn":
-                if self.object_names() or any(
-                    n.get_name() == "Column definitions" for n in ui.accessible_nodes(self.application)
-                ):
-                    raise RuntimeError("Previously visible definitions survived catalog invalidation")
+                self.assert_objects([], columns_absent=True)
             elif op == "screenshot":
                 self.capture_window(str(self.root / "catalog.png"))
             elif op == "observe":

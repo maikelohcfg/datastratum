@@ -11,7 +11,7 @@ const show=(value:string)=>catalogText(value).text;
 const driver=(value:string)=>value==="postgresql" ? "PostgreSQL" : show(value);
 const environment=(value:string)=>show(value.charAt(0).toUpperCase()+value.slice(1));
 type Props={store:PortableController;target:Target|null;active:boolean;accept:(target:Target)=>void;
-  disconnect:(target:Target)=>Promise<boolean>;receive:(read:()=>Promise<PortableDraft>,name:string)=>Promise<boolean>};
+  disconnect:(target:Target)=>Promise<boolean>;receive:(read:()=>Promise<PortableDraft>,name:string)=>Promise<boolean>;openSchedules?:()=>void};
 function FileList({view,path,select}:{view:PortableWorkspaceView;path:string;select:(path:string)=>void}){
   const file=view.files.find(f=>f.path===path);
   return <section className="port-card"><header><h2>Portable files</h2><p>{show(view.folder)} · version {view.version}</p></header>
@@ -25,7 +25,7 @@ function Connection({r,connected,resolve,locked}:{r:WorkspaceReference;connected
       {r.mapping && <><dt>Database</dt><dd>{show(r.mapping.database)}</dd><dt>Session</dt><dd>{connected?"Connected":"Disconnected"}</dd></>}</dl>
     <button className="port-button" disabled={locked} onClick={resolve}>{r.mapping && !r.stale ? "Review local mapping" : "Resolve connection…"}</button></div>;
 }
-export default function PortableWorkspace({store,target,active,accept,disconnect,receive}:Props){
+export default function PortableWorkspace({store,target,active,accept,disconnect,receive,openSchedules}:Props){
   const {view:v,act}=store;
   const [step,setStep]=useState<"overview"|"trust"|"map">("overview"),[path,select]=useState("");
   const [extra,setExtra]=useState<{profiles:PortableWorkspaceView["profiles"];after:string|null}|null>(null);
@@ -63,7 +63,8 @@ export default function PortableWorkspace({store,target,active,accept,disconnect
     step==="trust" ? "Review workspace trust" : step==="map" ? "Resolve local connection" : show(v.name);
   return <div className="port-scroll"><div className="port-surface">
     <div className="port-crumb">Workspace{v && !v.problem && <> / {show(v.name)}</>}</div>
-    <header className="port-title"><h1 ref={title} tabIndex={-1}>{name}</h1>{v && !v.problem && <span>{step==="trust" ? "Local decision" : step==="map" ? "Private mapping" : tag}</span>}</header>
+    <header className="port-title"><h1 ref={title} tabIndex={-1}>{name}</h1>{v && !v.problem && <span>{step==="trust" ? "Local decision" : step==="map" ? "Private mapping" : tag}</span>}
+      {openSchedules && v && !v.problem && store.available && step==="overview" && <button className="port-button" onClick={openSchedules}>Jobs and schedules</button>}</header>
     {v?.trustProblem && <p className="port-note" role="status">{show(v.trustProblem)}</p>}
     {store.notice && <p className="port-note" role="status">{store.notice} {!store.available && <button className="port-button" onClick={()=>void store.refresh()}>Refresh workspace</button>}</p>}
     {!v || v.problem ? <section className="port-card"><header><h2>{v?.problem ? "Workspace folder unavailable" : "Workspace folder"}</h2></header>

@@ -19,7 +19,7 @@ class RowSurface(paired.Surface):
                               "postgres", "ds_shell_reader", secret)
         finally:
             secret[:] = bytes(len(secret))
-        self.press("orders")
+        self.press_schema_action("public", "orders")
         self.press("External clients")
         client = paired.ExternalClient(self.read_config())
         def tool(name, args):

@@ -429,6 +429,8 @@ fn duckdb_sql(path: &Path, sql: &str) {
         .arg(
             r#"
 import ctypes as c, os, sys
+if os.name == "posix":
+    os.umask(0o077)
 lib = c.CDLL(sys.argv[1])
 ptr = c.c_void_p
 db, connection = ptr(), ptr()
@@ -464,6 +466,15 @@ fn duckdb_and_parquet_move_large_values_with_exact_integer_columns() {
     const TABLE: &str = "CREATE TABLE payloads(
         id INTEGER PRIMARY KEY, serial INTEGER NOT NULL, label TEXT NOT NULL, payload BLOB NOT NULL
     );";
+    #[cfg(unix)]
+    let files = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    };
+    #[cfg(not(unix))]
     let files = tempfile::tempdir().unwrap();
     let sqlite_path = files.path().join("source.sqlite3");
     let return_path = files.path().join("return.sqlite3");

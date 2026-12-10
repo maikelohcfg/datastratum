@@ -1,4 +1,4 @@
-use super::{fixture, run};
+use super::{fixture, read_fixture, run};
 use datastratum_core::{
     FilterOperator, MovementRowDisposition as Disposition, MovementWriteMode as Mode,
     TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery, TableSort, Value,
@@ -671,6 +671,11 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
     assert!(!schema.unsupported);
     assert_eq!(schema.indexes[0][0], Value::Text(format!("ix_{prefix}")));
     assert_eq!(schema.indexes[0][3], Value::Bool(true));
+    if let Some(readonly) = read_fixture() {
+        let mut reader = Session::connect(readonly).await.unwrap();
+        let table = reader.grid_table(target.id).await.unwrap();
+        assert!(reader.movement_schema(&table).await.unwrap().unsupported);
+    }
 
     let mut destination = Session::connect(fixture()).await.unwrap();
     let columns = ["id", "amount", "label", "observed"]

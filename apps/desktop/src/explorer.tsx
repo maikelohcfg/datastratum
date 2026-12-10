@@ -20,13 +20,15 @@ export type Source = { workspace: string; context: SessionContext };
 export type DatabaseSource = { workspace: string; target: Target };
 type Dispatch = (workspace: string, action: ExplorerAction) => void;
 type ReserveSelection = () => Select;
-type Select = (workspace: string, query: boolean, label: string) => void;
+type Selection = { workspace: string; sessionId: string; query: boolean; label: string };
+type Select = (selection: Selection | null) => void;
 type Page<T> = { entries: T[]; next: string | null; message?: string | null };
 
 type Navigation = {
   activeObject: ScopedExplorerObject | null;
   reveal: ExplorerReveal | null;
   liveDatabases: DatabaseSource[];
+  sessionAvailable: (workspace: string, sessionId: string) => boolean;
   parentWorkspace: (key: string) => string;
   notice: (message: string) => void;
   clearReveal: () => void;
@@ -87,9 +89,9 @@ function usePages<T>(read: (after: string | null) => Promise<Page<T>>) {
   return { ...pages, busy, error, started, more: () => void load(pages.next), reload: () => void load(null) };
 }
 
-function PageStatus({ page, empty, more, auto = false }: {
-  page: Pick<ReturnType<typeof usePages>, "busy" | "error" | "message" | "entries" | "next" | "more" | "reload">;
-  empty: string; more: string; auto?: boolean;
+function PageStatus({ page, empty, partial, more, auto = false }: {
+  page: Pick<ReturnType<typeof usePages>, "busy" | "error" | "message" | "entries" | "next" | "more" | "reload" | "started">;
+  empty: string; partial?: string; more: string; auto?: boolean;
 }) {
   const sentinel = useRef<HTMLLIElement>(null);
   const morePage=useRef(page.more); morePage.current=page.more;
@@ -101,10 +103,11 @@ function PageStatus({ page, empty, more, auto = false }: {
     observer.observe(node);
     return () => observer.disconnect();
   },[auto,page.busy,page.error,page.next]);
+  const emptyMessage = page.next ? partial : empty;
   return <>{page.busy && <li className="tree-note" role="status">Loading…</li>}
     {page.error && <li className="tree-note" role="status">{page.error} <button className="text-action" onClick={page.reload}>Retry</button></li>}
     {page.message && <li className="tree-note" role="status">{page.message}</li>}
-    {!page.busy && !page.error && !page.message && !page.entries.length && <li className="tree-note">{empty}</li>}
+    {page.started && !page.busy && !page.error && !page.message && !page.entries.length && emptyMessage && <li className="tree-note" role="status">{emptyMessage}</li>}
     {page.next && <li ref={sentinel}><button className="text-action explorer-more" disabled={page.busy} onClick={page.more}>{more}</button></li>}
   </>;
 }
@@ -238,7 +241,7 @@ function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSo
   const [visited, setVisited] = useState(launchDefault);
   useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   return <Branch name={schema} icon="schema" open={open} toggle={() => {
-    select(source.workspace, true, source.target.connectionName + " / " + source.target.database);
+    select({ workspace: source.workspace, sessionId: source.target.sessionId, query: true, label: source.target.connectionName + " / " + source.target.database });
     setVisited(true); setOpen(value => !value);
   }}>
     {visited && <ul className="explorer-children" hidden={!open}>
@@ -381,12 +384,12 @@ function DatabaseContents({ source, dispatch, select }: { source: DatabaseSource
     ]}/><Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Keyspace diagram</Action></>;
   }
   if (isSqlServer(target.engine)) return <>
-    <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
+    <Action icon="code" run={() => dispatch(workspace, { kind: "query", sessionId: target.sessionId })}>New SQL editor</Action>
     <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>Database diagram</Action>
     <ObjectSearch>{search => <SqlServerObjectPages key={search} source={source} dispatch={dispatch} search={search}/>}</ObjectSearch>
   </>;
   return <>
-    <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>
+    <Action icon="code" run={() => dispatch(workspace, { kind: "query", sessionId: target.sessionId })}>New SQL editor</Action>
     {mysqlFamily(target.engine) ? <>
       <Action icon="plug" run={() => dispatch(workspace, { kind: "receipt" })}>Connection details</Action>
       <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>
@@ -438,10 +441,10 @@ function SqlServerObjectPages({ source, dispatch, search }: { source: DatabaseSo
   })}/><PageStatus page={page} empty="No visible tables or views" more="More objects"/></>;
 }
 
-function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelection, current, initiallyOpen = false, liveScopes, close }: {
+function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelection, current, initiallyOpen = false, close }: {
   server: DatabaseSource; name: string; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null; initiallyOpen?: boolean;
-  liveScopes: string[]; close: (scope: string) => void;
+  close: (scope: string) => void;
 }) {
   const navigation = useContext(ExplorerNavigation)!;
   const reveal = navigation.reveal && navigation.parentWorkspace(navigation.reveal.workspace) === server.workspace
@@ -451,7 +454,8 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   const [open, setOpen] = useState(initiallyOpen || !!reveal);
   const [visited, setVisited] = useState(initiallyOpen || !!reveal);
   const [heldSource, setSource] = useState<DatabaseSource | null>(name === server.target.database ? server : null);
-  const source = known ?? (heldSource && liveScopes.includes(heldSource.workspace) ? heldSource : null);
+  const candidate = known ?? heldSource;
+  const source = candidate && navigation.sessionAvailable(candidate.workspace, candidate.target.sessionId) ? candidate : null;
   useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -459,16 +463,17 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   const opening = useRef(false);
   const query = server.target.engine !== "MongoDB" && !keyFamily(server.target.engine);
   const label = server.target.connectionName + " / " + name;
+  const selected = (source: DatabaseSource): Selection => ({ workspace: source.workspace, sessionId: source.target.sessionId, query, label });
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   async function admit() {
-    if (source) { select(source.workspace, query, label); return; }
+    if (source) { select(selected(source)); return; }
     if (opening.current) return;
     opening.current = true;
     const choose = reserveSelection();
     setError(""); setPending(true);
     try {
       const connected = await connect(server, name);
-      if (mounted.current) { setSource(connected); choose(connected.workspace, query, label); }
+      if (mounted.current) { setSource(connected); choose(selected(connected)); }
     } catch (reason) {
       if (mounted.current) setError(nativeMessage(reason, "The server could not open this database."));
     } finally {
@@ -485,7 +490,7 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
       run: () => dispatch(source.workspace, { kind: "migrate-database", sessionId: source.target.sessionId }) }] : undefined}
     actions={source && source.workspace !== server.workspace ? <button className="icon-button explorer-node-action"
       aria-label={"Disconnect database " + name} title="Disconnect database" onClick={() => close(source.workspace)}><Icon name="plug"/></button> : undefined}
-    toggle={() => { if (!open) { setVisited(true); void admit(); } else if (source) select(source.workspace, query, label); setOpen(!open); }}>
+    toggle={() => { if (!open) { setVisited(true); void admit(); } else if (source) select(selected(source)); setOpen(!open); }}>
     {visited && <ul className="explorer-children" hidden={!open}>
       {source && <DatabaseContents source={source} dispatch={dispatch} select={select}/>}
       {!source && !pending && !error && <Action icon="plug" run={() => void admit()}>Open database</Action>}
@@ -495,10 +500,10 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   </Branch>;
 }
 
-function ServerDatabases({ server, connect, dispatch, select, reserveSelection, current, hidden, liveScopes, close }: {
+function ServerDatabases({ server, connect, dispatch, select, reserveSelection, current, hidden, close }: {
   server: DatabaseSource; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null; hidden: boolean;
-  liveScopes: string[]; close: (scope: string) => void;
+  close: (scope: string) => void;
 }) {
   const page = usePages(async after => {
     if (server.target.environmentLaunched) return { entries: [], next: null };
@@ -513,7 +518,7 @@ function ServerDatabases({ server, connect, dispatch, select, reserveSelection, 
   const all = new Set([server.target.database, ...page.entries, ...submitted, ...held].filter(Boolean));
   return <ul className="explorer-children" hidden={hidden}>
     {[...all].map(database => <DatabaseBranch key={database} name={database} server={server} connect={connect} dispatch={dispatch}
-      select={select} reserveSelection={reserveSelection} current={current} initiallyOpen={submitted.includes(database) || server.target.environmentLaunched && database === server.target.database} liveScopes={liveScopes} close={close}/>)}
+      select={select} reserveSelection={reserveSelection} current={current} initiallyOpen={submitted.includes(database) || server.target.environmentLaunched && database === server.target.database} close={close}/>)}
     {!server.target.environmentLaunched && <>
       <PageStatus page={page} empty="No additional databases listed" more="More databases"/>
       <Action icon="plus" run={() => setManual(value => !value)}>Enter database name…</Action>
@@ -529,10 +534,10 @@ function ServerDatabases({ server, connect, dispatch, select, reserveSelection, 
   </ul>;
 }
 
-function ConnectedServer({ source, connect, dispatch, select, reserveSelection, current, profile, close, newWindow, liveScopes }: {
+function ConnectedServer({ source, connect, dispatch, select, reserveSelection, current, profile, close, newWindow }: {
   source: DatabaseSource; connect: (source: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null;
-  profile: () => void; close: (scope: string) => void; newWindow?: () => void; liveScopes: string[];
+  profile: () => void; close: (scope: string) => void; newWindow?: () => void;
 }) {
   const navigation = useContext(ExplorerNavigation)!;
   const reveal = navigation.reveal && navigation.parentWorkspace(navigation.reveal.workspace) === source.workspace ? navigation.reveal : null;
@@ -542,7 +547,8 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
   const { workspace, target } = source;
   return <Branch name={target.connectionName} icon="server" open={open}
     meta={`${target.engine} · ${target.environment} · Connected`} toggle={() => {
-      select(workspace, !!target.database && !keyFamily(target.engine) && target.engine !== "MongoDB", target.connectionName + " / " + target.database);
+      select({ workspace, sessionId: target.sessionId, query: !!target.database && !keyFamily(target.engine) && target.engine !== "MongoDB",
+        label: target.connectionName + " / " + target.database });
       setVisited(true); setOpen(value => !value);
     }} actions={<details className="explorer-actions" onClick={event=>{
       if(!(event.target instanceof Element) || !event.target.closest(".explorer-menu button"))return;
@@ -559,7 +565,7 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
         {newWindow && <button onClick={newWindow}><Icon name="external"/>Open in New Window</button>}
         <button onClick={() => close(workspace)}><Icon name="plug"/>Disconnect</button>
       </div></details>}>
-    {visited && <ServerDatabases server={source} connect={connect} dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} hidden={!open} liveScopes={liveScopes} close={close}/>}
+    {visited && <ServerDatabases server={source} connect={connect} dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} hidden={!open} close={close}/>}
   </Branch>;
 }
 
@@ -600,7 +606,8 @@ function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string;
       return { name: object.name, icon: object.kind === "view" ? "view" : "table", object: id, current: matchingObject(current, id), run,
         menu: objectMenu(workspace, id, run, dispatch, notice, object.kind === "table", object.kind !== "virtual") };
     })}/>
-    <PageStatus page={{ ...page, entries }} empty={key ? "No matching objects" : "No visible objects"} more="More objects" auto={!key}/></>;
+    <PageStatus page={{ ...page, entries }} empty={key ? "No matching objects" : "No visible objects"}
+      partial={key ? "No matches in the loaded objects." : undefined} more={key ? "Search more objects" : "More objects"} auto={!key}/></>;
 }
 
 function LocalSource({ source, dispatch, select, close }: { source: Source; dispatch: Dispatch; select: Select; close: () => void }) {
@@ -615,7 +622,8 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
   const name = context.state === "analytics" ? "Local analytics" : context.receipt.name;
   return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
     const query = context.state === "sqlite" || context.state === "duckdb" && !context.receipt.writable;
-    select(workspace, query, name); setVisited(true); setOpen(value => !value);
+    select(hasSession ? { workspace, sessionId: context.receipt.sessionId, query, label: name } : null);
+    setVisited(true); setOpen(value => !value);
   }} menu={hasSession && (context.state === "sqlite" || context.state === "duckdb")
     ? [{ label: "Transfer data…", icon: "activity", run: () => dispatch(workspace, { kind: "transfer-database", sessionId: context.receipt.sessionId }) },
       ...(context.state === "sqlite" || context.receipt.kind === "database" ? [{ label: "Migrate schema and data…", icon: "activity" as const,
@@ -625,7 +633,7 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
       <Action icon="file" run={() => dispatch(workspace, { kind: context.state === "analytics" ? "analytics" : "receipt" })}>
         {context.state === "analytics" ? "Open analytics" : "Connection details"}</Action>
       {live && context.state !== "analytics" && !(context.state === "duckdb" && context.receipt.writable) &&
-        <Action icon="code" run={() => dispatch(workspace, { kind: "query" })}>New SQL editor</Action>}
+        <Action icon="code" run={() => dispatch(workspace, { kind: "query", sessionId: context.receipt.sessionId })}>New SQL editor</Action>}
       {context.state === "sqlite" && <Action icon="schema" run={() => dispatch(workspace, { kind: "catalog" })}>Database catalog</Action>}
       {(context.state === "sqlite" || context.state === "duckdb") &&
         <Action icon="schema" run={() => dispatch(workspace, { kind: "diagram" })}>{context.state === "duckdb" && context.receipt.kind === "parquet" ? "Parquet schema" : "Database diagram"}</Action>}
@@ -643,36 +651,38 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
   </Branch>;
 }
 
-export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, liveScopes, openTransfer, ...navigation }: {
+export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, openTransfer, ...navigation }: {
   sources: Source[]; profiles: ExplorerProfiles; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; close: (workspace: string) => void; openWindow: (profile: string) => void;
-  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; liveScopes: string[]; openTransfer: () => void;
+  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; openTransfer: () => void;
 } & Navigation) {
-  const [selection, setSelection] = useState<{ workspace: string; query: boolean; label: string } | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
   const selectionTicket = useRef(0);
   const reserveSelection: ReserveSelection = () => {
     const issued = ++selectionTicket.current;
     setSelection(null);
-    return (workspace, query, label) => {
-      if (selectionTicket.current === issued) setSelection({ workspace, query, label });
+    return choice => {
+      if (selectionTicket.current === issued) setSelection(choice);
     };
   };
   const select: Select = (...choice) => reserveSelection()(...choice);
-  const chosen = selection?.query && liveScopes.includes(selection.workspace) ? selection : null;
+  const valid = selection && navigation.sessionAvailable(selection.workspace, selection.sessionId);
+  const chosen = valid && selection.query ? selection : null;
+  useLayoutEffect(() => { if (selection && !valid) setSelection(null); }, [selection, valid]);
   const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
-  const current = selection?.workspace ?? null;
-  return <ExplorerNavigation.Provider value={navigation}><aside className="window-explorer" aria-label="Explorer" hidden={hidden}>
+  const current = valid ? selection.workspace : null;
+  return <ExplorerNavigation.Provider value={navigation}><aside id="window-explorer" className="window-explorer" aria-label="Explorer" hidden={hidden}>
     <div className="side-heading"><h1>Explorer</h1><div className="side-actions">
       <button className="icon-button" aria-label="New SQL for selected database" disabled={!chosen}
         title={chosen ? "New SQL · " + chosen.label : "Select a SQL database to open an editor"}
-        onClick={() => { if (chosen) dispatch(chosen.workspace, { kind: "query" }); }}><Icon name="code"/></button><button className="icon-button" id="new-connection" aria-label="New connection"
+        onClick={() => { if (chosen) dispatch(chosen.workspace, { kind: "query", sessionId: chosen.sessionId }); }}><Icon name="code"/></button><button className="icon-button" id="new-connection" aria-label="New connection"
       title="New connection" disabled={atLimit} onClick={() => profiles.open(null)}><Icon name="plus"/></button></div></div>
     <h2 className="side-section">Connections</h2>
     {profiles.failed && <p className="tree-note" role="status">Couldn’t load saved profiles. <button className="text-action" onClick={() => void profiles.reload()}>Reload profiles</button></p>}
     <ul className="explorer-tree">
       {sources.map(({ workspace, context }) => context.state === "connected"
         ? <ConnectedServer key={workspace + context.target.sessionId} source={{ workspace, target: context.target }} connect={connect}
-          dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} liveScopes={liveScopes} profile={() => profiles.open(context.target.connectionId)}
+          dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} profile={() => profiles.open(context.target.connectionId)}
           close={close} newWindow={context.target.environmentLaunched ? undefined : () => openWindow(context.target.connectionId)}/>
         : <LocalSource key={workspace} source={{ workspace, context }} dispatch={dispatch} select={select} close={() => close(workspace)}/>)}
       {profiles.list.filter(profile => !activeProfiles.has(profile.id)).map(profile => <SavedServer key={profile.id} profile={profile}

@@ -203,6 +203,14 @@ function discardTextRowGeometry() {
 
 async function verifyEditorRows(view, rowCount, caretLine, expectTokens = false) {
   await view.locator(".view-line").nth(rowCount - 1).waitFor();
+  await view.page().waitForFunction(({ root, rowCount, caretLine, expectTokens }) => {
+    const rows = [...root.querySelectorAll(".view-line")];
+    const gutter = [...root.querySelectorAll(".line-numbers")].filter(node => /^\d+$/.test(node.textContent));
+    const caret = root.querySelector(".cursor");
+    return rows.length === rowCount && gutter.length === rowCount && caret &&
+      Math.abs(caret.getBoundingClientRect().top - gutter[caretLine - 1].getBoundingClientRect().top) < 1 &&
+      (!expectTokens || (rows[0].textContent.includes("111") && rows[1].textContent.includes("222")));
+  }, { root: await view.elementHandle(), rowCount, caretLine, expectTokens }, { timeout: 2000 });
   const point = await view.evaluate(root => {
     const lines = [...root.querySelectorAll(".view-line")];
     const gutter = [...root.querySelectorAll(".line-numbers")].filter(node => /^\d+$/.test(node.textContent));

@@ -7,7 +7,7 @@ function bridge() {
   const schema="dispatch",taken="Shipment Items";
   const target={connectionId:"profile-A",connectionRevision:3,sessionId:crypto.randomUUID(),schema,database:"fixture_db",connectionName:"Fixture staging",
     environment:"Staging",host:"localhost",port:5432,engine:"PostgreSQL 16",transaction:"Idle"};
-  const f=window.createFixture={target,mode:"",verify:"expected",denied:false,calls:[],created:[]};
+  const f=window.createFixture={target,mode:"",verify:"expected",denied:false,readOnly:false,calls:[],created:[]};
   const err=(kind,message,sqlstate=null)=>({kind,message,sqlstate});
   const quote=id=>'"'+id.replaceAll('"','""')+'"';
   const native=c=>c.dataType==="varchar"?"character varying"+(c.length?"("+c.length+")":""):c.dataType==="timestamptz"?"timestamp with time zone":c.dataType;
@@ -22,7 +22,7 @@ function bridge() {
   }
   // A vacancy lists the default privileges the new table would start with.
   const base=(table,columns=[],definitions=columns.length?[]:f.privileges??[])=>({schema,table,database:"fixture_db",role:f.denied?"ds_reader":"ds_designer",login:"ds_auth",serverVersion:"16.16 (Debian)",
-    maxIdentifierBytes:63,canAlter:!f.denied,fingerprint:columns.length?"table-fingerprint":"absent",columns,definitions});
+    maxIdentifierBytes:63,canAlter:!f.denied&&!f.readOnly,fingerprint:columns.length?"table-fingerprint":"absent",columns,definitions});
   const observed=(table,t)=>base(table,t.columns.map(c=>({name:c.name,nativeType:native(c),nullable:c.nullable && !t.primaryKey?.columns.includes(c.name),
     expression:c.default?.kind==="literal"?"'"+c.default.value+"'":c.default?.kind==="now"?"now()":null})),
     (t.primaryKey?[{kind:"constraint",name:table+"_pkey",definition:"PRIMARY KEY ("+t.primaryKey.columns.map(quote).join(", ")+")"}]:[])
@@ -188,7 +188,11 @@ export async function verifyTableCreate(browser,origin,watch) {
     await btn("Review and apply…").click();await btn("Apply reviewed DDL",dialog).click();await note("Commit acknowledged");
     await btn("Verify from fresh session").click();await note("The created table no longer exists");
 
-    await start("forbidden",{denied:true});await note("CREATE privilege required");assert.equal(await btn("Review SQL…").count(),0);assert.equal(await field("Name",1).count(),0);
+    await start("read_only",{readOnly:true});await note("Table creation unavailable");
+    await note("Read only");await note("Connected as ds_designer.");await note("This connection cannot create a table in the selected schema.");
+    assert.equal(await btn("Review SQL…").count(),0);assert.equal(await field("Name",1).count(),0);assert.equal(await calls("pg_designer_preview"),0);
+    await start("forbidden",{denied:true});await note("Table creation unavailable");
+    assert.equal(await btn("Review SQL…").count(),0);assert.equal(await field("Name",1).count(),0);
     await page.keyboard.press((process.platform==="darwin"?"Meta":"Control")+"+k");
     await page.getByRole("textbox",{name:"Search commands"}).fill("New table");await page.keyboard.press("Enter");
     assert.equal(await page.getByRole("tab",{name:"New table",exact:true}).count(),1);

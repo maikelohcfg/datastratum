@@ -884,7 +884,7 @@ impl Relational for Adapter {
         let capture = connection.movement_schema(&grid).await.map_err(message)?;
         let mut issues = Vec::new();
         if capture.unsupported {
-            issues.push("SQL Server reported a table feature that cannot be represented exactly or withheld complete schema metadata.".into());
+            issues.push("SQL Server reported a table feature that cannot be represented exactly or withheld complete schema metadata. Schema migration requires VIEW DEFINITION on the table.".into());
         }
         let mut indexes = BTreeMap::new();
         for row in capture.indexes {

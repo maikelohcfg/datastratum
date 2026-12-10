@@ -4,7 +4,7 @@ import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} fro
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { KeyGridQuery, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { Icon, type IconName } from "./icons";
 import { KeyInspector, KeyName, KeyState } from "./key-inspector";
 import { byteCount, escapedKey } from "./key-bytes";
@@ -54,6 +54,7 @@ function listState(read: KeyRead) {
 export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss }: {
   target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void; dismiss?: () => void;
 }) {
+  const documentTabId = useDocumentTabId();
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
@@ -279,7 +280,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
       <div className="target-bar" aria-label="Key browser target"><span className="target-tag">{!shownEnded && <span className="connection-dot"/>}{environment}</span>
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>
-      <section id="kb-work" role="tabpanel" aria-labelledby="key-tab" hidden={!keyDocument || hashActive || diagramActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
+      <section id="kb-work" role="tabpanel" aria-labelledby={documentTabId("key-tab")} hidden={!keyDocument || hashActive || diagramActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
@@ -325,7 +326,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
             <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
           {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
       {hash.state && <HashBrowser hash={hash} active={hashActive} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
-      {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby="key-diagram-tab" hidden={!diagramActive}>
+      {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby={documentTabId("key-diagram-tab")} hidden={!diagramActive}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace visible={diagramActive} catalogKind="key_group" layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           available={!ended} load={() => invoke<LiveDiagram>("key_live_diagram", { sessionId: owner.sessionId })}/></Suspense>
       </div>}</main>

@@ -6,7 +6,7 @@ import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { RailBrand } from "./brand";
 import { CommandPalette } from "./layout";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
 import { catalogOwner, useMysqlCatalog, type SourceStatus } from "./mysql-catalog-data";
 import { admittedMysqlIdentity, mysqlFamily } from "./mysql-profile";
@@ -28,6 +28,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   target: Target; profiles: ExplorerProfiles; status:SourceStatus; checkCurrent:()=>void; onBrowse:()=>void;
   editorRisk:RefObject<boolean>;
 }) {
+  const documentTabId = useDocumentTabId();
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
   const [receiptOpen, setReceiptOpen] = useState(!shared);
@@ -104,6 +105,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   useActiveExplorerObject(active && selectedForExplorer ? objectIdentity(selectedForExplorer.snapshot.objectName) : null);
   useExplorerAction(action => {
     if (action.kind === "receipt") { showPanel("connection"); return true; }
+    if (action.kind === "query" && action.sessionId !== target.sessionId) return true;
     if (!active || !hasDatabase) return false;
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
     if (action.kind === "diagram") { showPanel("diagram"); return true; }
@@ -173,7 +175,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       {(tables.busy || tables.error) && <div className="mysql-query-notice" role="status">
         {tables.error || "Updating Table Data session…"}{tables.retry && active && <button className="text-action" onClick={tables.retry}>Check Table Data opening</button>}</div>}
       {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
-      <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby="tab-connection" hidden={panel !== "connection"}>
+      <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby={documentTabId("tab-connection")} hidden={panel !== "connection"}>
       <section className="mysql-receipt" aria-labelledby="workspace-title">
         <header className="mysql-receipt-head"><span className="mysql-glyph"><Icon name="database"/></span><div>
           <div className="eyebrow">{engine && engineLabels[engine]}</div><h1 id="workspace-title" ref={heading} tabIndex={-1}>{hasDatabase ? "Database connection" : "Server connection"}</h1></div>
@@ -199,7 +201,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       </section></section>
       {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
         openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
-      {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden={panel !== "diagram"}>
+      {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby={documentTabId("tab-diagram")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           revealObject={revealExplorer ? object => revealExplorer(objectIdentity(object.name)) : undefined}

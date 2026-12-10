@@ -9,9 +9,10 @@ import { mysqlEditor, mysqlSessionStatus, mysqlTransaction, type MysqlSqlInput }
 import { MysqlSqlResults } from "./mysql-sql-results";
 import { invoke, useOnScreen, type Target } from "./native";
 import { QueryExportButton, useResultExport } from "./query-export";
-import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, type CatalogCompletion, type Draft } from "./sql-editor";
+import { blankDraft, createEditor, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, useSqlEditorActivation, type CatalogCompletion, type Draft } from "./sql-editor";
 import { nativeMessage, rangeLabel } from "./sql-native";
 import { useMysqlEditorRun } from "./use-mysql-editor-run";
+import { useDocumentTabId } from "./workspace-documents";
 import "./sql-workspace.css";
 import "./mysql-sql.css";
 
@@ -36,6 +37,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   visible:boolean;name:string;closing:boolean;update:(id:string,state:MysqlQueryState)=>void;newQuery:()=>void;openProfile:()=>void;checkCurrent:()=>void;
 }) {
   const id=initial.editorId, host=useRef<HTMLDivElement>(null), dock=useRef<HTMLDivElement>(null);
+  const tabId=useDocumentTabId()("mysql-tab-"+id);
   const editor=useRef<ReturnType<typeof createEditor>|null>(null);
   const exportDraft=useRef("");
   const [draft,setDraft]=useState<Draft>(blankDraft), [preview,setPreview]=useState<Preview|null>(null);
@@ -88,10 +90,9 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
     return ()=>{formatJob.current?.abort();history.dispose();editor.current=null;instance.dispose();};
   },[id,name]);
   useLayoutEffect(()=>{editor.current?.view.updateOptions({readOnly:closing});},[closing]);
+  useSqlEditorActivation(shown, editor);
   useEffect(()=>{
     if(!shown){setMenu(null);formatJob.current?.abort();return;}
-    const frame=requestAnimationFrame(()=>{if(!document.querySelector("dialog[open]")) {editor.current?.view.layout();editor.current?.view.focus();}});
-    return ()=>cancelAnimationFrame(frame);
   },[shown]);
   const dirty=!!draft.source;
   useLayoutEffect(()=>{update(id,{snapshot,dirty,busy:busy||run.uncertain});},[update,id,snapshot,dirty,busy,run.uncertain]);
@@ -181,7 +182,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
       if(event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       if(event.key==="F6") {
         event.preventDefault();event.stopPropagation();
-        if(editor.current?.view.hasTextFocus()) document.getElementById("mysql-tab-"+id)?.focus(); else editor.current?.view.focus();
+        if(editor.current?.view.hasTextFocus()) document.getElementById(tabId)?.focus(); else editor.current?.view.focus();
         return;
       }
       if(!(event.target instanceof Element) || !event.target.closest("#mysql-query-"+CSS.escape(id))) return;
@@ -193,11 +194,11 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
       else if(!(event.altKey && event.shiftKey)) shortcuts.current.execute(event.shiftKey?"all":event.altKey?"statement":shortcuts.current.context);
     }
     window.addEventListener("keydown",key,true);return ()=>window.removeEventListener("keydown",key,true);
-  },[shown,id]);
+  },[shown,id,tabId]);
   const scopeNote=oversized ? "SQL exceeds the 512 KiB editor limit." : mode===null ? "SQL mode unavailable" : exact?.message ? exact.message :
     confirmedLabel ?? (!exact && settled?.mode===mode && settled.context===context ? settled.label :
       !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement");
-  return <section role="tabpanel" className="sql-document mysql-query" id={"mysql-query-"+id} aria-labelledby={"mysql-tab-"+id} hidden={!visible}>
+  return <section role="tabpanel" className="sql-document mysql-query" id={"mysql-query-"+id} aria-labelledby={tabId} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
       <span className={available && !lost?"target-tag":"target-tag inactive"}><span className="connection-dot"/>{environment}</span><Icon name="database"/>
       <strong className="target-connection"><bdi>{target.connectionName}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>{target.database}</bdi></code></div>

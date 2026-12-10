@@ -113,7 +113,7 @@ async function exercise(browser, origin, watch, family) {
     for(const [width,height] of [[1440,900],[1100,760],[820,640],[760,500],[690,500],[390,844],[360,640]]){
       await page.setViewportSize({width,height});
       assert.ok(await page.locator("#mysql-catalog").evaluate(el=>{
-        const boxes=[el,...el.querySelectorAll(".mc-detail,.mc-objects,.mc-columns,table,.mc-object-row")].filter(e=>e.getClientRects().length);
+        const boxes=[el,...el.querySelectorAll(".mc-header,.mc-detail,.mc-objects,.mc-columns,table,.mc-object-row")].filter(e=>e.getClientRects().length);
         return document.documentElement.scrollWidth<=innerWidth+1 && document.documentElement.scrollHeight<=innerHeight+1
           && boxes.every(e=>e.scrollWidth<=e.clientWidth+2);
       }),"Catalog fits "+width+"×"+height);

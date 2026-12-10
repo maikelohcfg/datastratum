@@ -75,9 +75,12 @@ export async function verifySqliteCatalog(browser,origin,watch) {
     await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect view quarterly_forecast");
     await search.fill("QUARTERLY"); await text("1 of 159 objects").waitFor();
     assert.deepEqual(await calls(),discovery);
-    await columns("view quarterly_forecast");
+    await hold(); await action("Inspect view quarterly_forecast").click(); await held();
+    await search.fill("missing_name"); await text("No matching tables or views.").waitFor();
+    await release(); await table.waitFor();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await search.evaluate(input=>input===document.activeElement),true,"the delayed column result preserves focus on the catalog search");
     assert.equal((await calls()).at(-1).args.pageId,"page7");
-    await search.fill("missing_name"); await text("No matching tables or views.").waitFor(); await table.waitFor();
     await search.clear();
     await columns("table orders");
     await table.getByRole("row",{name:/warehouse_code/}).getByText("Position 2").waitFor();
@@ -176,8 +179,26 @@ async function verifyExplorerCatalog(browser,origin,watch) {
     await button("New connection").click(); await button("SQLite").click(); await button("Choose file…").click(); await button("Open database").click();
     const explorer=page.getByRole("complementary",{name:"Explorer",exact:true});
     await explorer.getByRole("button",{name:/^fixture\.sqlite3/}).click();
-    await explorer.getByRole("searchbox",{name:"Search Explorer tables and views"}).waitFor();
+    const search = explorer.getByRole("searchbox",{name:"Search Explorer tables and views"});
+    await search.waitFor();
     await explorer.getByRole("button",{name:"orders",exact:true}).waitFor();
+    await search.fill("quarterly_forecast");
+    const partial = explorer.getByText("No matches in the loaded objects.", {exact:true});
+    const exhausted = explorer.getByText("No matching objects", {exact:true});
+    const more = explorer.getByRole("button", {name:"Search more objects",exact:true});
+    await partial.waitFor();
+    assert.equal(await exhausted.count(), 0);
+    const pageReads = () => page.evaluate(() => window.catalog.calls.filter(call => call.args.explorer).length);
+    for (let loaded = await pageReads(); loaded < 7; loaded++) {
+      await more.click();
+      await page.waitForFunction(count => window.catalog.calls.filter(call => call.args.explorer).length === count, loaded + 1);
+    }
+    await explorer.getByRole("button", {name:"quarterly_forecast",exact:true}).waitFor();
+    assert.equal(await more.count(), 0);
+    await search.fill("missing");
+    await exhausted.waitFor();
+    assert.equal(await partial.count(), 0);
+    assert.equal(await pageReads(), 7);
     await explorer.getByRole("button",{name:"Database catalog",exact:true}).click();
     await page.getByRole("searchbox",{name:"Search tables and views"}).fill("quarterly_forecast");
     await button("Inspect view quarterly_forecast").click();

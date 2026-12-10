@@ -1,3 +1,4 @@
+import { useDocumentTabId } from "./workspace-documents";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { MysqlCatalogColumn, MysqlCatalogError, MysqlCatalogObject } from "../../../packages/contracts/src/index";
@@ -63,8 +64,10 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
   target:Target; environment:string; catalog:Catalog; visible:boolean; openProfile:()=>void; checkCurrent:()=>void;
   newQuery:()=>void; canOpen:boolean; openData:(pageId:string, objectName:string)=>void; openingData:boolean;
 }) {
+  const documentTabId = useDocumentTabId();
   const { data, status, refresh, retiredDiagnostic } = catalog;
   const [mobile, setMobile] = useState<"objects" | "detail">("objects");
+  const root = useRef<HTMLElement>(null);
   const objectContent = useRef<HTMLDivElement>(null), detailPanel = useRef<HTMLElement>(null);
   const active = status === "active", busy = data.pending !== null;
   const objects = data.listing?.objects ?? [], detail = data.detail;
@@ -72,7 +75,7 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
   const choose = (object: MysqlCatalogObject) => { setMobile("detail"); catalog.select(object); };
   function back() {
     setMobile("objects");
-    requestAnimationFrame(() => (objectContent.current?.querySelector<HTMLElement>('[aria-current="true"]') ?? document.getElementById("objects-heading"))?.focus({preventScroll:true}));
+    requestAnimationFrame(() => (objectContent.current?.querySelector<HTMLElement>('[aria-current="true"]') ?? root.current?.querySelector<HTMLElement>("#objects-heading"))?.focus({preventScroll:true}));
   }
   useLayoutEffect(() => {
     if (data.pending === "objects" && objectContent.current) objectContent.current.scrollTop = 0;
@@ -80,13 +83,12 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
   }, [data.pending, data.selected, data.columnsCursor]);
   useLayoutEffect(() => {
     if (!data.finished || document.querySelector("dialog[open]")) return;
-    const id = data.finished === "objects" ? "objects-heading" : "detail-title";
-    const node = document.getElementById(id);
+    const node = root.current?.querySelector<HTMLElement>(data.finished === "objects" ? "#objects-heading" : "#detail-title");
     if (node?.getClientRects().length) node.focus({preventScroll:true});
   }, [data.finished, data.detail, data.listing, data.detailError, data.listError]);
   const subtitle = active ? "Tables and views in the connected database" : status === "unconfirmed"
     ? "The current session could not be confirmed" : "The previous session’s metadata has been cleared";
-  return <section id="mysql-catalog" role="tabpanel" aria-labelledby="tab-catalog" hidden={!visible} data-mobile={active && data.selected ? mobile : "objects"}>
+  return <section ref={root} id="mysql-catalog" role="tabpanel" aria-labelledby={documentTabId("tab-catalog")} hidden={!visible} data-mobile={active && data.selected ? mobile : "objects"}>
     <div className="target-bar mc-target" aria-label="Database catalog target"><div><span className="target-tag">{environment}</span>
       <strong><bdi>{target.connectionName}</bdi></strong><span className="target-slash">/</span><code><bdi>{target.database}</bdi></code></div>
       <span className="mc-reported" id="catalog-reported" dir="auto">{active ? "" : "Previously reported · "}{target.engine}</span></div>

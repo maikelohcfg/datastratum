@@ -7,12 +7,12 @@ function bridge() {
   const table="Shipment Items",schema="dispatch";
   const target={connectionId:"profile-A",connectionRevision:3,sessionId:crypto.randomUUID(),schema,database:"fixture_db",connectionName:"Fixture staging",
     environment:"Staging",host:"localhost",port:5432,engine:"PostgreSQL 16",transaction:"Idle"};
-  const f=window.designerFixture={target,table,connected:true,mode:"",verify:"expected",calls:[],count:0,denied:false,unavailableData:false};
+  const f=window.designerFixture={target,table,connected:true,mode:"",verify:"expected",calls:[],count:0,denied:false,readOnly:false,unavailableData:false};
   const source=()=>({connectionId:target.connectionId,connectionRevision:target.connectionRevision,sessionId:target.sessionId,database:target.database,schema,table});
   const col=(name,nativeType,nullable,expression)=>({name,nativeType,nullable,expression});
   const cols=[col("id","bigint",false,null),col("quantity","integer",false,"1"),col("total","numeric(12,2)",true,"price * quantity")];
   const base=()=>({schema,table,database:"fixture_db",role:f.denied?"ds_reader":"ds_designer",login:"ds_auth",serverVersion:"16.16 (Debian)",maxIdentifierBytes:63,
-    canAlter:!f.denied,fingerprint:"baseline-fingerprint",columns:cols,definitions:[{kind:"constraint",name:"quantity_positive",definition:"CHECK (quantity > 0)"},
+    canAlter:!f.denied&&!f.readOnly,fingerprint:"baseline-fingerprint",columns:cols,definitions:[{kind:"constraint",name:"quantity_positive",definition:"CHECK (quantity > 0)"},
       {kind:"index",name:"quantity_index",definition:"CREATE INDEX quantity_index ON dispatch.orders (quantity) INCLUDE (id)"},
       {kind:"column",name:"total",definition:"numeric(12,2) GENERATED ALWAYS AS (price * quantity) STORED"},
       {kind:"comment",name:table,definition:"Shipping quantities."}]});
@@ -143,7 +143,12 @@ export async function verifyTableDesigner(browser,origin,watch) {
     await set({mode:"lock"});await draft();await apply();await note("Table lock timed out");assert((await panel.innerText()).includes("55P03"));
     await btn("Return to draft").click();await note("Add a column");await set({mode:"drift"});await nextReview();await apply();await note("Table changed before DDL");
     await btn("Inspect current table").click();await note("Add a column");
-    await fresh({denied:true,unavailableData:true});await note("Table ownership required");assert((await panel.innerText()).includes("42501"));assert.equal(await name.count(),0);
+    await fresh({readOnly:true,unavailableData:true});await note("Table changes unavailable");
+    await note("Read only");await note("Connected as ds_designer.");await note("This connection can inspect the table’s definition.");
+    await note("Shipping quantities.");
+    assert.equal(await name.count(),0);assert.equal(await btn("Review SQL…").count(),0);assert.equal(await calls("pg_designer_preview"),0);
+    await fresh({denied:true,unavailableData:true});await note("Table changes unavailable");
+    await note("The effective role cannot alter this table. · SQLSTATE 42501");assert.equal(await name.count(),0);
     await fresh({mode:"limit"});await note("The table definition exceeds the native size limit.");assert.equal(await btn("Review SQL…").count(),0);
     await set({mode:"expired"});await btn("Read current table").click();await draft();await apply();await note("SQL review expired");
     assert.equal(await btn("Verify from fresh session").count(),0);assert.equal(await btn("Review and apply…").count(),0);

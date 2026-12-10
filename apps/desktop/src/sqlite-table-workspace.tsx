@@ -15,6 +15,7 @@ import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
 import {localFilterValue,sqliteEditKind} from "./local-grid-query";
 import {SqliteBatchDialog,SqliteInlineEditor,SqliteInsertDialog,sqliteSelectionKey} from "./sqlite-grid-edit";
 import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
+import {useDocumentTabId} from "./workspace-documents";
 import "./table-workspace.css";
 import "./mysql-table.css";
 import "./sqlite-table.css";
@@ -23,6 +24,7 @@ type Props={initial:SqliteTableSnapshot;fileName:string;filePath?:string;revealI
   update:(s:SqliteTableSnapshot,atRisk:boolean,busy:boolean)=>void;catalog:()=>void;connection:()=>void;closeTab:()=>void};
 export default function SqliteTableWorkspace({initial,fileName,filePath,revealInExplorer,visible,available,retired,update,catalog,connection,closeTab}:Props) {
   const [s,setSnapshot]=useState(initial),[selected,select]=useState<Position>({row:0,column:0});
+  const tabId=useDocumentTabId()("sqlite-data-tab-"+s.dataId);
   const [sheet,setSheet]=useState<TableSheet|null>(null),[working,setWorking]=useState(false);
   const [checking,setChecking]=useState(false);
   const [inline,setInline]=useState<Position|null>(null),[gridDialog,setGridDialog]=useState<"insert"|"batch"|"columns"|null>(null);
@@ -175,7 +177,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
       if(e.defaultPrevented || e.repeat || document.querySelector("dialog[open]"))return;
       if(e.altKey && !e.metaKey && !e.ctrlKey && e.key.toLowerCase()==="r"){e.preventDefault();review();}
       if(e.key==="F6" && !e.metaKey && !e.ctrlKey && !e.altKey){
-        e.preventDefault();const tab=document.getElementById("sqlite-data-tab-"+s.dataId);
+        e.preventDefault();const tab=document.getElementById(tabId);
         if(document.activeElement!==tab)tab?.focus();
         else [...(root.current?.querySelectorAll<HTMLElement>('[role=gridcell][tabindex="0"],.mt-field[aria-pressed=true],.mt-stage button:enabled')??[])].find(el=>el.getClientRects().length)?.focus();
       }
@@ -200,7 +202,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
   });
   const stagedCount=batch?.changes.length ?? 0;
   const deleting=selectedRows.length ? selectedRows : row ? [row] : [];
-  return <section className="mt-workspace st-workspace" role="tabpanel" ref={root} hidden={!visible} aria-labelledby={"sqlite-data-tab-"+s.dataId} id={"sqlite-data-"+s.dataId}>
+  return <section className="mt-workspace st-workspace" role="tabpanel" ref={root} hidden={!visible} aria-labelledby={tabId} id={"sqlite-data-"+s.dataId}>
     <div className="sc-target"><Icon name="database"/><strong>{catalogText(fileName).text}</strong><span>/</span><code>main</code>
       <small>{s.access==="read_only"?"Read only":"Read and write"}</small></div>
     <header className="mt-heading"><div><small>SQLite · {s.objectKind==="view"?"View":"Table"}</small><h1>{catalogText(s.objectName).text}</h1></div>

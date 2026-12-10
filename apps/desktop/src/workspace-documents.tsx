@@ -1,6 +1,6 @@
 import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { DiagramObjectRef, ObjectSummary } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, MovementMode, ObjectSummary } from "../../../packages/contracts/src/index";
 import { navigateTabs } from "./layout";
 import { WorkspaceKey } from "./native";
 import { catalogText } from "./catalog-identifier";
@@ -10,7 +10,7 @@ import { explorerObjectKey, explorerObjectName, type ExplorerObject, type Scoped
 import type { TableSelection } from "./sqlite-table-native";
 
 export type ExplorerAction =
-  | { kind: "query" }
+  | { kind: "query"; sessionId: string }
   | { kind: "object"; schema: string; object: ObjectSummary }
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
   | { kind: "sqlserver-object"; id: number; schema: string; name: string; objectKind: string }
@@ -35,6 +35,8 @@ export const WorkspacePresentation = createContext<{
   clear: () => void;
   dismiss: () => void;
   explorerOpen: boolean;
+  canOpenConnection: boolean;
+  openMovement: (mode: MovementMode, sessionId: string, object?: DiagramObjectRef) => void;
   toggleExplorer: () => void;
   setExplorerObject: (workspace: string, object: ExplorerObject | null) => void;
   revealExplorerObject: (selection: ScopedExplorerObject) => void;
@@ -75,12 +77,32 @@ function tabId(workspace: string, id: string) {
   return "document-" + workspace + "-" + id;
 }
 
+export function useDocumentTabId() {
+  const presentation = useContext(WorkspacePresentation);
+  const workspace = useContext(WorkspaceKey);
+  return (id: string) => presentation && workspace ? tabId(workspace, id) : id;
+}
+
 export function useWorkspaceElements() {
   const workspace = useContext(WorkspaceKey);
   return (id: string) => {
     if (!workspace) return document.getElementById(id);
     return document.getElementById(tabId(workspace, id)) ??
       document.getElementById("workspace-pane-" + workspace)?.querySelector<HTMLElement>('#' + CSS.escape(id)) ?? null;
+  };
+}
+
+export function useDocumentTabFocus() {
+  const element = useWorkspaceElements();
+  return (id: string, fallback?: string) => {
+    const prior = document.activeElement;
+    requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (focused !== prior && (focused !== document.body || (prior?.isConnected && !prior.closest("[hidden], [inert]")))) return;
+      const tab = element(id);
+      const target = tab?.matches('[role="tab"][aria-selected="true"]') ? tab : !tab && fallback ? element(fallback) : null;
+      if (target && !target.closest("[hidden], [inert]") && target.getClientRects().length) target.focus();
+    });
   };
 }
 

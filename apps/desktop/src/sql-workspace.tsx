@@ -3,7 +3,7 @@ import type { EditorParameterStatement, EditorScope, EditorSnapshot, ExportJob, 
 import type { CatalogRead } from "./catalog";
 import { Icon } from "./icons";
 import {schemaColumns,schemaObjects,useOnScreen,type Target} from "./native";
-import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, type CatalogCompletion, type Draft } from "./sql-editor";
+import { blankDraft, createEditor, createSqlModel, formatLocally, isSameDraft, markEditorScope, readDraft, replaceWithFormat, scopeInput, useSqlEditorActivation, type CatalogCompletion, type Draft } from "./sql-editor";
 import {readEditorFile} from "./sql-original-source";
 import { editorApi, nativeMessage, rangeLabel, transactionNames } from "./sql-native";
 import { SqlParameters } from "./sql-parameters";
@@ -15,6 +15,7 @@ import { PrivateDraftStrip } from "./private-draft-strip";
 import type { PrivateDraftSession } from "./private-draft-session";
 import { QueryExportDialog, QueryExportProgress } from "./query-export";
 import { activePhase } from "./use-export-jobs";
+import { useDocumentTabId } from "./workspace-documents";
 import "./sql-workspace.css";
 
 export type DocStatus = { snapshot: EditorSnapshot; dirty: boolean; busy: boolean; draftId?: string; draftTitle?: string };
@@ -54,6 +55,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const exporting = !!exportJob && activePhase(exportJob.phase);
   const run = useEditorRun(target, initial,storage.deferred,exporting);
   const id = initial.editorId;
+  const editorTabId = useDocumentTabId()("sql-tab-" + id);
   const selection = draft.from !== draft.to;
   const scope = selection ? "selection" : "statement";
   const exact = review && isSameDraft(draft, review.draft) ? review : null;
@@ -127,23 +129,20 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   useLayoutEffect(() => {
     control.current?.view.updateOptions({ readOnly: !!closing || handoffLocked });
   }, [closing,handoffLocked,visible]);
-  useEffect(() => {
-    if (!visible) { setMenu(null); return; }
-    const frame = requestAnimationFrame(() => { control.current?.view.layout(); control.current?.view.focus(); });
-    return () => cancelAnimationFrame(frame);
-  }, [visible]);
+  useSqlEditorActivation(visible, control);
+  useEffect(() => { if (!visible) setMenu(null); }, [visible]);
   useEffect(()=>{
     if(!handoffId || !confirmHandoff || !visible || !available || closing)return;
     const readVisible=()=>{
       const view=control.current?.view, panel=host.current?.closest("[role=tabpanel]");
       if(!view?.hasTextFocus() || !panel?.isConnected || panel.closest("[hidden]") || !panel.getClientRects().length ||
-          document.visibilityState!=="visible" || !document.getElementById("sql-tab-"+id)?.matches('[aria-selected="true"]') ||
+          document.visibilityState!=="visible" || !document.getElementById(editorTabId)?.matches('[role="tab"][aria-selected="true"]') ||
           document.querySelector("dialog[open]") || run.snapshot.transaction!=="idle" || run.snapshot.batch || parameters.open)return null;
       const model=view.getModel();return model ? readEditorFile(model) : null;
     };
     const frame=requestAnimationFrame(()=>confirmHandoff(handoffId,readVisible));
     return ()=>cancelAnimationFrame(frame);
-  },[handoffId,confirmHandoff,id,visible,available,closing,run.snapshot,parameters.open]);
+  },[handoffId,confirmHandoff,editorTabId,visible,available,closing,run.snapshot,parameters.open]);
   const dirty = device.phase === "temporary" ? !!draft.source : device.phase !== "saved";
   useEffect(() => { update(id, { snapshot, dirty, busy: busy || run.uncertain, draftId: device.saved?.id, draftTitle: device.saved?.title }); },
     [update, id, snapshot, dirty, busy, run.uncertain, device.saved?.id, device.saved?.title]);
@@ -298,7 +297,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   else if (markedLabel) label += " · " + markedLabel;
   else if (!parameters.open && !exact && settled?.scope===scope) label += " · " + settled.label;
   else if (scopeError) label = visibleScope === "selection" ? "Incomplete statement" : "Statement unavailable";
-  return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={`sql-tab-${id}`} hidden={!visible}>
+  return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={editorTabId} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target">
       <div className="sql-target-line" title={`${target.connectionName} · ${target.host}:${target.port} · ${target.database} / ${target.schema}`}>
         <span className={available ? "target-tag" : "target-tag inactive"}><span className="connection-dot" />{available ? target.environment : "Session unavailable"}</span>

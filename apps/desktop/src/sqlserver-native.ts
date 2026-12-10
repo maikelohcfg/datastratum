@@ -21,6 +21,7 @@ export const isSqlServer = (engine:string) => /^SQL Server(?: |$)/.test(engine);
 const messages:Record<SqlServerNativeError["kind"],string>={
   invalid:"The native driver rejected this SQL or batch range.",connection:"Connection unavailable.",tls:"Could not verify the encrypted connection.",
   server:"SQL Server reported an error.",target_changed:"The server session or database identity changed.",closed:"The SQL Server session ended.",
+  busy:"The tab has a request in progress. This SQL was not submitted.",
   limit:"The response exceeded the SQL Server driver limits.",unsupported_type:"The result contains an unsupported native type.",
   money_projection_required:"Project money or smallmoney as decimal(19,4) to preserve its exact value.",cancelled:"Execution cancelled.",
   timed_out:"Execution timed out.",outcome_unknown:"Execution outcome unknown.",

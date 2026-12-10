@@ -36,7 +36,7 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   useLayoutEffect(()=>{update(id,{dirty,busy:busy||run.uncertain,hasBatch});},[update,id,dirty,busy,run.uncertain,hasBatch]);
   const recheck=useRef(check);recheck.current=check;
   useEffect(()=>{if(available && (lost || run.uncertain))recheck.current();},[available,lost,run.uncertain]);
-  return <section className="sql-document mysql-query duck-query" role="tabpanel" id={"duckdb-query-"+id} aria-labelledby={"duckdb-tab-"+id} hidden={!visible}>
+  return <section className="sql-document mysql-query duck-query" role="tabpanel" id={"duckdb-query-"+id} aria-labelledby={draft.tabId} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
       <span className={"target-tag"+(available&&!lost?"":" inactive")}><span className="connection-dot"/>Read only</span><Icon name="database"/>
       <strong className="target-connection"><bdi>{sourceName}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>{catalogText(initial.relation).text}</bdi></code></div>

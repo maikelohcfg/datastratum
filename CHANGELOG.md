@@ -6,6 +6,16 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Reopening a transfer preserves its mappings and review. Explorer remembers its width, ties **New SQL** to the selected database session and indicates when a SQLite search has more objects to check. The disconnected workbench offers a visible connection action, and the MySQL and MariaDB catalog controls wrap in narrow windows. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
+
+SQL editors and the SQLite catalog preserve keyboard focus when a background read finishes. Running a SQL Server batch while autocomplete is reading the catalog now keeps the editor and transaction available. [SQL Server workbench](apps/desktop/README.md#open-the-sql-server-workbench)
+
+PostgreSQL Table Designer now explains when table creation or alteration is unavailable on the current connection, including for a table owner using a read-only session.
+
+Portable workspaces provide a direct **Jobs and schedules** action. Opening a reviewed MCP estimate as a SQL draft now acknowledges delivery when the intended shared-workbench editor has focus. [Desktop guide](apps/desktop/README.md#run-and-inspect-a-workspace-schedule)
+
+Keyboard navigation from shared SQL editors returns to their own document tabs. PostgreSQL migration verification now shows one copy of each identical final observation, including when reopening an existing receipt. The reviewed SQL retains every step.
+
 Transfer larger text and binary values between supported databases. A failed multi-table transfer receipt can reopen one eligible mapping for correction or an explicit skip. The other table settings carry forward into a fresh review. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
 
 SQL Server query cancellation now recognizes an acknowledgement delivered in a later message. After checking the session and transaction, the editor can run the next query on the same connection. [Driver verification](crates/sqlserver/README.md)

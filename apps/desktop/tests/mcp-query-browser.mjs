@@ -3,6 +3,19 @@ import { installSqlFixture } from "../scripts/sql-workspace-browser.mjs";
 import { button,calls,editor,inspector,kind,statement,write } from "../scripts/sql-parameters-browser.mjs";
 import { mcpEventFixture } from "./mcp-event-fixture.mjs";
 
+function sharedQueryHost(){
+  const native=window.__TAURI_INTERNALS__,base=native.invoke.bind(native);
+  native.invoke=async(cmd,a={},options)=>{
+    const workspace=options?.headers?.["datastratum-workspace"];
+    if(cmd==="workspaces_list")return {keys:["development","other"],limit:32,databaseParents:{}};
+    if(cmd==="workbench_window_start")return null;
+    if(cmd==="workbench_context" && workspace==="other")return {state:"disconnected"};
+    if(a.sessionId==="catalog-sql" && workspace!=="development")throw "Wrong connection workspace";
+    if(cmd==="connection_databases" || cmd==="connection_schemas")return {names:[cmd==="connection_databases"?"fixture":"public"],next:null,limited:false,message:null};
+    return base(cmd,a,options);
+  };
+}
+
 function queryBridge(){
   const native=window.__TAURI_INTERNALS__,base=native.invoke.bind(native);
   const client={id:"review-client",label:"Codex CLI",keyFingerprint:"a".repeat(64),clientKeyFingerprint:null,status:"paired",connected:true,grant:null};
@@ -12,7 +25,7 @@ function queryBridge(){
   const f=window.queryFixture={calls:[],client,n:0,mode:"",used:new Set(),adopted:new Set(),adoptionChecks:[],pending:null,review:null,sql:"",
     terminal(status){client.query.status=status;Object.assign(client.query.review,{sql:"",resultJson:"",afterKey:""});window.dispatchEvent(new Event("focus"));},
     request(id){window.emitMcpFixture("mcp-query-editor-request",id);}};
-  native.invoke=async(cmd,a={})=>{
+  native.invoke=async(cmd,a={},options)=>{
     if(cmd==="table_open")return {connectionId:"profile-sql",connectionRevision:4,tabId:"fixture-table",kind:"table",role:"reader",schema:"public",name:a.name,
       columns:columns.map((c,i)=>({...c,number:i+1,comparable:true,hasDefault:false,generated:false,identity:false,insertable:false,updatable:false})),
       keyColumns:[1],foreignKeys:[],canInsert:false,canUpdate:false,canDelete:false,readOnlyReason:null};
@@ -23,7 +36,7 @@ function queryBridge(){
       return f.adopted.has(a.editorId);
     }
     if(cmd==="mcp_clients_state")return structuredClone(state);
-    if(!cmd.startsWith("mcp_query_"))return base(cmd,a);
+    if(!cmd.startsWith("mcp_query_"))return base(cmd,a,options);
     f.calls.push({cmd,...a});
     switch(cmd){
       case "mcp_query_scope":
@@ -45,7 +58,7 @@ function queryBridge(){
         f.used.add(a.requestId);
         const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(f.sql));
         const hex=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
-        const editor=await base("editor_open",{sessionId:"catalog-sql"});
+        const editor=await base("editor_open",{sessionId:"catalog-sql"},options);
         f.pending=editor;
         return {sql:f.sql,sqlFingerprint:f.mode==="wrong-hash" ? "e".repeat(64) : hex,sessionId:f.mode==="old-session" ? "previous" : "catalog-sql",
           connectionId:"profile-sql",connectionRevision:4,editor};
@@ -67,7 +80,53 @@ function queryBridge(){
     return structuredClone(state);
   };
 }
+
+async function verifySharedMcpQuery(browser,origin,watch){
+  const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
+  const b=name=>button(p,name),h=name=>p.getByRole("heading",{name,exact:true});
+  try{
+    await p.addInitScript({content:[installSqlFixture,sharedQueryHost,mcpEventFixture,queryBridge].map(fn=>"("+fn.toString()+")();").join("")});
+    await p.goto(origin);
+    const strip=p.getByRole("tablist",{name:"Workspace documents"});
+    const explorer=p.getByRole("complementary",{name:"Explorer"});
+    await explorer.getByRole("button",{name:/^Workbench QA/}).click();
+    await explorer.getByRole("button",{name:"fixture",exact:true}).click();
+    await explorer.getByRole("button",{name:"public",exact:true}).click();
+    await explorer.getByRole("button",{name:"New SQL for selected database"}).click();
+    await write(p,"SELECT 'operator draft';");
+    await explorer.getByRole("button",{name:"type_cases",exact:true}).click();
+    await explorer.getByRole("button",{name:"External clients",exact:true}).click();
+    await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await b("Review query plan").click();
+    await p.getByRole("checkbox",{name:/status · text/}).check();
+    await p.getByLabel("Start after id").fill("9007199254740992");
+    await b("Preview estimate locally").click();
+    await p.getByRole("checkbox",{name:"Also allow opening this SQL as an unsent desktop draft."}).check();
+    await p.getByRole("checkbox",{name:"Share this exact estimate with Codex CLI."}).check();
+    await b("Grant access").click();
+    await h("Query grant active").waitFor();
+    await p.evaluate(()=>window.queryFixture.terminal("delivered"));
+    await h("Estimate delivered").waitFor();
+    await p.evaluate(()=>{window.queryFixture.mode="paused";window.queryFixture.request("shared-adopt");});
+    await p.waitForFunction(()=>!!window.queryFixture.resume);
+    const tab=strip.getByRole("tab",{selected:true,name:/query-2.sql.*Workbench QA/});
+    const panel=p.getByRole("tabpanel",{name:/query-2.sql.*Workbench QA/});
+    assert.match(await tab.getAttribute("id"),/^document-development-sql-tab-/);
+    assert.equal(await panel.getAttribute("aria-labelledby"),await tab.getAttribute("id"));
+    assert(await panel.getByRole("button",{name:"Run all",exact:true}).isDisabled());
+    await p.evaluate(()=>window.queryFixture.resume());
+    await p.waitForFunction(()=>!!window.queryFixture.completeAdoption);
+    await p.evaluate(()=>window.queryFixture.completeAdoption());
+    await panel.locator("button:enabled").filter({hasText:/^Run all$/}).waitFor();
+    await strip.getByRole("tab",{name:/query-1.sql.*Workbench QA/}).click();
+    await p.locator(".sql-document:visible .view-lines").filter({hasText:"operator draft"}).waitFor();
+    assert.equal((await calls(p,"editor_start")).length,0);
+    console.log("MCP query acknowledges a focused, locked draft through its scoped shared document tab and preserves the operator draft.");
+  }finally{await p.close();}
+}
+
 export async function verifyMcpQuery(browser,origin,watch){
+  await verifySharedMcpQuery(browser,origin,watch);
   const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
   const b=name=>button(p,name),h=name=>p.getByRole("heading",{name,exact:true}), cb=name=>p.getByRole("checkbox",{name});
   const consent=cb("Share this exact estimate with Codex CLI."),optional=cb("Also allow opening this SQL as an unsent desktop draft.");

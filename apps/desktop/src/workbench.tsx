@@ -13,7 +13,7 @@ import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useDocumentTabFocus, useDocumentTabId, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { liveDiagram } from "./live-diagram-native";
 import { networkObject } from "./explorer-identity";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
@@ -73,8 +73,8 @@ const ImportWorkspace = lazy(() => import("./import-workspace"));
 const ExportSetup = lazy(() => import("./export-setup").then(module => ({ default: module.ExportSetup })));
 type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; preserveSource?:boolean; storage: PrivateDraftSession; status: DocStatus; handoffUnknown?:boolean; closing?: "pending" | "unconfirmed" };
 
-export function CloseReview({ title, body, action, dismiss, apply }: {
-  title: string; body: string; action: string; dismiss: () => void; apply: () => void;
+export function CloseReview({ title, body, action, keep = "Keep editing", dismiss, apply }: {
+  title: string; body: string; action: string; keep?: string; dismiss: () => void; apply: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -84,7 +84,7 @@ export function CloseReview({ title, body, action, dismiss, apply }: {
     return () => { panel.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
   return <dialog ref={ref} className="sql-dialog" aria-label={title} onCancel={e => { e.preventDefault(); dismiss(); }}>
-    <header><strong>{title}</strong></header><p>{body}</p><footer><button className="sql-button" autoFocus onClick={dismiss}>Keep editing</button>
+    <header><strong>{title}</strong></header><p>{body}</p><footer><button className="sql-button" autoFocus onClick={dismiss}>{keep}</button>
       <button className="sql-button sql-primary" onClick={apply}>{action}</button></footer></dialog>;
 }
 const areas = ["Explorer", "Queries", "Activity"] as const;
@@ -142,7 +142,7 @@ function SessionStatus({ context, editor, pendingEditor, data, builder, history,
   );
 }
 
-function EmptyWorkspace({ context }: { context: SessionContext }) {
+function EmptyWorkspace({ context, openConnection }: { context: SessionContext; openConnection?: () => void }) {
   const detail = {
     connected: "Select an object in Explorer to inspect its metadata.",
     disconnected: "Database objects appear here when a session is connected.",
@@ -159,6 +159,7 @@ function EmptyWorkspace({ context }: { context: SessionContext }) {
     <div className="empty-workspace">
       <span className="empty-icon"><Icon name="workspace" /></span>
       <h2>No object open</h2><p>{detail}</p>
+      {openConnection && <button className="sql-button sql-primary" onClick={openConnection}>Create a connection</button>}
     </div>
   );
 }
@@ -182,6 +183,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
 }) {
   const target = context.state === "connected" ? context.target : null;
   const shared = useContext(WorkspacePresentation);
+  const documentTabId = useDocumentTabId();
+  const focusDocumentTab = useDocumentTabFocus();
   const workspaceElement = useWorkspaceElements();
   const [layout, setLayout] = useLayout();
   const [area, setArea] = useState<Area>("Explorer");
@@ -275,12 +278,24 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     return () => { flushDrafts.current = null; };
   }, [flushDrafts]);
   const selectedId = useRef(activeQuery); selectedId.current = activeQuery;
+  const selectedName = useRef(activeName); selectedName.current = activeName;
   const queryHandoff=useMcpQueryHandoff({target,active:activeQuery,place:activeQuery ?? activeName,
     install:(open,name)=>!!target && !latestTabs.current.some(t=>t.id===open.editor.editorId) && addEditor(target,open.editor,open.sql,null,name),
     retire:id=>{const tab=latestTabs.current.find(t=>t.id===id);tab?.storage.dispose();setQueryTabs(items=>items.filter(t=>t.id!==id));},
     unconfirmed:id=>setQueryTabs(tabs=>tabs.map(t=>t.id===id ? {...t,handoffUnknown:true} : t)),
-    restore:()=>{setActiveName(activeName);setActiveQuery(activeQuery);
-      requestAnimationFrame(()=>document.querySelector<HTMLElement>('.editor-tabs [role=tab][aria-selected="true"]')?.focus());}
+    restore:()=>{
+      const focused = document.activeElement;
+      setActiveName(activeName);setActiveQuery(activeQuery);
+      requestAnimationFrame(()=>{
+        if(!live.current || !isForegroundWorkspace(workspace) || selectedId.current!==activeQuery || selectedName.current!==activeName ||
+          document.activeElement!==document.body && document.activeElement!==focused) return;
+        const selection = '[role=tab][aria-selected="true"]';
+        const tab = shared?.tabHost && workspace ?
+          shared.tabHost.querySelector<HTMLElement>(selection + `[data-workspace-selection="${CSS.escape(workspace)}"]`) :
+          dock.current?.closest(".workbench")?.querySelector<HTMLElement>(".editor-tabs " + selection);
+        tab?.focus({preventScroll:true});
+      });
+    }
   });
   const [output, setOutput] = useState<"Results" | "Messages">("Results");
   const [latest, setLatest] = useState<CatalogRead | null>(null);
@@ -771,7 +786,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   }
   useExplorerAction(action => {
     switch (action.kind) {
-      case "query": if (!target) return false; void newQuery(); break;
+      case "query": if (target?.sessionId === action.sessionId) void newQuery(); break;
       case "object": if (!target) return false; data.inspect(action.object, false, action.schema); break;
       case "schema": if (!target) return false; showSchema(action.schema); break;
       case "new-table": if (!target) return false; newTable(action.schema); break;
@@ -1061,13 +1076,14 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           <button aria-current={draftsActive ? "page" : undefined} onClick={showDrafts}>Private drafts</button>
         </nav>}
         <div className="workspace-dock" ref={dock}>
-        <div className="workspace-dock" id="workspace-panel" role="tabpanel" aria-labelledby={activeTabId} tabIndex={0} hidden={!!activeQuery || dedicatedPanel || !!activeObject?.table}>
+        <div className="workspace-dock" id="workspace-panel" role={shared && !activeObject ? undefined : "tabpanel"} aria-labelledby={shared && !activeObject ? undefined : documentTabId(activeTabId)} tabIndex={0} hidden={!!activeQuery || dedicatedPanel || !!activeObject?.table}>
           {activeObject && target ? <><ObjectDetails object={activeObject} target={target} close={() => void data.close(activeObject.key)} />
             {activeObject.kind==="BASE TABLE" && <button className="text-action" onClick={()=>{setSnapshotNavigation(false);designer.open(activeObject);}}>Open table designer</button>}
             {activeObject.kind === "BASE TABLE" && <button className="text-action" disabled={!!target.environmentLaunched}
               title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined} onClick={() => openAi(activeObject)}>Configure one turn</button>}
             <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
-            : <EmptyWorkspace context={context} />}
+            : <EmptyWorkspace context={context}
+              openConnection={shared?.canOpenConnection && (context.state === "disconnected" || context.state === "profile_closed") ? () => profiles.open(null) : undefined}/>}
           <section id="results-panel" className="results-panel" aria-label="Output" hidden={!resultsVisible}
             style={{ height: resultsHeight + "px" }}>
             {resultsVisible && <Splitter side={false} value={resultsHeight} min={resultsMin} max={resultsMax}
@@ -1082,14 +1098,15 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             </div>
           </section>
         </div>
-        {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={key+"-tab"} hidden={!utilityActive || activeName!==key}>
+        {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={documentTabId(key+"-tab")} hidden={!utilityActive || activeName!==key}>
           <Suspense fallback={<p className="side-note">Loading…</p>}>{key==="export-plugins" ? <ExportPlugins active={utilityActive && activeName===key}/> :
           portable.view ? <ScheduleWorkspace key={portable.view.id} workspace={portable.view} active={utilityActive && activeName===key}/> : <p className="side-note">Open a portable workspace to view its schedules.</p>}</Suspense></div>)}
-        {portable.opened && <div className="workspace-dock" id="portable-workspace-panel" role="tabpanel" aria-labelledby="workspace-tab" hidden={!portableActive}>
+        {portable.opened && <div className="workspace-dock" id="portable-workspace-panel" role="tabpanel" aria-labelledby={documentTabId("workspace-tab")} hidden={!portableActive}>
           <Suspense fallback={<p className="side-note">Opening workspace…</p>}>
-          <PortableWorkspace key={JSON.stringify([portable.view?.id,portable.view?.fingerprint])} store={portable} target={target} active={portableActive} accept={acceptTarget} disconnect={disconnect} receive={queryHandoff.receive}/></Suspense></div>}
+          <PortableWorkspace key={JSON.stringify([portable.view?.id,portable.view?.fingerprint])} store={portable} target={target} active={portableActive} accept={acceptTarget} disconnect={disconnect} receive={queryHandoff.receive}
+            openSchedules={shared ? () => { openUtility("workspace-schedules"); focusDocumentTab("workspace-schedules-tab"); } : undefined}/></Suspense></div>}
         {(databaseOpen || backupOpen) && <div className="workspace-dock" id="pg-backup-panel" role="tabpanel"
-          hidden={!databaseActive && !backupActive} aria-labelledby={(databaseActive ? databaseDocument : backupDocument) + "-tab"}>
+          hidden={!databaseActive && !backupActive} aria-labelledby={documentTabId((databaseActive ? databaseDocument : backupDocument) + "-tab")}>
           {target ? <Suspense fallback={<p className="side-note" role="status">Opening database…</p>}>
             <BackupWorkspace target={target} overview={databaseActive} active={backupActive} opened={backupOpen} open={() => showDatabase(true)} openAdministration={openAdministration} openFixture={showFixture} />
           </Suspense> : databaseActive && adminTarget ? <section className="snap-surface" aria-label="Database overview">
@@ -1100,25 +1117,25 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             {adminProfile && <button className="snap-button" onClick={() => profiles.open(adminProfile.id)}>Open connection profile</button>}
           </section> : <p className="side-note" role="status">Reconnect the PostgreSQL profile to open its backup receipts.</p>}
         </div>}
-        {target && fixtureOpen && <div className="workspace-dock" role="tabpanel" id="pg-fixture-panel" aria-labelledby={fixtureDocument + "-tab"} hidden={!fixtureActive}>
+        {target && fixtureOpen && <div className="workspace-dock" role="tabpanel" id="pg-fixture-panel" aria-labelledby={documentTabId(fixtureDocument + "-tab")} hidden={!fixtureActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening private fixture…</p>}>
             <PrivateFixtureWorkspace key={JSON.stringify([target.sessionId,target.connectionRevision])} target={target} active={fixtureActive}/>
           </Suspense></div>}
-        {adminTarget && <div className="workspace-dock" role="tabpanel" id="pg-admin-panel" aria-labelledby={adminDocument + "-tab"} hidden={!adminActive}>
+        {adminTarget && <div className="workspace-dock" role="tabpanel" id="pg-admin-panel" aria-labelledby={documentTabId(adminDocument + "-tab")} hidden={!adminActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening administration…</p>}>
             <AdministrationWorkspace key={adminOpening} target={adminTarget} current={target} returnToDatabase={returnToDatabase} />
           </Suspense></div>}
-        {(schemaOpen || snapshotsOpen) && <div role="tabpanel" aria-labelledby={(schemaActive ? schemaDocument : snapshotDocument) + "-tab"} id="schema-snapshot-panel" className="workspace-dock" hidden={!schemaActive && !snapshotsActive}>
+        {(schemaOpen || snapshotsOpen) && <div role="tabpanel" aria-labelledby={documentTabId((schemaActive ? schemaDocument : snapshotDocument) + "-tab")} id="schema-snapshot-panel" className="workspace-dock" hidden={!schemaActive && !snapshotsActive}>
           <Suspense fallback={<p role="status" className="side-note">Opening schema snapshots…</p>}>
             <SchemaSnapshotWorkspace key={JSON.stringify([chosenSchema,globalSnapshots])} target={snapshotTarget} scopeTarget={lastSnapshotTarget.current} entry={schemaActive} visible={schemaActive || snapshotsActive} global={globalSnapshots} compare={showComparison} openDiagram={showDiagram}
               showSaved={() => showSnapshots(globalSnapshots)} showSchema={showSchema} openProfile={profiles.open} hasProfile={id => profiles.list.some(p => p.id === id)} />
           </Suspense></div>}
-        {designer.docs.map(d=><div className="workspace-dock" key={d.key} role="tabpanel" id={"panel-"+d.key} aria-labelledby={"tab-"+d.key} hidden={designer.active?.key!==d.key}>
+        {designer.docs.map(d=><div className="workspace-dock" key={d.key} role="tabpanel" id={"panel-"+d.key} aria-labelledby={documentTabId("tab-"+d.key)} hidden={designer.active?.key!==d.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening table designer…</p>}>
             <DesignerWorkspace document={d} active={designer.active?.key===d.key} current={target} retain={v=>designer.retain(d.key,v)}
               rename={(table,columns)=>designer.rename(d.key,table,columns)} adopt={()=>{designer.adopt(d.key);setCatalogReload(n=>n+1);}}/>
           </Suspense></div>)}
-        {liveDiagramSession && <div className="live-diagram-panel" id="pg-live-diagram-panel" role="tabpanel" aria-labelledby="pg-live-diagram-tab" hidden={!liveDiagramActive}>
+        {liveDiagramSession && <div className="live-diagram-panel" id="pg-live-diagram-panel" role="tabpanel" aria-labelledby={documentTabId("pg-live-diagram-tab")} hidden={!liveDiagramActive}>
           <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={liveDiagramActive}
             focusObject={diagramFocus} layoutSource={target && !target.environmentLaunched ? { profileId: target.connectionId } : undefined}
             revealObject={target && revealExplorer ? object => revealExplorer(networkObject(target, object.schema, object.name)) : undefined}
@@ -1127,34 +1144,34 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             schemaSource={{ engine: "postgres", sessionId: liveDiagramSession }}
             load={page => liveDiagram({ engine: "postgres", sessionId: liveDiagramSession }, page)}/></Suspense>
         </div>}
-        {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby="pg-diagram-tab" hidden={!diagramActive}>
+        {diagram && <div className="workspace-dock" id="pg-diagram-panel" role="tabpanel" aria-labelledby={documentTabId("pg-diagram-tab")} hidden={!diagramActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening physical diagram…</p>}>
             <PhysicalErWorkspace key={diagram.opening} receipt={diagram.receipt} initialFocus={diagram.initialFocus} visible={diagramActive} />
           </Suspense>
         </div>}
-        {comparison && <div className="workspace-dock" id="comparison-panel" role="tabpanel" aria-labelledby="comparison-tab" hidden={!comparisonActive}>
+        {comparison && <div className="workspace-dock" id="comparison-panel" role="tabpanel" aria-labelledby={documentTabId("comparison-tab")} hidden={!comparisonActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening schema comparison…</p>}>
             <SchemaComparisonWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison} visible={comparisonActive} compare={showComparison} reviewPlan={showPlan} />
           </Suspense>
         </div>}
-        {comparison && planOpen && <div className="workspace-dock" id="pg-plan-panel" role="tabpanel" aria-labelledby="pg-plan-tab" hidden={!planActive}>
+        {comparison && planOpen && <div className="workspace-dock" id="pg-plan-panel" role="tabpanel" aria-labelledby={documentTabId("pg-plan-tab")} hidden={!planActive}>
           {planActive && <Suspense fallback={<p className="side-note" role="status">Reading migration plan…</p>}>
             <MigrationPlanWorkspace key={JSON.stringify([comparison.reference.id, comparison.target.id])} {...comparison}
               compare={showComparison} back={() => showObject(comparisonDocument)} prepare={prepareApply}
               handoffId={mcpPlans.request?.key===migrationDocument ? mcpPlans.request.id : undefined} confirmHandoff={mcpPlans.confirm} />
           </Suspense>}
         </div>}
-        {mcpPlans.tabs.map(tab=><div className="workspace-dock" key={tab.key} id={tab.key+"-panel"} role="tabpanel" aria-labelledby={tab.key+"-tab"} hidden={mcpPlans.activeTab?.key!==tab.key}>
+        {mcpPlans.tabs.map(tab=><div className="workspace-dock" key={tab.key} id={tab.key+"-panel"} role="tabpanel" aria-labelledby={documentTabId(tab.key+"-tab")} hidden={mcpPlans.activeTab?.key!==tab.key}>
           {mcpPlans.activeTab?.key===tab.key && <Suspense fallback={<p className="side-note" role="status">Reading migration plan…</p>}>
             <MigrationPlanWorkspace reference={tab.reference} target={tab.target} compare={showComparison} back={()=>showComparison(tab.reference,tab.target)}
               prepare={fingerprint=>prepareApply(fingerprint,tab)} handoffId={mcpPlans.request?.key===tab.key ? mcpPlans.request.id : undefined} confirmHandoff={mcpPlans.confirm}/>
           </Suspense>}</div>)}
-        {apply && <div className="workspace-dock" id="pg-apply-panel" role="tabpanel" aria-labelledby="pg-apply-tab" hidden={!applyActive}>
+        {apply && <div className="workspace-dock" id="pg-apply-panel" role="tabpanel" aria-labelledby={documentTabId("pg-apply-tab")} hidden={!applyActive}>
           {applyActive && <Suspense fallback={<p className="side-note" role="status">Reading migration receipt…</p>}>
             <MigrationApplyWorkspace key={JSON.stringify([apply.reference.id, apply.target.id])} {...apply} compare={showComparison} openCaptures={() => showSnapshots(true)} />
           </Suspense>}
         </div>}
-        {draftsOpen && <div className="workspace-dock" id="private-drafts-panel" role="tabpanel" aria-labelledby="private-drafts-tab" hidden={!draftsActive}>
+        {draftsOpen && <div className="workspace-dock" id="private-drafts-panel" role="tabpanel" aria-labelledby={documentTabId("private-drafts-tab")} hidden={!draftsActive}>
           {draftsActive && (target ? <Suspense fallback={<p className="side-note" role="status">Opening private drafts…</p>}>
             <PrivateDrafts target={target} openIds={openDraftIds} onNewEditor={() => void newQuery()}
               onFocus={id => { const tab = latestTabs.current.find(t => t.storage.snapshot().saved?.id === id); if (tab) setActiveQuery(tab.id); }}
@@ -1162,13 +1179,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               onRemove={id => { if (connectedNow.current?.sessionId === target.sessionId) latestTabs.current.forEach(t => t.storage.remove(id)); }} />
           </Suspense> : <p className="side-note">The saved connection is unavailable.</p>)}
         </div>}
-        {historyOpen && <div className="workspace-dock" id="history-panel" role="tabpanel" aria-labelledby="history-tab" hidden={!historyActive}>
+        {historyOpen && <div className="workspace-dock" id="history-panel" role="tabpanel" aria-labelledby={documentTabId("history-tab")} hidden={!historyActive}>
           {historyActive && (target ? <Suspense fallback={<p className="side-note" role="status">Opening query history…</p>}>
             <QueryHistory target={target} onDraft={result => addEditor(target, result.editor, result.sql)} /></Suspense> :
             <p role="status" className="side-note">The connection revision could not be verified. <button className="text-action" onClick={refresh}>Check connection</button></p>)}
         </div>}
         {objectTabs.map(doc => doc.table && <div className="workspace-dock" key={doc.key} id={`data-panel-${doc.key}`} role="tabpanel"
-          aria-labelledby={`object-tab-${doc.key}`} hidden={!target || activeObject?.key !== doc.key}>
+          aria-labelledby={documentTabId(`object-tab-${doc.key}`)} hidden={!target || activeObject?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening Data tab…</p>}>
             <TableWorkspace revealInExplorer={revealExplorer ? () => revealExplorer(objectIdentity(doc)) : undefined} target={doc.target} table={doc.table} initialQuery={doc.query} active={!!target && activeObject?.key === doc.key}
               onProposal={cell=>{if(importAvailable(doc)){setReviewClient(null);setProposalCell({...cell});openExternalClients();}}}
@@ -1179,35 +1196,35 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               onRisk={dirty => data.report(doc.key, "dirty", dirty)} onSessionState={state => data.report(doc.key, "status", state)} />
           </Suspense></div>)}
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
-        {externalOpen && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby="external-clients-tab" hidden={!externalActive}>
+        {externalOpen && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby={documentTabId("external-clients-tab")} hidden={!externalActive}>
           <Suspense fallback={<p className="side-note" role="status">Opening external clients…</p>}>
             <ExternalClientsWorkspace reviewClient={reviewClient} proposalCell={target && proposalCell?.target.sessionId===target.sessionId && proposalCell.target.connectionRevision===target.connectionRevision ? proposalCell : null} active={externalActive} target={target} catalog={latest}
               preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
           </Suspense></div>}
         {activeIndex && <div className="workspace-dock" key={activeIndex.id} role="tabpanel" id={"panel-" + indexDocKey(activeIndex.id)}
-          aria-labelledby={"tab-" + indexDocKey(activeIndex.id)}>
+          aria-labelledby={documentTabId("tab-" + indexDocKey(activeIndex.id))}>
           <Suspense fallback={<p className="side-note" role="status">Opening index proposal…</p>}>
             <IndexProposalWorkspace proposalId={activeIndex.id} connected={!!indexSession} sessionId={indexSession ?? activeIndex.sourceSession}/>
           </Suspense></div>}
         {objectTabs.map(doc => doc.aiOpen && <div className="workspace-dock" key={aiContextKey(doc.key)} id={"panel-" + aiContextKey(doc.key)}
-          role="tabpanel" aria-labelledby={"tab-" + aiContextKey(doc.key)} hidden={activeAi?.key !== doc.key}>
+          role="tabpanel" aria-labelledby={documentTabId("tab-" + aiContextKey(doc.key))} hidden={activeAi?.key !== doc.key}>
           {target && importAvailable(doc) ? <Suspense fallback={<p className="side-note" role="status">Opening assistant context…</p>}>
             <AiContextWorkspace target={doc.target} schema={doc.schema} table={doc.name} active={activeAi?.key === doc.key} openProposal={id => openIndex(doc,id)} openSql={sql => openAiDraft(doc,sql)}/>
           </Suspense> : <p className="side-note" role="status">The connection changed. This turn’s context has expired.</p>}</div>)}
         {objectTabs.map(doc => doc.table && doc.compareOpen && <div className="workspace-dock" key={customerCompareKey(doc.key)} id={"panel-" + customerCompareKey(doc.key)}
-          role="tabpanel" aria-labelledby={"tab-" + customerCompareKey(doc.key)} hidden={activeCustomerCompare?.key !== doc.key}>
+          role="tabpanel" aria-labelledby={documentTabId("tab-" + customerCompareKey(doc.key))} hidden={activeCustomerCompare?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening customer comparison…</p>}>
             <CustomerComparisonWorkspace target={doc.target} table={doc.table} active={activeCustomerCompare?.key === doc.key}
               available={importAvailable(doc) && !doc.dirty}/>
           </Suspense></div>)}
         {objectTabs.map(doc => doc.table && doc.transferOpen && <div className="workspace-dock" key={transferKey(doc.key)} id={"panel-" + transferKey(doc.key)}
-          role="tabpanel" aria-labelledby={"tab-" + transferKey(doc.key)} hidden={activeTransfer?.key !== doc.key}>
+          role="tabpanel" aria-labelledby={documentTabId("tab-" + transferKey(doc.key))} hidden={activeTransfer?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening customer transfer…</p>}>
             <TransferWorkspace target={doc.target} table={doc.table} active={activeTransfer?.key === doc.key}
               available={importAvailable(doc)} />
           </Suspense></div>)}
         {objectTabs.map(doc=>doc.table && doc.importOpen && <div className="workspace-dock" key={importKey(doc.key)} id={"panel-"+importKey(doc.key)}
-          role="tabpanel" aria-labelledby={"tab-"+importKey(doc.key)} hidden={activeImport?.key!==doc.key}>
+          role="tabpanel" aria-labelledby={documentTabId("tab-"+importKey(doc.key))} hidden={activeImport?.key!==doc.key}>
           <Suspense fallback={<p role="status" className="side-note">Opening import…</p>}>
             <ImportWorkspace table={doc.table} target={doc.target} visible={activeImport?.key===doc.key}
               available={importAvailable(doc)}
@@ -1217,7 +1234,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               }} openData={()=>showObject(doc.key)} reopenData={()=>data.inspect(doc,true,doc.schema)}/>
           </Suspense></div>)}
         {objectTabs.map(doc => doc.table && doc.builderOpen && <div className="workspace-dock" key={doc.key} id={`panel-${builderKey(doc.key)}`}
-          role="tabpanel" aria-labelledby={`tab-${builderKey(doc.key)}`} hidden={activeBuilder?.key !== doc.key}>
+          role="tabpanel" aria-labelledby={documentTabId(`tab-${builderKey(doc.key)}`)} hidden={activeBuilder?.key !== doc.key}>
           <Suspense fallback={<p className="side-note" role="status">Opening query builder…</p>}>
             <BuilderWorkspace target={doc.target} table={doc.table} active={activeBuilder?.key === doc.key}
               available={target?.sessionId === doc.target.sessionId && !doc.closing && !["Session lost", "Outcome unknown"].includes(doc.status)}

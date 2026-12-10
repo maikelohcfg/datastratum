@@ -134,7 +134,8 @@ def qualify(directory, major, desktop):
         sql(f"CREATE LOGIN [{readonly}] WITH PASSWORD=N'{password}', DEFAULT_DATABASE=[{DATABASE}];\nGO\n")
         readonly_created = True
         sql(f"USE [{DATABASE}];\nGO\nCREATE USER [{login}] FOR LOGIN [{login}];\n"
-            f"GRANT CREATE TABLE TO [{login}];\nGRANT ALTER, SELECT, INSERT, UPDATE, DELETE, REFERENCES ON SCHEMA::dbo TO [{login}];\n"
+            f"GRANT CREATE TABLE TO [{login}];\n"
+            f"GRANT ALTER, SELECT, INSERT, UPDATE, DELETE, REFERENCES, VIEW DEFINITION ON SCHEMA::dbo TO [{login}];\n"
             f"CREATE USER [{readonly}] FOR LOGIN [{readonly}];\nGRANT SELECT ON SCHEMA::dbo TO [{readonly}];\nGO\n")
         env = dict(os.environ, DS_SQLSERVER_FIXTURE="1", DS_SQLSERVER_FIXTURE_MAJOR=str(major),
                    DS_SQLSERVER_FIXTURE_USER=login, DS_SQLSERVER_FIXTURE_READONLY_USER=readonly, DS_SQLSERVER_FIXTURE_PORT=str(port),

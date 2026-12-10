@@ -6,7 +6,7 @@ import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { RailBrand } from "./brand";
 import { CommandPalette, type Command } from "./layout";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
 import { hasNext, useMongoRead } from "./mongo-read";
 import { useMongoEdit } from "./mongo-edit";
@@ -27,6 +27,7 @@ const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
 export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles: list }: {
   target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
 }) {
+  const documentTabId = useDocumentTabId();
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
   const [catalogOpen, setCatalogOpen] = useState(!shared);
@@ -242,7 +243,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <div className="target-bar" aria-label="Collection target"><span className="target-tag"><span className="connection-dot" />{environment}</span>
         <strong className="target-connection" title={displayTarget.connectionName}>{displayTarget.connectionName}</strong><Icon name="database" />
         <span className="target-database" title={displayTarget.database}>{displayTarget.database}</span><span className="mg-engine">MongoDB</span></div>
-      <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby="tab-catalog" hidden={view !== "catalog" || !catalogOpen}>
+      <section className="mg-panel" id="catalog-view" role="tabpanel" aria-labelledby={documentTabId("tab-catalog")} hidden={view !== "catalog" || !catalogOpen}>
         <header className="mg-heading"><div><h1 id="mongo-catalog-title" tabIndex={-1}>Collections</h1><p>Collections visible to this account in {target.database}.</p></div>
           <div className="mg-catalog-actions">{profiles?.available &&
             <button className="mg-button" onClick={() => profiles.open(target.connectionId)}>Connection profile</button>}
@@ -263,7 +264,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       {aggregation && <MongoAggregation key={"aggregation-" + aggregation.collection} tab={aggregation} visible={view === "aggregation"}
         held={hold || aggregation.owner.sessionId !== target.sessionId} ready={!name || sourceReady || names.includes(aggregation.collection)} stale={stale}
         setSpec={spec => setAggregation({ ...aggregation, spec })} reopen={reopenAggregation} setLease={setLease}/>}
-      {diagramOpen && <div className="mg-panel" id="mongo-diagram" role="tabpanel" aria-labelledby="tab-diagram" hidden={view !== "diagram"}>
+      {diagramOpen && <div className="mg-panel" id="mongo-diagram" role="tabpanel" aria-labelledby={documentTabId("tab-diagram")} hidden={view !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={view === "diagram"} available={!hold}
           catalogKind="collection" focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           revealObject={revealExplorer ? object => revealExplorer(identity(object.name)) : undefined}
