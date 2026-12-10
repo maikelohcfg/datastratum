@@ -567,7 +567,9 @@ The review shows the match columns, column mappings, and any conditions that pre
 
 For relational tables, **Insert missing**, **Upsert** and **Update only** use a verified non-null key. The review lists eligible keys, including supported text, UUID and composite keys. Text matching follows the destination’s comparison rules. For example, two customer codes differing only in case can collide on a case-insensitive index. MySQL and MariaDB may require permission to create a temporary table to check the selected text keys.
 
-If a source value is too large, the receipt identifies the limit and the affected table. For example, the MySQL and MariaDB transfer reader accepts up to 16 KiB per source value. A value above that limit requires a source table with a smaller representation before you review the transfer again. For a combined snapshot above 2 GiB, select fewer tables per transfer. The table receipts show which writes the destination acknowledged.
+Relational transfers copy supported large text and binary values through private temporary storage. The workbench processes payloads in chunks of up to 64 KiB, with a ceiling of 64 MiB per value and 128 MiB of large values per row. Native types, server settings, and the availability of a stable row key can impose a lower limit. Receipts identify the applicable limit when known. For a combined relational snapshot above 2 GiB, select fewer tables per transfer.
+
+MongoDB transfers a BSON document as one record. Redis and Valkey transfer a key with its native value and absolute expiry. These routes accept a single encoded record up to 2 MiB, including its identifier.
 
 For a recurring refresh, review the mappings once and choose **Save transfer setup…**. Give it a name such as “Refresh orders_staging”. Next time, open the saved setup, confirm the source and destination, and choose **Load setup**. The workbench checks the current tables and match keys, flags mappings that need attention, and keeps your other selections. Review the transfer before running it. **Update saved setup…** keeps repaired mappings for the next run.
 
@@ -576,6 +578,8 @@ Parquet can supply rows. MongoDB matches documents by `_id`. Updating a match se
 For a schema migration, choose **Migrate schema and data…** from the database. Review the destination namespace, dependencies, native schema operations, and conversion limits. A keyspace migration requires an empty logical destination.
 
 **Stop after this write** finishes the active write. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown. [Engine verification](../../docs/verification/workbench-data-workflows.md)
+
+When a relational transfer stops at one table before any writes to that table, open its receipt and choose **Repair mapping…** where available. Keep or change its mapping, or explicitly skip the table. Review the repaired transfer and its destination, then approve it. The other table mappings and write modes carry forward. The original receipt remains available in **Recent receipts**. A table with an uncertain write needs verification before it can be considered for further work.
 
 ### Transfer PostgreSQL customers to MySQL
 

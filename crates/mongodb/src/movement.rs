@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, ops::Deref, time::Duration};
 
 const METADATA_BYTES: usize = 64 * 1024;
+// Movement keeps a BSON document and its separately encoded _id together. The
+// document is inserted and read back as one native record.
+const RECORD_BYTES: usize = 2 * 1024 * 1024;
 const INDEX_LIMIT: usize = 64;
 const WRITE_CONCERN_TIME: i32 = 4000;
 
@@ -112,7 +115,7 @@ fn encoded(doc: &Document) -> Result<Vec<u8>, Error> {
     mongodb::bson::to_vec(doc).map_err(|_| Error::MovementDocument)
 }
 
-fn raw_record(body: &[u8], limit: usize) -> Result<Record, Error> {
+fn record_identity(body: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     if body.len() > limit {
         return Err(Error::MovementLimit);
     }
@@ -137,10 +140,7 @@ fn raw_record(body: &[u8], limit: usize) -> Result<Record, Error> {
     {
         return Err(Error::MovementLimit);
     }
-    Ok(Record {
-        id,
-        body: body.to_vec(),
-    })
+    Ok(id)
 }
 
 pub struct Reader {
@@ -151,7 +151,12 @@ impl Reader {
     pub async fn next(&mut self, limit: usize) -> Result<Option<Record>, Error> {
         bounded(async {
             if self.cursor.advance().await? {
-                raw_record(self.cursor.current().as_bytes(), limit).map(Some)
+                let body = self.cursor.current().as_bytes();
+                let id = record_identity(body, limit.min(RECORD_BYTES))?;
+                Ok(Some(Record {
+                    id,
+                    body: body.to_vec(),
+                }))
             } else {
                 Ok(None)
             }
@@ -261,7 +266,7 @@ impl Session {
         if exact_document(collection.options())?.get_bool("capped") == Ok(true) {
             return Err(Error::MovementCapped);
         }
-        if raw_record(&record.body, usize::MAX)?.id != record.id {
+        if record_identity(&record.body, RECORD_BYTES)? != record.id {
             return Err(Error::MovementDocument);
         }
         // A drop and recreation cannot redirect a reviewed insert. Single-row
@@ -293,7 +298,7 @@ impl Session {
         if exact_document(collection.options())?.get_bool("capped") == Ok(true) {
             return Err(Error::MovementCapped);
         }
-        if raw_record(&record.body, usize::MAX)?.id != record.id {
+        if record_identity(&record.body, RECORD_BYTES)? != record.id {
             return Err(Error::MovementDocument);
         }
         let replacement =

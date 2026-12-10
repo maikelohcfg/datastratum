@@ -5,6 +5,8 @@ mod journal;
 #[cfg(all(test, feature = "fixtures"))]
 mod key_match_fixture;
 mod mapping;
+#[cfg(test)]
+mod performance_fixture;
 pub(crate) mod recovery;
 mod schema;
 pub(crate) mod setups;
@@ -75,7 +77,7 @@ struct Draft {
     destination: String,
     request: Option<MovementRequest>,
     batch: Option<batch::State>,
-    resume: Option<MovementReceipt>,
+    resume: Option<(MovementReceipt, batch::State)>,
     setup: Option<setups::Seed>,
 }
 
@@ -99,6 +101,8 @@ pub(crate) struct DataMovement {
     verifying: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     lose_ack_for: Arc<Mutex<Option<Uuid>>>,
+    #[cfg(test)]
+    fixture_timings: Option<Arc<performance_fixture::Timings>>,
     setups: Arc<Result<setups::Store>>,
 }
 
@@ -110,6 +114,8 @@ impl DataMovement {
             verifying: Arc::default(),
             #[cfg(test)]
             lose_ack_for: Arc::default(),
+            #[cfg(test)]
+            fixture_timings: None,
             setups: Arc::new(setups::Store::open(directory)),
         }
     }
@@ -139,7 +145,7 @@ impl DataMovement {
         plan: Plan,
         review: &MovementReview,
         batch: Option<batch::State>,
-        resume: Option<MovementReceipt>,
+        resume: Option<(MovementReceipt, batch::State)>,
         setup: Option<setups::Seed>,
     ) -> Result<()> {
         let mut pool = self.pool()?;
@@ -305,9 +311,10 @@ fn validate_batch(
         || request.mappings.is_some()
         || tables.is_empty()
         || tables.len() > schema::MAX_OBJECTS
-        || tables
-            .iter()
-            .all(|table| table.action == MovementTableAction::Skip)
+        || (request.resume_from.is_none()
+            && tables
+                .iter()
+                .all(|table| table.action == MovementTableAction::Skip))
         || tables
             .iter()
             .map(|table| &table.source)
@@ -748,7 +755,7 @@ async fn review_request(
     if let Some(saved) = saved {
         saved.check_routes(&source, &destination)?;
     }
-    let bindings = source.setup_binding().zip(destination.setup_binding());
+    let routes = [source.setup_binding(), destination.setup_binding()];
     let relational =
         matches!(source, Endpoint::Relational(_)) && matches!(destination, Endpoint::Relational(_));
     let id = Uuid::new_v4();
@@ -815,51 +822,67 @@ async fn review_request(
         let changed = saved.mark_changes(&mut review, batch_state.as_ref());
         return Ok((review, changed));
     }
+    if let Some(current) = batch_state.as_mut() {
+        current.routes.clone_from(&routes);
+    }
     if review.issues.is_empty()
         && let Some(current) = batch_state.as_mut()
         && let Some(prior) = &review.request.resume_from
     {
         let prior = self::id(prior)?;
-        let (history, previous) = movement
+        let (mut history, previous) = movement
             .journal()?
             .read_batch(owner, &prior.to_string())?
             .ok_or_else(|| {
                 "The previous batch receipt is unavailable or cannot be resumed.".to_owned()
             })?;
-        if history.receipt.resumable != Some(true)
-            || history
-                .request
-                .as_ref()
-                .and_then(|request| request.tables.as_ref())
-                != review.request.tables.as_ref()
+        let original = history
+            .request
+            .as_ref()
+            .ok_or("The previous receipt has no retained table review.")?;
+        let relational_plan = match &plan {
+            Some(Plan::Batch(plan)) => Some(plan.as_ref()),
+            _ => None,
+        };
+        match current
+            .continue_from(
+                &previous,
+                original,
+                &review.request,
+                &mut history.receipt,
+                relational_plan,
+            )
+            .await
         {
-            review.issues.push(
-                "Resume requires the same table mappings and write modes from a resumable receipt."
-                    .into(),
-            );
-        } else if let Err(error) = current.check_resume(&previous) {
-            review.issues.push(error);
-        } else {
-            *current = previous;
-            resume_receipt = Some(history.receipt);
-            review.steps.insert(0, MovementStep {
-                description: "Recheck the source contents and continue after each saved verified row boundary.".into(),
-                statement: None,
-            });
+            Err(error) => review.issues.push(error),
+            Ok(repaired) => {
+                resume_receipt = Some((history.receipt, previous));
+                review.steps.insert(0, MovementStep {
+                    description: if repaired {
+                        "Continue with the revised table mapping after checking the retained verified row boundaries."
+                    } else {
+                        "Recheck the source contents and continue after each saved verified row boundary."
+                    }.into(),
+                    statement: None,
+                });
+            }
         }
     }
     if review.issues.is_empty()
         && let Some(plan) = plan
     {
-        let setup = bindings.and_then(|(source, destination)| {
-            setups::Seed::from_review(
-                &review,
-                batch_state.as_ref()?,
-                source,
-                destination,
-                relational,
-            )
-        });
+        let [source_binding, destination_binding] = routes;
+        let setup = source_binding
+            .zip(destination_binding)
+            .and_then(|(source, destination)| {
+                setups::Seed::from_review(
+                    &review,
+                    batch_state.as_ref()?,
+                    source,
+                    destination,
+                    relational,
+                )
+            });
         review.setup_available = setup.as_ref().map(|_| true);
         movement.review(owner, plan, &review, batch_state, resume_receipt, setup)?;
     }
@@ -892,23 +915,27 @@ pub(crate) fn data_movement_start(
         .filter(|draft| draft.owner == owner.label() && draft.expires > Instant::now())
         .ok_or(STALE)?;
     let slot = workspaces.jobs().admit()?;
-    let mut receipt = draft.resume.clone().unwrap_or_else(|| MovementReceipt {
-        id: review_id.clone(),
-        phase: MovementPhase::Running,
-        rows_committed: "0".into(),
-        rows_verified: "0".into(),
-        steps_committed: 0,
-        steps_verified: 0,
-        message: "Checking the reviewed source and destination.".into(),
-        tables: draft
-            .request
-            .as_ref()
-            .and_then(|request| request.tables.as_ref())
-            .map(|tables| batch::receipts(tables)),
-        resumable: draft.batch.as_ref().map(|_| false),
-        verification_target: None,
-        destination_observation: None,
-    });
+    let mut receipt = draft
+        .resume
+        .as_ref()
+        .map(|(receipt, _)| receipt.clone())
+        .unwrap_or_else(|| MovementReceipt {
+            id: review_id.clone(),
+            phase: MovementPhase::Running,
+            rows_committed: "0".into(),
+            rows_verified: "0".into(),
+            steps_committed: 0,
+            steps_verified: 0,
+            message: "Checking the reviewed source and destination.".into(),
+            tables: draft
+                .request
+                .as_ref()
+                .and_then(|request| request.tables.as_ref())
+                .map(|tables| batch::receipts(tables)),
+            resumable: draft.batch.as_ref().map(|_| false),
+            verification_target: None,
+            destination_observation: None,
+        });
     receipt.id = review_id;
     receipt.phase = MovementPhase::Running;
     receipt.message = "Checking the reviewed source and destination.".into();
@@ -934,11 +961,14 @@ pub(crate) fn data_movement_start(
         receipt: receipt.clone(),
         request: draft.request.clone(),
     };
-    movement
-        .journal()?
-        .begin_run(owner.label(), &history, draft.batch.as_ref())?;
+    movement.journal()?.begin_run(
+        owner.label(),
+        &history,
+        draft.batch.as_ref(),
+        draft.resume.as_ref().map(|(_, prior)| prior),
+    )?;
     let draft = pool.drafts.remove(&id).expect("validated review");
-    if let Some(prior) = draft.resume.as_ref()
+    if let Some((prior, _)) = draft.resume.as_ref()
         && let Ok(prior) = self::id(&prior.id)
         && let Some(job) = pool.jobs.get_mut(&prior)
     {

@@ -8,7 +8,10 @@ use datastratum_core::{MovementRowDisposition, MovementWriteMode};
 use std::{collections::HashSet, sync::Arc};
 use tokio::time::timeout;
 
-const IMAGE_BYTES: usize = 1024 * 1024;
+const PAGE_IMAGE_BYTES: usize = 1024 * 1024;
+// SET and RESTORE receive a whole key image, so a larger key is transferred as
+// a singleton. The Lua script limits its retained originals to the same budget.
+const KEY_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 const PAGE_KEYS: usize = 256;
 const MAX_ABSOLUTE_TTL: u64 = (1_u64 << 53) - 1;
 
@@ -60,7 +63,7 @@ if type(info) ~= 'string' or type(time) ~= 'table' or time.err then return {2} e
 if not (info:find('\nmaxmemory:0\r\n', 1, true) or
         info:find('\nmaxmemory_policy:noeviction\r\n', 1, true)) then return {1} end
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
-local mode = ARGV[1]
+local mode, original_limit = ARGV[1], tonumber(ARGV[2])
 local function args(native, ttl, image, key, replace)
   if native == 'S' then
     local write = {'SET', key, image, replace and 'XX' or 'NX'}
@@ -84,7 +87,7 @@ for i, key in ipairs(KEYS) do
   if (exists and mode == 'insert') or (not exists and mode == 'update') then
     dispositions[i] = 3
   else
-    local native, ttl, image = ARGV[3*i-1], ARGV[3*i], ARGV[3*i+1]
+    local native, ttl, image = ARGV[3*i], ARGV[3*i+1], ARGV[3*i+2]
     local read, write = args(native, ttl, image, key, exists)
     if not (redis.acl_check_cmd('DEL', key) and redis.acl_check_cmd(read, key) and
       redis.acl_check_cmd('PEXPIRETIME', key) and redis.acl_check_cmd(unpack(write))) then return {2} end
@@ -105,8 +108,8 @@ for i, key in ipairs(KEYS) do
       if type(old_image) ~= 'string' or type(old_ttl) ~= 'number' or
         old_ttl < -1 or old_ttl > 9007199254740991 then return {7} end
       old_ttl = old_ttl == -1 and '0' or string.format('%.0f', old_ttl)
-      original_bytes = original_bytes + #old_image
-      if original_bytes > 1048576 then return {8} end
+      original_bytes = original_bytes + #key + #old_image
+      if original_bytes > original_limit then return {8} end
       local _, restore = args(old_native, old_ttl, old_image, key, true)
       if not redis.acl_check_cmd(unpack(restore)) then return {2} end
       originals[i] = {old_read, old_ttl, old_image, restore}
@@ -206,6 +209,11 @@ impl KeyMovement {
         if rows.is_empty() || rows.len() > PAGE_KEYS {
             return Err(Error::MovementLimit);
         }
+        let limit = if rows.len() == 1 {
+            KEY_IMAGE_BYTES
+        } else {
+            PAGE_IMAGE_BYTES
+        };
         let mut bytes = 0_usize;
         let mut keys = HashSet::with_capacity(rows.len());
         for row in rows {
@@ -221,7 +229,7 @@ impl KeyMovement {
             bytes = bytes
                 .saturating_add(row.key.len())
                 .saturating_add(row.payload.bytes().len());
-            if bytes > IMAGE_BYTES {
+            if bytes > limit {
                 return Err(Error::MovementLimit);
             }
         }
@@ -232,6 +240,7 @@ impl KeyMovement {
             .await
             .map_err(|_| Error::TimedOut)??;
         let count = rows.len().to_string();
+        let original_limit = limit.to_string();
         let expiry = rows
             .iter()
             .map(|row| row.expires_at.unwrap_or(0).to_string())
@@ -244,6 +253,7 @@ impl KeyMovement {
             MovementWriteMode::Upsert => b"upsert",
             MovementWriteMode::UpdateOnly => b"update",
         });
+        arguments.push(original_limit.as_bytes());
         for (row, expiry) in rows.iter().zip(&expiry) {
             arguments.extend([row.payload.tag(), expiry.as_bytes(), row.payload.bytes()]);
         }
@@ -379,7 +389,7 @@ async fn read_image(wire: &mut Wire, key: &[u8]) -> Result<Option<KeyImage>, Err
     let Header::Text(kind) = image_reply(wire, "TYPE").await? else {
         return Err(Error::Protocol);
     };
-    let size = IMAGE_BYTES - key.len();
+    let size = KEY_IMAGE_BYTES - key.len();
     let string = match image_reply(wire, "GET").await {
         Ok(Header::NullBulk) => None,
         Ok(Header::Bulk(length)) if length > size as u64 => return Err(Error::MovementLimit),
@@ -390,7 +400,7 @@ async fn read_image(wire: &mut Wire, key: &[u8]) -> Result<Option<KeyImage>, Err
     };
     let dump = match image_reply(wire, "DUMP").await? {
         Header::NullBulk => None,
-        Header::Bulk(length) if kind == b"string" && length <= (IMAGE_BYTES + 1024) as u64 => {
+        Header::Bulk(length) if kind == b"string" && length <= (KEY_IMAGE_BYTES + 1024) as u64 => {
             wire.discard_body(length as usize).await?;
             None
         }
@@ -753,6 +763,127 @@ mod tests {
             KeyMovementOutcome::Rejected(Error::MovementRestore(_) | Error::MovementRoundTrip)
         ));
         assert!(observed.image(b"hash").await.unwrap().is_none());
+        large_transfer(source, destination, local, deadline).await;
+    }
+
+    async fn large_transfer(
+        source: &KeyMovement,
+        destination: &KeyMovement,
+        local: &KeyMovement,
+        deadline: u64,
+    ) {
+        use MovementRowDisposition::{Inserted, Skipped, Updated};
+        use MovementWriteMode::{InsertMissing, Upsert};
+
+        // Use nonrepeating binary data so the native hash dump also exceeds 1 MiB.
+        let mut state = 0x73a4292d_u32;
+        let bytes: Vec<_> = (0..PAGE_IMAGE_BYTES)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let key = b"large\0\xff";
+        seed(source, key, &bytes, Some(deadline)).await;
+        let mut reader = source.reader().await.unwrap();
+        let image = reader.image(key).await.unwrap().unwrap();
+        assert!(matches!(&image.payload, KeyPayload::String(value) if *value == bytes));
+        assert_eq!(image.expires_at, Some(deadline));
+        let (outcome, dispositions) = destination
+            .write_keyed(std::slice::from_ref(&image), InsertMissing)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Inserted]);
+        let mut observed = destination.reader().await.unwrap();
+        assert!(observed.image(key).await.unwrap().as_ref() == Some(&image));
+
+        let mut edited = bytes;
+        edited[0] ^= 0xff;
+        let edited_deadline = deadline + 1000;
+        seed(destination, key, &edited, Some(edited_deadline)).await;
+        let (outcome, dispositions) = destination
+            .write_keyed(std::slice::from_ref(&image), InsertMissing)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Skipped]);
+        let unchanged = observed.image(key).await.unwrap().unwrap();
+        assert!(matches!(unchanged.payload, KeyPayload::String(value) if value == edited));
+        assert_eq!(unchanged.expires_at, Some(edited_deadline));
+
+        let (outcome, dispositions) = destination
+            .write_keyed(std::slice::from_ref(&image), Upsert)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, KeyMovementOutcome::Committed));
+        assert_eq!(dispositions, [Updated]);
+        assert!(observed.image(key).await.unwrap().as_ref() == Some(&image));
+        let small = KeyImage {
+            key: b"small".to_vec(),
+            payload: KeyPayload::String(vec![]),
+            expires_at: None,
+        };
+        assert!(matches!(
+            destination
+                .write_keyed(&[image, small], InsertMissing)
+                .await,
+            Err(Error::MovementLimit)
+        ));
+        assert!(observed.image(b"small").await.unwrap().is_none());
+
+        let hash_key = b"large_hash";
+        let mut source_wire = source.open().await.unwrap();
+        assert!(matches!(
+            source_wire
+                .reply("HSET", &[b"HSET", hash_key, b"bin\0", &edited])
+                .await
+                .unwrap(),
+            Header::Integer(1)
+        ));
+        let expiry = deadline.to_string();
+        assert!(matches!(
+            source_wire
+                .reply("PEXPIREAT", &[b"PEXPIREAT", hash_key, expiry.as_bytes()])
+                .await
+                .unwrap(),
+            Header::Integer(1)
+        ));
+        let hash = reader.image(hash_key).await.unwrap().unwrap();
+        assert!(matches!(&hash.payload, KeyPayload::Dump(bytes) if bytes.len() > PAGE_IMAGE_BYTES));
+        assert_eq!(hash.expires_at, Some(deadline));
+        assert!(matches!(
+            local.append(std::slice::from_ref(&hash)).await.unwrap(),
+            KeyMovementOutcome::Committed
+        ));
+        assert!(
+            local
+                .reader()
+                .await
+                .unwrap()
+                .image(hash_key)
+                .await
+                .unwrap()
+                .as_ref()
+                == Some(&hash)
+        );
+
+        let oversized = KeyImage {
+            key: b"oversized".to_vec(),
+            payload: KeyPayload::String(vec![0xff; KEY_IMAGE_BYTES]),
+            expires_at: None,
+        };
+        seed(source, &oversized.key, oversized.payload.bytes(), None).await;
+        assert!(matches!(
+            reader.image(&oversized.key).await,
+            Err(Error::MovementLimit)
+        ));
+        assert!(matches!(
+            destination.append(&[oversized]).await,
+            Err(Error::MovementLimit)
+        ));
     }
 
     #[tokio::test]

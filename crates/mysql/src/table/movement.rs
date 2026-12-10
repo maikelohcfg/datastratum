@@ -1,7 +1,9 @@
+mod chunks;
+
 use super::{
     CatalogObject, Family, MovementReadLimit, MysqlConnection, Res, TableError, TableFailure,
     bounded, command,
-    grid::comparison,
+    grid::comparison as grid_comparison,
     input, quoted,
     rows::{CELL_BYTES, decode, expression, parameter},
     schema::{Field, Kind, Shape},
@@ -294,6 +296,15 @@ fn selections<'a>(shape: &'a Shape, columns: &[String]) -> Res<Vec<&'a Field>> {
 }
 
 fn projection(field: &Field) -> String {
+    if field.kind == Kind::Text {
+        let name = quoted(&field.name);
+        let raw = text_bytes(&name);
+        return format!(
+            "CASE WHEN {name} IS NULL THEN NULL \
+             WHEN OCTET_LENGTH({raw})>{CELL_BYTES} THEN X'00' \
+             ELSE CONCAT(X'01', {raw}) END"
+        );
+    }
     if field.kind == Kind::Unsupported {
         let name = quoted(&field.name);
         return format!(
@@ -301,6 +312,27 @@ fn projection(field: &Field) -> String {
         );
     }
     expression(field)
+}
+
+fn text_bytes(name: &str) -> String {
+    format!("CAST(CONVERT({name} USING utf8mb4) AS BINARY)")
+}
+
+fn movement_bound(field: &Field) -> String {
+    if field.kind == Kind::Text {
+        "CONVERT(? USING utf8mb4)".into()
+    } else {
+        field.kind.bound()
+    }
+}
+
+fn comparison(field: &Field) -> String {
+    if field.kind == Kind::Text && field.charset.as_deref() == Some("latin1") {
+        let collation = quoted(field.collation.as_ref().expect("text collation"));
+        format!("CONVERT(CONVERT(? USING utf8mb4) USING latin1) COLLATE {collation}")
+    } else {
+        grid_comparison(field)
+    }
 }
 
 fn decoded(cell: Wire, field: &Field) -> Res<Value> {
@@ -336,7 +368,28 @@ fn canonical(field: &Field, value: &Value) -> Res<Value> {
     {
         return Ok(value.clone());
     }
+    if field.kind == Kind::Text
+        && field.charset.as_deref() == Some("latin1")
+        && let Value::Text(text) = value
+        && text.len() <= CELL_BYTES
+        && field
+            .text_chars
+            .is_some_and(|limit| text.chars().count() as u64 <= limit)
+        && text.chars().all(mysql_latin1_character)
+    {
+        return Ok(value.clone());
+    }
     input::canonical(field, value).ok_or_else(|| TableFailure::Invalid.into())
+}
+
+fn mysql_latin1_character(ch: char) -> bool {
+    matches!(
+        ch,
+        '\0'..='\u{007f}' | '\u{00a0}'..='\u{00ff}' | '\u{0081}' | '\u{008d}' | '\u{008f}'
+            | '\u{0090}' | '\u{009d}' | '€' | '‚' | 'ƒ' | '„' | '…' | '†' | '‡' | 'ˆ'
+            | '‰' | 'Š' | '‹' | 'Œ' | 'Ž' | '‘' | '’' | '“' | '”' | '•' | '–' | '—'
+            | '˜' | '™' | 'š' | '›' | 'œ' | 'ž' | 'Ÿ'
+    )
 }
 
 async fn read_row(
@@ -418,12 +471,12 @@ impl<'a> Bindings<'a> {
             .join(", ");
         let marks = fields
             .iter()
-            .map(|field| field.kind.bound())
+            .map(|field| movement_bound(field))
             .collect::<Vec<_>>()
             .join(", ");
         let projection = fields
             .iter()
-            .map(|field| expression(field))
+            .map(|field| projection(field))
             .collect::<Vec<_>>()
             .join(", ");
         let predicate = keys
@@ -736,7 +789,7 @@ impl MysqlConnection {
                 declarations.join(", "), names.join(", ")
             )).await?;
             created = true;
-            let marks = format!("({})", binding.fields.iter().map(|field| field.kind.bound()).collect::<Vec<_>>().join(", "));
+            let marks = format!("({})", binding.fields.iter().map(|field| movement_bound(field)).collect::<Vec<_>>().join(", "));
             while let Some(page) = keys.recv().await {
                 if !(1..=PAGE_ROWS).contains(&page.len()) {
                     return Err(TableFailure::Invalid.into());
@@ -950,7 +1003,7 @@ impl MysqlConnection {
                 return Err(TableFailure::Invalid.into());
             }
             let assignments = updates.iter().map(|(_, field)| {
-                format!("{} = {}", quoted(&field.name), field.kind.bound())
+                format!("{} = {}", quoted(&field.name), movement_bound(field))
             }).collect::<Vec<_>>().join(", ");
             let update = format!("UPDATE {} SET {assignments} WHERE {}", admitted.shape.qualified(), binding.predicate);
             let key_lock = match (mode, self.report.family) {

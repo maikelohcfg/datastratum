@@ -3,13 +3,13 @@ use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
-        Relational, Schema, Table,
+        Relational, Schema, Table, inline_rows,
     },
     workspaces::Workspace,
 };
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEngine, MovementObjects,
-    MovementStep, MovementWriteMode, Row, Value,
+    MovementRow, MovementSpool, MovementStep, MovementWriteMode, Row, Value,
 };
 use datastratum_mysql::{
     Family, INSERT_BLOCKER, MovementColumn, MovementReadLimit, MovementTable, MovementWrite,
@@ -126,6 +126,22 @@ fn message(message: &str, code: Option<impl std::fmt::Display>, state: Option<&s
 
 fn native_error(error: TableError) -> String {
     message(&error.to_string(), error.code, error.sqlstate.as_deref())
+}
+
+fn movement_read_error(error: TableError) -> ReadError {
+    match error.movement_read_limit() {
+        Some(MovementReadLimit::Cell { column, bytes }) => ReadError::Limit(ReadLimit::Cell {
+            column: column.clone(),
+            bytes: *bytes,
+        }),
+        Some(MovementReadLimit::Row { bytes }) => ReadError::Limit(ReadLimit::RowBytes(*bytes)),
+        Some(MovementReadLimit::KeylessCell { column }) => {
+            ReadError::Limit(ReadLimit::KeylessCell {
+                column: column.clone(),
+            })
+        }
+        None => native_error(error).into(),
+    }
 }
 
 fn metadata_error(object: &DiagramObjectRef, error: TableError) -> String {
@@ -321,18 +337,22 @@ impl Relational for MysqlMovement {
         connection
             .movement_stream(&native, output)
             .await
-            .map_err(|error| match error.movement_read_limit() {
-                Some(MovementReadLimit::Cell { column, bytes }) => {
-                    ReadError::Limit(ReadLimit::Cell {
-                        column: column.clone(),
-                        bytes: *bytes,
-                    })
-                }
-                Some(MovementReadLimit::Row { bytes }) => {
-                    ReadError::Limit(ReadLimit::RowBytes(*bytes))
-                }
-                None => native_error(error).into(),
-            })?;
+            .map_err(movement_read_error)?;
+        Ok(self.check_current().await?)
+    }
+
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        connection
+            .movement_stream_chunked(&native, spool, output)
+            .await
+            .map_err(movement_read_error)?;
         Ok(self.check_current().await?)
     }
 
@@ -357,6 +377,31 @@ impl Relational for MysqlMovement {
             outcome,
             Some(serde_json::Value::String(table.revision.clone())),
         ))
+    }
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self.append(table, columns, &inline_rows(rows)?).await;
+        }
+        if let Some(reason) = &table.write_blocker {
+            return Err(reason.clone());
+        }
+        self.write_keyed_rows(
+            table,
+            &table.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            spool,
+        )
+        .await
+        .map(|outcome| outcome.write)
     }
 
     fn keyed_write_blocker(
@@ -424,6 +469,43 @@ impl Relational for MysqlMovement {
         })
     }
 
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .write_keyed(table, match_columns, columns, &inline_rows(rows)?, mode)
+                .await;
+        }
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let (outcome, dispositions) = connection
+            .movement_write_chunked(
+                &native,
+                match_columns,
+                columns,
+                rows,
+                mode,
+                spool,
+                || async { self.check_current().await.is_ok() },
+            )
+            .await
+            .map_err(native_error)?;
+        Ok(KeyedWrite {
+            write: write(
+                outcome,
+                Some(serde_json::Value::String(table.revision.clone())),
+            ),
+            dispositions,
+        })
+    }
+
     async fn verify(
         &self,
         table: &Table,
@@ -438,6 +520,45 @@ impl Relational for MysqlMovement {
         let native = self.admitted(&mut connection, table).await?;
         let rows = connection
             .movement_verify(&native, columns, rows)
+            .await
+            .map_err(native_error)?;
+        self.check_current().await?;
+        Ok(rows)
+    }
+
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        equivalent_keys: bool,
+        spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            let rows = inline_rows(rows)?;
+            return if equivalent_keys {
+                self.verify_keyed(table, match_columns, columns, &rows, proof)
+                    .await
+            } else {
+                self.verify(table, columns, &rows, proof).await
+            };
+        }
+        if proof.as_str() != Some(&table.revision) {
+            return Err(CHANGED.into());
+        }
+        let mut connection = self.fresh().await?;
+        let native = self.admitted(&mut connection, table).await?;
+        let rows = connection
+            .movement_verify_chunked(
+                &native,
+                match_columns,
+                columns,
+                rows,
+                equivalent_keys,
+                spool,
+            )
             .await
             .map_err(native_error)?;
         self.check_current().await?;
@@ -460,6 +581,19 @@ impl Relational for MysqlMovement {
         let mut connection = self.fresh().await?;
         let native = self.admitted(&mut connection, table).await?;
         let mut counts = Counts::default();
+        if evidence.has_blobs() {
+            connection
+                .movement_observe_chunked(
+                    &native,
+                    &evidence.match_columns,
+                    &evidence.columns,
+                    &evidence.keys,
+                    |row, blobs| evidence.observe_blobs(&mut counts, row, &blobs),
+                )
+                .await
+                .map_err(native_error)?;
+            return Ok(counts);
+        }
         connection
             .movement_observe(
                 &native,

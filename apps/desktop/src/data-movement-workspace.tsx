@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { MOVEMENT_MAX_TABLES } from "../../../packages/contracts/src/index";
 import type {
   DiagramObjectRef, MovementEndpoint, MovementHistory, MovementMode, MovementObjects,
-  MovementReceipt, MovementRequest, MovementReview, MovementTableRequest, MovementWriteMode,
+  MovementReceipt, MovementRequest, MovementReview, MovementTableReceipt, MovementTableRequest,
+  MovementTableReview, MovementWriteMode,
 } from "../../../packages/contracts/src/index";
 import { movement, movementError } from "./data-movement-native";
 import { movementSetups } from "./movement-setups-native";
@@ -88,7 +89,7 @@ function ObjectSelect({ label, page, value, choose, more, disabled }: {
   </div>;
 }
 
-function Confirm({ review, cancel, apply }: { review: MovementReview; cancel: () => void; apply: () => void }) {
+function Confirm({ review, repair, prior, cancel, apply }: { review: MovementReview; repair?: DiagramObjectRef; prior: MovementReceipt | null; cancel: () => void; apply: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -111,37 +112,52 @@ function Confirm({ review, cancel, apply }: { review: MovementReview; cancel: ()
   const tables = review.tables?.map(row => row.table) ?? review.request.tables;
   const matchKeys = new Map(review.tables?.map(row => [objectKey(row.table.source), row.matchColumns] as const));
   const activeTables = tables?.filter(table => table.action !== "skip");
+  const repaired = repair && tables?.find(table => objectKey(table.source) === objectKey(repair));
+  const verified = new Set(prior?.tables?.filter(table => table.phase === "verified").map(table => objectKey(table.source)));
   const modeCounts = (Object.keys(writeModes) as MovementWriteMode[]).flatMap(mode => {
     const count = activeTables?.filter(table => table.writeMode === mode).length;
     return count ? [`${count} ${writeModes[mode][0]}`] : [];
   });
-  return <dialog className="xf-dialog" ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); cancel(); }}>
-    <h2 id={titleId}>{resume ? "Resume this transfer?" : migration ? "Apply schema and copy data?" : "Copy data to this destination?"}</h2>
+  return <dialog className={`xf-dialog${repair ? " movement-repair-dialog" : ""}`} ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); cancel(); }}>
+    <h2 id={titleId}>{repair ? "Continue this transfer?" : resume ? "Resume this transfer?" : migration ? "Apply schema and copy data?" : "Copy data to this destination?"}</h2>
     <dl>
       <dt>Source</dt><dd>{endpointName(review.source)}{!tables && <small>{review.request.sourceObjects.map(objectName).join(", ")}</small>}</dd>
       <dt>Destination</dt><dd>{endpointName(review.destination)}<small>{review.destination.environment}{review.request.destinationObject ? ` · ${objectName(review.request.destinationObject)}` : ""}</small></dd>
     </dl>
     {activeTables ? <>
       <p>{activeTables.length} {kind}{activeTables.length === 1 ? "" : "s"} in the reviewed plan{modeCounts.length ? ` · ${modeCounts.join(" · ")}` : ""}.</p>
-      <ol className="movement-confirm-tables">{activeTables.map(table => {
+      {repaired && <div className="movement-repair-summary">
+        {repaired.action === "skip" ? <p>Skip <code>{objectName(repaired.source)}</code> in this transfer.</p>
+          : <p><strong>{objectName(repaired.source)} → {repaired.destination && objectName(repaired.destination)}</strong>
+            <br/>{writeModes[repaired.writeMode][0]}{matchKeys.get(objectKey(repaired.source))?.length
+              ? ` · Match key ${matchKeys.get(objectKey(repaired.source))?.join(", ")}` : ""}</p>}
+        {verified.size > 0 && <p>{verified.size} previously verified {kind}{verified.size === 1 ? "" : "s"} will be checked before continuing.</p>}
+      </div>}
+      <ol className="movement-confirm-tables" tabIndex={repair ? 0 : undefined} aria-label={repair ? "Reviewed table plan" : undefined}>{activeTables.map(table => {
         const key = objectKey(table.source);
         const matchKey = matchKeys.get(key);
         return <li key={key}>
         <strong>{objectName(table.source)} → {table.destination && objectName(table.destination)}</strong>
         <small>{table.action === "create" ? `Create ${kind} · ` : ""}{writeModes[table.writeMode][0]} · {writeModeDescription(table.writeMode, kind)}</small>
         {!!matchKey?.length && <small>Match key · {matchKey.join(", ")}</small>}
+        {repair && verified.has(key) && <small>Previously verified · no writes planned</small>}
         </li>;
       })}</ol>
     </> : <p>{migration ? "This creates the reviewed objects and copies their data." : "This appends rows to the selected object. Existing identifiers cause a conflict."} The desktop checks each acknowledged write with a fresh destination read.</p>}
     <footer><button type="button" ref={back} className="xf-btn" onClick={cancel}>Back to review</button>
-      <button type="button" className="xf-btn primary" onClick={apply}>{resume ? "Resume transfer" : migration ? "Migrate schema and data" : "Start copy"}</button></footer>
+      <button type="button" className="xf-btn primary" onClick={apply}>{repair ? "Continue transfer" : resume ? "Resume transfer" : migration ? "Migrate schema and data" : "Start copy"}</button></footer>
   </dialog>;
 }
 
 const tablePhase = { ...phase, pending: "Pending", skipped: "Skipped" };
 const rowCount = (value: string) => BigInt(value).toLocaleString();
 
-function Receipt({ receipt, stop, resume, busy, kind }: { receipt: MovementReceipt; stop: () => void; resume?: () => void; busy: boolean; kind: ObjectKind }) {
+function untouchedFailure(table: MovementTableReceipt) {
+  return table.phase === "failed" && [table.rowsInserted, table.rowsUpdated, table.rowsSkipped, table.rowsVerified].every(count => count === "0");
+}
+
+function Receipt({ receipt, stop, resume, repair, busy, kind }: { receipt: MovementReceipt; stop: () => void; resume?: () => void;
+  repair?: (table: MovementTableReceipt) => void; busy: boolean; kind: ObjectKind }) {
   const running = receipt.phase === "running";
   return <section className={`xf-notice ${receipt.phase === "verified" ? "good" : running ? "" : "warn"}`} aria-live="polite">
     <div className="xf-section-heading movement-heading"><h2>{phase[receipt.phase]}</h2>
@@ -160,7 +176,11 @@ function Receipt({ receipt, stop, resume, busy, kind }: { receipt: MovementRecei
         <th scope="col">Updated</th><th scope="col">Skipped</th><th scope="col">Verified</th>
       </tr></thead><tbody>{receipt.tables.map(table => <tr key={objectKey(table.source)}>
         <th scope="row"><code>{objectName(table.source)}</code>{table.destination && <> → <code>{objectName(table.destination)}</code></>}</th>
-        <td>{tablePhase[table.phase]}{table.message && <small>{table.message}</small>}</td>
+        <td>{tablePhase[table.phase]}{table.message && <small>{table.message}</small>}
+          {untouchedFailure(table) && (repair
+            ? <button type="button" className="xf-btn movement-repair-action" disabled={busy}
+                aria-label={`Repair mapping for ${objectName(table.source)}`} onClick={() => repair(table)}>Repair mapping…</button>
+            : kind === "table" && !receipt.resumable && <small>A retained safe checkpoint is required to repair this mapping.</small>)}</td>
         <td>{rowCount(table.rowsInserted)}</td><td>{rowCount(table.rowsUpdated)}</td>
         <td>{rowCount(table.rowsSkipped)}</td><td>{rowCount(table.rowsVerified)}</td>
       </tr>)}</tbody></table>
@@ -234,7 +254,8 @@ function ReviewDetails({ review }: { review: MovementReview }) {
   </>;
 }
 
-type ResumePlan = { id: string; request: MovementRequest; sourceKey: string; destinationKey: string };
+type Repair = { original: MovementTableRequest; choice: TableChoice; metadata?: MovementTableReview; edited: boolean };
+type ResumePlan = { id: string; request: MovementRequest; sourceKey: string; destinationKey: string; repair?: Repair };
 
 export default function DataMovementWorkspace({ mode, initialSource, close }: Props) {
   const migration = mode === "migrate";
@@ -265,6 +286,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const schemasId = useId();
+  const repairHeading = useRef<HTMLHeadingElement>(null);
+  const repairReturn = useRef<HTMLElement | null>(null);
   const live = useRef(false);
   const locked = useRef(false);
   const source = endpoints.find(endpoint => endpointKey(endpoint) === sourceKey);
@@ -272,7 +295,10 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   const kind = objectKind(source?.engine);
   const destinationMatches = !!destination && objectKind(destination.engine) === kind;
   const sourceCatalog = useMovementCatalog(!migration ? source : undefined, sourceCatalogVersion);
+  const resumeSource = endpoints.find(endpoint => endpointKey(endpoint) === resume?.sourceKey);
+  const resumeDestination = endpoints.find(endpoint => endpointKey(endpoint) === resume?.destinationKey);
   const destinationCatalog = useMovementCatalog(!migration && destinationMatches ? destination : undefined, destinationCatalogVersion);
+  const repairCatalog = useMovementCatalog(resume?.repair ? resumeDestination : undefined, destinationCatalogVersion);
   const destinationTables = destinationCatalog.objects.filter(object => object.schema === namespace);
   const destinationByKey = new Map(destinationTables.map(object => [objectKey(object), object]));
   const pairs = !migration ? sources.map(source => {
@@ -289,7 +315,12 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   const resumable = !!receipt?.resumable && !!receiptRequest?.tables?.length;
   const receiptSource = endpoints.find(endpoint => endpoint.id.workspaceId === receiptRequest?.source.workspaceId && endpoint.id.sessionId === receiptRequest?.source.sessionId);
   const receiptDestination = endpoints.find(endpoint => endpoint.id.workspaceId === receiptRequest?.destination.workspaceId && endpoint.id.sessionId === receiptRequest?.destination.sessionId);
-  const receiptKind = receiptSource ? objectKind(receiptSource.engine) : kind;
+  const receiptKind = resumable ? "table" : receiptSource ? objectKind(receiptSource.engine) : kind;
+  const repair = resume?.repair;
+  const repairPair = repair && {
+    source: repair.original.source, options: repair.choice, review: repair.metadata,
+    selected: plannedTable(repair.original.source, repair.choice, new Map(), repair.original.destination?.schema ?? "", repair.original.writeMode),
+  };
   const destinationSchemas = [...new Set(destinationCatalog.objects.map(object => object.schema).filter(Boolean))].sort();
   const setupChanges = new Map(setupDraft?.changedTables.map(object => {
     const key = objectKey(object);
@@ -312,6 +343,10 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
     }
     return () => { pending = false; };
   }, [mode, receipt?.phase]);
+
+  useLayoutEffect(() => {
+    if (repair) repairHeading.current?.focus();
+  }, [repair?.original]);
 
   useEffect(() => {
     if (!receipt || receipt.phase !== "running" || busy || error) return;
@@ -357,8 +392,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
         if (library.items) setSetups(library.items);
         setSetupError(library.error);
       }
-      if ((sourceKey && !list.some(endpoint => endpointKey(endpoint) === sourceKey))
-        || (destinationKey && !list.some(endpoint => endpointKey(endpoint) === destinationKey))) resetReview();
+      if (!receipt && ((sourceKey && !list.some(endpoint => endpointKey(endpoint) === sourceKey))
+        || (destinationKey && !list.some(endpoint => endpointKey(endpoint) === destinationKey)))) resetReview();
       if (selected) {
         setSourceKey(endpointKey(selected));
         setSourcePage({ ...page, objects: mergeObjects(suggested, page.objects) });
@@ -524,18 +559,25 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
     });
   }
 
-  function prepareResume() {
-    if (!resume) return;
-    const resumeSource = endpoints.find(endpoint => endpointKey(endpoint) === resume.sourceKey);
-    const resumeDestination = endpoints.find(endpoint => endpointKey(endpoint) === resume.destinationKey);
+  function prepareResume(inspect = false) {
+    if (!resume || (repair && !repairPair?.selected)) return;
     if (!resumeSource || !resumeDestination || resumeDestination.writeBlocker) return;
+    const revised = repairPair?.selected;
     setDirty(true);
     setConfirm(false);
-    void task("Checking remaining tables", () => movement.review({
+    void task(inspect ? "Reading table mapping" : "Checking remaining tables", () => movement.review({
       ...resume.request, source: resumeSource.id, destination: resumeDestination.id, resumeFrom: resume.id,
+      tables: revised ? resume.request.tables?.map(table => objectKey(table.source) === objectKey(revised.source) ? revised : table) : resume.request.tables,
     }), approved => {
-      setReview(approved);
-      setDirty(false);
+      if (repair) {
+        const metadata = approved.tables?.find(row => objectKey(row.table.source) === objectKey(repair.original.source));
+        setResume({ ...resume, repair: { ...repair, metadata } });
+        if (inspect && approved.issues.length > 0) setError(approved.issues.join("\n"));
+      }
+      if (!inspect) {
+        setReview(approved);
+        setDirty(false);
+      }
     });
   }
 
@@ -575,9 +617,45 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
   }
 
   function changeResumeEndpoint(side: "sourceKey" | "destinationKey", value: string) {
-    setResume(previous => previous && { ...previous, [side]: value });
+    setResume(previous => previous && { ...previous, [side]: value, repair: previous.repair && { ...previous.repair, metadata: undefined } });
     setReview(null);
     setConfirm(false);
+    setError("");
+  }
+
+  function beginRepair(table: MovementTableReceipt) {
+    const original = receiptRequest?.tables?.find(entry => objectKey(entry.source) === objectKey(table.source));
+    if (!receipt || !receiptRequest || !original) return;
+    const metadata = review?.id === receipt.id ? review.tables?.find(row => objectKey(row.table.source) === objectKey(original.source)) : undefined;
+    repairReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setReview(null);
+    setConfirm(false);
+    setError("");
+    setResume({ id: receipt.id, request: receiptRequest, sourceKey: receiptSource ? endpointKey(receiptSource) : "",
+      destinationKey: receiptDestination ? endpointKey(receiptDestination) : "", repair: { original, metadata, edited: false,
+        choice: { action: original.action, destination: original.destination, createName: original.destination?.name,
+          writeMode: original.writeMode, mappings: original.mappings, matchColumns: original.matchColumns } } });
+  }
+
+  function editRepair(patch: Partial<TableChoice>) {
+    setResume(previous => previous?.repair ? { ...previous, repair: { ...previous.repair, edited: true,
+      choice: { ...previous.repair.choice, ...patch } } } : previous);
+    setDirty(true);
+    setConfirm(false);
+    setError("");
+  }
+
+  function cancelResume() {
+    setResume(null);
+    setReview(null);
+    setError("");
+    requestAnimationFrame(() => repairReturn.current?.focus());
+  }
+
+  function newTransfer() {
+    resetReview();
+    setSources([]);
+    setChoices(new Map());
   }
 
   return <section className="xf-workspace movement-workspace" aria-label={title}>
@@ -593,7 +671,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
         {setupNotice && <p role="status">{setupNotice}</p>}
         {setupError && <p className="xf-notice warn" role="alert">{setupError}</p>}
       </>}
-      {!resume && <div className="xf-route movement-route">
+      {!resume && !receipt && <div className="xf-route movement-route">
         <section className="xf-origin"><h2>Source</h2>
           <EndpointSelect label="Source connection" endpoints={endpoints} value={sourceKey} set={key => selectEndpoint(key, "source")} disabled={disabled}/>
           {source && migration && <ObjectSelect label="Add a source object" page={sourcePage} value=""
@@ -622,7 +700,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
           </label>}
         </section>
       </div>}
-      {!migration && source && !resume && <div className="movement-plan">
+      {!migration && source && !resume && !receipt && <div className="movement-plan">
         <SourceTables key={sourceKey} catalog={sourceCatalog} selected={sources} limit={MOVEMENT_MAX_TABLES} kind={kind}
           toggle={toggleSource} add={matches => changeSources(mergeObjects(sources, matches))} clear={() => changeSources([])}
           retry={() => setSourceCatalogVersion(version => version + 1)} disabled={disabled}/>
@@ -634,29 +712,45 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
           defaultMode={defaultMode} setDefaultMode={mode => { invalidateTables(); setDefaultMode(mode); }}
           edit={editTable} remove={toggleSource} disabled={disabled} dirty={dirty}/>}
       </div>}
-      {resume && <section className="xf-panel movement-resume" aria-label="Resume remaining tables">
-        <header><h3>Resume remaining tables</h3></header>
+      {resume && <section className="xf-panel movement-resume" aria-label={repair ? "Repair table mapping" : "Resume remaining tables"}>
+        <header>{repair ? <h3 ref={repairHeading} tabIndex={-1}>Repair mapping for <code>{objectName(repair.original.source)}</code></h3>
+          : <h3>Resume remaining tables</h3>}</header>
         <div className="xf-pad">
-          <p>Choose the open connections for this receipt. The desktop checks the original table identities and verified checkpoints before preparing a continuation.</p>
+          <p>{repair ? "Revise this table’s mapping or skip it. Review the revised transfer before approving a continuation. Previously verified tables stay in the receipt."
+            : "Choose the open connections for this receipt. The desktop checks the original table identities and verified checkpoints before preparing a continuation."}</p>
           <div className="movement-pair-controls">
             <EndpointSelect label="Resume source connection" endpoints={endpoints} value={resume.sourceKey} set={value => changeResumeEndpoint("sourceKey", value)} disabled={disabled}/>
             <EndpointSelect label="Resume destination connection" endpoints={endpoints} value={resume.destinationKey} set={value => changeResumeEndpoint("destinationKey", value)} destination disabled={disabled}/>
           </div>
+          {repair && repairPair && <div className="movement-repair-editor">
+            {repairCatalog.loading && <p role="status">Reading the destination catalog…</p>}
+            {repairCatalog.error && <p role="alert">{repairCatalog.error}</p>}
+            <TablePairs repair pairs={[repairPair]} destinationTables={repairCatalog.objects} namespace={repair.original.destination?.schema ?? ""}
+              kind="table" defaultMode={repair.original.writeMode} edit={(_table, patch) => editRepair(patch)}
+              disabled={disabled || !resumeSource || !resumeDestination} dirty={dirty}/>
+            {repairPair.selected?.action === "copy" && (!repair.metadata || !repair.metadata.table.destination || !repairPair.selected.destination
+              || objectKey(repair.metadata.table.destination) !== objectKey(repairPair.selected.destination))
+              && <button type="button" className="xf-btn" disabled={disabled || !resumeSource || !resumeDestination}
+                onClick={() => prepareResume(true)}>Check current mapping</button>}
+          </div>}
           <div className="xf-buttons">
-            <button type="button" className="xf-btn" disabled={disabled} onClick={() => { setResume(null); setReview(null); setError(""); }}>Cancel resume</button>
-            <button type="button" className="xf-btn primary" disabled={disabled || !resume.sourceKey || !resume.destinationKey} onClick={prepareResume}>Review remaining tables</button>
+            <button type="button" className="xf-btn" disabled={disabled} onClick={cancelResume}>{repair ? "Cancel repair" : "Cancel resume"}</button>
+            <button type="button" className="xf-btn primary" disabled={disabled || !resumeSource || !resumeDestination || !!resumeDestination.writeBlocker
+              || (!!repair && (!repair.edited || !repairPair?.selected))} onClick={() => prepareResume()}>
+              {repair ? "Review repaired transfer" : "Review remaining tables"}</button>
           </div>
         </div>
       </section>}
       {!endpoints.length && !busy && <p role="status">Open the source and destination connections in this window.</p>}
       <div className="xf-buttons">
         <button className="xf-btn" type="button" disabled={disabled} onClick={() => void refreshEndpoints()}>Refresh connections</button>
-        {!resume && <button className={`xf-btn ${review && !setupDraft ? "" : "primary"}`} type="button" disabled={disabled || !source || !destination || !sources.length
+        {receipt && !resume && <button className="xf-btn" type="button" disabled={disabled} onClick={newTransfer}>New transfer</button>}
+        {!resume && !receipt && <button className={`xf-btn ${review && !setupDraft ? "" : "primary"}`} type="button" disabled={disabled || !source || !destination || !sources.length
           || (!migration && !canReviewTables)} onClick={prepare}>
           {review && !setupDraft ? "Update review" : migration ? "Review migration" : "Review transfer"}
         </button>}
         {review && (!receipt || resume) && !setupDraft && <button className="xf-btn primary" type="button" disabled={disabled || dirty || reviewBlocked(review)} onClick={() => setConfirm(true)}>
-          {resume ? "Approve resume…" : migration ? "Approve migration…" : "Approve transfer…"}
+          {repair ? "Approve repaired transfer…" : resume ? "Approve resume…" : migration ? "Approve migration…" : "Approve transfer…"}
         </button>}
       </div>
       {review?.setupAvailable && !setupDraft && !migration && !resume && !receipt && !dirty && !reviewBlocked(review)
@@ -674,7 +768,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
           <ReviewedSteps steps={steps}/>
         </li>)}</ol>
       </section>}
-      {receipt && <Receipt receipt={receipt} busy={!!busy} kind={receiptKind} stop={() => void task("Requesting stop", () => movement.stop(receipt.id), acceptReceipt)}
+      {receipt && <Receipt receipt={receipt} busy={!!busy || !!resume} kind={receiptKind} stop={() => void task("Requesting stop", () => movement.stop(receipt.id), acceptReceipt)}
+        repair={resumable && (receipt.phase === "partial" || receipt.phase === "failed") ? beginRepair : undefined}
         resume={resumable && !resume ? () => {
           setReview(null); setResume({ id: receipt.id, request: receiptRequest!, sourceKey: "", destinationKey: "" });
         } : undefined}/>}
@@ -684,6 +779,6 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
         verify={endpoint => void task("Reading destination values", () => movement.verify(receipt.id, endpoint), acceptReceipt)}/>}
       {history.length > 0 && <Recent history={history} choose={id => void readReceipt(id, history.find(item => item.receipt.id === id)?.request ?? null)} disabled={disabled}/>}
     </div></div>
-    {confirm && review && <Confirm review={review} cancel={() => setConfirm(false)} apply={start}/>}
+    {confirm && review && <Confirm review={review} repair={repair?.original.source} prior={receipt} cancel={() => setConfirm(false)} apply={start}/>}
   </section>;
 }

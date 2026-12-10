@@ -5,9 +5,9 @@ use super::{
     schema,
 };
 use datastratum_core::{
-    DiagramObjectRef, MovementEngine, MovementReview, MovementStep, MovementTableAction,
-    MovementTablePhase, MovementTableReceipt, MovementTableRequest, MovementTableReview,
-    MovementWriteMode,
+    DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementRequest,
+    MovementReview, MovementStep, MovementTableAction, MovementTablePhase, MovementTableReceipt,
+    MovementTableRequest, MovementTableReview, MovementWriteMode,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -79,11 +79,15 @@ pub(super) struct VerifiedPage {
     pub start: u64,
     pub rows: Vec<RowDisposition>,
     pub proof: Option<serde_json::Value>,
+    #[serde(default)]
+    pub chunked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct State {
     engines: (MovementEngine, MovementEngine),
+    #[serde(default)]
+    pub routes: [Option<String>; 2],
     pub tables: Vec<Checkpoint>,
     pub in_flight: Option<usize>,
     pub creates_started: bool,
@@ -142,6 +146,186 @@ impl State {
         }
         Ok(())
     }
+
+    pub async fn continue_from(
+        &mut self,
+        previous: &Self,
+        original: &MovementRequest,
+        revised: &MovementRequest,
+        receipt: &mut MovementReceipt,
+        plan: Option<&Plan>,
+    ) -> Result<bool> {
+        let original_tables = original
+            .tables
+            .as_ref()
+            .ok_or("The reviewed table scope is missing.")?;
+        let revised_tables = revised
+            .tables
+            .as_ref()
+            .ok_or("The reviewed table scope is missing.")?;
+        let table_receipts = receipt
+            .tables
+            .as_mut()
+            .ok_or("The table receipts are missing.")?;
+        let count = original_tables.len();
+        if [
+            revised_tables.len(),
+            table_receipts.len(),
+            self.tables.len(),
+            previous.tables.len(),
+        ]
+        .into_iter()
+        .any(|length| length != count)
+            || receipt.resumable != Some(true)
+            || matches!(
+                receipt.phase,
+                MovementPhase::Running | MovementPhase::OutcomeUnknown
+            )
+        {
+            return Err("The previous batch receipt cannot be continued.".into());
+        }
+        let edits = original_tables
+            .iter()
+            .zip(revised_tables)
+            .enumerate()
+            .filter(|(_, (before, after))| before != after)
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let index = match edits.as_slice() {
+            [] => {
+                self.check_resume(previous)?;
+                *self = previous.clone();
+                return Ok(false);
+            }
+            [index] => *index,
+            _ => return Err("Repair can change only one blocked table per review.".into()),
+        };
+        let blocked = &table_receipts[index];
+        let before = &previous.tables[index];
+        let after = &self.tables[index];
+        let replacement = &revised_tables[index];
+        if !matches!(
+            receipt.phase,
+            MovementPhase::Failed | MovementPhase::Partial
+        ) || !previous.resume_supported
+            || previous.in_flight.is_some()
+            || previous.creates_started
+            || blocked.phase != MovementTablePhase::Failed
+            || blocked.source != original_tables[index].source
+            || blocked.source != replacement.source
+            || blocked.destination != original_tables[index].destination
+            || before.processed != 0
+            || before.created
+            || [
+                &blocked.rows_inserted,
+                &blocked.rows_updated,
+                &blocked.rows_skipped,
+                &blocked.rows_verified,
+            ]
+            .into_iter()
+            .any(|count| count != "0")
+            || !matches!(
+                replacement.action,
+                MovementTableAction::Copy | MovementTableAction::Skip
+            )
+        {
+            return Err(
+                "Only a blocked table with no completed or uncertain writes can be changed.".into(),
+            );
+        }
+        let mut original_scope = self.clone();
+        original_scope.tables[index] = before.clone();
+        original_scope.check_resume(previous)?;
+
+        // Older receipts lack endpoint route bindings. A surviving physical table still
+        // binds a reopened connection to its original database, independent of its session ID.
+        let same_route =
+            |side: usize, same_session: bool, physical: fn(&Checkpoint) -> &Option<Identity>| {
+                if let Some(binding) = &previous.routes[side] {
+                    return self.routes[side].as_ref() == Some(binding);
+                }
+                same_session
+                    || self
+                        .tables
+                        .iter()
+                        .zip(&previous.tables)
+                        .any(|(now, prior)| {
+                            physical(now)
+                                .as_ref()
+                                .zip(physical(prior).as_ref())
+                                .is_some_and(|(now, prior)| {
+                                    !now.physical.is_empty() && now.physical == prior.physical
+                                })
+                        })
+            };
+        let mut source_bound =
+            same_route(0, revised.source == original.source, |pair| &pair.source);
+        let mut destination_bound =
+            same_route(1, revised.destination == original.destination, |pair| {
+                &pair.destination
+            });
+        if let Some(plan) = plan {
+            if !source_bound && previous.routes[0].is_none() {
+                source_bound = original_identity(
+                    plan.source.as_ref(),
+                    &blocked.source,
+                    before.source.as_ref(),
+                )
+                .await;
+            }
+            if !destination_bound
+                && previous.routes[1].is_none()
+                && let Some(destination) = &blocked.destination
+            {
+                destination_bound = original_identity(
+                    plan.destination.as_ref(),
+                    destination,
+                    before.destination.as_ref(),
+                )
+                .await;
+            }
+        }
+        if !source_bound
+            || !destination_bound
+            || (replacement.action == MovementTableAction::Copy
+                && before
+                    .source
+                    .as_ref()
+                    .zip(after.source.as_ref())
+                    .is_none_or(|(before, after)| {
+                        before.physical.is_empty() || before.physical != after.physical
+                    }))
+        {
+            return Err(
+                "Open the original source and destination connections to repair this receipt."
+                    .into(),
+            );
+        }
+
+        let repaired = after.clone();
+        let mut continuation = previous.clone();
+        continuation.tables[index] = repaired;
+        continuation.routes = self.routes.clone();
+        *self = continuation;
+        table_receipts[index] = receipts(std::slice::from_ref(replacement)).remove(0);
+        Ok(true)
+    }
+}
+
+async fn original_identity(
+    endpoint: &dyn Relational,
+    object: &DiagramObjectRef,
+    before: Option<&Identity>,
+) -> bool {
+    let Some(before) = before.filter(|identity| !identity.physical.is_empty()) else {
+        return false;
+    };
+    endpoint
+        .inspect(object)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|current| current.physical_identity == before.physical)
 }
 
 pub(super) fn receipts(tables: &[MovementTableRequest]) -> Vec<MovementTableReceipt> {
@@ -229,6 +413,7 @@ pub(super) async fn review(
         .expect("validated table selection");
     let mut state = State {
         engines: (review.source.engine, review.destination.engine),
+        routes: Default::default(),
         tables: vec![Checkpoint::default(); tables.len()],
         in_flight: None,
         creates_started: false,
@@ -408,6 +593,7 @@ pub(super) async fn review_native(
     let mut physical_targets = BTreeSet::new();
     let mut state = State {
         engines,
+        routes: Default::default(),
         tables: vec![Checkpoint::default(); tables.len()],
         in_flight: None,
         creates_started: false,

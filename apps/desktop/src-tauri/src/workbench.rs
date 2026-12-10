@@ -19,7 +19,7 @@ mod movement;
 mod movement_duckdb;
 mod movement_mysql;
 mod movement_postgres;
-mod movement_rows;
+pub(crate) mod movement_rows;
 mod movement_sqlite;
 mod mysql;
 pub(crate) mod mysql_editors;

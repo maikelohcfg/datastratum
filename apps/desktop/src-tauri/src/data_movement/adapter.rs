@@ -1,7 +1,7 @@
 //! Native endpoints supply typed rows and independently observable write evidence.
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementColumnInfo, MovementEndpoint,
-    MovementObjects, MovementStep, MovementWriteMode, Row, Value,
+    MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode, Row, Value,
 };
 use tokio::sync::mpsc;
 
@@ -9,6 +9,8 @@ pub(crate) use datastratum_core::MovementRowDisposition as RowDisposition;
 
 pub(crate) const PAGE_ROWS: usize = 256;
 pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
+/// A larger BSON document or key image occupies its own bounded write page.
+pub(crate) const NATIVE_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const DUPLICATE_MATCH_KEY: &str =
     "Two source rows have the same mapped match key under destination equality.";
 
@@ -27,6 +29,7 @@ impl From<String> for ReadError {
 #[derive(Debug)]
 pub(crate) enum ReadLimit {
     Cell { column: String, bytes: usize },
+    KeylessCell { column: String },
     RowBytes(usize),
     FrameBytes(usize),
     Batch,
@@ -60,6 +63,10 @@ impl SourceLimit {
                 "A source value in column {} of {table} exceeds the {} per-value transfer limit. Prepare a source table with smaller values in this column before reviewing a new transfer.",
                 display_identifier(column),
                 limit_size(*bytes),
+            ),
+            ReadLimit::KeylessCell { column } => format!(
+                "Reading large values from column {} of {table} requires a stable key. Choose a source table with a primary key or a non-null unique key.",
+                display_identifier(column),
             ),
             ReadLimit::RowBytes(bytes) => format!(
                 "A source row from {table} exceeds the {} transfer row limit. Prepare a narrower source table or use smaller values before reviewing a new transfer.",
@@ -367,6 +374,33 @@ pub(crate) trait Relational: Send + Sync {
     /// Routers enforce PAGE_ROWS and PAGE_BYTES through backpressure, with only one queued page.
     async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError>;
 
+    /// Keep chunk payloads in an execution-owned private spool. Inline adapters
+    /// can use the same coordinator without manufacturing blob descriptors.
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        _spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        let (sender, mut receiver) = mpsc::channel::<Vec<Row>>(1);
+        let forward = async {
+            while let Some(page) = receiver.recv().await {
+                if output
+                    .send(page.into_iter().map(MovementRow::from).collect())
+                    .await
+                    .is_err()
+                {
+                    return Err(ReadError::Other(
+                        "The transfer stopped receiving rows.".into(),
+                    ));
+                }
+            }
+            Ok(())
+        };
+        let (forwarded, streamed) = tokio::join!(forward, self.stream(table, sender));
+        forwarded.and(streamed)
+    }
+
     /// Append a batch under one native transaction, checking the live destination definition
     /// after acquiring its write lock. An Err is a pre-dispatch rejection or confirmed rollback.
     /// Carry evidence even for an uncertain outcome when it is safe to check on a fresh session.
@@ -376,6 +410,16 @@ pub(crate) trait Relational: Send + Sync {
         columns: &[String],
         rows: &[Row],
     ) -> Result<BatchWrite, String>;
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        _spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        self.append(table, columns, &inline_rows(rows)?).await
+    }
 
     fn keyed_write_blocker(
         &self,
@@ -410,6 +454,19 @@ pub(crate) trait Relational: Send + Sync {
         _mode: MovementWriteMode,
     ) -> Result<KeyedWrite, String> {
         Err("This destination cannot apply the selected keyed write mode.".into())
+    }
+
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        _spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        self.write_keyed(table, match_columns, columns, &inline_rows(rows)?, mode)
+            .await
     }
 
     /// Independently read committed rows by the approved key and compare every mapped value.
@@ -454,6 +511,26 @@ pub(crate) trait Relational: Send + Sync {
         self.verify(table, columns, rows, proof).await
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        equivalent_keys: bool,
+        _spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        let rows = inline_rows(rows)?;
+        if equivalent_keys {
+            self.verify_keyed(table, match_columns, columns, &rows, proof)
+                .await
+        } else {
+            self.verify(table, columns, &rows, proof).await
+        }
+    }
+
     /// Confirm that previously skipped keys are still present or absent as
     /// required by the reviewed mode before a resumed batch can dispatch.
     async fn verify_skipped(
@@ -479,4 +556,16 @@ pub(crate) trait Relational: Send + Sync {
     fn can_apply_schema(&self) -> bool {
         false
     }
+}
+
+pub(crate) fn inline_rows(rows: &[MovementRow]) -> Result<Vec<Row>, String> {
+    rows.iter()
+        .map(|row| {
+            if row.blobs.is_empty() {
+                Ok(row.values.clone())
+            } else {
+                Err("This destination cannot write or verify a chunked transfer value.".into())
+            }
+        })
+        .collect()
 }

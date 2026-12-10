@@ -43,6 +43,7 @@ pub struct TableError {
 pub enum MovementReadLimit {
     Cell { column: String, bytes: usize },
     Row { bytes: usize },
+    KeylessCell { column: String },
 }
 
 impl TableError {
@@ -97,6 +98,12 @@ impl fmt::Display for TableError {
                 }
                 MovementReadLimit::Row { bytes } => {
                     write!(f, "An encoded transfer source row exceeds {bytes} bytes.")
+                }
+                MovementReadLimit::KeylessCell { column } => {
+                    write!(
+                        f,
+                        "Reading the large value in column {column:?} requires a stable non-null source key."
+                    )
                 }
             };
         }

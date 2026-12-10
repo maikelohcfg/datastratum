@@ -178,7 +178,7 @@ impl Journal {
 
     #[cfg(test)]
     pub(super) fn begin(&self, owner: &str, history: &MovementHistory) -> Result<(), String> {
-        self.begin_run(owner, history, None)
+        self.begin_run(owner, history, None, None)
     }
 
     pub(super) fn begin_run(
@@ -186,6 +186,7 @@ impl Journal {
         owner: &str,
         history: &MovementHistory,
         state: Option<&batch::State>,
+        expected_prior: Option<&batch::State>,
     ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
@@ -200,7 +201,7 @@ impl Journal {
                 let (mut saved, previous) = read_batch(&tx, owner, prior)?.ok_or_else(|| {
                     "The verified checkpoint expired or is already in use.".to_owned()
                 })?;
-                if &previous != state || saved.receipt.resumable != Some(true) {
+                if Some(&previous) != expected_prior || saved.receipt.resumable != Some(true) {
                     return Err("The verified checkpoint expired or is already in use.".into());
                 }
                 tx.execute(

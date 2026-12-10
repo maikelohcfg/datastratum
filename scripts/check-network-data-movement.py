@@ -39,6 +39,12 @@ CREATE TABLE {DATABASE}.movement_fixture_target (
     payload LONGBLOB,
     stamp DATETIME(6)
 ) ENGINE=InnoDB;
+CREATE TABLE {DATABASE}.movement_large_target (
+    id BIGINT PRIMARY KEY,
+    label LONGTEXT CHARACTER SET utf8mb4 NOT NULL,
+    payload LONGBLOB NOT NULL
+) ENGINE=InnoDB;
+GRANT UPDATE ON {DATABASE}.movement_large_target TO 'ds_movement'@'%';
 CREATE TABLE {DATABASE}.movement_mysql_parent (
     id BIGINT PRIMARY KEY,
     label VARCHAR(40) CHARACTER SET utf8mb4 NOT NULL DEFAULT 'source'
@@ -91,6 +97,13 @@ INSERT INTO {DATABASE}.movement_uuid_text VALUES ('aa000000-0000-4000-8000-00000
                 "2\t0.0000\t\t\t2026-12-07 09:23:45.123456",
                 "9007199254740993\t-0.0001\tCEBBF09F93A6\tNULL\t2026-12-07 12:00:00.000000",
             ]
+            large = fixture._admin(f"""
+SELECT id, OCTET_LENGTH(label), OCTET_LENGTH(payload),
+       BINARY label = CONCAT(REPEAT(0xCEBBF09F93A65A, 149796), 0x656E6420),
+       payload = REPEAT(0x00FF80A5, 262144),
+       BINARY label = 'family-local edit' AND payload = 0x00FE
+FROM {DATABASE}.movement_large_target ORDER BY id""")
+            assert large == ["1\t17\t2\t0\t0\t1", "2\t1048576\t1048576\t1\t1\t0"]
             migrated = fixture._admin(f"""SELECT parent.label, child.label FROM {DATABASE}.movement_fixture_child child
                 JOIN {DATABASE}.movement_fixture_parent parent ON parent.id=child.parent_id""")
             assert migrated == ["seed\ttest"]
@@ -101,7 +114,10 @@ INSERT INTO {DATABASE}.movement_uuid_text VALUES ('aa000000-0000-4000-8000-00000
                 assert fixture._admin(f"SELECT label FROM {DATABASE}.{table} ORDER BY label") == expected
             if args.engine == "mariadb":
                 assert fixture._admin(f"SELECT label FROM {DATABASE}.movement_uuid_text ORDER BY label") == ["local uuid", "source pad", "source uuid"]
-            print(f"{args.engine} {fixture.version}: exact copy, round-trip, native key equality, and migrated foreign key fixture")
+            print(
+                f"{args.engine} {fixture.version}: exact copy, 1 MiB text and binary round-trip, "
+                "insert-missing edit preservation, native key equality, and migrated foreign key fixture"
+            )
 
 
 if __name__ == "__main__":

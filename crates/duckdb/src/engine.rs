@@ -87,12 +87,18 @@ impl Drop for Chunk {
 }
 impl Chunk {
     fn text(&self, column: usize, row: u64) -> Result<Option<&str>> {
+        self.bytes(column, row)?
+            .map(|raw| std::str::from_utf8(raw).map_err(|_| Kind::Invalid.into()))
+            .transpose()
+    }
+
+    fn bytes(&self, column: usize, row: u64) -> Result<Option<&[u8]>> {
         let vector = unsafe { ffi::duckdb_data_chunk_get_vector(self.0, column as u64) };
         let mask = unsafe { ffi::duckdb_vector_get_validity(vector) };
         if !mask.is_null() && !unsafe { ffi::duckdb_validity_row_is_valid(mask, row) } {
             return Ok(None);
         }
-        // The chunk owns this VARCHAR vector and its strings.
+        // The chunk owns this VARCHAR or BLOB vector and its payloads.
         let value = unsafe {
             ffi::duckdb_vector_get_data(vector)
                 .cast::<ffi::StringValue>()
@@ -101,7 +107,7 @@ impl Chunk {
         let len = unsafe { ffi::duckdb_string_t_length(*value) } as usize;
         let data = unsafe { ffi::duckdb_string_t_data(value) };
         let raw = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
-        Ok(Some(std::str::from_utf8(raw).map_err(|_| Kind::Invalid)?))
+        Ok(Some(raw))
     }
 }
 pub type Strings = Vec<Vec<Option<String>>>;
@@ -428,6 +434,43 @@ impl Engine {
                     .map(|column| chunk.text(column, row))
                     .collect::<Result<_>>()?;
                 visit(strings)?;
+            }
+        }
+    }
+
+    pub(super) fn stream_movement_bytes(
+        &self,
+        sql: &str,
+        bindings: &[crate::Value],
+        binary: &[bool],
+        mut visit: impl FnMut(Vec<Option<&[u8]>>) -> Result<()>,
+    ) -> Result<()> {
+        let mut output = self.streaming_bound(sql, bindings)?;
+        if unsafe { ffi::duckdb_column_count(&mut output.0) } != binary.len() as u64 {
+            return Err(Kind::Invalid.into());
+        }
+        for (i, blob) in binary.iter().enumerate() {
+            let expected = if *blob { 18 } else { 17 };
+            if unsafe { ffi::duckdb_column_type(&mut output.0, i as u64) } != expected {
+                return Err(Kind::Invalid.into());
+            }
+        }
+        loop {
+            let chunk = Chunk(unsafe { ffi::duckdb_fetch_chunk(output.0) });
+            if chunk.0.is_null() {
+                let code = unsafe { ffi::duckdb_result_error_type(&mut output.0) };
+                return if code == 0 {
+                    Ok(())
+                } else {
+                    Err(native_error(code))
+                };
+            }
+            let count = unsafe { ffi::duckdb_data_chunk_get_size(chunk.0) };
+            for row in 0..count {
+                let values = (0..binary.len())
+                    .map(|column| chunk.bytes(column, row))
+                    .collect::<Result<_>>()?;
+                visit(values)?;
             }
         }
     }

@@ -1,3 +1,4 @@
+mod blobs;
 #[cfg(all(test, feature = "fixtures"))]
 mod tests;
 
@@ -11,8 +12,8 @@ use crate::{
     workspaces::Workspace,
 };
 use datastratum_core::{
-    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementStep,
-    MovementWriteMode, OperationState, Row, Value,
+    DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementObjects, MovementRow,
+    MovementSpool, MovementStep, MovementWriteMode, OperationState, Row, Value,
 };
 use datastratum_postgres::{
     EditorParameter, Error, Event, PageLimits, Session, ToSql, TransactionStatus,
@@ -272,6 +273,16 @@ async fn query(
     bindings: &[&(dyn ToSql + Sync)],
     limit: usize,
 ) -> Result<Vec<Row>, String> {
+    query_bounded(session, sql, bindings, limit, 4 * PAGE_BYTES).await
+}
+
+async fn query_bounded(
+    session: &mut Session,
+    sql: &str,
+    bindings: &[&(dyn ToSql + Sync)],
+    limit: usize,
+    byte_limit: usize,
+) -> Result<Vec<Row>, String> {
     let mut rows = Vec::new();
     let mut bytes = 0;
     session
@@ -285,7 +296,7 @@ async fn query(
             |event| {
                 if let Event::Page(page) = event {
                     bytes += page.encoded_bytes;
-                    if rows.len() + page.rows.len() > limit || bytes > 4 * PAGE_BYTES {
+                    if rows.len() + page.rows.len() > limit || bytes > byte_limit {
                         return ready(Err(Error::RowTooLarge));
                     }
                     rows.extend(page.rows);
@@ -569,6 +580,102 @@ impl Relational for PostgresMovement {
                 other => other.to_string().into(),
             })?;
         Ok(self.check_current().await?)
+    }
+
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        self.stream_blobs(table, spool, output).await
+    }
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .append(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .await;
+        }
+        self.write_blob(
+            table,
+            &table.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            spool,
+        )
+        .await
+        .map(|result| result.write)
+    }
+
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .write_keyed(
+                    table,
+                    match_columns,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    mode,
+                )
+                .await;
+        }
+        self.write_blob(table, match_columns, columns, rows, mode, spool)
+            .await
+    }
+
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        _equivalent_keys: bool,
+        spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err(CHANGED.into());
+        }
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .verify(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    proof,
+                )
+                .await;
+        }
+        self.verify_blob(table, columns, rows, proof, spool).await
     }
 
     async fn append(
@@ -879,6 +986,11 @@ impl Relational for PostgresMovement {
                 .any(|name| !table.columns.iter().any(|column| &column.name == name))
         {
             return Err(CHANGED.into());
+        }
+        if evidence.has_blobs() {
+            return self
+                .observe_blob_rows(session, table, &native, evidence)
+                .await;
         }
         let names = evidence
             .columns

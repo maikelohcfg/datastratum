@@ -4,11 +4,13 @@ use crate::data_movement::adapter::{
     ReadLimit, Relational, RowDisposition, Schema, Table,
 };
 use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
+use crate::workbench::movement_rows::MovementRows;
 use crate::workbench::sqlserver::SavedSqlServer;
 use crate::workspaces::Workspace;
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEndpointId,
-    MovementEngine, MovementObjects, MovementStep, MovementWriteMode, Row, TableApplyState, Value,
+    MovementEngine, MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode,
+    Row, TableApplyState, Value,
 };
 use datastratum_sqlserver::{
     CatalogColumn, Identity, Session,
@@ -326,6 +328,26 @@ fn digest(value: &impl Serialize) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+fn blob_proof(
+    table: &Table,
+    columns: &[String],
+    row: &MovementRow,
+) -> Result<serde_json::Value, String> {
+    let blobs = row
+        .blobs
+        .iter()
+        .map(|(index, blob)| (index, blob.fingerprint()))
+        .collect::<BTreeMap<_, _>>();
+    digest(&(
+        &table.physical_identity,
+        &table.revision,
+        columns,
+        &row.values,
+        blobs,
+    ))
+    .map(serde_json::Value::String)
+}
+
 fn field(row: &Row, index: usize) -> Result<String, String> {
     match row.get(index) {
         Some(Value::Text(value)) if !value.is_empty() => Ok(value.clone()),
@@ -397,11 +419,189 @@ impl Relational for Adapter {
             .await
             .map_err(|error| match error {
                 MovementReadError::Native(error) => ReadError::Other(message(error)),
+                MovementReadError::Cell { column, bytes } => {
+                    ReadError::Limit(ReadLimit::Cell { column, bytes })
+                }
                 MovementReadError::RowBytes(bytes) => ReadError::Limit(ReadLimit::RowBytes(bytes)),
                 MovementReadError::ResponseBytes { bytes, .. } => {
                     ReadError::Limit(ReadLimit::FrameBytes(bytes))
                 }
             })
+    }
+
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let (sender, mut receiver) = mpsc::channel(1);
+        let stream = connection.movement_stream_blobs(&grid, spool, sender);
+        let forward = async {
+            let mut rows = MovementRows::default();
+            while let Some(row) = receiver.recv().await {
+                for page in rows.push(row)? {
+                    output
+                        .send(page)
+                        .await
+                        .map_err(|_| "The transfer stopped receiving rows.".to_owned())?;
+                }
+            }
+            if let Some(page) = rows.take() {
+                output
+                    .send(page)
+                    .await
+                    .map_err(|_| "The transfer stopped receiving rows.".to_owned())?;
+            }
+            Ok::<_, ReadError>(())
+        };
+        let (forwarded, streamed) = tokio::join!(forward, stream);
+        forwarded?;
+        streamed.map_err(|error| match error {
+            MovementReadError::Native(error) => ReadError::Other(message(error)),
+            MovementReadError::Cell { column, bytes } => {
+                ReadError::Limit(ReadLimit::Cell { column, bytes })
+            }
+            MovementReadError::RowBytes(bytes) => ReadError::Limit(ReadLimit::RowBytes(bytes)),
+            MovementReadError::ResponseBytes { bytes, .. } => {
+                ReadError::Limit(ReadLimit::FrameBytes(bytes))
+            }
+        })
+    }
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .append(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .await;
+        }
+        self.write_keyed_rows(
+            table,
+            &table.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            spool,
+        )
+        .await
+        .map(|result| result.write)
+    }
+
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .write_keyed(
+                    table,
+                    match_columns,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    mode,
+                )
+                .await;
+        }
+        if match_columns != table.primary_key {
+            return Err(STALE.into());
+        }
+        let [row] = rows else {
+            return Err(
+                "SQL Server large-value writes require a single row per transaction.".into(),
+            );
+        };
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let proof = blob_proof(table, columns, row)?;
+        self.check_current().await?;
+        let (outcome, disposition) = connection
+            .movement_write_blob(&grid, columns, row, mode, spool)
+            .await;
+        let (outcome, proof, message) = match outcome {
+            MovementCommit::Committed => (
+                Commit::Committed,
+                Some(proof),
+                "SQL Server acknowledged the reviewed batch.".into(),
+            ),
+            MovementCommit::Rejected(error) => (Commit::Rejected, None, message(error)),
+            MovementCommit::Unknown(error) => (Commit::Unknown, None, message(error)),
+        };
+        Ok(KeyedWrite {
+            write: BatchWrite {
+                outcome,
+                proof,
+                message,
+            },
+            dispositions: if outcome == Commit::Committed {
+                vec![disposition]
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        equivalent_keys: bool,
+        spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err(STALE.into());
+        }
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            let rows = rows
+                .iter()
+                .map(|row| row.values.clone())
+                .collect::<Vec<_>>();
+            return if equivalent_keys {
+                self.verify_keyed(table, match_columns, columns, &rows, proof)
+                    .await
+            } else {
+                self.verify(table, columns, &rows, proof).await
+            };
+        }
+        let [row] = rows else {
+            return Err("SQL Server large-value verification requires a single row.".into());
+        };
+        if proof != &blob_proof(table, columns, row)? {
+            return Err(STALE.into());
+        }
+        let (mut connection, _permit) = self.connect().await?;
+        let grid = self.checked(&mut connection, table).await?;
+        let verified = connection
+            .movement_verify_blob(&grid, columns, row, equivalent_keys, spool)
+            .await
+            .map_err(message)?;
+        self.check_current().await?;
+        Ok(u64::from(verified))
     }
 
     async fn append(
@@ -608,6 +808,22 @@ impl Relational for Adapter {
         let (mut connection, _permit) = self.connect().await?;
         let grid = self.checked(&mut connection, table).await?;
         let mut counts = Counts::default();
+        if evidence.has_blobs() {
+            for (index, key) in evidence.keys.iter().enumerate() {
+                let (row, blobs) = connection
+                    .movement_observe_blob(
+                        &grid,
+                        &evidence.columns,
+                        key,
+                        evidence.blob_positions(index),
+                    )
+                    .await
+                    .map_err(message)?;
+                evidence.observe_blobs(&mut counts, row, &blobs);
+            }
+            self.check_current().await?;
+            return Ok(counts);
+        }
         connection
             .movement_observe(&grid, &evidence.columns, &evidence.keys, |row| {
                 evidence.observe(&mut counts, row)

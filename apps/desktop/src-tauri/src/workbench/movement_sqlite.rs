@@ -1,4 +1,8 @@
-use super::{State, Workbench, movement_rows::Rows, state_cell::StateGuard};
+use super::{
+    State, Workbench,
+    movement_rows::{MovementRows, Rows},
+    state_cell::StateGuard,
+};
 use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
@@ -8,8 +12,8 @@ use crate::{
     workspaces::Workspace,
 };
 use datastratum_core::{
-    DiagramObjectRef, MovementEndpoint, MovementObjects, MovementStep, MovementWriteMode, Row,
-    Value,
+    DiagramObjectRef, MovementEndpoint, MovementObjects, MovementRow, MovementSpool, MovementStep,
+    MovementWriteMode, Row, Value,
 };
 use datastratum_sqlite::movement::{Movement, Outcome, Relation, StreamError};
 use std::sync::Arc;
@@ -25,6 +29,7 @@ impl From<StreamError> for ReadError {
     fn from(error: StreamError) -> Self {
         match error {
             StreamError::Native(reason) => Self::Other(reason),
+            StreamError::Cell { column, bytes } => Self::Limit(ReadLimit::Cell { column, bytes }),
             StreamError::RowBytes(bytes) => Self::Limit(ReadLimit::RowBytes(bytes)),
         }
     }
@@ -225,6 +230,163 @@ impl Relational for Endpoint {
         .await
     }
 
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        let relation = self.resolve(table).await?;
+        let spool = spool.clone();
+        self.run(move |movement| {
+            let mut rows = MovementRows::default();
+            let send = |page| {
+                output
+                    .blocking_send(page)
+                    .map_err(|_| ReadError::Other("The transfer stopped receiving rows.".into()))
+            };
+            movement.stream_rows(&relation, &spool, |row| {
+                for page in rows.push(row)? {
+                    send(page)?;
+                }
+                Ok::<_, ReadError>(())
+            })?;
+            if let Some(page) = rows.take() {
+                send(page)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .append(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .await;
+        }
+        self.write_keyed_rows(
+            table,
+            &table.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            spool,
+        )
+        .await
+        .map(|result| result.write)
+    }
+
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .write_keyed(
+                    table,
+                    match_columns,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    mode,
+                )
+                .await;
+        }
+        let [row] = rows else {
+            return Err("SQLite large-value writes require a single row per transaction.".into());
+        };
+        let relation = self.resolve(table).await?;
+        let proof = serde_json::Value::String(relation.revision.clone());
+        let match_columns = match_columns.to_vec();
+        let columns = columns.to_vec();
+        let row = row.clone();
+        let spool = spool.clone();
+        let (outcome, disposition) = self
+            .write(move |movement| {
+                movement.write_blob_row(&relation, &match_columns, &columns, &row, mode, &spool)
+            })
+            .await?;
+        let mut write = receipt(outcome, Some(proof));
+        if mode != MovementWriteMode::Append && write.outcome == Commit::Unknown {
+            write.proof = None;
+        }
+        Ok(KeyedWrite {
+            write,
+            dispositions: vec![disposition],
+        })
+    }
+
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        equivalent_keys: bool,
+        spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            let rows = rows
+                .iter()
+                .map(|row| row.values.clone())
+                .collect::<Vec<_>>();
+            return if equivalent_keys {
+                self.verify_keyed(table, match_columns, columns, &rows, proof)
+                    .await
+            } else {
+                self.verify(table, columns, &rows, proof).await
+            };
+        }
+        let [row] = rows else {
+            return Err("SQLite large-value verification requires a single row.".into());
+        };
+        let relation = self.resolve(table).await?;
+        if proof.as_str() != Some(relation.revision.as_str()) {
+            return Err(
+                "The SQLite write evidence does not belong to this table definition.".into(),
+            );
+        }
+        let match_columns = match_columns.to_vec();
+        let columns = columns.to_vec();
+        let row = row.clone();
+        let spool = spool.clone();
+        self.run(move |movement| {
+            movement
+                .verify_blob_row(
+                    &relation,
+                    &match_columns,
+                    &columns,
+                    &row,
+                    equivalent_keys,
+                    &spool,
+                )
+                .map(u64::from)
+        })
+        .await
+    }
+
     async fn append(
         &self,
         table: &Table,
@@ -330,6 +492,20 @@ impl Relational for Endpoint {
         let evidence = evidence.clone();
         self.run(move |movement| {
             let mut counts = Counts::default();
+            if evidence.has_blobs() {
+                let positions = (0..evidence.keys.len())
+                    .map(|i| evidence.blob_positions(i).to_vec())
+                    .collect::<Vec<_>>();
+                movement.observe_blob_rows(
+                    &relation,
+                    &evidence.match_columns,
+                    &evidence.columns,
+                    &evidence.keys,
+                    &positions,
+                    |row, blobs| evidence.observe_blobs(&mut counts, row, blobs),
+                )?;
+                return Ok(counts);
+            }
             movement.observe_destination(
                 &relation,
                 &evidence.match_columns,

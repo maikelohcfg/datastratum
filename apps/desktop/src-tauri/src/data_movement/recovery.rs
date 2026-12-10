@@ -1,10 +1,11 @@
 use super::{Result, adapter::Relational, adapter::Table};
 use datastratum_core::{
-    DiagramObjectRef, MovementDestinationObservation, MovementEngine, MovementVerificationTarget,
-    MovementWriteMode, Row, Value,
+    DiagramObjectRef, MovementBlobDigest, MovementDestinationObservation, MovementEngine,
+    MovementRow, MovementVerificationTarget, MovementWriteMode, Row, Value,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub(super) const UNAVAILABLE: &str =
@@ -26,9 +27,12 @@ pub(crate) struct Evidence {
     pub(crate) keys: Vec<Row>,
     native_key_positions: Vec<usize>,
     expected: Vec<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blob_positions: Vec<Vec<usize>>,
 }
 
 impl Evidence {
+    #[cfg(test)]
     pub(super) fn capture(
         endpoint: &dyn Relational,
         table: &Table,
@@ -37,12 +41,28 @@ impl Evidence {
         rows: &[Row],
         mode: MovementWriteMode,
     ) -> Option<Self> {
+        let rows = rows
+            .iter()
+            .cloned()
+            .map(MovementRow::from)
+            .collect::<Vec<_>>();
+        Self::capture_rows(endpoint, table, match_columns, columns, &rows, mode)
+    }
+
+    pub(super) fn capture_rows(
+        endpoint: &dyn Relational,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+    ) -> Option<Self> {
         if !endpoint.can_observe_destination()
             || table.physical_identity.is_empty()
             || table.revision.is_empty()
             || match_columns.is_empty()
             || !(1..=super::adapter::PAGE_ROWS).contains(&rows.len())
-            || rows.iter().any(|row| row.len() != columns.len())
+            || rows.iter().any(|row| row.values.len() != columns.len())
         {
             return None;
         }
@@ -57,17 +77,34 @@ impl Evidence {
         };
         let mut keys = Vec::with_capacity(rows.len());
         let mut expected = Vec::with_capacity(rows.len());
+        let mut blob_positions = Vec::new();
+        let retain_blobs = rows.iter().any(|row| !row.blobs.is_empty());
         for row in rows {
             let key = positions
                 .iter()
                 .map(|&index| {
-                    row.get(index)
+                    row.values
+                        .get(index)
                         .cloned()
                         .filter(|value| value != &Value::Null)
                 })
                 .collect::<Option<Row>>()?;
             keys.push(key);
-            expected.push(row_digest(row, &native_key_positions));
+            let blobs = row
+                .blobs
+                .iter()
+                .map(|(&index, blob)| (index, blob.fingerprint()))
+                .collect::<BTreeMap<_, _>>();
+            let positions: Vec<_> = blobs.keys().copied().collect();
+            expected.push(row_digest(
+                &row.values,
+                &native_key_positions,
+                &positions,
+                &blobs,
+            )?);
+            if retain_blobs {
+                blob_positions.push(positions);
+            }
         }
         let identity = endpoint.endpoint();
         let evidence = Self {
@@ -82,6 +119,7 @@ impl Evidence {
             keys,
             native_key_positions,
             expected,
+            blob_positions,
         };
         (serde_json::to_vec(&evidence).ok()?.len() <= EVIDENCE_BYTES).then_some(evidence)
     }
@@ -137,13 +175,32 @@ impl Evidence {
     }
 
     pub(crate) fn observe(&self, counts: &mut Counts, row: Option<Row>) {
+        self.observe_blobs(counts, row, &BTreeMap::new());
+    }
+
+    pub(crate) fn has_blobs(&self) -> bool {
+        !self.blob_positions.is_empty()
+    }
+
+    pub(crate) fn blob_positions(&self, index: usize) -> &[usize] {
+        self.blob_positions.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn observe_blobs(
+        &self,
+        counts: &mut Counts,
+        row: Option<Row>,
+        blobs: &BTreeMap<usize, MovementBlobDigest>,
+    ) {
         let index = (counts.matched + counts.different + counts.missing) as usize;
+        let positions = self.blob_positions(index);
         match row {
             None => counts.missing += 1,
             Some(row)
                 if row.len() == self.columns.len()
-                    && self.expected.get(index)
-                        == Some(&row_digest(&row, &self.native_key_positions)) =>
+                    && blobs.keys().all(|position| positions.contains(position))
+                    && row_digest(&row, &self.native_key_positions, positions, blobs)
+                        .is_some_and(|digest| self.expected.get(index) == Some(&digest)) =>
             {
                 counts.matched += 1
             }
@@ -164,12 +221,27 @@ pub(crate) fn authority_digest(authority: impl Serialize) -> String {
     format!("{:x}", Sha256::digest(encoded))
 }
 
-fn row_digest(row: &[Value], native_key_positions: &[usize]) -> [u8; 32] {
+fn row_digest(
+    row: &[Value],
+    native_key_positions: &[usize],
+    blob_positions: &[usize],
+    blobs: &BTreeMap<usize, MovementBlobDigest>,
+) -> Option<[u8; 32]> {
     let mut hash = Sha256::new();
     for (position, value) in row.iter().enumerate() {
         // A keyed update leaves its existing key fields untouched. The native
         // unique lookup establishes their equality under the reviewed key.
         if native_key_positions.contains(&position) {
+            continue;
+        }
+        if blob_positions.contains(&position) {
+            let fingerprint = blobs
+                .get(&position)
+                .cloned()
+                .or_else(|| MovementBlobDigest::inline(value))?;
+            let encoded = serde_json::to_vec(&fingerprint).ok()?;
+            hash.update((encoded.len() as u64).to_be_bytes());
+            hash.update(encoded);
             continue;
         }
         let canonical = match value {
@@ -186,7 +258,7 @@ fn row_digest(row: &[Value], native_key_positions: &[usize]) -> [u8; 32] {
         hash.update((encoded.len() as u64).to_be_bytes());
         hash.update(encoded);
     }
-    hash.finalize().into()
+    Some(hash.finalize().into())
 }
 
 fn decimal(text: &str) -> String {

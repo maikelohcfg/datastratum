@@ -48,7 +48,7 @@ fn reviewed_cross_engine_copy_and_migration() {
         .build()
         .unwrap();
     let pg_schema = format!("movement_fixture_{}", uuid::Uuid::new_v4().simple());
-    let (pg, other, pg_schema, mysql_schema, pg_owner) = block_on(async {
+    let (pg, other, pg_schema, mysql_schema, pg_owner, mysql_owner) = block_on(async {
         let workspaces = app.state::<Workspaces>();
         let root = workspaces.sole();
         let username = env::var("PGUSER").unwrap();
@@ -84,6 +84,23 @@ fn reviewed_cross_engine_copy_and_migration() {
             .unwrap();
         let fields = material.fields.clone();
         let mut pg_live = material.connect(None).await.unwrap();
+        begin(&mut pg_live.session, true).await.unwrap();
+        command(
+            &mut pg_live.session,
+            "DECLARE ds_movement_source NO SCROLL CURSOR FOR
+             SELECT i, to_json(repeat('x', 320000)) FROM generate_series(1,16) AS i",
+        )
+        .await
+        .unwrap();
+        let inline = blobs::fetch_headers(&mut pg_live.session).await.unwrap();
+        assert_eq!(inline.len(), 16);
+        for (i, row) in inline.into_iter().enumerate() {
+            assert!(
+                matches!(row.as_slice(), [Value::Int64(id), Value::Json(data)]
+                if id == &(i + 1).to_string() && data.len() == 320002)
+            );
+        }
+        command(&mut pg_live.session, "ROLLBACK").await.unwrap();
         command(&mut pg_live.session, &format!("CREATE SCHEMA {pg_schema}"))
             .await
             .unwrap();
@@ -91,6 +108,9 @@ fn reviewed_cross_engine_copy_and_migration() {
             "CREATE TABLE public.movement_fixture_source (id BIGINT PRIMARY KEY, amount NUMERIC(18,4) NOT NULL, label VARCHAR(80), payload BYTEA, stamp TIMESTAMP(6))",
             "INSERT INTO public.movement_fixture_source VALUES (1,1234567890.1234,NULL,decode('00ff','hex'),NULL), (2,0.0000,'',decode('','hex'),'2026-12-07 09:23:45.123456'), (9007199254740993,-0.0001,'λ📦',NULL,'2026-12-07 12:00:00')",
             "CREATE TABLE public.movement_fixture_return (LIKE public.movement_fixture_source INCLUDING ALL)",
+            "CREATE TABLE public.movement_large_source (id BIGINT PRIMARY KEY, label TEXT NOT NULL, payload BYTEA NOT NULL)",
+            "INSERT INTO public.movement_large_source SELECT id, repeat('λ📦Z', 149796) || 'end ', decode(repeat('00ff80a5', 262144), 'hex') FROM generate_series(1,2) AS id",
+            "CREATE TABLE public.movement_large_return (LIKE public.movement_large_source INCLUDING ALL)",
             "CREATE TABLE public.movement_fixture_parent (id BIGINT PRIMARY KEY, label VARCHAR(40) NOT NULL DEFAULT 'seed')",
             "CREATE TABLE public.movement_fixture_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES public.movement_fixture_parent(id) ON DELETE RESTRICT ON UPDATE RESTRICT, label VARCHAR(40) NOT NULL DEFAULT 'test', note VARCHAR(30))",
             "CREATE INDEX movement_fixture_by_parent ON public.movement_fixture_child(parent_id)",
@@ -148,6 +168,7 @@ fn reviewed_cross_engine_copy_and_migration() {
             pg_schema,
             mysql_target.database,
             pg_owner,
+            mysql_owner,
         )
     });
     let endpoints = call(&window, "data_movement_endpoints", json!({}));
@@ -167,6 +188,69 @@ fn reviewed_cross_engine_copy_and_migration() {
                 .unwrap()
                 .contains(&json!({"schema":schema,"name":table}))
         );
+    }
+    let large_requests = [
+        json!({
+            "mode":"copy","source":pg,"destination":other,"sourceObjects":[],
+            "tables":[{
+                "source":{"schema":pg_schema,"name":"movement_large_source"},
+                "destination":{"schema":mysql_schema,"name":"movement_large_target"},
+                "action":"copy","writeMode":"insert_missing","matchColumns":["id"],
+            }]
+        }),
+        json!({
+            "mode":"copy","source":other,"destination":pg,"sourceObjects":[],
+            "tables":[{
+                "source":{"schema":mysql_schema,"name":"movement_large_target"},
+                "destination":{"schema":pg_schema,"name":"movement_large_return"},
+                "action":"copy","writeMode":"insert_missing","matchColumns":["id"],
+            }]
+        }),
+    ];
+    for request in &large_requests {
+        let receipt = run_review(&window, request.clone(), "2", 0);
+        assert_eq!(receipt["tables"][0]["rowsInserted"], "2");
+        assert_eq!(receipt["tables"][0]["rowsSkipped"], "0");
+    }
+    block_on(async {
+        let material = profiles
+            .run(move |registry| registry.saved_material(mysql_owner))
+            .await
+            .unwrap();
+        let mut edit = material
+            .connect_mysql()
+            .await
+            .unwrap()
+            .into_editor()
+            .await
+            .unwrap();
+        let operation = uuid::Uuid::new_v4();
+        edit.cancel_handle().arm(operation).unwrap();
+        let result = edit.execute(operation, &format!(
+            "UPDATE {mysql_schema}.movement_large_target SET label='family-local edit', payload=0x00FE
+             WHERE id=1 AND BINARY label=CONCAT(REPEAT(0xCEBBF09F93A65A, 149796), 0x656E6420) AND payload=REPEAT(0x00FF80A5, 262144)"
+        )).await;
+        assert_eq!(result.error, None);
+        assert_eq!(result.affected_rows, Some(1));
+
+        let material = profiles
+            .run(move |registry| registry.saved_material(pg_owner))
+            .await
+            .unwrap();
+        let mut live = material.connect(None).await.unwrap();
+        let changed = query(&mut live.session, &format!(
+            "UPDATE {pg_schema}.movement_large_return AS target SET label='pg-local edit', payload=decode('00fd','hex')
+             FROM {pg_schema}.movement_large_source AS original WHERE target.id=1 AND original.id=target.id
+             AND convert_to(target.label, 'UTF8')=convert_to(original.label, 'UTF8') AND target.payload=original.payload
+             RETURNING target.id"
+        ), &[], 1).await.unwrap();
+        assert_eq!(changed, vec![vec![Value::Int64("1".into())]]);
+    });
+    for request in large_requests {
+        let receipt = run_review(&window, request, "0", 0);
+        assert_eq!(receipt["tables"][0]["rowsInserted"], "0");
+        assert_eq!(receipt["tables"][0]["rowsUpdated"], "0");
+        assert_eq!(receipt["tables"][0]["rowsSkipped"], "2");
     }
     run_review(
         &window,
@@ -375,6 +459,32 @@ fn reviewed_cross_engine_copy_and_migration() {
         let mut live = material.connect(None).await.unwrap();
         let difference = query(&mut live.session, &format!("SELECT COUNT(*) FROM ((TABLE {pg_schema}.movement_fixture_source EXCEPT ALL TABLE {pg_schema}.movement_fixture_return) UNION ALL (TABLE {pg_schema}.movement_fixture_return EXCEPT ALL TABLE {pg_schema}.movement_fixture_source)) AS discrepancies"), &[], 1).await.unwrap();
         assert_eq!(difference, vec![vec![Value::Int64("0".into())]]);
+        let large = query(&mut live.session, &format!(
+            "SELECT target.id, octet_length(target.label), octet_length(target.payload),
+                    convert_to(target.label, 'UTF8')=convert_to(original.label, 'UTF8') AND target.payload=original.payload,
+                    target.label='pg-local edit' AND target.payload=decode('00fd','hex')
+             FROM {pg_schema}.movement_large_return AS target
+             LEFT JOIN {pg_schema}.movement_large_source AS original USING (id) ORDER BY target.id"
+        ), &[], 2).await.unwrap();
+        assert_eq!(
+            large,
+            vec![
+                vec![
+                    Value::Int64("1".into()),
+                    Value::Int64("13".into()),
+                    Value::Int64("2".into()),
+                    Value::Bool(false),
+                    Value::Bool(true)
+                ],
+                vec![
+                    Value::Int64("2".into()),
+                    Value::Int64("1048576".into()),
+                    Value::Int64("1048576".into()),
+                    Value::Bool(true),
+                    Value::Bool(false)
+                ],
+            ]
+        );
         let labels = query(
             &mut live.session,
             &format!("SELECT label FROM {pg_schema}.movement_uuid_return ORDER BY label"),

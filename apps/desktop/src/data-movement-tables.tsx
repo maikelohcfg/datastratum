@@ -192,12 +192,13 @@ export function ReviewedSteps({ steps }: { steps: MovementStep[] }) {
 
 type TablePair = { source: DiagramObjectRef; selected: MovementTableRequest | null; options: TableChoice; review?: MovementTableReview };
 
-export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind, setupChanges }: {
+export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind, setupChanges, repair }: {
   pairs: TablePair[]; destinationTables: DiagramObjectRef[]; namespace: string;
-  defaultMode: MovementWriteMode; setDefaultMode: (mode: MovementWriteMode) => void;
-  edit: (source: DiagramObjectRef, patch: Partial<TableChoice>) => void; remove: (source: DiagramObjectRef) => void;
+  defaultMode: MovementWriteMode; setDefaultMode?: (mode: MovementWriteMode) => void;
+  edit: (source: DiagramObjectRef, patch: Partial<TableChoice>) => void; remove?: (source: DiagramObjectRef) => void;
   disabled: boolean; dirty: boolean; kind: ObjectKind;
   setupChanges?: Map<string, string[]>;
+  repair?: boolean;
 }) {
   const [expanded, setExpanded] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -206,8 +207,8 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
   const descriptions = useId();
   return <section className="xf-panel movement-pairs" aria-label={`${names[kind][2]} mappings`}>
     <header><h3>{names[kind][2]} mappings</h3></header>
-    <div className="xf-pad movement-default-mode"><WriteModeSelect name="Default write mode" value={defaultMode}
-      choose={mode => mode && setDefaultMode(mode)} disabled={disabled} kind={kind}/></div>
+    {setDefaultMode && <div className="xf-pad movement-default-mode"><WriteModeSelect name="Default write mode" value={defaultMode}
+      choose={mode => mode && setDefaultMode(mode)} disabled={disabled} kind={kind}/></div>}
     {changed.length > 0 && <div className="xf-pad movement-picker-status">
       <strong>{changed.length} of {pairs.length} {names[kind][1]} changed since saving</strong>
       {changed.length < pairs.length && <button type="button" className="xf-btn" onClick={() => setShowAll(!showAll)}>
@@ -221,7 +222,7 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
         const action = options.action ?? selected?.action ?? "";
         const destination = selected?.destination;
         const effectiveMode = selected?.writeMode ?? options.writeMode ?? defaultMode;
-        const isExpanded = expanded === key;
+        const isExpanded = repair || expanded === key;
         const update = (patch: Partial<TableChoice>) => edit(source, patch);
         const issue = !!review?.issues.length;
         const destinationLabel = destination ? objectName(destination) : action === "skip" ? "Skipped" : "Choose destination";
@@ -231,7 +232,9 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
         const descriptionId = `${descriptions}-${index}`;
         return <li key={key}>
           <div className="movement-pair-row">
-            <button type="button" className="movement-pair-toggle" aria-expanded={isExpanded} aria-label={`Mapping for ${display}`}
+            {repair ? <div className="movement-pair-toggle"><b>{display}</b><span aria-hidden="true">→</span><span>{destinationLabel}</span>
+              <span>{action === "skip" ? "Skipped" : writeModes[effectiveMode][0]}{!!matchKey?.length && <small>Key · {matchKey.join(", ")}</small>}</span></div>
+            : <button type="button" className="movement-pair-toggle" aria-expanded={isExpanded} aria-label={`Mapping for ${display}`}
               aria-describedby={descriptionId} onClick={() => setExpanded(isExpanded ? "" : key)}>
               <span id={descriptionId} hidden>
                 Destination {destinationLabel}. {action !== "skip" && `Write mode ${writeModes[effectiveMode][0]}. `}
@@ -244,8 +247,8 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
                 <small className={issue && !dirty ? "xf-warning-text" : undefined}>{rowStatus}</small>
                 {setupChanges?.get(key)?.map(reason => <small key={reason} className="xf-warning-text">{reason}</small>)}
                 {!!matchKey?.length && <small>Key · {matchKey.join(", ")}</small>}</span>
-            </button>
-            <button type="button" className="xf-btn" aria-label={`Remove ${display}`} disabled={disabled} onClick={() => remove(source)}>Remove</button>
+            </button>}
+            {remove && <button type="button" className="xf-btn" aria-label={`Remove ${display}`} disabled={disabled} onClick={() => remove(source)}>Remove</button>}
           </div>
           {isExpanded && <div className="xf-pad movement-pair-editor">
             <div className="movement-pair-controls">
@@ -255,7 +258,7 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
               }}>
                 <option value="" disabled>Choose an action</option>
                 <option value="copy">Map to existing {kind}</option>
-                {kind !== "keyspace" && <option value="create">Create missing {kind}</option>}
+                {kind !== "keyspace" && (!repair || action === "create") && <option value="create">Create missing {kind}</option>}
                 <option value="skip">Skip this {kind}</option>
               </select></label>
               {action === "copy" && <label>Existing destination {kind}<select value={destination ? objectKey(destination) : ""} disabled={disabled}
@@ -269,7 +272,7 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
               {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || !namespace}
                 onChange={event => update({ createName: event.currentTarget.value })}/></label>}
               {action === "copy" && <WriteModeSelect name={`Write mode for this ${kind}`} value={options.writeMode ?? ""}
-                kind={kind} defaultMode={defaultMode} disabled={disabled} choose={mode => update({ writeMode: mode })}/>}
+                kind={kind} defaultMode={repair ? undefined : defaultMode} disabled={disabled} choose={mode => update({ writeMode: mode })}/>}
               {action === "create" && <p>Write mode · Append to the newly created {kind}.</p>}
             </div>
             {result && action === "copy" && kind === "table"
