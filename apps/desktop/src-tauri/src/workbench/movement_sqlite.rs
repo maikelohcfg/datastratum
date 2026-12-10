@@ -2,8 +2,8 @@ use super::{State, Workbench, movement_rows::Rows, state_cell::StateGuard};
 use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
-        Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
+        Relational, Schema, Table,
     },
     workspaces::Workspace,
 };
@@ -11,7 +11,7 @@ use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementObjects, MovementStep, MovementWriteMode, Row,
     Value,
 };
-use datastratum_sqlite::movement::{Movement, Outcome, Relation};
+use datastratum_sqlite::movement::{Movement, Outcome, Relation, StreamError};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -19,6 +19,15 @@ struct Endpoint {
     workspace: Arc<Workspace>,
     endpoint: MovementEndpoint,
     movement: Movement,
+}
+
+impl From<StreamError> for ReadError {
+    fn from(error: StreamError) -> Self {
+        match error {
+            StreamError::Native(reason) => Self::Other(reason),
+            StreamError::RowBytes(bytes) => Self::Limit(ReadLimit::RowBytes(bytes)),
+        }
+    }
 }
 
 impl Workbench {
@@ -115,10 +124,10 @@ impl Endpoint {
         }
     }
 
-    async fn run<T: Send + 'static>(
+    async fn run<T: Send + 'static, E: From<String> + Send + 'static>(
         &self,
-        work: impl FnOnce(Movement) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
+        work: impl FnOnce(Movement) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E> {
         let movement = self.movement.clone();
         self.check_current().await?;
         tokio::task::spawn_blocking(move || work(movement))
@@ -206,11 +215,11 @@ impl Relational for Endpoint {
             .map(|relation| self.table(relation)))
     }
 
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         let relation = self.resolve(table).await?;
         self.run(move |movement| {
             let mut rows = Rows::new(output);
-            movement.stream(&relation, |row| rows.push(row))?;
+            movement.stream_with_limits(&relation, |row| rows.push(row))?;
             rows.flush()
         })
         .await

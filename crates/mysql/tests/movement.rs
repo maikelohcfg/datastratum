@@ -1,4 +1,6 @@
-use datastratum_core::{MovementRowDisposition as Disposition, MovementWriteMode as Mode, Value};
+use datastratum_core::{
+    MovementRowDisposition as Disposition, MovementWriteMode as Mode, Row, Value,
+};
 use datastratum_mysql::{Family, MovementWrite, MysqlConnection};
 use std::{env, fs, path::Path};
 use tokio::sync::mpsc;
@@ -233,5 +235,402 @@ async fn wide_source_and_destination_preserve_keyed_write_boundaries() {
             .await
             .unwrap(),
         1
+    );
+
+    // A full page of 272 columns cannot fit in one MySQL prepared statement.
+    let full_page = (4..260)
+        .map(|id| {
+            let mut row = rows[0].clone();
+            row[0] = Value::Int64(id.to_string());
+            row[1] = Value::Int64((id + 1000).to_string());
+            row[271] = Value::Int64((-id).to_string());
+            row
+        })
+        .collect::<Vec<_>>();
+    let (state, dispositions) = connection
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &columns,
+            &full_page,
+            Mode::Append,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(dispositions, vec![Disposition::Inserted; 256]);
+    assert_eq!(
+        open()
+            .await
+            .movement_verify(&table, &columns, &full_page)
+            .await
+            .unwrap(),
+        256
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn integer_batches_keep_order_and_roll_back_unrelated_unique_conflicts() {
+    const NAME: &str = "fixture_movement_batch_integer";
+    ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
+    ddl(&format!(
+        "CREATE TABLE {NAME} (tenant SMALLINT NOT NULL, id BIGINT UNSIGNED NOT NULL,
+        serial INT NOT NULL UNIQUE, amount DECIMAL(38,6) NOT NULL, recorded DATETIME(6) NOT NULL,
+        payload BLOB, PRIMARY KEY (tenant,id)) ENGINE=InnoDB"
+    ))
+    .await;
+    let row = |ordinal: u32| -> Row {
+        vec![
+            Value::Int64((ordinal % 3).to_string()),
+            Value::UInt64((u64::MAX - u64::from(ordinal)).to_string()),
+            Value::Int64(ordinal.to_string()),
+            Value::Decimal("9007199254740993.000321".into()),
+            Value::Temporal("2026-12-09 10:11:12.654321".into()),
+            if ordinal.is_multiple_of(5) {
+                Value::Null
+            } else {
+                Value::Bytes(vec![ordinal as u8; 3000])
+            },
+        ]
+    };
+    let columns = ["tenant", "id", "serial", "amount", "recorded", "payload"].map(str::to_owned);
+    let mut writer = open().await;
+    let table = writer.movement_table(NAME).await.unwrap().unwrap();
+    let keys = &table.primary_key;
+    let mut initial = (0..130).step_by(2).map(row).collect::<Vec<_>>();
+    for existing in &mut initial {
+        existing[3] = Value::Decimal("-12345678901234567890.999900".into());
+    }
+    let (state, dispositions) = writer
+        .movement_write(&table, keys, &columns, &initial, Mode::Append, || async {
+            true
+        })
+        .await
+        .unwrap();
+    match state {
+        MovementWrite::Committed => (),
+        MovementWrite::Rejected(error) | MovementWrite::Unknown(error) => {
+            panic!("Fixture append did not commit: {error:?}")
+        }
+    }
+    assert_eq!(dispositions, vec![Disposition::Inserted; 65]);
+
+    // A descending, interleaved request crosses both row-count and byte-count
+    // statement boundaries. An existing key must skip any unrelated UNIQUE clash.
+    let mut input = (0..130).rev().map(row).collect::<Vec<_>>();
+    input.last_mut().unwrap()[2] = Value::Int64("2".into());
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            keys,
+            &columns,
+            &input,
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(
+        dispositions,
+        [Disposition::Inserted, Disposition::Skipped].repeat(65),
+    );
+    let expected = initial
+        .into_iter()
+        .chain((1..130).step_by(2).map(row))
+        .collect::<Vec<_>>();
+    let mut reader = open().await;
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &expected)
+            .await
+            .unwrap(),
+        130
+    );
+    let (state, repeated) = writer
+        .movement_write(
+            &table,
+            keys,
+            &columns,
+            &input,
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(repeated, vec![Disposition::Skipped; 130]);
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &expected)
+            .await
+            .unwrap(),
+        130
+    );
+
+    // The unrelated conflict occurs after an earlier native insert statement.
+    // Its rollback must cover that earlier statement as well as the final one.
+    let mut conflict = (1000..1130).map(row).collect::<Vec<_>>();
+    conflict.last_mut().unwrap()[2] = Value::Int64("0".into());
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            keys,
+            &columns,
+            &conflict,
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Rejected(error)
+        if error.code == Some(1062) && error.sqlstate.as_deref() == Some("23000")));
+    assert!(dispositions.is_empty());
+    assert_eq!(
+        reader
+            .movement_verify_skipped(&table, keys, &columns, &conflict, Mode::UpdateOnly)
+            .await
+            .unwrap(),
+        130,
+    );
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &expected)
+            .await
+            .unwrap(),
+        130
+    );
+
+    let same_key = row(2000);
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            keys,
+            &columns,
+            &[same_key.clone(), same_key.clone()],
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(dispositions, [Disposition::Inserted, Disposition::Skipped]);
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &[same_key])
+            .await
+            .unwrap(),
+        1
+    );
+
+    let valid = row(2100);
+    let mut missing_key = row(2101);
+    missing_key[1] = Value::Null;
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            keys,
+            &columns,
+            &[valid.clone(), missing_key],
+            Mode::Append,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Rejected(_)));
+    assert!(dispositions.is_empty());
+    assert_eq!(
+        reader
+            .movement_verify(&table, &columns, &[valid])
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn native_text_batch_readback_preserves_collation_and_input_ordinals() {
+    const NAME: &str = "fixture_movement_batch_text";
+    ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
+    ddl(&format!(
+        "CREATE TABLE {NAME}(tenant INT NOT NULL,
+        code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NOT NULL,
+        payload VARCHAR(32) CHARACTER SET utf8mb4 NOT NULL, PRIMARY KEY (tenant,code)) ENGINE=InnoDB"
+    ))
+    .await;
+    ddl(&format!(
+        "INSERT INTO {NAME} VALUES (7,'Case','local'),(8,'PAD','old')"
+    ))
+    .await;
+    let mut writer = open().await;
+    let table = writer.movement_table(NAME).await.unwrap().unwrap();
+    let cols = ["tenant", "code", "payload"].map(str::to_owned);
+    let row = |tenant: i64, code: &str, payload: &str| -> Row {
+        vec![
+            Value::Int64(tenant.to_string()),
+            Value::Text(code.into()),
+            Value::Text(payload.into()),
+        ]
+    };
+    let input = [
+        row(8, "pad  ", "edited"),
+        row(9, "missing", "later"),
+        row(7, "case", "edited again"),
+    ];
+    let (state, changes) = writer
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &cols,
+            &input,
+            Mode::UpdateOnly,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(
+        changes,
+        [
+            Disposition::Updated,
+            Disposition::Skipped,
+            Disposition::Updated
+        ]
+    );
+    let mut reader = open().await;
+    assert_eq!(
+        reader
+            .movement_verify_keyed(&table, &table.primary_key, &cols, &input)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        reader.movement_verify(&table, &cols, &input).await.unwrap(),
+        0
+    );
+    let keys = |rows: &[Row]| rows.iter().map(|row| row[..2].to_vec()).collect::<Vec<_>>();
+    let requests = keys(&[
+        input[0].clone(),
+        input[1].clone(),
+        input[2].clone(),
+        row(8, "Pad", "irrelevant"),
+    ]);
+    let mut actual = Vec::new();
+    reader
+        .movement_observe(&table, &table.primary_key, &cols, &requests, |capture| {
+            actual.push(capture)
+        })
+        .await
+        .unwrap();
+    let physical_pad = row(8, "PAD", "edited");
+    assert_eq!(
+        actual,
+        [
+            Some(physical_pad.clone()),
+            None,
+            Some(row(7, "Case", "edited again")),
+            Some(physical_pad)
+        ]
+    );
+
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &cols,
+            &input,
+            Mode::Upsert,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(
+        dispositions,
+        [
+            Disposition::Updated,
+            Disposition::Inserted,
+            Disposition::Updated
+        ]
+    );
+    assert_eq!(
+        reader
+            .movement_verify_keyed(&table, &table.primary_key, &cols, &input)
+            .await
+            .unwrap(),
+        3
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MariaDB 10.7+ fixture with database grants"]
+async fn mariadb_native_uuid_and_bit_keys_batch_without_text_coercion() {
+    if env::var("DS_TABLE_FAMILY").as_deref() != Ok("mariadb") {
+        return;
+    }
+    const NAME: &str = "fixture_movement_batch_uuid";
+    ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
+    ddl(&format!(
+        "CREATE TABLE {NAME}(flag BIT(1) NOT NULL, token UUID NOT NULL, payload VARCHAR(32) NOT NULL,
+        PRIMARY KEY (flag,token)) ENGINE=InnoDB"
+    ))
+    .await;
+    const FIRST: &str = "aa000000-0000-4000-8000-000000000001";
+    const SECOND: &str = "aa000000-0000-4000-8000-000000000002";
+    ddl(&format!(
+        "INSERT INTO {NAME} VALUES (b'1','{FIRST}','local')"
+    ))
+    .await;
+    let mut writer = open().await;
+    let table = writer.movement_table(NAME).await.unwrap().unwrap();
+    let columns = ["flag", "token", "payload"].map(str::to_owned);
+    let row = |flag, token: &str, payload: &str| -> Row {
+        vec![
+            Value::Bool(flag),
+            Value::Uuid(token.into()),
+            Value::Text(payload.into()),
+        ]
+    };
+    let input = [
+        row(true, SECOND, "second"),
+        row(true, &FIRST.to_ascii_uppercase(), "keep"),
+        row(false, FIRST, "flag differs"),
+    ];
+    let (state, dispositions) = writer
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &columns,
+            &input,
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(state, MovementWrite::Committed));
+    assert_eq!(
+        dispositions,
+        [
+            Disposition::Inserted,
+            Disposition::Skipped,
+            Disposition::Inserted
+        ]
+    );
+    let expected = [
+        input[0].clone(),
+        row(true, FIRST, "local"),
+        input[2].clone(),
+    ];
+    assert_eq!(
+        open()
+            .await
+            .movement_verify(&table, &columns, &expected)
+            .await
+            .unwrap(),
+        3
     );
 }

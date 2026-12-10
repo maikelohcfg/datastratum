@@ -499,6 +499,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
 
   function prepare() {
     if (!source || !destination || !sources.length || (!migration && !canReviewTables)) return;
+    setDirty(true);
+    setConfirm(false);
     setReceipt(null);
     setReceiptRequest(null);
     void task("Preparing native review", () => movement.review({
@@ -527,6 +529,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close }: Pr
     const resumeSource = endpoints.find(endpoint => endpointKey(endpoint) === resume.sourceKey);
     const resumeDestination = endpoints.find(endpoint => endpointKey(endpoint) === resume.destinationKey);
     if (!resumeSource || !resumeDestination || resumeDestination.writeBlocker) return;
+    setDirty(true);
+    setConfirm(false);
     void task("Checking remaining tables", () => movement.review({
       ...resume.request, source: resumeSource.id, destination: resumeDestination.id, resumeFrom: resume.id,
     }), approved => {

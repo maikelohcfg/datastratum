@@ -36,6 +36,26 @@ pub struct TableError {
     pub kind: TableFailure,
     pub code: Option<u16>,
     pub sqlstate: Option<String>,
+    movement_read_limit: Option<MovementReadLimit>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MovementReadLimit {
+    Cell { column: String, bytes: usize },
+    Row { bytes: usize },
+}
+
+impl TableError {
+    pub fn movement_read_limit(&self) -> Option<&MovementReadLimit> {
+        self.movement_read_limit.as_ref()
+    }
+
+    fn from_movement_read_limit(limit: MovementReadLimit) -> Self {
+        Self {
+            movement_read_limit: Some(limit),
+            ..TableFailure::Limit.into()
+        }
+    }
 }
 
 impl From<TableFailure> for TableError {
@@ -44,6 +64,7 @@ impl From<TableFailure> for TableError {
             kind,
             code: None,
             sqlstate: None,
+            movement_read_limit: None,
         }
     }
 }
@@ -60,11 +81,25 @@ impl From<mysql_async::Error> for TableError {
             kind,
             code: safe.code,
             sqlstate: safe.sqlstate,
+            movement_read_limit: None,
         }
     }
 }
 impl fmt::Display for TableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(limit) = &self.movement_read_limit {
+            return match limit {
+                MovementReadLimit::Cell { column, bytes } => {
+                    write!(
+                        f,
+                        "A transfer source value in column {column:?} exceeds {bytes} bytes."
+                    )
+                }
+                MovementReadLimit::Row { bytes } => {
+                    write!(f, "An encoded transfer source row exceeds {bytes} bytes.")
+                }
+            };
+        }
         f.write_str(match self.kind {
             TableFailure::Invalid => {
                 "The selected row, field, cursor or proposed value is invalid."

@@ -6,7 +6,7 @@ use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, PAGE_ROWS,
-        Relational, RowDisposition, Schema, Table,
+        ReadError, ReadLimit, Relational, RowDisposition, Schema, Table,
     },
     workspaces::Workspace,
 };
@@ -519,7 +519,7 @@ impl Relational for PostgresMovement {
         Ok(Some(descriptor))
     }
 
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         let mut connection = self.fresh().await?;
         let admitted = self.admitted(&mut connection.session, table, true).await?;
         let names = table
@@ -561,8 +561,14 @@ impl Relational for PostgresMovement {
                 },
             )
             .await
-            .map_err(|error| error.to_string())?;
-        self.check_current().await
+            .map_err(|error| match error {
+                Error::RowTooLarge => ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)),
+                Error::FrameTooLarge => {
+                    ReadError::Limit(ReadLimit::FrameBytes(datastratum_postgres::MAX_FRAME_BYTES))
+                }
+                other => other.to_string().into(),
+            })?;
+        Ok(self.check_current().await?)
     }
 
     async fn append(

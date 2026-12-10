@@ -534,7 +534,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
 async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
     use datastratum_core::DiagramObjectRef;
-    use datastratum_sqlserver::grid::MovementCommit;
+    use datastratum_sqlserver::grid::{MovementCommit, MovementReadError};
     use tokio::sync::mpsc;
 
     let mut source = Session::connect(fixture()).await.unwrap();
@@ -543,6 +543,7 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
     let from = format!("{prefix}_source");
     let to = format!("{prefix}_target");
     let absent = format!("{prefix}_rollback");
+    let wide = format!("{prefix}_wide");
     let shape = "(id bigint PRIMARY KEY, amount decimal(38,4) NOT NULL, label nvarchar(30), observed datetimeoffset(7))";
     let create = format!("CREATE TABLE dbo.{from} {shape}; INSERT INTO dbo.{from}
         SELECT TOP (105) 9007199254740992 + ROW_NUMBER() OVER(ORDER BY object_id), -9007199254740993.0100,
@@ -650,6 +651,30 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
         .unwrap();
     assert_eq!(current, [Some(batches[0][0].clone()), None]);
 
+    run(
+        &mut fresh,
+        &format!(
+            "CREATE TABLE dbo.{wide} (id bigint PRIMARY KEY, data nvarchar(max));
+             INSERT INTO dbo.{wide} VALUES (1, REPLICATE(CAST(N'λ' AS nvarchar(max)), 600000));"
+        ),
+    )
+    .await;
+    let wide_id = fresh
+        .objects_matching(0, 1, &wide, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items[0]
+        .id;
+    let wide_table = fresh.grid_table(wide_id).await.unwrap();
+    let (output, mut input) = mpsc::channel(1);
+    assert!(matches!(
+        fresh
+            .movement_stream_with_limits(&wide_table, output, 1_048_576)
+            .await,
+        Err(MovementReadError::RowBytes(1_048_576))
+    ));
+    assert!(input.try_recv().is_err());
+
     let ddl = vec![
         format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
         format!("CREATE TABLE dbo.{absent} (id int PRIMARY KEY)"),
@@ -696,5 +721,9 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
             .unwrap(),
         0
     );
-    run(&mut fresh, &format!("DROP TABLE dbo.{to}, dbo.{from};")).await;
+    run(
+        &mut fresh,
+        &format!("DROP TABLE dbo.{to}, dbo.{from}, dbo.{wide};"),
+    )
+    .await;
 }

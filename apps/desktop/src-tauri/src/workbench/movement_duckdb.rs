@@ -5,8 +5,8 @@ use super::{
 use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
-        Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
+        Relational, Schema, Table,
     },
     workspaces::Workspace,
 };
@@ -16,7 +16,7 @@ use datastratum_core::{
 };
 use datastratum_duckdb::{
     Selection, Session,
-    movement::{Batch, Outcome, Relation},
+    movement::{Batch, Outcome, Relation, StreamError},
 };
 use std::sync::{
     Arc,
@@ -30,6 +30,16 @@ struct Endpoint {
     selection: Selection,
     writer: Option<Writer>,
     revoked: Arc<AtomicBool>,
+}
+
+impl From<StreamError> for ReadError {
+    fn from(error: StreamError) -> Self {
+        match error {
+            StreamError::Native(error) => Self::Other(error.to_string()),
+            StreamError::Cell { column, bytes } => Self::Limit(ReadLimit::Cell { column, bytes }),
+            StreamError::RowBytes(bytes) => Self::Limit(ReadLimit::RowBytes(bytes)),
+        }
+    }
 }
 
 impl Workbench {
@@ -168,16 +178,16 @@ impl Endpoint {
         }
     }
 
-    async fn read<T: Send + 'static>(
+    async fn read<T: Send + 'static, E: From<String> + Send + 'static>(
         &self,
-        operation: impl FnOnce(Session) -> Result<T, String> + Send + 'static,
-    ) -> Result<T, String> {
+        operation: impl FnOnce(Session) -> Result<T, E> + Send + 'static,
+    ) -> Result<T, E> {
         self.check_current().await?;
         let selection = self.selection.clone();
         let active = self.revoked.clone();
         tokio::task::spawn_blocking(move || {
             if active.load(Ordering::Acquire) {
-                return Err(closed());
+                return Err(closed().into());
             }
             operation(selection.open().map_err(|error| error.to_string())?)
         })
@@ -280,14 +290,14 @@ impl Relational for Endpoint {
         .map(|relation| relation.as_ref().map(|relation| self.table(relation)))
     }
 
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         let relation = self.resolve(table).await?;
         let active = self.revoked.clone();
         self.read(move |session| {
             let mut rows = Rows::new(output);
-            session.movement_stream(&relation, |row| {
+            session.movement_stream_with_limits(&relation, |row| {
                 if active.load(Ordering::Acquire) {
-                    return Err(closed());
+                    return Err(closed().into());
                 }
                 rows.push(row)
             })?;

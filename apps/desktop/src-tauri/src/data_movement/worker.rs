@@ -1,10 +1,11 @@
 use super::{
     DataMovement, NativePair, Plan,
     adapter::{
-        self, BatchWrite, Commit, KeyedWrite, NativeObjects, Relational, RowDisposition, Table,
+        self, BatchWrite, Commit, KeyedWrite, NativeObjects, ReadError, ReadLimit, Relational,
+        RowDisposition, SourceLimit, Table,
     },
     batch,
-    journal::Boundary,
+    journal::{Boundary, Detail},
     mapping, recovery, schema,
 };
 use datastratum_core::{
@@ -28,6 +29,7 @@ type Result<T> = std::result::Result<T, End>;
 
 enum End {
     Failed(String),
+    Limit(SourceLimit),
     Unknown(String),
     Stopped,
 }
@@ -60,6 +62,16 @@ impl Running {
         boundary: Boundary,
         evidence: Option<&batch::VerifiedPage>,
     ) -> Result<()> {
+        self.update_event(message, boundary, evidence, None)
+    }
+
+    fn update_event(
+        &mut self,
+        message: &str,
+        boundary: Boundary,
+        evidence: Option<&batch::VerifiedPage>,
+        detail: Option<Detail<'_>>,
+    ) -> Result<()> {
         if boundary != Boundary::Dispatch && self.receipt.phase != MovementPhase::OutcomeUnknown {
             self.receipt.verification_target = None;
         }
@@ -71,7 +83,7 @@ impl Running {
                 boundary,
                 self.batch.as_ref(),
                 evidence,
-                None,
+                detail,
             )
             .map_err(End::from)
     }
@@ -96,7 +108,7 @@ impl Running {
                 Boundary::Dispatch,
                 self.batch.as_ref(),
                 None,
-                recovery.as_ref(),
+                recovery.as_ref().map(Detail::Recovery),
             )
             .map_err(End::from)
     }
@@ -169,16 +181,27 @@ impl Running {
 
     fn stop_with(&mut self, result: Result<()>) {
         let effect = self.rows_committed > 0 || self.receipt.steps_committed > 0;
-        let (phase, reason) = match result {
-            Ok(()) => (MovementPhase::Verified, "The destination confirmed the writes and independent readback matched.".into()),
-            Err(End::Stopped) => (MovementPhase::Stopped, "Stopped at a write boundary. The receipt includes any committed and verified work.".into()),
-            Err(End::Failed(reason)) => (if effect { MovementPhase::Partial } else { MovementPhase::Failed }, reason),
-            Err(End::Unknown(reason)) => (MovementPhase::OutcomeUnknown, reason),
+        let failed = if effect {
+            MovementPhase::Partial
+        } else {
+            MovementPhase::Failed
+        };
+        let (phase, reason, limit) = match result {
+            Ok(()) => (MovementPhase::Verified, "The destination confirmed the writes and independent readback matched.".into(), None),
+            Err(End::Stopped) => (MovementPhase::Stopped, "Stopped at a write boundary. The receipt includes any committed and verified work.".into(), None),
+            Err(End::Failed(reason)) => (failed, reason, None),
+            Err(End::Limit(limit)) => (failed, limit.message(), Some(limit)),
+            Err(End::Unknown(reason)) => (MovementPhase::OutcomeUnknown, reason, None),
         };
         self.receipt.phase = phase;
         if let (Some(batch), Some(tables)) = (&self.batch, self.receipt.tables.as_mut()) {
             for (index, table) in tables.iter_mut().enumerate() {
-                if table.phase != MovementTablePhase::Running {
+                let own_limit = limit
+                    .as_ref()
+                    .is_some_and(|limit| limit.table == table.source);
+                if table.phase != MovementTablePhase::Running
+                    && !(own_limit && table.phase == MovementTablePhase::Pending)
+                {
                     continue;
                 }
                 let effect = table.rows_inserted != "0"
@@ -199,7 +222,12 @@ impl Running {
             self.receipt.resumable =
                 Some(phase != MovementPhase::OutcomeUnknown && batch::resumable(tables, batch));
         }
-        let _ = self.update(&reason, Boundary::Terminal);
+        let _ = self.update_event(
+            &reason,
+            Boundary::Terminal,
+            None,
+            limit.as_ref().map(Detail::SourceLimit),
+        );
     }
 }
 
@@ -278,7 +306,22 @@ pub(super) async fn run(
     running.stop_with(result);
 }
 
-fn valid_page(rows: &[Row]) -> Result<()> {
+fn source_limit(database: &str, table: &DiagramObjectRef, limit: ReadLimit) -> End {
+    End::Limit(SourceLimit {
+        table: table.clone(),
+        database: database.into(),
+        limit,
+    })
+}
+
+fn source_error(database: &str, table: &DiagramObjectRef, error: ReadError) -> End {
+    match error {
+        ReadError::Other(error) => End::Failed(error),
+        ReadError::Limit(limit) => source_limit(database, table, limit),
+    }
+}
+
+fn valid_page(rows: &[Row], database: &str, table: &DiagramObjectRef) -> Result<()> {
     let bytes = rows.iter().flatten().try_fold(0_usize, |size, cell| {
         use datastratum_core::Value;
         let cell_size = match cell {
@@ -296,19 +339,19 @@ fn valid_page(rows: &[Row]) -> Result<()> {
         };
         size.checked_add(cell_size.saturating_add(16))
     });
-    if rows.is_empty()
-        || rows.len() > adapter::PAGE_ROWS
-        || bytes.is_none_or(|bytes| bytes > adapter::PAGE_BYTES)
-    {
+    if rows.is_empty() {
         return Err(End::Failed(
-            "The source page exceeded the data movement limit.".into(),
+            "The source returned an empty transfer batch.".into(),
         ));
+    }
+    if rows.len() > adapter::PAGE_ROWS || bytes.is_none_or(|bytes| bytes > adapter::PAGE_BYTES) {
+        return Err(source_limit(database, table, ReadLimit::Batch));
     }
     Ok(())
 }
 
 const SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
-const SNAPSHOT_ERROR: &str = "The private transfer snapshot could not be read or saved.";
+const SNAPSHOT_ERROR: &str = "The desktop could not read or save the private transfer snapshot. Check available disk space and access to the local application data folder.";
 
 struct Snapshot {
     file: BufReader<File>,
@@ -425,7 +468,13 @@ async fn snapshot(
     let file = running.app.journal()?.spool()?;
     let stop = running.stop.clone();
     let (sender, mut pages) = mpsc::channel(1);
-    let read = async { source.stream(table, sender).await.map_err(End::from) };
+    let database = &source.endpoint().database;
+    let read = async {
+        source
+            .stream(table, sender)
+            .await
+            .map_err(|error| source_error(database, &table.object, error))
+    };
     let key_positions = match copy.filter(|copy| copy.mode != MovementWriteMode::Append) {
         Some(copy) => match_key_positions(copy)?,
         None => vec![],
@@ -449,13 +498,13 @@ async fn snapshot(
             if stop.load(Ordering::Acquire) {
                 return Err(End::Stopped);
             }
-            valid_page(&rows)?;
+            valid_page(&rows, database, &table.object)?;
             let rows = if let Some(copy) = copy {
                 copy.mapping.rows(rows, table.columns.len())?
             } else {
                 rows
             };
-            valid_page(&rows)?;
+            valid_page(&rows, database, &table.object)?;
             if let Some(distinct) = &distinct {
                 let tx = distinct
                     .unchecked_transaction()
@@ -480,9 +529,7 @@ async fn snapshot(
             let encoded = serde_json::to_vec(&rows).map_err(|_| SNAPSHOT_ERROR.to_owned())?;
             bytes += encoded.len() as u64 + 1;
             if bytes > capacity {
-                return Err(End::Failed(
-                    "The selected tables exceed the 2 GiB private transfer snapshot limit.".into(),
-                ));
+                return Err(source_limit(database, &table.object, ReadLimit::Snapshot));
             }
             // Digest the typed rows independently of how the native cursor pages them.
             for row in &rows {
@@ -941,6 +988,7 @@ async fn copy(
 ) -> Result<()> {
     running.check_stop()?;
     check_pair(source, destination, from, to).await?;
+    let database = &source.endpoint().database;
     let (sender, mut pages) = mpsc::channel(1);
     let read = async {
         if let Some(snapshot) = snapshot {
@@ -951,15 +999,18 @@ async fn copy(
             }
             Ok(())
         } else {
-            source.stream(from, sender).await.map_err(End::from)
+            source
+                .stream(from, sender)
+                .await
+                .map_err(|error| source_error(database, &from.object, error))
         }
     };
     let write = async move {
         while let Some(rows) = pages.recv().await {
             running.check_stop()?;
-            valid_page(&rows)?;
+            valid_page(&rows, database, &from.object)?;
             let rows = mapping.rows(rows, from.columns.len())?;
-            valid_page(&rows)?;
+            valid_page(&rows, database, &from.object)?;
             source.check_current().await?;
             destination.check_current().await?;
             running.dispatch_rows(

@@ -33,6 +33,7 @@ pub use page::PageLimits;
 pub use parameter::EditorParameter;
 pub use tokio_postgres::Config;
 pub use tokio_postgres::types::ToSql;
+pub use transport::MAX_FRAME_BYTES;
 
 use std::fmt;
 use std::future::Future;

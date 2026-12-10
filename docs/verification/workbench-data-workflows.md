@@ -58,3 +58,32 @@ With the final packaged capability configuration, the Linux desktop host passed 
 The shared core and five relational driver crates passed 145 library tests on Linux. The desktop fixture also completed the PostgreSQL 16.16 and MariaDB 11.6.2 copy and migration in both directions. It verified native composite key equality, repeated Insert missing and a fresh observation after a simulated lost acknowledgement on each destination. [Cross-engine desktop fixture](../../apps/desktop/src-tauri/src/workbench/movement_postgres/tests.rs)
 
 The clean PostgreSQL 16.16 and MySQL 8.4.13 desktop fixture completed in 177.04 seconds. It verified both migration directions, repeated Insert missing, a duplicate across source pages with zero destination writes, and fresh destination observations. Independent MySQL queries confirmed final values. The fixture checks ongoing row and schema progress. It fails after 45 seconds without progress or three minutes for an individual job. This lets the dependency migration finish its independent readback while keeping stalled jobs bounded.
+
+## Batched destination writes and size diagnostics
+
+Two Linux desktop hosts ran **Insert missing** on the same MariaDB 11.6.2 server over verified TLS. The baseline used `24745e6` and the candidate used the production transfer code from `978b2c4`. Each started with empty destination tables. The same 64 source tables contained 16,447 rows and 67,110,880 payload bytes. An independent SQL client matched every copied payload by key and confirmed the unselected 65th table stayed empty.
+
+| Same-server measurement | Baseline | Batched |
+| --- | ---: | ---: |
+| Review | 8.23 s | 8.21 s |
+| Approval through verified receipt | 116.12 s | 50.46 s |
+| Time from first destination phase through verified receipt | 97.55 s | 31.12 s |
+| Prepared executions during review and transfer | 75,160 | 10,668 |
+| Insert statements | 16,447 | 324 |
+| Commits | 129 | 129 |
+
+Execution took 56.5% less time on this fixture. A cached Clippy check shared the host during part of the baseline run. The server counters independently measured the reduction in database operations. Both runs sampled the same 68,119,494-byte snapshot and rejected a selection of 65 tables.
+
+The MySQL 8.4.13 and MariaDB 11.6.2 drivers were exercised over verified TLS on Linux x86-64. Both passed the 256-row, 272-column transfer and independently verified typed results. The fixtures cover per-row dispositions for mixed existing and missing keys, preserving destination edits on repeat, case and padding equality, and rolling back earlier insert chunks on a conflict with another unique index. A competing insert timed out while the transfer held the missing key's gap lock, and succeeded after rollback. MariaDB also exercised native UUID and BIT keys. Both drivers verified unsigned values through `u64::MAX`, including distinct adjacent keys, alongside exact decimals, fractional timestamps and binary values. [Driver fixtures](../../crates/mysql/tests/movement.rs)
+
+In the separate MySQL 8.4.13 driver workload, `Com_select` fell from 1,284 to 139, `Com_insert` from 262 to 8 and `Com_stmt_execute` from 1,515 to 116. Elapsed time fell from 8.95 to 7.28 seconds. The batched destination path applies to MySQL and MariaDB. It preserves the existing transaction and independent readback boundary for each page. PostgreSQL and SQL Server retain their own write and verification strategies.
+
+Both MySQL-family servers accepted a 16 KiB source cell and distinguished an oversized cell from an oversized encoded row. The production Chromium transfer suites also checked that a failed repeat review invalidates approval and that a long qualified name leaves the remedy visible. [Native source limits](../../crates/mysql/tests/movement_limits.rs) · [Renderer fixture](../../apps/desktop/tests/data-movement-browser.mjs)
+
+The native MariaDB desktop command received a 16,385-byte value in `quality.oversize_cell.payload` during a two-table transfer. The terminal receipt and affected table both identified the column and its 16 KiB limit. A separate process reopened the journal after the test host exited and confirmed that the detail persisted without the source value. Independent SQL confirmed the destination sentinel in the other table survived and the oversized table was empty.
+
+A read-only PostgreSQL 16.16 probe exercised the native driver and desktop error mapping. A 2 MiB result reported the 1 MiB transfer-row limit and a 9 MiB result reported the 8 MiB native-response limit. SQLite tests exercised the decoded-row and schema-width limits. DuckDB and Parquet tests distinguished a projected BLOB over 512 KiB from an oversized encoded row. Redis 7.4.12 and Valkey 8.1.3 each rejected a 4,097-byte scan key without returning it. The MongoDB 8.0.20 native cursor returned the exact BSON for a small document, then reported the 1 MiB limit for the next document. An in-process check exercised the exact BSON record-size boundary.
+
+SQL Server 2022 CU20 (16.0.4205.1) passed the native movement fixture over verified TLS. An `nvarchar(max)` row with 600,000 lambda characters produced the expected 1 MiB transfer-row diagnostic and emitted zero batches. The same test copied typed rows and independently verified the destination. [SQL Server fixture](../../crates/sqlserver/tests/conformance/grid_fixture.rs)
+
+The Linux desktop host passed all 179 standard tests and skipped 119 opt-in fixtures in its default run. The remaining Rust workspace passed 403 tests and skipped 149 opt-in cases under the host user, including a successful private Unix socket peer check. The production renderer build and the `data-movement`, `customer-transfer` and `multi-connection-review` Chromium suites passed. Rust formatting and workspace Clippy for all targets and features excluding the desktop host passed.

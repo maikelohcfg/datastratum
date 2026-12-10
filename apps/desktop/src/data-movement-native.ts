@@ -19,5 +19,6 @@ export const movement = {
 };
 
 export function movementError(reason: unknown) {
-  return nativeMessage(reason, "The desktop could not confirm this data movement request.");
+  // Qualified identifiers and measured sizes can precede the operator's next step.
+  return nativeMessage(reason, "The desktop could not confirm this data movement request.", 4096);
 }

@@ -2,7 +2,7 @@
 mod edit;
 mod meta;
 mod movement;
-pub use movement::{MovementCommit, MovementSchema};
+pub use movement::{MovementCommit, MovementReadError, MovementSchema};
 mod value;
 
 pub use edit::{GridApply, GridPlan, GridVerification, VerificationPlan};

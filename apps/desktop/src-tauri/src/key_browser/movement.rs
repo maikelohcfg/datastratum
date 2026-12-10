@@ -175,7 +175,7 @@ impl NativeObjects for Keyspace {
         let initial_count = reader.count().await.map_err(explain)?;
         if initial_count > MAX_KEYS as u64 {
             return Err(format!(
-                "The source keyspace exceeds the {MAX_KEYS} key movement limit."
+                "The source keyspace exceeds the {MAX_KEYS}-key transfer limit. Prepare a smaller source keyspace before reviewing a new transfer."
             ));
         }
         let mut scan = self.client.scan().await.map_err(explain)?;
@@ -190,18 +190,32 @@ impl NativeObjects for Keyspace {
             }
             self.check_current().await?;
             let result = scan.next().await.map_err(explain)?;
-            if !matches!(result.end, KeyScanEnd::More | KeyScanEnd::Complete) {
-                return Err("The native SCAN response exceeded its bounds. A partial scan cannot complete key movement.".into());
+            match result.end {
+                KeyScanEnd::More | KeyScanEnd::Complete => {}
+                KeyScanEnd::EntryLimit => return Err("A source scan returned too many keys in one response. Prepare a smaller source keyspace before reviewing a new transfer.".into()),
+                KeyScanEnd::KeyLimit => return Err("A source key exceeds the native scan key size limit. Prepare a source keyspace with shorter keys before reviewing a new transfer.".into()),
+                KeyScanEnd::ByteLimit => return Err("A source scan exceeded the native response byte limit. Prepare a smaller source keyspace or use shorter keys before reviewing a new transfer.".into()),
             }
             for key in result.keys {
                 if seen.contains(&key) {
                     continue;
                 }
                 key_bytes += key.len();
-                if seen.len() >= MAX_KEYS || key_bytes > MAX_KEY_INDEX_BYTES {
-                    return Err("The source keyspace exceeds the key movement index limit.".into());
+                if seen.len() >= MAX_KEYS {
+                    return Err(format!(
+                        "The source scan exceeded the {MAX_KEYS}-key transfer limit. Prepare a smaller source keyspace before reviewing a new transfer."
+                    ));
                 }
-                let image = reader.image(&key).await.map_err(explain)?.ok_or_else(|| {
+                if key_bytes > MAX_KEY_INDEX_BYTES {
+                    return Err(format!(
+                        "The source key names exceed the {} MiB transfer index limit. Prepare a smaller source keyspace or use shorter keys before reviewing a new transfer.",
+                        MAX_KEY_INDEX_BYTES / (1024 * 1024)
+                    ));
+                }
+                let image = reader.image(&key).await.map_err(|error| match error {
+                    datastratum_keyvalue::Error::MovementLimit => "A source key or its serialized value exceeds the native capture limit. Prepare a source keyspace with smaller values or shorter keys before reviewing a new transfer.".into(),
+                    error => explain(error),
+                })?.ok_or_else(|| {
                     "A source key disappeared or expired before capture. The source scan cannot be verified.".to_owned()
                 })?;
                 seen.insert(key);
@@ -214,9 +228,10 @@ impl NativeObjects for Keyspace {
                 body.extend_from_slice(&bytes);
                 let bytes = image.key.len() + body.len();
                 if bytes > adapter::PAGE_BYTES {
-                    return Err(
-                        "A key and its payload exceed the native movement page limit.".into(),
-                    );
+                    return Err(format!(
+                        "A source key and its encoded value exceed the {} MiB transfer record limit. Prepare a source keyspace with smaller values or shorter keys before reviewing a new transfer.",
+                        adapter::PAGE_BYTES / (1024 * 1024)
+                    ));
                 }
                 if !page.is_empty()
                     && (page.len() >= adapter::PAGE_ROWS
@@ -241,9 +256,9 @@ impl NativeObjects for Keyspace {
             }
         }
         if !complete {
-            return Err(
-                "The native cursor did not finish within the key movement scan limit.".into(),
-            );
+            return Err(format!(
+                "The source cursor did not finish within the {MAX_SCAN_BATCHES}-response transfer scan limit. Prepare a smaller source keyspace before reviewing a new transfer."
+            ));
         }
         let final_count = reader.count().await.map_err(explain)?;
         if initial_count != final_count || final_count != seen.len() as u64 {

@@ -1,5 +1,5 @@
 use super::{
-    adapter::{BatchWrite, Column, DataType, Relational, Table},
+    adapter::{BatchWrite, Column, DataType, ReadError, Relational, Table},
     journal::{Boundary, Journal},
     mapping, review_relational,
 };
@@ -40,7 +40,7 @@ impl Relational for Catalog {
         Ok((table == &self.table.object).then(|| self.table.clone()))
     }
 
-    async fn stream(&self, _: &Table, _: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, _: &Table, _: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         unreachable!("review does not read rows")
     }
 
@@ -211,6 +211,91 @@ fn bounded_unicode_and_temporal_types_have_distinct_meaning() {
 }
 
 #[test]
+fn reopened_receipt_keeps_safe_source_limits_and_redacts_native_diagnostics() {
+    use super::{
+        adapter::{ReadLimit, SourceLimit},
+        journal::Detail,
+    };
+    use datastratum_core::{MovementTablePhase, MovementTableReceipt};
+
+    let directory = tempfile::tempdir().unwrap();
+    let private = "Native diagnostic containing a private sample value";
+    let source = DiagramObjectRef::new("quality", "files");
+    let table = |object, phase| MovementTableReceipt {
+        source: object,
+        destination: None,
+        phase,
+        rows_inserted: "0".into(),
+        rows_updated: "0".into(),
+        rows_skipped: "0".into(),
+        rows_verified: "0".into(),
+        message: private.into(),
+    };
+    let record = MovementHistory {
+        mode: MovementMode::Copy,
+        source: "Source quality".into(),
+        destination: "Target orders_staging".into(),
+        receipt: MovementReceipt {
+            id: Uuid::new_v4().to_string(),
+            phase: MovementPhase::Failed,
+            rows_committed: "0".into(),
+            rows_verified: "0".into(),
+            steps_committed: 0,
+            steps_verified: 0,
+            message: private.into(),
+            tables: Some(vec![
+                table(source.clone(), MovementTablePhase::Failed),
+                table(
+                    DiagramObjectRef::new("quality", "unread"),
+                    MovementTablePhase::Pending,
+                ),
+            ]),
+            resumable: Some(false),
+            verification_target: None,
+            destination_observation: None,
+        },
+        request: None,
+    };
+    let journal = Journal::open(directory.path()).unwrap();
+    journal.begin("main", &record).unwrap();
+    let limit = SourceLimit {
+        table: source,
+        database: "quality".into(),
+        limit: ReadLimit::Cell {
+            column: "payload".into(),
+            bytes: 16 * 1024,
+        },
+    };
+    journal
+        .save_with_batch(
+            &record,
+            Boundary::Terminal,
+            None,
+            None,
+            Some(Detail::SourceLimit(&limit)),
+        )
+        .unwrap();
+    drop(journal);
+    let reopened = Journal::open(directory.path()).unwrap();
+    let saved = reopened
+        .read("main", &record.receipt.id)
+        .unwrap()
+        .unwrap()
+        .receipt;
+    assert_eq!(saved.message, limit.message());
+    assert!(
+        saved
+            .message
+            .contains("column \"payload\" of \"quality\".\"files\"")
+    );
+    assert!(saved.message.contains("16 KiB per-value transfer limit"));
+    assert!(!serde_json::to_string(&saved).unwrap().contains(private));
+    let tables = saved.tables.unwrap();
+    assert_eq!(tables[0].message, limit.message());
+    assert_eq!(tables[1].message, "Waiting to transfer.");
+}
+
+#[test]
 fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
     use datastratum_core::{MovementDestinationObservation, MovementWriteMode, Value};
 
@@ -255,7 +340,13 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
     let journal = Journal::open(directory.path()).unwrap();
     journal.begin("main", &record).unwrap();
     journal
-        .save_with_batch(&record, Boundary::Dispatch, None, None, Some(&evidence))
+        .save_with_batch(
+            &record,
+            Boundary::Dispatch,
+            None,
+            None,
+            Some(super::journal::Detail::Recovery(&evidence)),
+        )
         .unwrap();
     let persisted = journal.read("main", &record.receipt.id).unwrap().unwrap();
     assert!(!persisted.receipt.message.contains("private value"));

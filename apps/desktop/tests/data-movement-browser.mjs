@@ -19,6 +19,8 @@ function movementHost() {
   });
   endpoints.push({ id: { workspaceId: "file-workspace", sessionId: "file-session" }, engine: "parquet",
     name: "readings.parquet", database: "Parquet", environment: "Local", writeBlocker: "Parquet is a read-only source." });
+  endpoints.push({ id: { workspaceId: "mysql-workspace", sessionId: "mysql-session" }, engine: "mysql",
+    name: "Warehouse", database: "warehouse", environment: "development", writeBlocker: null });
   for (const [engine, prefix, database] of [["mongodb", "Documents", "store"], ["redis", "Cache", "0"]]) {
     for (const environment of ["Development", "Staging"]) {
       endpoints.push({ id: { workspaceId: `${engine}-${environment}`, sessionId: `${engine}-${environment}-session` },
@@ -44,6 +46,7 @@ function movementHost() {
       }
       case "data_movement_objects": {
         const selected = assertEndpoint(args.endpoint);
+        if (selected.engine === "mysql") return { objects: [{ schema: "warehouse", name: "quality_01" }], nextAfter: null };
         if (sessionStorage.getItem("twenty-table-fixture") && selected.engine === "postgres")
           return { objects: Array.from({ length: 20 }, (_, i) => table(`quality_${String(i + 1).padStart(2, "0")}`)), nextAfter: null };
         if (selected.engine === "parquet") return { objects: [{ schema: "main", name: "readings" }], nextAfter: null };
@@ -54,6 +57,7 @@ function movementHost() {
         return { objects: selected.name === "Orders dev" ? [table("invoice_archive"), table("invoices"), table("missing")] : [table("invoices_2026")], nextAfter: null };
       }
       case "data_movement_review": {
+        if (window.reviewFailure) throw window.reviewFailure;
         const request = args.request;
         const source = assertEndpoint(request.source);
         const destination = assertEndpoint(request.destination);
@@ -136,7 +140,12 @@ function movementHost() {
       case "data_movement_status": {
         const history = saved[args.reviewId];
         if (!history) return null;
-        if (history.receipt.phase === "running") {
+        if (history.receipt.phase === "running" && window.transferFailure) {
+          const message = window.transferFailure;
+          const tables = history.receipt.tables.map((table, index) => index ? table : { ...table, phase: "failed", message });
+          store({ ...history, receipt: { ...history.receipt, phase: "failed", message, tables, resumable: false } });
+        }
+        else if (history.receipt.phase === "running") {
           const partial = !history.request?.resumeFrom && !!history.receipt.tables;
           const tables = history.receipt.tables?.map(table => table.phase === "skipped" ? table :
             partial && table.source.name === "missing" ? { ...table, phase: "pending", message: "Waiting at a verified table boundary." }
@@ -268,6 +277,35 @@ async function checkTwentyTableSetup(page, copy, button) {
   await button("Start copy", page.getByRole("dialog")).click();
   await copy.getByRole("table", { name: "Table receipts" }).waitFor();
   assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
+}
+
+async function checkTransferWarnings(page, copy, button) {
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByLabel("Source connection").selectOption({ label: "Warehouse · warehouse · MySQL" });
+  await copy.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  await copy.getByRole("checkbox", { name: "warehouse.quality_01", exact: true }).check();
+  await button("Review transfer", copy).click();
+  const reviewFailure = `Source table metadata exceeds the review limit for ${["database", "schema", "table", "constraint"].map(name => name.padEnd(128, "_")).join(".")}. Review a narrower source table.`;
+  await page.evaluate(message => { window.reviewFailure = message; }, reviewFailure);
+  await button("Update review", copy).click();
+  await copy.getByRole("alert").getByText(reviewFailure, { exact: true }).waitFor();
+  assert.equal(await button("Approve transfer…", copy).isDisabled(), true);
+  await page.evaluate(() => { window.reviewFailure = null; });
+  await button("Update review", copy).click();
+  await button("Approve transfer…", copy).click();
+  const message = 'A source value in column "payload" of "warehouse"."quality_01" exceeds the 16 KiB per-value transfer limit. Prepare a source table with smaller values in this column before reviewing a new transfer.';
+  await page.evaluate(value => { window.transferFailure = value; }, message);
+  await button("Start copy", page.getByRole("dialog")).click();
+  await copy.getByRole("heading", { name: "Failed", exact: true }).waitFor();
+  await copy.getByRole("table", { name: "Table receipts" }).getByText(message, { exact: true }).waitFor();
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByRole("button", { name: /Warehouse → Orders prod.*Failed/ }).click();
+  await copy.getByRole("heading", { name: "Failed", exact: true }).waitFor();
+  await copy.locator("p").filter({ hasText: message }).waitFor();
+  await copy.getByRole("table", { name: "Table receipts" }).getByText(message, { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
 }
 
 export async function verifyDataMovement(browser, origin, watch) {
@@ -454,6 +492,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     await migration.getByText(/CREATE TABLE "archive"\."items"/).waitFor();
     assert.equal(await count("data_movement_start"), 0);
     await checkTwentyTableSetup(page, copy, button);
+    await checkTransferWarnings(page, copy, button);
   } finally { await page.close(); }
   console.log("Data movement renderer passed · catalog search, write policies, alternative match keys, approval focus, dark layout, native effects, partial receipts, resume and schema migration.");
 }

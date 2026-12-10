@@ -1,4 +1,4 @@
-use super::{batch, recovery};
+use super::{adapter::SourceLimit, batch, recovery};
 use crate::private_state::{Ownership, open_authority_store};
 use datastratum_core::{
     MovementDestinationObservation, MovementHistory, MovementPhase, MovementReceipt,
@@ -27,6 +27,11 @@ pub(super) enum Boundary {
     Acknowledged = 2,
     Verified = 3,
     Terminal = 4,
+}
+
+pub(super) enum Detail<'a> {
+    Recovery(&'a recovery::Evidence),
+    SourceLimit(&'a SourceLimit),
 }
 
 impl Journal {
@@ -254,12 +259,12 @@ impl Journal {
         boundary: Boundary,
         state: Option<&batch::State>,
         evidence: Option<&batch::VerifiedPage>,
-        recovery: Option<&recovery::Evidence>,
+        detail: Option<Detail<'_>>,
     ) -> Result<(), String> {
         let mut db = self.db.lock().map_err(|_| ERROR)?;
         let tx = db.transaction().map_err(|_| ERROR)?;
-        // Native diagnostics can include submitted values. Keep detailed messages only
-        // in the live workbench and persist the reviewed scope and write boundary.
+        // Native diagnostics can include submitted values. Persist application-generated
+        // messages for the reviewed scope, write boundary and structured source limits.
         let mut history = history.clone();
         history.receipt.message = match history.receipt.phase {
             MovementPhase::Running => match boundary {
@@ -291,6 +296,29 @@ impl Journal {
                 .into();
             }
         }
+        if let Some(Detail::SourceLimit(limit)) = &detail {
+            if boundary != Boundary::Terminal
+                || !matches!(
+                    history.receipt.phase,
+                    MovementPhase::Failed | MovementPhase::Partial
+                )
+            {
+                return Err(ERROR.into());
+            }
+            let message = limit.message();
+            history.receipt.message.clone_from(&message);
+            if let Some(table) = history.receipt.tables.as_mut().and_then(|tables| {
+                tables.iter_mut().find(|table| {
+                    table.source == limit.table
+                        && matches!(
+                            table.phase,
+                            MovementTablePhase::Failed | MovementTablePhase::Partial
+                        )
+                })
+            }) {
+                table.message = message;
+            }
+        }
         if let Some(state) = state {
             let state = serde_json::to_string(state).map_err(|_| ERROR)?;
             tx.execute(
@@ -312,7 +340,7 @@ impl Journal {
             )
             .map_err(|_| ERROR)?;
         }
-        if let Some(recovery) = recovery {
+        if let Some(Detail::Recovery(recovery)) = detail {
             let evidence = serde_json::to_string(recovery).map_err(|_| ERROR)?;
             if boundary != Boundary::Dispatch || evidence.len() > recovery::EVIDENCE_BYTES {
                 return Err(ERROR.into());

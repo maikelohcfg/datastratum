@@ -61,6 +61,6 @@ export function rangeLabel(first: number, last: number) {
   return first === last ? `line ${first}` : `lines ${first}–${last}`;
 }
 // The native command's public errors contain bounded diagnostic messages only.
-export function nativeMessage(error: unknown, fallback: string) {
-  return typeof error === "string" && error.trim() ? error.slice(0, 512) : fallback;
+export function nativeMessage(error: unknown, fallback: string, maxLength = 512) {
+  return typeof error === "string" && error.trim() ? error.slice(0, maxLength) : fallback;
 }
