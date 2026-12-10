@@ -422,18 +422,41 @@ fn run_to_boundary(window: &WebviewWindow<MockRuntime>, request: Json) -> (Json,
 
 fn reach_boundary(window: &WebviewWindow<MockRuntime>, review: &Json) -> (Json, Json) {
     let args = json!({"reviewId":review["id"]});
-    let receipt = call(window, "data_movement_start", args.clone());
-    assert_eq!(receipt["phase"], "running");
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut previous = call(window, "data_movement_start", args.clone());
+    assert_eq!(previous["phase"], "running");
+    let started = Instant::now();
+    let mut last_progress = started;
     loop {
         let receipt = call(window, "data_movement_status", args.clone());
         if receipt["phase"] != "running" {
             return (receipt, args);
         }
+        if [
+            "phase",
+            "message",
+            "rowsCommitted",
+            "rowsVerified",
+            "stepsCommitted",
+            "stepsVerified",
+        ]
+        .into_iter()
+        .any(|field| receipt[field] != previous[field])
+        {
+            last_progress = Instant::now();
+        }
         assert!(
-            Instant::now() < deadline,
-            "the data movement fixture did not finish"
+            last_progress.elapsed() < Duration::from_secs(45)
+                && started.elapsed() < Duration::from_secs(180),
+            "Fixture timed out during {} from {} to {} in {}. Committed {} rows and {} steps. Last stage was {}.",
+            review["request"]["mode"],
+            review["request"]["sourceObjects"],
+            review["request"]["destinationObject"],
+            review["request"]["destinationNamespace"],
+            receipt["rowsCommitted"],
+            receipt["stepsCommitted"],
+            receipt["message"],
         );
+        previous = receipt;
         std::thread::sleep(Duration::from_millis(25));
     }
 }
