@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+SQL Server query cancellation now recognizes an acknowledgement delivered in a later message. After checking the session and transaction, the editor can run the next query on the same connection. [Driver verification](crates/sqlserver/README.md)
+
 Multi-table transfers to MySQL and MariaDB now group eligible inserts and destination checks. Transfer receipts identify the affected source table and the applicable size limit when a source read is too large. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
 
 Save named multi-table transfer setups, repair changed mappings before running them again, and use supported text or UUID match keys. Eligible uncertain write receipts can compare current destination rows with the expected values. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)

@@ -24,7 +24,7 @@ zeroize="1"
 ts-rs.workspace=true
 
 [dev-dependencies]
-tokio={version="1",features=["process","macros","rt-multi-thread"]}
+tokio={version="1",features=["io-util","process","macros","rt-multi-thread"]}
 
 [target.'cfg(unix)'.dependencies]
 libc="0.2"

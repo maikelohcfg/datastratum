@@ -1,4 +1,6 @@
 //! Run only on an explicitly provisioned project-owned SQL Server.
+#[path = "conformance/attention_fixture.rs"]
+mod attention_fixture;
 #[path = "conformance/diagram_schema_fixture.rs"]
 mod diagram_schema_fixture;
 #[path = "conformance/grid_fixture.rs"]
@@ -6,7 +8,7 @@ mod grid_fixture;
 
 use datastratum_core::Value;
 use datastratum_sqlserver::{Batch, Connect, Kind, Limits, Session, Transaction};
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{env, fs, path::PathBuf};
 use tokio::sync::watch;
 
 fn file_from_env(key: &str, limit: u64) -> Vec<u8> {
@@ -193,27 +195,14 @@ async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
     assert_eq!(err.number, Some(208));
     assert!(err.severity.is_some() && err.state.is_some() && err.line.is_some());
     assert_eq!(err.transaction, Some(Transaction { depth: 0, state: 0 }));
-    let (signal, cancel) = watch::channel(false);
-    let trigger = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        signal.send(true).unwrap();
-    });
-    let err = session
-        .execute(
-            "WAITFOR DELAY '00:00:08'; SELECT 1;",
-            Limits::default(),
-            cancel,
-        )
-        .await
-        .unwrap_err();
-    trigger.await.unwrap();
-    assert_eq!(err.kind, Kind::Cancelled);
-    assert!(!err.connection_retired);
-    assert_eq!(session.identity().spid, id.spid);
-    assert_eq!(
-        run(&mut session, "SELECT CONVERT(int,@@SPID);").await.sets[0].rows[0],
-        vec![Value::Int64(id.spid.to_string())]
-    );
+    attention_fixture::verify_reuse(&mut session).await;
+    if env::var("DS_SQLSERVER_FIXTURE_EXPECT_PLAIN").as_deref() == Ok("1") {
+        let mut input = fixture();
+        input.ca_pem = None;
+        let mut plain = Session::connect_saved(input, None, false).await.unwrap();
+        assert!(!plain.encrypted());
+        attention_fixture::verify_reuse(&mut plain).await;
+    }
     // A context-changing batch retires its tab; it cannot silently retarget the next command.
     let err = session
         .execute(
