@@ -119,6 +119,16 @@ async fn select_rows(
     statement: &Statement,
     limit: usize,
 ) -> Result<Rows, Error> {
+    select_projected_rows(client, budget, statement, limit, GRID_COLUMN_LIMIT).await
+}
+
+async fn select_projected_rows(
+    client: &mut Tds,
+    budget: &Budget,
+    statement: &Statement,
+    limit: usize,
+    column_limit: usize,
+) -> Result<Rows, Error> {
     budget.reset(RESPONSE_LIMIT);
     let mut query = Query::new(statement.sql.as_str());
     for binding in &statement.bindings {
@@ -140,7 +150,7 @@ async fn select_rows(
         match item {
             QueryItem::Metadata(set) => {
                 if columns.replace(set.columns().len()).is_some()
-                    || set.columns().len() > GRID_COLUMN_LIMIT
+                    || set.columns().len() > column_limit
                 {
                     return Err(Error::new(Kind::Limit));
                 }
@@ -321,6 +331,15 @@ fn page_statement(
     query: &TableQuery,
     cursor: Option<&GridPosition>,
 ) -> Result<(Statement, Vec<Sort>, Option<usize>), Error> {
+    page_statement_with_projection(table, query, cursor, &table.projection())
+}
+
+fn page_statement_with_projection(
+    table: &GridTable,
+    query: &TableQuery,
+    cursor: Option<&GridPosition>,
+    projection: &str,
+) -> Result<(Statement, Vec<Sort>, Option<usize>), Error> {
     if !(1..=250).contains(&query.limit) || query.filters.len() > 32 || query.order.len() > 8 {
         return Err(Error::new(Kind::Invalid));
     }
@@ -474,11 +493,7 @@ fn page_statement(
     } else {
         String::new()
     };
-    let mut sql = format!(
-        "SELECT {top}{} FROM {}",
-        table.projection(),
-        table.address()
-    );
+    let mut sql = format!("SELECT {top}{projection} FROM {}", table.address());
     if !predicates.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&predicates.join(" AND "));

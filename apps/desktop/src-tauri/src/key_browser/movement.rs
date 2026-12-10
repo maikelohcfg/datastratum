@@ -213,7 +213,10 @@ impl NativeObjects for Keyspace {
                     ));
                 }
                 let image = reader.image(&key).await.map_err(|error| match error {
-                    datastratum_keyvalue::Error::MovementLimit => "A source key or its serialized value exceeds the native capture limit. Prepare a source keyspace with smaller values or shorter keys before reviewing a new transfer.".into(),
+                    datastratum_keyvalue::Error::MovementLimit => format!(
+                        "A source key and its native image exceed the {} MiB transfer record limit. Prepare a source keyspace with smaller values or shorter keys before reviewing a new transfer.",
+                        adapter::NATIVE_RECORD_BYTES / (1024 * 1024)
+                    ),
                     error => explain(error),
                 })?.ok_or_else(|| {
                     "A source key disappeared or expired before capture. The source scan cannot be verified.".to_owned()
@@ -227,10 +230,10 @@ impl NativeObjects for Keyspace {
                 body.push(tag);
                 body.extend_from_slice(&bytes);
                 let bytes = image.key.len() + body.len();
-                if bytes > adapter::PAGE_BYTES {
+                if bytes > adapter::NATIVE_RECORD_BYTES {
                     return Err(format!(
                         "A source key and its encoded value exceed the {} MiB transfer record limit. Prepare a source keyspace with smaller values or shorter keys before reviewing a new transfer.",
-                        adapter::PAGE_BYTES / (1024 * 1024)
+                        adapter::NATIVE_RECORD_BYTES / (1024 * 1024)
                     ));
                 }
                 if !page.is_empty()

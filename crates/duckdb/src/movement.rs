@@ -1,8 +1,10 @@
 //! Snapshot streaming and typed writes on file-bound DuckDB connections.
+mod blobs;
 use super::{
     Engine, Kind, Result, Selection, Session, SourceKind, data::cast_type, identifier, literal,
     preview,
 };
+pub use blobs::{BlobBatch, BlobObservation};
 use datastratum_core::{
     DiagramObjectRef, MovementObjects, MovementRowDisposition, MovementWriteMode, Row, Value,
 };

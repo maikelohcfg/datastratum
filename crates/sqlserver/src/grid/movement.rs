@@ -9,6 +9,7 @@ use datastratum_core::{
 };
 use std::collections::HashSet;
 use tokio::{sync::mpsc, time::timeout};
+mod blobs;
 
 #[derive(Debug)]
 pub enum MovementCommit {
@@ -20,6 +21,7 @@ pub enum MovementCommit {
 #[derive(Debug)]
 pub enum MovementReadError {
     Native(Error),
+    Cell { column: String, bytes: usize },
     RowBytes(usize),
     ResponseBytes { bytes: usize, cause: Error },
 }

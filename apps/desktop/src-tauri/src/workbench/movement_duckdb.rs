@@ -1,5 +1,8 @@
 use super::{
-    State, Workbench, duckdb_writer::Writer, movement_rows::Rows, movement_sqlite::constant,
+    State, Workbench,
+    duckdb_writer::Writer,
+    movement_rows::{MovementRows, Rows},
+    movement_sqlite::constant,
     state_cell::StateGuard,
 };
 use crate::data_movement::recovery::{Counts, Evidence};
@@ -12,11 +15,11 @@ use crate::{
 };
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementEndpoint, MovementEngine, MovementObjects,
-    MovementStep, MovementWriteMode, Row, Value,
+    MovementRow, MovementSpool, MovementStep, MovementWriteMode, Row, Value,
 };
 use datastratum_duckdb::{
     Selection, Session,
-    movement::{Batch, Outcome, Relation, StreamError},
+    movement::{Batch, BlobBatch, Outcome, Relation, StreamError},
 };
 use std::sync::{
     Arc,
@@ -306,6 +309,173 @@ impl Relational for Endpoint {
         .await
     }
 
+    async fn stream_rows(
+        &self,
+        table: &Table,
+        spool: &MovementSpool,
+        output: mpsc::Sender<Vec<MovementRow>>,
+    ) -> Result<(), ReadError> {
+        let relation = self.resolve(table).await?;
+        let active = self.revoked.clone();
+        let spool = spool.clone();
+        self.read(move |session| {
+            let mut rows = MovementRows::default();
+            let send = |page| {
+                output
+                    .blocking_send(page)
+                    .map_err(|_| ReadError::Other("The transfer stopped receiving rows.".into()))
+            };
+            session.movement_blob_stream(&relation, &spool, |row| {
+                if active.load(Ordering::Acquire) {
+                    return Err(closed().into());
+                }
+                for page in rows.push(row)? {
+                    send(page)?;
+                }
+                Ok::<_, ReadError>(())
+            })?;
+            if let Some(page) = rows.take() {
+                send(page)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn append_rows(
+        &self,
+        table: &Table,
+        columns: &[String],
+        rows: &[MovementRow],
+        spool: &MovementSpool,
+    ) -> Result<BatchWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .append(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                )
+                .await;
+        }
+        self.write_keyed_rows(
+            table,
+            &table.primary_key,
+            columns,
+            rows,
+            MovementWriteMode::Append,
+            spool,
+        )
+        .await
+        .map(|result| result.write)
+    }
+
+    async fn write_keyed_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        mode: MovementWriteMode,
+        spool: &MovementSpool,
+    ) -> Result<KeyedWrite, String> {
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .write_keyed(
+                    table,
+                    match_columns,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    mode,
+                )
+                .await;
+        }
+        let [row] = rows else {
+            return Err("DuckDB large-value writes require a single row per transaction.".into());
+        };
+        if match_columns != table.primary_key {
+            return Err("The reviewed DuckDB key changed.".into());
+        }
+        let relation = self.resolve(table).await?;
+        let proof = serde_json::Value::String(relation.revision.clone());
+        let batch = BlobBatch {
+            relation,
+            columns: columns.to_vec(),
+            row: row.clone(),
+        };
+        let spool = spool.clone();
+        let (outcome, dispositions) = self
+            .write(move |writer| {
+                writer
+                    .write_movement_blob(batch, mode, &spool)
+                    .map_err(|error| error.message)
+            })
+            .await?;
+        let mut write = receipt(outcome, Some(proof));
+        if mode != MovementWriteMode::Append && write.outcome == Commit::Unknown {
+            write.proof = None;
+        }
+        Ok(KeyedWrite {
+            write,
+            dispositions,
+        })
+    }
+
+    async fn verify_rows(
+        &self,
+        table: &Table,
+        match_columns: &[String],
+        columns: &[String],
+        rows: &[MovementRow],
+        proof: &serde_json::Value,
+        _equivalent_keys: bool,
+        spool: &MovementSpool,
+    ) -> Result<u64, String> {
+        if match_columns != table.primary_key {
+            return Err("The reviewed DuckDB key changed.".into());
+        }
+        if rows.iter().all(|row| row.blobs.is_empty()) {
+            return self
+                .verify(
+                    table,
+                    columns,
+                    &rows
+                        .iter()
+                        .map(|row| row.values.clone())
+                        .collect::<Vec<_>>(),
+                    proof,
+                )
+                .await;
+        }
+        let [row] = rows else {
+            return Err("DuckDB large-value verification requires a single row.".into());
+        };
+        let relation = self.resolve(table).await?;
+        if proof.as_str() != Some(relation.revision.as_str()) {
+            return Err(
+                "The DuckDB write evidence does not belong to this table definition.".into(),
+            );
+        }
+        let batch = BlobBatch {
+            relation,
+            columns: columns.to_vec(),
+            row: row.clone(),
+        };
+        let spool = spool.clone();
+        self.write(move |writer| {
+            writer
+                .verify_movement_blob(batch, &spool)
+                .map_err(|error| error.message)
+        })
+        .await
+    }
+
     async fn append(
         &self,
         table: &Table,
@@ -413,6 +583,31 @@ impl Relational for Endpoint {
         let relation = self.resolve(table).await?;
         let columns = evidence.columns.clone();
         let keys = evidence.keys.clone();
+        if evidence.has_blobs() {
+            let mut counts = Counts::default();
+            for (index, key) in keys.into_iter().enumerate() {
+                let relation = relation.clone();
+                let columns = columns.clone();
+                let positions = evidence.blob_positions(index).to_vec();
+                let (row, blobs) = if self.writer.is_some() {
+                    self.write(move |writer| {
+                        writer
+                            .observe_movement_blob(relation, columns, key, positions)
+                            .map_err(|error| error.message)
+                    })
+                    .await?
+                } else {
+                    self.read(move |session| {
+                        session
+                            .movement_observe_blob(&relation, &columns, &key, &positions)
+                            .map_err(|error| error.to_string())
+                    })
+                    .await?
+                };
+                evidence.observe_blobs(&mut counts, row, &blobs);
+            }
+            return Ok(counts);
+        }
         let observed = if self.writer.is_some() {
             self.write(move |writer| {
                 writer

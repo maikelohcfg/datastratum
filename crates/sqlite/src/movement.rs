@@ -1,4 +1,6 @@
 //! Pinned SQLite reads and atomic, independently observable transfer writes.
+mod blobs;
+
 use super::{Access, Location, Session, catalog, platform::Id, table::Error as TableError};
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementObjects, MovementRowDisposition,
@@ -28,6 +30,7 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Debug)]
 pub enum StreamError {
     Native(String),
+    Cell { column: String, bytes: usize },
     RowBytes(usize),
 }
 
@@ -41,6 +44,9 @@ impl From<StreamError> for String {
     fn from(error: StreamError) -> Self {
         match error {
             StreamError::Native(reason) => reason,
+            StreamError::Cell { column, bytes } => {
+                format!("SQLite column {column:?} exceeds the {bytes}-byte transfer value limit.")
+            }
             StreamError::RowBytes(bytes) => format!(
                 "A SQLite row exceeds the {bytes}-byte decoded transfer row limit. Prepare a narrower table or use smaller values."
             ),
@@ -461,8 +467,22 @@ impl Movement {
         relation: &Relation,
         mut send: impl FnMut(Row) -> std::result::Result<(), E>,
     ) -> std::result::Result<(), E> {
+        self.source_rows(relation, false, |row| {
+            send(decode(row, relation.columns.len())?)
+        })
+    }
+
+    fn source_rows<E: From<String>>(
+        &self,
+        relation: &Relation,
+        blobs: bool,
+        mut send: impl FnMut(&rusqlite::Row<'_>) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         self.snapshot(|db| {
             self.require(db, relation)?;
+            if blobs {
+                blobs::set_native_limit(db)?;
+            }
             let columns = relation
                 .columns
                 .iter()
@@ -485,7 +505,7 @@ impl Movement {
             let mut statement = db.prepare(&sql).map_err(error)?;
             let mut rows = statement.query([]).map_err(error)?;
             while let Some(row) = rows.next().map_err(error)? {
-                send(decode(row, columns.len())?)?;
+                send(row)?;
             }
             Ok(())
         })
@@ -694,6 +714,21 @@ impl Movement {
         keys: &[Row],
         mut observe: impl FnMut(Option<Row>),
     ) -> Result<()> {
+        self.observe_raw(relation, match_columns, columns, keys, false, |row| {
+            observe(row.map(|row| decode(row, columns.len())).transpose()?);
+            Ok(())
+        })
+    }
+
+    fn observe_raw(
+        &self,
+        relation: &Relation,
+        match_columns: &[String],
+        columns: &[String],
+        keys: &[Row],
+        blobs: bool,
+        mut observe: impl FnMut(Option<&rusqlite::Row<'_>>) -> Result<()>,
+    ) -> Result<()> {
         let key_positions = mapped_keys(relation, match_columns, match_columns, keys)?;
         if columns.is_empty()
             || columns.iter().any(|name| {
@@ -709,6 +744,9 @@ impl Movement {
             let started = Instant::now();
             let deadline = Duration::from_secs(8);
             self.require(db, relation)?;
+            if blobs {
+                blobs::set_native_limit(db)?;
+            }
             let predicate = predicate(relation, match_columns, match_columns, &key_positions);
             let sql = format!(
                 "SELECT {} FROM main.{} WHERE {predicate} LIMIT 2",
@@ -723,15 +761,10 @@ impl Movement {
                 let mut rows = statement
                     .query(params_from_iter(bind_key(key, &key_positions)?))
                     .map_err(error)?;
-                let observed = rows
-                    .next()
-                    .map_err(error)?
-                    .map(|row| decode(row, columns.len()))
-                    .transpose()?;
+                observe(rows.next().map_err(error)?)?;
                 if rows.next().map_err(error)?.is_some() {
                     return Err("The approved SQLite match key returned multiple rows.".into());
                 }
-                observe(observed);
             }
             Ok(())
         })
@@ -1085,18 +1118,22 @@ fn decode(row: &rusqlite::Row<'_>, width: usize) -> std::result::Result<Row, Str
         if bytes > ROW_BYTES {
             return Err(StreamError::RowBytes(ROW_BYTES));
         }
-        values.push(match raw {
-            ValueRef::Null => Value::Null,
-            ValueRef::Integer(value) => Value::Int64(value.to_string()),
-            ValueRef::Real(value) => Value::Float(value.to_string()),
-            ValueRef::Blob(value) => Value::Bytes(value.to_vec()),
-            ValueRef::Text(value) => match std::str::from_utf8(value) {
-                Ok(value) => Value::Text(value.into()),
-                Err(_) => Value::NativeBinary(value.to_vec()),
-            },
-        });
+        values.push(decode_value(raw));
     }
     Ok(values)
+}
+
+fn decode_value(raw: ValueRef<'_>) -> Value {
+    match raw {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(value) => Value::Int64(value.to_string()),
+        ValueRef::Real(value) => Value::Float(value.to_string()),
+        ValueRef::Blob(value) => Value::Bytes(value.to_vec()),
+        ValueRef::Text(value) => match std::str::from_utf8(value) {
+            Ok(value) => Value::Text(value.into()),
+            Err(_) => Value::NativeBinary(value.to_vec()),
+        },
+    }
 }
 
 fn bind(value: &Value) -> Result<Binding> {

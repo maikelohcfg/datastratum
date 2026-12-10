@@ -448,6 +448,14 @@ impl Shape {
                     && ty == "uuid"
                 {
                     Kind::Uuid
+                } else if movement
+                    && matches!(
+                        data_type.as_str(),
+                        "varchar" | "tinytext" | "text" | "mediumtext" | "longtext"
+                    )
+                    && charset.as_deref() == Some("latin1")
+                {
+                    Kind::Text
                 } else {
                     Kind::parse(&data_type, ty, charset.as_deref())
                 }

@@ -27,6 +27,11 @@ function movementHost() {
         engine, name: `${prefix} ${environment}`, database, environment, writeBlocker: null });
     }
   }
+  if (sessionStorage.getItem("repair-reconnect")) {
+    for (const endpoint of endpoints.filter(endpoint => endpoint.engine === "postgres")) {
+      endpoint.id = { ...endpoint.id, sessionId: endpoint.id.sessionId + "-reconnected" };
+    }
+  }
   const endpoint = id => endpoints.find(candidate => candidate.id.workspaceId === id.workspaceId && candidate.id.sessionId === id.sessionId);
   const store = history => {
     saved[history.receipt.id] = history;
@@ -61,6 +66,8 @@ function movementHost() {
         const request = args.request;
         const source = assertEndpoint(request.source);
         const destination = assertEndpoint(request.destination);
+        const previous = request.resumeFrom && saved[request.resumeFrom];
+        const rebound = !previous || (source.name === previous.source && destination.name === previous.destination);
         const tables = request.tables?.map(table => {
           if (source.engine === "mongodb" || source.engine === "redis") {
             return { table, sourceColumns: [], destinationColumns: [], mappings: [], issues: [], steps: [],
@@ -68,11 +75,12 @@ function movementHost() {
           }
           const copy = table.action === "copy";
           const incompatible = table.source.name === "items";
-          const alternate = table.source.name === "invoices";
+          const alternate = ["invoices", "quality_19"].includes(table.source.name);
           const columns = alternate ? [id, accountId] : [id];
           const mapping = table.mappings?.[0] ?? { source: "id", destination: "id" };
           const issue = incompatible && mapping.source !== "original_id" ? "There is no verified lossless conversion between these native types." : null;
-          return { table, sourceColumns: copy ? incompatible ? sourceColumns : columns : [], destinationColumns: copy ? columns : [],
+          const sourceChoices = incompatible ? sourceColumns : table.source.name === "quality_20" ? [id, column("legacy_id", "bigint")] : columns;
+          return { table, sourceColumns: copy ? sourceChoices : [], destinationColumns: copy ? columns : [],
             mappings: copy ? [{ mapping, sourceType: issue ? "jsonb" : "bigint", destinationType: "bigint", issue }] : [],
             matchColumns: copy ? table.matchColumns ?? ["id"] : [], issues: issue ? [issue] : [],
             matchCandidates: alternate && table.writeMode !== "append" ? [["id"], ["account_id"]] : undefined,
@@ -81,7 +89,8 @@ function movementHost() {
         const review = { id: crypto.randomUUID(), request, source, destination,
           sourceColumns: [], destinationColumns: [], mappings: [],
           steps: request.mode === "migrate" ? [{ description: "Create table archive.items", statement: 'CREATE TABLE "archive"."items" ("id" BIGINT PRIMARY KEY)' }] : [],
-          issues: [], tables, setupAvailable: source.engine === "postgres" && destination.engine === "postgres" && !request.resumeFrom };
+          issues: rebound ? [] : ["Open the original source and destination connections to repair this receipt."], tables,
+          setupAvailable: source.engine === "postgres" && destination.engine === "postgres" && !request.resumeFrom };
         reviews.set(review.id, review);
         return review;
       }
@@ -129,11 +138,15 @@ function movementHost() {
       case "data_movement_start": {
         const review = reviews.get(args.reviewId);
         if (!review || review.issues.length || review.tables?.some(table => table.issues.length)) throw "No approved native review.";
-        const tables = review.tables?.map(({ table }) => ({ source: table.source, destination: table.destination,
+        const previous = review.request.resumeFrom && saved[review.request.resumeFrom];
+        if (previous && !previous.receipt.resumable) throw "The verified checkpoint expired or is already in use.";
+        const tables = review.tables?.map(({ table }, index) => (previous?.receipt.tables[index].phase === "verified"
+          ? previous.receipt.tables[index] : { source: table.source, destination: table.destination,
           phase: table.action === "skip" ? "skipped" : "pending", rowsInserted: "0", rowsUpdated: "0",
           rowsSkipped: "0", rowsVerified: "0", message: "" }));
-        const receipt = { id: review.id, phase: "running", rowsCommitted: "0", rowsVerified: "0",
+        const receipt = { id: review.id, phase: "running", rowsCommitted: previous?.receipt.rowsCommitted ?? "0", rowsVerified: previous?.receipt.rowsVerified ?? "0",
           stepsCommitted: 0, stepsVerified: 0, message: "Started approved movement.", tables };
+        if (previous) store({ ...previous, receipt: { ...previous.receipt, resumable: false } });
         store({ mode: review.request.mode, source: review.source.name, destination: review.destination.name, receipt, request: review.request });
         return receipt;
       }
@@ -145,9 +158,18 @@ function movementHost() {
           const tables = history.receipt.tables.map((table, index) => index ? table : { ...table, phase: "failed", message });
           store({ ...history, receipt: { ...history.receipt, phase: "failed", message, tables, resumable: false } });
         }
+        else if (history.receipt.phase === "running" && !history.request.resumeFrom && sessionStorage.getItem("twenty-table-fixture")) {
+          const message = "Destination typing changed before this table wrote any rows.";
+          const tables = history.receipt.tables.map((table, index) => {
+            if (index === 0) return { ...table, phase: "verified", rowsInserted: "3", rowsVerified: "3", message: "Verified." };
+            if (table.source.name === "quality_20") return { ...table, phase: "failed", message };
+            return table;
+          });
+          store({ ...history, receipt: { ...history.receipt, phase: "partial", rowsCommitted: "3", rowsVerified: "3", message, tables, resumable: true } });
+        }
         else if (history.receipt.phase === "running") {
           const partial = !history.request?.resumeFrom && !!history.receipt.tables;
-          const tables = history.receipt.tables?.map(table => table.phase === "skipped" ? table :
+          const tables = history.receipt.tables?.map(table => ["skipped", "verified"].includes(table.phase) ? table :
             partial && table.source.name === "missing" ? { ...table, phase: "pending", message: "Waiting at a verified table boundary." }
               : { ...table, phase: "verified", rowsInserted: "1", rowsUpdated: "1", rowsSkipped: "2", rowsVerified: "4" });
           store({ ...history, receipt: { ...history.receipt, phase: partial ? "partial" : "verified", rowsCommitted: "2", rowsVerified: "2",
@@ -260,6 +282,9 @@ async function checkTwentyTableSetup(page, copy, button) {
     await copy.getByLabel("Write mode for this table").selectOption("upsert");
   }
   await button("Review transfer", copy).click();
+  await button("Mapping for public.quality_19", copy).click();
+  await copy.getByLabel("Destination match key").selectOption({ label: "account_id" });
+  await button("Update review", copy).click();
   await button("Save transfer setup…", copy).click();
   await copy.getByLabel("Setup name").fill("Refresh orders_staging");
   await button("Save setup", copy).click();
@@ -275,8 +300,63 @@ async function checkTwentyTableSetup(page, copy, button) {
   assert.match(await page.getByRole("dialog").innerText(), /20 tables in the reviewed plan · 18 Insert missing · 2 Upsert/);
   assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
   await button("Start copy", page.getByRole("dialog")).click();
-  await copy.getByRole("table", { name: "Table receipts" }).waitFor();
+  const repairName = "Repair mapping for public.quality_20";
+  const tableReceipts = copy.getByRole("table", { name: "Table receipts" });
+  await button(repairName, tableReceipts).waitFor();
+  assert.equal(await tableReceipts.getByRole("button", { name: /^Repair mapping/ }).count(), 1);
+  const original = await page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("movement-receipts")))
+    .find(item => item.receipt.tables?.length === 20 && item.receipt.phase === "partial"));
+  assert.deepEqual(original.request.tables[18].matchColumns, ["account_id"]);
+
+  await button(repairName, tableReceipts).click();
+  const repair = copy.getByRole("region", { name: "Repair table mapping" });
+  const repairHeading = repair.getByRole("heading", { name: repairName, exact: true });
+  assert.equal(await repairHeading.evaluate(node => node === document.activeElement), true);
+  await repair.getByLabel("Source for id").selectOption("legacy_id");
+  await button("Review repaired transfer", repair).click();
+  const dialog = page.getByRole("dialog");
+  await button("Approve repaired transfer…", copy).click();
+  assert.match(await dialog.innerText(), /Previously verified · no writes planned/);
+  assert.match(await dialog.innerText(), /Match key · account_id/);
+  const revised = await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_review").at(-1).args.request);
+  assert.equal(revised.resumeFrom, original.receipt.id);
+  assert.deepEqual(revised.tables.slice(0, 19), original.request.tables.slice(0, 19));
+  assert.deepEqual(revised.tables[19].mappings, [{ source: "legacy_id", destination: "id" }]);
+  await page.keyboard.press("Escape");
+  await button("Cancel repair", repair).click();
+  assert.equal(await button(repairName, tableReceipts).evaluate(node => node === document.activeElement), true);
   assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
+
+  await page.evaluate(() => sessionStorage.setItem("repair-reconnect", "1"));
+  await page.reload();
+  await button("Transfer data…").click();
+  await copy.getByRole("region", { name: "Recent operation receipts" }).getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).last().click();
+  await button(repairName, tableReceipts).click();
+  await repair.getByLabel("Resume source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
+  await repair.getByLabel("Resume destination connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
+  await repair.getByLabel("Destination action").selectOption({ label: "Skip this table" });
+  await button("Review repaired transfer", repair).click();
+  await copy.getByText("Open the original source and destination connections to repair this receipt.", { exact: true }).waitFor();
+  assert.equal(await button("Approve repaired transfer…", copy).isDisabled(), true);
+  await repair.getByLabel("Resume destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  await button("Review repaired transfer", repair).click();
+  await button("Approve repaired transfer…", copy).click();
+  await dialog.getByText("Skip public.quality_20 in this transfer.").waitFor();
+  const continued = await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_review").at(-1).args.request);
+  assert.equal(continued.resumeFrom, original.receipt.id);
+  assert.notEqual(continued.source.sessionId, original.request.source.sessionId);
+  assert.notEqual(continued.destination.sessionId, original.request.destination.sessionId);
+  assert.deepEqual(continued.tables.slice(0, 19), original.request.tables.slice(0, 19));
+  assert.equal(continued.tables[19].action, "skip");
+  assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 0);
+  await button("Continue transfer", dialog).click();
+  await copy.getByRole("heading", { name: "Verified", exact: true }).waitFor();
+  const result = await page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("movement-receipts")))
+    .find(item => item.request?.resumeFrom && item.request.tables?.length === 20));
+  assert.deepEqual(result.receipt.tables[0], original.receipt.tables[0]);
+  assert.equal(result.receipt.tables[19].phase, "skipped");
+  assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
+  await page.evaluate(() => sessionStorage.removeItem("repair-reconnect"));
 }
 
 async function checkTransferWarnings(page, copy, button) {

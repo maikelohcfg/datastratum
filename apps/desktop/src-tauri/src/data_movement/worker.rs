@@ -9,8 +9,8 @@ use super::{
     mapping, recovery, schema,
 };
 use datastratum_core::{
-    DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementStep,
-    MovementTablePhase, MovementTableReceipt, MovementWriteMode, Row,
+    DiagramObjectRef, MovementEngine, MovementPhase, MovementReceipt, MovementRow, MovementSpool,
+    MovementStep, MovementTablePhase, MovementTableReceipt, MovementWriteMode, Row,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -94,11 +94,17 @@ impl Running {
         table: &Table,
         match_columns: &[String],
         columns: &[String],
-        rows: &[Row],
+        rows: &[MovementRow],
         mode: MovementWriteMode,
     ) -> Result<()> {
-        let recovery =
-            recovery::Evidence::capture(destination, table, match_columns, columns, rows, mode);
+        let recovery = recovery::Evidence::capture_rows(
+            destination,
+            table,
+            match_columns,
+            columns,
+            rows,
+            mode,
+        );
         self.receipt.verification_target = recovery.as_ref().map(recovery::Evidence::target);
         self.receipt.message = "Dispatching an approved row batch.".into();
         self.app
@@ -199,8 +205,11 @@ impl Running {
                 let own_limit = limit
                     .as_ref()
                     .is_some_and(|limit| limit.table == table.source);
+                let preflight_failed = self.active_table == Some(index)
+                    && matches!(phase, MovementPhase::Failed | MovementPhase::Partial);
                 if table.phase != MovementTablePhase::Running
-                    && !(own_limit && table.phase == MovementTablePhase::Pending)
+                    && !((own_limit || preflight_failed)
+                        && table.phase == MovementTablePhase::Pending)
                 {
                     continue;
                 }
@@ -321,24 +330,27 @@ fn source_error(database: &str, table: &DiagramObjectRef, error: ReadError) -> E
     }
 }
 
-fn valid_page(rows: &[Row], database: &str, table: &DiagramObjectRef) -> Result<()> {
-    let bytes = rows.iter().flatten().try_fold(0_usize, |size, cell| {
-        use datastratum_core::Value;
-        let cell_size = match cell {
-            Value::Null | Value::Bool(_) => 8,
-            Value::Bytes(bytes) | Value::NativeBinary(bytes) => bytes.len(),
-            Value::Int64(value)
-            | Value::UInt64(value)
-            | Value::Decimal(value)
-            | Value::Float(value)
-            | Value::Text(value)
-            | Value::Temporal(value)
-            | Value::Uuid(value)
-            | Value::Json(value)
-            | Value::NativeText(value) => value.len(),
-        };
-        size.checked_add(cell_size.saturating_add(16))
-    });
+fn valid_page(rows: &[MovementRow], database: &str, table: &DiagramObjectRef) -> Result<()> {
+    let bytes = rows
+        .iter()
+        .flat_map(|row| &row.values)
+        .try_fold(0_usize, |size, cell| {
+            use datastratum_core::Value;
+            let cell_size = match cell {
+                Value::Null | Value::Bool(_) => 8,
+                Value::Bytes(bytes) | Value::NativeBinary(bytes) => bytes.len(),
+                Value::Int64(value)
+                | Value::UInt64(value)
+                | Value::Decimal(value)
+                | Value::Float(value)
+                | Value::Text(value)
+                | Value::Temporal(value)
+                | Value::Uuid(value)
+                | Value::Json(value)
+                | Value::NativeText(value) => value.len(),
+            };
+            size.checked_add(cell_size.saturating_add(16))
+        });
     if rows.is_empty() {
         return Err(End::Failed(
             "The source returned an empty transfer batch.".into(),
@@ -346,6 +358,29 @@ fn valid_page(rows: &[Row], database: &str, table: &DiagramObjectRef) -> Result<
     }
     if rows.len() > adapter::PAGE_ROWS || bytes.is_none_or(|bytes| bytes > adapter::PAGE_BYTES) {
         return Err(source_limit(database, table, ReadLimit::Batch));
+    }
+    if rows.iter().any(|row| {
+        row.blobs.iter().any(|(&index, blob)| {
+            row.values.get(index) != Some(&datastratum_core::Value::Null)
+                || !(1..=datastratum_core::MOVEMENT_BLOB_MAX_BYTES as u64).contains(&blob.length)
+        })
+    }) {
+        return Err(End::Failed(
+            "The source returned an invalid transfer payload descriptor.".into(),
+        ));
+    }
+    let row_limit = datastratum_core::MOVEMENT_BLOB_ROW_BYTES;
+    if rows.iter().any(|row| {
+        row.blobs
+            .values()
+            .fold(0, |size: u64, blob| size.saturating_add(blob.length))
+            > row_limit as u64
+    }) {
+        return Err(source_limit(
+            database,
+            table,
+            ReadLimit::RowBytes(row_limit),
+        ));
     }
     Ok(())
 }
@@ -355,12 +390,13 @@ const SNAPSHOT_ERROR: &str = "The desktop could not read or save the private tra
 
 struct Snapshot {
     file: BufReader<File>,
+    spool: MovementSpool,
     digest: String,
     bytes: u64,
 }
 
 impl Snapshot {
-    fn page(&mut self) -> Result<Option<Vec<Row>>> {
+    fn page(&mut self) -> Result<Option<Vec<MovementRow>>> {
         let mut encoded = Vec::new();
         if self
             .file
@@ -416,36 +452,42 @@ async fn verify_previous(
                 .proof
                 .as_ref()
                 .ok_or_else(|| "The previous write has no verification evidence.".to_owned())?;
-            let matched = if copy.mode == MovementWriteMode::Append {
-                destination
-                    .verify(&copy.to, &copy.mapping.columns, &applied, proof)
-                    .await?
-            } else {
-                destination
-                    .verify_keyed(
-                        &copy.to,
-                        &copy.match_columns,
-                        &copy.mapping.columns,
-                        &applied,
-                        proof,
-                    )
-                    .await?
-            };
+            let matched = destination
+                .verify_rows(
+                    &copy.to,
+                    &copy.match_columns,
+                    &copy.mapping.columns,
+                    &applied,
+                    proof,
+                    copy.mode != MovementWriteMode::Append,
+                    &snapshot.spool,
+                )
+                .await?;
             if matched != applied.len() as u64 {
                 return Err(End::Failed("A previously verified destination row changed. No further rows were sent for this resume.".into()));
             }
         }
         if !skipped.is_empty() {
+            let positions = match_key_positions(copy)?;
+            let keys = skipped
+                .into_iter()
+                .map(|row| {
+                    positions
+                        .iter()
+                        .map(|&index| row.values[index].clone())
+                        .collect()
+                })
+                .collect::<Vec<Row>>();
             let matched = destination
                 .verify_skipped(
                     &copy.to,
                     &copy.match_columns,
-                    &copy.mapping.columns,
-                    &skipped,
+                    &copy.match_columns,
+                    &keys,
                     copy.mode,
                 )
                 .await?;
-            if matched != skipped.len() as u64 {
+            if matched != keys.len() as u64 {
                 return Err(End::Failed("A previously skipped match key changed its presence at the destination. No further rows were sent for this resume.".into()));
             }
         }
@@ -466,25 +508,25 @@ async fn snapshot(
     capacity: u64,
 ) -> Result<Snapshot> {
     let file = running.app.journal()?.spool()?;
+    let spool = MovementSpool::new(running.app.journal()?.spool()?, capacity);
     let stop = running.stop.clone();
     let (sender, mut pages) = mpsc::channel(1);
     let database = &source.endpoint().database;
     let read = async {
         source
-            .stream(table, sender)
+            .stream_rows(table, &spool, sender)
             .await
             .map_err(|error| source_error(database, &table.object, error))
     };
-    let key_positions = match copy.filter(|copy| copy.mode != MovementWriteMode::Append) {
+    let key_positions = match copy {
         Some(copy) => match_key_positions(copy)?,
         None => vec![],
     };
-    let write = async move {
+    let write = async {
         let mut snapshot = BufWriter::new(file);
         let mut manifest = Sha256::new();
-        let mut bytes = 0_u64;
         // The temporary index holds only hashes of keys and closes with the staging pass.
-        let distinct = if !key_positions.is_empty() {
+        let distinct = if copy.is_some_and(|copy| copy.mode != MovementWriteMode::Append) {
             let connection =
                 rusqlite::Connection::open("").map_err(|_| SNAPSHOT_ERROR.to_owned())?;
             connection
@@ -505,6 +547,7 @@ async fn snapshot(
                 rows
             };
             valid_page(&rows, database, &table.object)?;
+            check_inline_keys(&rows, &key_positions)?;
             if let Some(distinct) = &distinct {
                 let tx = distinct
                     .unchecked_transaction()
@@ -514,7 +557,7 @@ async fn snapshot(
                         .prepare_cached("INSERT INTO seen (key) VALUES (?1) ON CONFLICT DO NOTHING")
                         .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
                     for row in &rows {
-                        let digest = key_digest(row, &key_positions)?;
+                        let digest = key_digest(&row.values, &key_positions)?;
                         if insert
                             .execute([digest.as_slice()])
                             .map_err(|_| SNAPSHOT_ERROR.to_owned())?
@@ -527,13 +570,23 @@ async fn snapshot(
                 tx.commit().map_err(|_| SNAPSHOT_ERROR.to_owned())?;
             }
             let encoded = serde_json::to_vec(&rows).map_err(|_| SNAPSHOT_ERROR.to_owned())?;
-            bytes += encoded.len() as u64 + 1;
-            if bytes > capacity {
-                return Err(source_limit(database, &table.object, ReadLimit::Snapshot));
-            }
-            // Digest the typed rows independently of how the native cursor pages them.
+            spool
+                .reserve_inline(encoded.len() as u64 + 1)
+                .map_err(|_| source_limit(database, &table.object, ReadLimit::Snapshot))?;
+            // Preserve the inline digest format of existing checkpoints. Chunk
+            // descriptors contribute their typed fingerprint, never a spool offset.
             for row in &rows {
-                let encoded = serde_json::to_vec(row).map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+                let encoded = if row.blobs.is_empty() {
+                    serde_json::to_vec(&row.values)
+                } else {
+                    let fingerprints = row
+                        .blobs
+                        .iter()
+                        .map(|(&index, blob)| (index, blob.fingerprint()))
+                        .collect::<BTreeMap<_, _>>();
+                    serde_json::to_vec(&(&row.values, fingerprints))
+                }
+                .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
                 manifest.update((encoded.len() as u64).to_be_bytes());
                 manifest.update(encoded);
             }
@@ -546,29 +599,49 @@ async fn snapshot(
             .into_inner()
             .map_err(|_| SNAPSHOT_ERROR.to_owned())?;
         file.rewind().map_err(|_| SNAPSHOT_ERROR.to_owned())?;
-        Ok(Snapshot {
-            file: BufReader::new(file),
-            digest: format!("{:x}", manifest.finalize()),
-            bytes,
-        })
+        Ok((BufReader::new(file), format!("{:x}", manifest.finalize())))
     };
     let (read, write) = tokio::join!(read, write);
-    let snapshot = write?;
+    if spool.limit_reached() {
+        return Err(source_limit(database, &table.object, ReadLimit::Snapshot));
+    }
+    let (file, digest) = write?;
     read?;
-    Ok(snapshot)
+    let bytes = spool.bytes().map_err(|_| SNAPSHOT_ERROR.to_owned())?;
+    Ok(Snapshot {
+        file,
+        digest,
+        bytes,
+        spool,
+    })
 }
 
 fn match_key_positions(copy: &batch::Copy) -> Result<Vec<usize>> {
-    copy.match_columns
-        .iter()
+    key_positions(&copy.mapping.columns, &copy.match_columns)
+}
+
+fn key_positions(columns: &[String], keys: &[String]) -> Result<Vec<usize>> {
+    keys.iter()
         .map(|key| {
-            copy.mapping
-                .columns
+            columns
                 .iter()
                 .position(|name| name == key)
                 .ok_or_else(|| End::Failed("The reviewed match key has no source binding.".into()))
         })
         .collect()
+}
+
+fn check_inline_keys(rows: &[MovementRow], key_positions: &[usize]) -> Result<()> {
+    if rows.iter().any(|row| {
+        key_positions
+            .iter()
+            .any(|position| row.blobs.contains_key(position))
+    }) {
+        return Err(End::Failed(
+            "A reviewed match key contains a chunked value. Choose another stable key and review the transfer again.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn key_digest(row: &Row, positions: &[usize]) -> Result<[u8; 32]> {
@@ -640,7 +713,12 @@ async fn check_text_keys(
             running.check_stop()?;
             let keys = rows
                 .iter()
-                .map(|row| positions.iter().map(|&index| row[index].clone()).collect())
+                .map(|row| {
+                    positions
+                        .iter()
+                        .map(|&index| row.values[index].clone())
+                        .collect()
+                })
                 .collect();
             if sender.send(keys).await.is_err() {
                 break;
@@ -660,6 +738,11 @@ async fn check_text_keys(
 }
 
 async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()> {
+    #[cfg(test)]
+    let capture = super::performance_fixture::measure(
+        &running.app.fixture_timings,
+        super::performance_fixture::Stage::Capture,
+    );
     let source = plan.source.as_ref();
     let destination = plan.destination.as_ref();
     let mut remaining = SNAPSHOT_LIMIT;
@@ -670,6 +753,7 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
     )?;
     for copy in &plan.copies {
         running.check_stop()?;
+        running.active_table = Some(copy.index);
         check_pair(source, destination, &copy.from, &copy.to).await?;
         let mut snapshot = snapshot(running, source, &copy.from, Some(copy), remaining).await?;
         remaining -= snapshot.bytes;
@@ -695,10 +779,14 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
         running.batch.as_mut().expect("retained batch state").tables[copy.index].manifest =
             Some(snapshot.digest.clone());
         snapshots.push(snapshot);
+        running.active_table = None;
     }
     let mut creation_snapshots = BTreeMap::new();
     for definition in &plan.creates.tables {
         running.check_stop()?;
+        let index =
+            created_index(running, &definition.destination).expect("reviewed table receipt");
+        running.active_table = Some(index);
         source.check_current().await?;
         destination.check_current().await?;
         let current = super::table(source, &definition.source.table.object).await?;
@@ -712,8 +800,6 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
                 "A source definition changed or a create destination appeared after review.".into(),
             ));
         }
-        let index =
-            created_index(running, &definition.destination).expect("reviewed table receipt");
         let snapshot = snapshot(running, source, &definition.source.table, None, remaining).await?;
         remaining -= snapshot.bytes;
         let checkpoint = &mut running.batch.as_mut().expect("retained batch state").tables[index];
@@ -728,15 +814,20 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
         }
         checkpoint.manifest = Some(snapshot.digest.clone());
         creation_snapshots.insert(definition.source.table.object.clone(), snapshot);
+        running.active_table = None;
     }
     for copy in &plan.copies {
         running.check_stop()?;
+        running.active_table = Some(copy.index);
         check_pair(source, destination, &copy.from, &copy.to).await?;
+        running.active_table = None;
     }
     running.update(
         "The source snapshots and destination definitions are ready.",
         Boundary::Idle,
     )?;
+    #[cfg(test)]
+    drop(capture);
     for (copy, mut snapshot) in plan.copies.iter().zip(snapshots) {
         if running.table_receipt(copy.index).phase == MovementTablePhase::Verified {
             continue;
@@ -761,7 +852,7 @@ async fn relational_batch(running: &mut Running, plan: batch::Plan) -> Result<()
             }
             source.check_current().await?;
             destination.check_current().await?;
-            dispatch_copy(running, destination, copy, &rows).await?;
+            dispatch_copy(running, destination, copy, &rows, &snapshot.spool).await?;
         }
         if prior != 0 {
             return Err(End::Failed(
@@ -788,7 +879,8 @@ async fn dispatch_copy(
     running: &mut Running,
     destination: &dyn Relational,
     copy: &batch::Copy,
-    rows: &[Row],
+    rows: &[MovementRow],
+    spool: &MovementSpool,
 ) -> Result<()> {
     let index = copy.index;
     let keyed = copy.mode != MovementWriteMode::Append;
@@ -810,25 +902,33 @@ async fn dispatch_copy(
         rows,
         copy.mode,
     )?;
+    #[cfg(test)]
+    let write = super::performance_fixture::measure(
+        &running.app.fixture_timings,
+        super::performance_fixture::Stage::Write,
+    );
     let outcome = if keyed {
         destination
-            .write_keyed(
+            .write_keyed_rows(
                 &copy.to,
                 &copy.match_columns,
                 &copy.mapping.columns,
                 rows,
                 copy.mode,
+                spool,
             )
             .await
     } else {
         destination
-            .append(&copy.to, &copy.mapping.columns, rows)
+            .append_rows(&copy.to, &copy.mapping.columns, rows, spool)
             .await
             .map(|write| KeyedWrite {
                 dispositions: vec![RowDisposition::Inserted; rows.len()],
                 write,
             })
     };
+    #[cfg(test)]
+    drop(write);
     let KeyedWrite {
         write,
         dispositions,
@@ -900,6 +1000,8 @@ async fn dispatch_copy(
             "The destination reported an effect outside the reviewed write mode.".into(),
         ));
     }
+    #[cfg(test)]
+    let fixture_timings = running.app.fixture_timings.clone();
     let verify = async {
         if applied.is_empty() {
             return Ok(0);
@@ -907,22 +1009,23 @@ async fn dispatch_copy(
         let proof = write.proof.as_ref().ok_or_else(|| {
             "The destination returned no verifiable evidence for its write.".to_owned()
         })?;
+        #[cfg(test)]
+        let _readback = super::performance_fixture::measure(
+            &fixture_timings,
+            super::performance_fixture::Stage::Readback,
+        );
         destination.check_current().await?;
-        if keyed {
-            destination
-                .verify_keyed(
-                    &copy.to,
-                    &copy.match_columns,
-                    &copy.mapping.columns,
-                    &applied,
-                    proof,
-                )
-                .await
-        } else {
-            destination
-                .verify(&copy.to, &copy.mapping.columns, &applied, proof)
-                .await
-        }
+        destination
+            .verify_rows(
+                &copy.to,
+                match_columns,
+                &copy.mapping.columns,
+                &applied,
+                proof,
+                keyed,
+                spool,
+            )
+            .await
     };
     if write.outcome == Commit::Unknown {
         return Err(unknown_commit(&write, None));
@@ -989,71 +1092,68 @@ async fn copy(
     running.check_stop()?;
     check_pair(source, destination, from, to).await?;
     let database = &source.endpoint().database;
-    let (sender, mut pages) = mpsc::channel(1);
-    let read = async {
-        if let Some(snapshot) = snapshot {
-            while let Some(rows) = snapshot.page()? {
-                sender.send(rows).await.map_err(|_| {
-                    "The destination stopped consuming the private source snapshot.".to_owned()
-                })?;
-            }
-            Ok(())
-        } else {
-            source
-                .stream(from, sender)
-                .await
-                .map_err(|error| source_error(database, &from.object, error))
+    let mut staged;
+    let snapshot = match snapshot {
+        Some(snapshot) => snapshot,
+        None => {
+            staged = self::snapshot(running, source, from, None, SNAPSHOT_LIMIT).await?;
+            &mut staged
         }
     };
-    let write = async move {
-        while let Some(rows) = pages.recv().await {
-            running.check_stop()?;
-            valid_page(&rows, database, &from.object)?;
-            let rows = mapping.rows(rows, from.columns.len())?;
-            valid_page(&rows, database, &from.object)?;
-            source.check_current().await?;
-            destination.check_current().await?;
-            running.dispatch_rows(
-                destination,
+    let positions = key_positions(&mapping.columns, &to.primary_key)?;
+    while let Some(rows) = snapshot.page()? {
+        running.check_stop()?;
+        valid_page(&rows, database, &from.object)?;
+        let rows = mapping.rows(rows, from.columns.len())?;
+        valid_page(&rows, database, &from.object)?;
+        check_inline_keys(&rows, &positions)?;
+        source.check_current().await?;
+        destination.check_current().await?;
+        running.dispatch_rows(
+            destination,
+            to,
+            &to.primary_key,
+            &mapping.columns,
+            &rows,
+            MovementWriteMode::Append,
+        )?;
+        let write = destination
+            .append_rows(to, &mapping.columns, &rows, &snapshot.spool)
+            .await?;
+        if write.outcome == Commit::Unknown {
+            return Err(unknown_commit(&write, None));
+        }
+        let count = rows.len() as u64;
+        if write.outcome == Commit::Committed
+            && let Some(index) = running.active_table
+        {
+            self::count(&mut running.table_receipt(index).rows_inserted, count);
+        }
+        let proof = write_evidence(running, &write, count)?;
+        let proof = proof.ok_or_else(|| {
+            End::Failed(
+                "The destination committed a batch without returning verifiable evidence.".into(),
+            )
+        })?;
+        destination.check_current().await?;
+        let verified = destination
+            .verify_rows(
                 to,
                 &to.primary_key,
                 &mapping.columns,
                 &rows,
-                MovementWriteMode::Append,
-            )?;
-            let write = destination.append(to, &mapping.columns, &rows).await?;
-            if write.outcome == Commit::Unknown {
-                return Err(unknown_commit(&write, None));
-            }
-            let count = rows.len() as u64;
-            if write.outcome == Commit::Committed
-                && let Some(index) = running.active_table
-            {
-                self::count(&mut running.table_receipt(index).rows_inserted, count);
-            }
-            let proof = write_evidence(running, &write, count)?;
-            let proof = proof.ok_or_else(|| {
-                End::Failed(
-                    "The destination committed a batch without returning verifiable evidence."
-                        .into(),
-                )
-            })?;
-            destination.check_current().await?;
-            let verified = destination
-                .verify(to, &mapping.columns, &rows, proof)
-                .await?;
-            if verified <= count
-                && let Some(index) = running.active_table
-            {
-                self::count(&mut running.table_receipt(index).rows_verified, verified);
-            }
-            running.row_verification(verified, count)?;
+                proof,
+                false,
+                &snapshot.spool,
+            )
+            .await?;
+        if verified <= count
+            && let Some(index) = running.active_table
+        {
+            self::count(&mut running.table_receipt(index).rows_verified, verified);
         }
-        Ok(())
-    };
-    let (read, write) = tokio::join!(read, write);
-    write?;
-    read?;
+        running.row_verification(verified, count)?;
+    }
     Ok(())
 }
 
@@ -1166,6 +1266,16 @@ async fn migrate(
                 "A source definition changed or a migration destination was created after review."
                     .into(),
             ));
+        }
+    }
+    let mut remaining = SNAPSHOT_LIMIT - snapshots.values().map(|item| item.bytes).sum::<u64>();
+    for definition in &plan.tables {
+        let table = &definition.source.table;
+        if !snapshots.contains_key(&table.object) {
+            running.check_stop()?;
+            let checked = snapshot(running, source, table, None, remaining).await?;
+            remaining -= checked.bytes;
+            snapshots.insert(table.object.clone(), checked);
         }
     }
     let mut created = Vec::with_capacity(plan.tables.len());
@@ -1428,9 +1538,14 @@ async fn native_pair(
             let bytes = rows.iter().try_fold(0_usize, |size, row| {
                 size.checked_add(row.key.len())?.checked_add(row.body.len())
             });
+            let limit = if rows.len() == 1 {
+                adapter::NATIVE_RECORD_BYTES
+            } else {
+                adapter::PAGE_BYTES
+            };
             if rows.is_empty()
                 || rows.len() > adapter::PAGE_ROWS
-                || bytes.is_none_or(|size| size > adapter::PAGE_BYTES)
+                || bytes.is_none_or(|size| size > limit)
             {
                 return Err(End::Failed(
                     "The document or key page exceeded the data movement limit.".into(),

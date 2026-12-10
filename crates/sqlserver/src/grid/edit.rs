@@ -601,7 +601,11 @@ fn key_values(table: &GridTable, row: &Row) -> Row {
     table.key.iter().map(|&index| row[index].clone()).collect()
 }
 
-fn key_condition(table: &GridTable, statement: &mut Statement, key: &Row) -> Result<String, Error> {
+pub(super) fn key_condition(
+    table: &GridTable,
+    statement: &mut Statement,
+    key: &Row,
+) -> Result<String, Error> {
     if key.len() != table.key.len() || key.is_empty() || key.contains(&Value::Null) {
         return Err(Error::new(Kind::Invalid));
     }

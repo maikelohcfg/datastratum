@@ -425,6 +425,10 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          CREATE TABLE incoming(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL);
          INSERT INTO staging VALUES (1,'Approved');
          INSERT INTO incoming VALUES (9,'unique-token');
+         CREATE TABLE staging_repair(id INTEGER NOT NULL PRIMARY KEY, label TEXT NOT NULL);
+         CREATE TABLE incoming_repair(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL);
+         INSERT INTO staging_repair VALUES (7,'Retained');
+         INSERT INTO incoming_repair VALUES (11,'blocked-token');
          CREATE TABLE imported_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL, label TEXT NOT NULL);
          INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');
          CREATE TABLE recovery_incoming(code TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL);
@@ -437,6 +441,10 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          CREATE TABLE archive(id INTEGER NOT NULL PRIMARY KEY, label TEXT NOT NULL);
          CREATE TABLE token_store(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL UNIQUE);
          INSERT INTO token_store VALUES (8,'unique-token');
+         CREATE TABLE archive_repair(id INTEGER NOT NULL PRIMARY KEY, label TEXT NOT NULL);
+         CREATE TABLE repair_blocked(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL UNIQUE);
+         CREATE TABLE repaired_tokens(id INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL);
+         INSERT INTO repair_blocked VALUES (10,'blocked-token');
          CREATE TABLE known_labels(id INTEGER NOT NULL PRIMARY KEY, region INTEGER NOT NULL, code INTEGER NOT NULL,
            label TEXT NOT NULL, notes TEXT NOT NULL, UNIQUE(region,code));
          INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');
@@ -781,6 +789,105 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
     assert_eq!(resumed["tables"][0]["rowsInserted"], "1");
     assert_eq!(resumed["tables"][1]["rowsInserted"], "1");
 
+    let repair_tables = json!([
+        {"source":{"schema":"main","name":"staging_repair"},"destination":{"schema":"main","name":"archive_repair"},
+         "action":"copy","mappings":[{"source":"id","destination":"id"},{"source":"label","destination":"label"}],"writeMode":"append"},
+        {"source":{"schema":"main","name":"incoming_repair"},"destination":{"schema":"main","name":"repair_blocked"},
+         "action":"copy","mappings":null,"writeMode":"append"}
+    ]);
+    let original = begin(&batch_review(repair_tables.clone(), None));
+    assert_eq!(original["tables"][0]["phase"], "verified");
+    assert_eq!(original["tables"][1]["phase"], "failed");
+    assert_eq!(original["resumable"], true);
+    let original_id = original["id"].as_str().unwrap();
+    let journal_file = private.path().join("data-movement/receipts.sqlite");
+    // Model a receipt saved before endpoint bindings were recorded.
+    Connection::open(journal_file)
+        .unwrap()
+        .execute(
+            "UPDATE movement_batch SET state=json_remove(state, '$.routes') WHERE job=?1",
+            [original_id],
+        )
+        .unwrap();
+    let source_scope = invoke("workspace_open", json!({}));
+    let target_scope = invoke("workspace_open", json!({}));
+    let reopened_source = admit(source_scope.as_str().unwrap(), &from, "read_only");
+    let reopened_destination = admit(target_scope.as_str().unwrap(), &to, "read_write");
+    let repair_review = |tables: Value| {
+        invoke(
+            "data_movement_review",
+            json!({"request":{
+                "mode":"copy", "source":reopened_source, "sourceObjects":[], "destination":reopened_destination,
+                "destinationObject":null, "destinationNamespace":null, "mappings":null,
+                "tables":tables, "resumeFrom":original_id
+            }}),
+        )
+    };
+    let mut replay = repair_tables.clone();
+    replay[0]["writeMode"] = json!("upsert");
+    assert!(
+        repair_review(replay)["issues"]
+            .to_string()
+            .contains("no completed or uncertain writes")
+    );
+
+    let mut skip = repair_tables.clone();
+    skip[1]["action"] = json!("skip");
+    skip[1]["destination"] = Value::Null;
+    let skip_review = repair_review(skip);
+    assert_eq!(skip_review["issues"], json!([]), "{skip_review}");
+
+    let mut repaired = repair_tables.clone();
+    repaired[1]["destination"]["name"] = json!("repaired_tokens");
+    let review = repair_review(repaired.clone());
+    assert_eq!(review["request"]["tables"], repaired);
+    assert_eq!(
+        fresh
+            .query_row("SELECT COUNT(*) FROM repaired_tokens", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    let continued = begin(&review);
+    assert_eq!(continued["phase"], "verified", "{continued}");
+    assert_eq!(continued["rowsCommitted"], "2");
+    assert_eq!(continued["tables"][0], original["tables"][0]);
+    assert_eq!(
+        continued["tables"][1]["destination"]["name"],
+        "repaired_tokens"
+    );
+    assert_eq!(
+        fresh
+            .query_row("SELECT token FROM repaired_tokens WHERE id=11", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+        "blocked-token"
+    );
+    assert!(
+        call(
+            &window,
+            None,
+            "data_movement_start",
+            json!({"reviewId":skip_review["id"]})
+        )
+        .is_err()
+    );
+    let earlier = invoke("data_movement_status", json!({"reviewId":original_id}));
+    assert_eq!(earlier["phase"], "partial");
+    assert_eq!(earlier["tables"], original["tables"]);
+    assert_eq!(earlier["resumable"], false);
+
+    let alone = begin(&batch_review(json!([repair_tables[1]]), None));
+    assert_eq!(alone["phase"], "failed");
+    let mut excluded = repair_tables[1].clone();
+    excluded["action"] = json!("skip");
+    excluded["destination"] = Value::Null;
+    let skipped = begin(&batch_review(json!([excluded]), Some(&alone["id"])));
+    assert_eq!(skipped["phase"], "verified");
+    assert_eq!(skipped["rowsCommitted"], "0");
+    assert_eq!(skipped["tables"][0]["phase"], "skipped");
+
     let review = invoke(
         "data_movement_review",
         json!({"request":{
@@ -833,6 +940,15 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
     assert_eq!(uncertain["rowsCommitted"], "0");
     assert_eq!(uncertain["rowsVerified"], "0");
     assert!(uncertain["destinationObservation"].is_null());
+    let mut uncertain_scope = reviewed["request"]["tables"].clone();
+    uncertain_scope[0]["action"] = json!("skip");
+    uncertain_scope[0]["destination"] = Value::Null;
+    assert!(
+        !batch_review(uncertain_scope, Some(&uncertain["id"]))["issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         uncertain["verificationTarget"]["object"]["name"],
         "recovery_archive"
@@ -892,4 +1008,33 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
             ("OTHER".into(), "Earlier".into())
         ]
     );
+}
+
+#[test]
+fn movement_spool_validates_chunked_text_and_shares_the_snapshot_budget() {
+    use datastratum_core::{MOVEMENT_BLOB_MAX_BYTES, MovementBlobKind, MovementSpool};
+    let spool = MovementSpool::new(tempfile::tempfile().unwrap(), 17);
+    let mut text = spool.start(MovementBlobKind::Text, 7).unwrap();
+    text.push(&[b'X', 0xf0, 0x9f]).unwrap();
+    text.push(&[0x93]).unwrap();
+    text.push(&[0xa6, 0xc2, 0xa3]).unwrap();
+    let text = text.finish().unwrap();
+    assert_eq!((text.chars, text.utf16_units), (3, 4));
+    let mut read = [0; 7];
+    assert_eq!(spool.read(&text, 0, &mut read).unwrap(), 7);
+    assert_eq!(&read, "X📦£".as_bytes());
+
+    let mut incomplete = spool.start(MovementBlobKind::Text, 2).unwrap();
+    incomplete.push(&[0xf0, 0x9f]).unwrap();
+    assert!(incomplete.finish().is_err());
+    assert!(
+        spool
+            .start(MovementBlobKind::Bytes, MOVEMENT_BLOB_MAX_BYTES as u64 + 1)
+            .is_err()
+    );
+    assert!(!spool.limit_reached());
+    spool.reserve_inline(8).unwrap();
+    assert_eq!(spool.bytes().unwrap(), 17);
+    assert!(spool.reserve_inline(1).is_err());
+    assert!(spool.limit_reached());
 }

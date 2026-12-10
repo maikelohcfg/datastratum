@@ -2,8 +2,8 @@ use super::{Connected, MongoBrowser, Status, stale};
 use crate::{
     data_movement::{
         adapter::{
-            BatchWrite, Commit, KeyedWrite, NativeObject, NativeObjects, NativeRecord,
-            NativeSchema, PAGE_BYTES,
+            BatchWrite, Commit, KeyedWrite, NATIVE_RECORD_BYTES, NativeObject, NativeObjects,
+            NativeRecord, NativeSchema,
         },
         endpoints::network_endpoint,
     },
@@ -180,7 +180,9 @@ fn native_record(rows: &[NativeRecord]) -> Result<native::Record, String> {
     let [row] = rows else {
         return Err("MongoDB requires one document per acknowledged write.".into());
     };
-    if row.expires_at.is_some() || row.body.len().saturating_add(row.key.len()) > PAGE_BYTES {
+    if row.expires_at.is_some()
+        || row.body.len().saturating_add(row.key.len()) > NATIVE_RECORD_BYTES
+    {
         return Err("The MongoDB record is outside the supported BSON movement limit.".into());
     }
     Ok(native::Record {
@@ -285,12 +287,12 @@ impl NativeObjects for MongoMovement {
         loop {
             self.check_current().await?;
             let Some(record) = reader
-                .next(PAGE_BYTES)
+                .next(NATIVE_RECORD_BYTES)
                 .await
                 .map_err(|error| match error {
                     datastratum_mongodb::Error::MovementLimit => format!(
                         "A source BSON document and its encoded identifier exceed the {} MiB transfer limit. Prepare a collection with smaller documents before reviewing a new transfer.",
-                        PAGE_BYTES / (1024 * 1024)
+                        NATIVE_RECORD_BYTES / (1024 * 1024)
                     ),
                     error => error.to_string(),
                 })?

@@ -1,6 +1,7 @@
 use super::adapter::{Column, DataType, Table};
 use datastratum_core::{
-    MovementColumnMapping, MovementMappingReview, MovementWriteMode, Row, Value,
+    MovementBlob, MovementBlobKind, MovementColumnMapping, MovementMappingReview, MovementRow,
+    MovementWriteMode, Value,
 };
 use std::collections::HashSet;
 
@@ -224,28 +225,50 @@ pub(super) fn review_for_mode(
 }
 
 impl Mapping {
-    pub fn rows(&self, input: Vec<Row>, width: usize) -> Result<Vec<Row>, String> {
+    pub fn rows(&self, input: Vec<MovementRow>, width: usize) -> Result<Vec<MovementRow>, String> {
         input
             .into_iter()
             .map(|row| {
-                if row.len() != width {
+                if row.values.len() != width {
                     return Err("The source returned a row with a changed column layout.".into());
                 }
-                self.bindings
-                    .iter()
-                    .map(|binding| {
-                        let value = &row[binding.source_index];
-                        if !binding.nullable && *value == Value::Null {
-                            return Err(
-                                "A source row has NULL in a reviewed non-null destination field."
-                                    .into(),
-                            );
+                let mut mapped = MovementRow::from(Vec::with_capacity(self.bindings.len()));
+                for (position, binding) in self.bindings.iter().enumerate() {
+                    if let Some(blob) = row.blobs.get(&binding.source_index) {
+                        if !blob_fits(blob, &binding.destination) {
+                            return Err("A source value cannot be represented exactly by its reviewed destination type.".into());
                         }
-                        convert(value, &binding.source, &binding.destination)
-                    })
-                    .collect()
+                        mapped.values.push(Value::Null);
+                        mapped.blobs.insert(position, blob.clone());
+                        continue;
+                    }
+                    let value = &row.values[binding.source_index];
+                    if !binding.nullable && *value == Value::Null {
+                        return Err(
+                            "A source row has NULL in a reviewed non-null destination field."
+                                .into(),
+                        );
+                    }
+                    mapped.values.push(convert(value, &binding.source, &binding.destination)?);
+                }
+                Ok(mapped)
             })
             .collect()
+    }
+}
+
+fn blob_fits(blob: &MovementBlob, target: &DataType) -> bool {
+    match (blob.kind, target) {
+        (MovementBlobKind::Text, DataType::Text { limit }) => {
+            limit.is_none_or(|max| blob.chars <= u64::from(max))
+        }
+        (MovementBlobKind::Text, DataType::Utf16Text { limit }) => {
+            blob.utf16_units <= u64::from(*limit)
+        }
+        (MovementBlobKind::Bytes, DataType::Bytes { limit }) => {
+            limit.is_none_or(|max| blob.length <= u64::from(max))
+        }
+        _ => false,
     }
 }
 
