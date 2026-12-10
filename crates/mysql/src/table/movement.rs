@@ -1,5 +1,6 @@
 use super::{
-    CatalogObject, Family, MysqlConnection, Res, TableError, TableFailure, bounded, command,
+    CatalogObject, Family, MovementReadLimit, MysqlConnection, Res, TableError, TableFailure,
+    bounded, command,
     grid::comparison,
     input, quoted,
     rows::{CELL_BYTES, decode, expression, parameter},
@@ -8,11 +9,18 @@ use super::{
 use datastratum_core::{MovementRowDisposition, MovementWriteMode, Row, Value};
 use mysql_async::{Conn, Value as Wire, prelude::Queryable};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, future::Future, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    time::Duration,
+};
 use tokio::{sync::mpsc, time::timeout};
 
 const PAGE_ROWS: usize = 256;
 const PAGE_BYTES: usize = 1024 * 1024;
+const STATEMENT_ROWS: usize = 64;
+const STATEMENT_BYTES: usize = 256 * 1024;
+const STATEMENT_PARAMETERS: usize = 8192;
 
 pub struct MovementColumn {
     pub name: String,
@@ -34,6 +42,7 @@ pub struct MovementTable {
     pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<&'static str>,
     shape: Shape,
+    packet_bytes: usize,
 }
 
 pub enum MovementWrite {
@@ -69,16 +78,16 @@ async fn table(
     conn: &mut Conn,
     database: &str,
     name: &str,
-) -> Res<Option<(CatalogObject, String)>> {
+) -> Res<Option<(CatalogObject, String, usize)>> {
     if name.is_empty() || name.chars().count() > 64 || name.contains('\0') {
         return Err(TableFailure::Invalid.into());
     }
-    let row: Option<(String, Option<String>, String)> = conn.exec_first(
-        "SELECT TABLE_TYPE, ENGINE, COALESCE(DATE_FORMAT(CREATE_TIME,'%Y-%m-%d %H:%i:%s'),'') \
+    let row: Option<(String, Option<String>, String, usize)> = conn.exec_first(
+        "SELECT TABLE_TYPE, ENGINE, COALESCE(DATE_FORMAT(CREATE_TIME,'%Y-%m-%d %H:%i:%s'),''), @@SESSION.max_allowed_packet \
             FROM information_schema.TABLES WHERE BINARY TABLE_SCHEMA = BINARY ? AND BINARY TABLE_NAME = BINARY ?",
         (database, name),
     ).await?;
-    Ok(row.map(|(object_type, engine, created)| {
+    Ok(row.map(|(object_type, engine, created, packet_bytes)| {
         (
             CatalogObject {
                 name: name.into(),
@@ -86,6 +95,7 @@ async fn table(
                 engine,
             },
             created,
+            packet_bytes.min(conn.opts().max_allowed_packet().unwrap_or(packet_bytes)),
         )
     }))
 }
@@ -96,7 +106,7 @@ async fn observed_table(
     name: &str,
     family: Option<Family>,
 ) -> Res<Option<MovementTable>> {
-    let Some((object, created)) = table(conn, database, name).await? else {
+    let Some((object, created, packet_bytes)) = table(conn, database, name).await? else {
         return Ok(None);
     };
     if object.object_type != "BASE TABLE"
@@ -203,6 +213,7 @@ async fn observed_table(
         unique_keys,
         write_blocker,
         shape,
+        packet_bytes,
     }))
 }
 
@@ -305,6 +316,20 @@ fn decoded(cell: Wire, field: &Field) -> Res<Value> {
     }
 }
 
+fn decode_source(cell: Wire, field: &Field) -> Res<Value> {
+    if let Wire::Bytes(bytes) = &cell
+        && (bytes == &[0] || (bytes.first() == Some(&1) && bytes.len() > CELL_BYTES + 1))
+    {
+        return Err(TableError::from_movement_read_limit(
+            MovementReadLimit::Cell {
+                column: field.name.clone(),
+                bytes: CELL_BYTES,
+            },
+        ));
+    }
+    decoded(cell, field)
+}
+
 fn canonical(field: &Field, value: &Value) -> Res<Value> {
     if field.kind == Kind::Bytes
         && matches!(value, Value::Bytes(bytes) if bytes.len() <= CELL_BYTES)
@@ -343,9 +368,19 @@ async fn read_row(
 struct Bindings<'a> {
     fields: Vec<&'a Field>,
     keys: Vec<usize>,
+    path: String,
+    projection: String,
     lookup: String,
-    statement: String,
+    insert: String,
+    marks: String,
     predicate: String,
+    packet_payload: usize,
+}
+
+#[derive(Clone, Copy)]
+enum KeyLookup {
+    Exists(&'static str),
+    Values { equivalent_keys: bool },
 }
 
 impl<'a> Bindings<'a> {
@@ -395,7 +430,10 @@ impl<'a> Bindings<'a> {
             .iter()
             .map(|&index| {
                 let field = fields[index];
-                format!("{} <=> {}", quoted(&field.name), comparison(field))
+                // Match keys and their bindings are non-null. MariaDB can miss
+                // a prepared unsigned BIGINT above i64::MAX with the null-safe
+                // operator on an indexed lookup.
+                format!("{} = {}", quoted(&field.name), comparison(field))
             })
             .collect::<Vec<_>>()
             .join(" AND ");
@@ -404,8 +442,12 @@ impl<'a> Bindings<'a> {
             fields,
             keys,
             lookup: format!("SELECT {projection} FROM {path} WHERE {predicate} LIMIT 2"),
-            statement: format!("INSERT INTO {path} ({names}) VALUES ({marks})"),
+            insert: format!("INSERT INTO {path} ({names}) VALUES "),
+            marks: format!("({marks})"),
+            path,
+            projection,
             predicate,
+            packet_payload: table.packet_bytes.saturating_sub(32),
         })
     }
 
@@ -441,6 +483,216 @@ impl<'a> Bindings<'a> {
                         && self.fields[i].kind == Kind::Text
             })
     }
+
+    fn distinct_exact_keys(&self, rows: &[Row]) -> Res<bool> {
+        if self.keys.iter().any(|&i| {
+            !matches!(
+                self.fields[i].kind,
+                Kind::Signed | Kind::Unsigned | Kind::Boolean | Kind::Uuid
+            )
+        }) {
+            return Ok(false);
+        }
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let key = self.keys.iter().map(|&i| &row[i]).collect::<Vec<_>>();
+            let key = serde_json::to_vec(&key).map_err(|_| TableFailure::Invalid)?;
+            if !seen.insert(key) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn lookup_rows(
+        &self,
+        conn: &mut Conn,
+        rows: &[&Row],
+        lookup: KeyLookup,
+    ) -> Res<Vec<bool>> {
+        let fields = if matches!(lookup, KeyLookup::Values { .. }) {
+            self.projection.len()
+        } else {
+            0
+        };
+        let statement_rows = statement_rows(
+            self.keys.len(),
+            self.path.len() + self.predicate.len() + fields + 96,
+            self.packet_payload,
+        )
+        .min(self.packet_payload / self.key_parameter_bytes())
+        .max(1);
+        let mut matches = Vec::with_capacity(rows.len());
+        for batch in rows.chunks(statement_rows) {
+            if let [row] = batch {
+                let key = self.key(row)?;
+                let matched = match lookup {
+                    KeyLookup::Exists(lock) => {
+                        let sql = format!(
+                            "SELECT 1 FROM {} WHERE {} LIMIT 1 {lock}",
+                            self.path, self.predicate
+                        );
+                        bounded(async {
+                            Ok(conn.exec_first::<u8, _, _>(sql, key).await?.is_some())
+                        })
+                        .await?
+                    }
+                    KeyLookup::Values { equivalent_keys } => {
+                        bounded(read_row(conn, &self.fields, &self.lookup, &key))
+                            .await?
+                            .is_some_and(|actual| self.matches(&actual, row, equivalent_keys))
+                    }
+                };
+                matches.push(matched);
+                continue;
+            }
+            let mut parameters = Vec::new();
+            let mut statements = Vec::with_capacity(batch.len());
+            for (ordinal, row) in batch.iter().enumerate() {
+                let statement = match lookup {
+                    KeyLookup::Exists(lock) => format!(
+                        "(SELECT {ordinal} FROM {} WHERE {} LIMIT 1 {lock})",
+                        self.path, self.predicate,
+                    ),
+                    KeyLookup::Values { .. } => format!(
+                        "(SELECT {ordinal}, {} FROM {} WHERE {} LIMIT 2)",
+                        self.projection, self.path, self.predicate,
+                    ),
+                };
+                statements.push(statement);
+                parameters.extend(self.key(row)?);
+            }
+            let sql = statements.join(" UNION ALL ");
+            let observed = bounded(async {
+                let mut result = conn.exec_iter(sql, parameters).await?;
+                let mut observed = vec![None; batch.len()];
+                while let Some(row) = result.next().await? {
+                    let ordinal = column::<usize>(&row, 0)?;
+                    let slot = observed.get_mut(ordinal).ok_or(TableFailure::Changed)?;
+                    if slot.is_some() {
+                        return Err(TableFailure::Changed.into());
+                    }
+                    let matched = match lookup {
+                        KeyLookup::Exists(_) if row.len() == 1 => true,
+                        KeyLookup::Values { equivalent_keys }
+                            if row.len() == self.fields.len() + 1 =>
+                        {
+                            // Column zero identifies the requested key even when
+                            // another spelling matches under the destination collation.
+                            let actual = row
+                                .unwrap()
+                                .into_iter()
+                                .skip(1)
+                                .zip(&self.fields)
+                                .map(|(cell, field)| decoded(cell, field))
+                                .collect::<Res<Row>>()?;
+                            self.matches(&actual, batch[ordinal], equivalent_keys)
+                        }
+                        _ => return Err(TableFailure::Changed.into()),
+                    };
+                    *slot = Some(matched);
+                }
+                result.drop_result().await?;
+                Ok::<_, TableError>(observed)
+            })
+            .await?;
+            matches.extend(observed.into_iter().map(|matched| matched.unwrap_or(false)));
+        }
+        Ok(matches)
+    }
+
+    async fn insert_rows<F, V>(&self, conn: &mut Conn, rows: &[&Row], current: &mut F) -> Res<()>
+    where
+        F: FnMut() -> V,
+        V: Future<Output = bool>,
+    {
+        let max_rows = statement_rows(
+            self.fields.len(),
+            self.marks.len() + 2,
+            self.packet_payload
+                .min(STATEMENT_BYTES)
+                .saturating_sub(self.insert.len()),
+        );
+        let byte_limit = PAGE_BYTES.min(self.packet_payload);
+        let mut start = 0;
+        while start < rows.len() {
+            let mut parameters = Vec::new();
+            let mut bytes = 0;
+            let mut count = 0;
+            for row in &rows[start..] {
+                let next = row.iter().map(parameter).collect::<Res<Vec<_>>>()?;
+                let size = next
+                    .iter()
+                    .map(|value| match value {
+                        Wire::Bytes(bytes) => bytes.len() + 12,
+                        _ => 12,
+                    })
+                    .sum::<usize>();
+                if count != 0 && (count >= max_rows || bytes + size > byte_limit) {
+                    break;
+                }
+                parameters.extend(next);
+                count += 1;
+                bytes += size;
+            }
+            let sql = format!(
+                "{}{}",
+                self.insert,
+                vec![self.marks.as_str(); count].join(", ")
+            );
+            if !current().await {
+                return Err(TableFailure::Changed.into());
+            }
+            bounded(async {
+                conn.exec_drop(sql, parameters).await?;
+                if conn.affected_rows() != count as u64 {
+                    return Err(TableFailure::Changed.into());
+                }
+                Ok(())
+            })
+            .await?;
+            start += count;
+        }
+        Ok(())
+    }
+
+    fn key_parameter_bytes(&self) -> usize {
+        self.keys
+            .iter()
+            .map(|&index| {
+                let field = self.fields[index];
+                12 + match field.kind {
+                    Kind::Signed | Kind::Unsigned | Kind::Boolean => 0,
+                    Kind::Uuid => 36,
+                    Kind::Decimal(..)
+                    | Kind::Date
+                    | Kind::DateTime(_)
+                    | Kind::Time(_)
+                    | Kind::Timestamp(_) => 128,
+                    Kind::Text => field
+                        .text_bytes
+                        .unwrap_or(CELL_BYTES as u64)
+                        .min(CELL_BYTES as u64) as usize,
+                    _ => CELL_BYTES,
+                }
+            })
+            .sum()
+    }
+}
+
+fn statement_rows(parameters: usize, bytes: usize, available: usize) -> usize {
+    STATEMENT_ROWS
+        .min(STATEMENT_PARAMETERS / parameters)
+        .min(available.min(STATEMENT_BYTES) / bytes)
+        .max(1)
+}
+
+#[test]
+fn movement_statement_respects_width_and_uses_single_row_fallback() {
+    assert_eq!(statement_rows(1, 200, 1024 * 1024), 64);
+    assert_eq!(statement_rows(272, 200, 1024 * 1024), 30);
+    assert_eq!(statement_rows(3, 320, 4096), 12);
+    assert_eq!(statement_rows(3, 512 * 1024, 1024 * 1024), 1);
 }
 
 impl MysqlConnection {
@@ -597,14 +849,16 @@ impl MysqlConnection {
                 .unwrap()
                 .into_iter()
                 .zip(fields)
-                .map(|(cell, field)| decoded(cell, field))
+                .map(|(cell, field)| decode_source(cell, field))
                 .collect::<Res<Row>>()?;
             let size = serde_json::to_vec(&values)
                 .map_err(|_| TableFailure::Limit)?
                 .len()
                 + 1;
             if size + 2 > PAGE_BYTES {
-                return Err(TableFailure::Limit.into());
+                return Err(TableError::from_movement_read_limit(
+                    MovementReadLimit::Row { bytes: PAGE_BYTES },
+                ));
             }
             if page.len() == PAGE_ROWS || bytes + size > PAGE_BYTES {
                 output
@@ -708,12 +962,37 @@ impl MysqlConnection {
                 "SELECT 1 FROM {} WHERE {} LIMIT 1 {key_lock}",
                 admitted.shape.qualified(), binding.predicate
             );
-            command(&mut self.conn, "SET SESSION sql_mode=IF(FIND_IN_SET('STRICT_ALL_TABLES',@@sql_mode),@@sql_mode,CONCAT_WS(',',NULLIF(@@sql_mode,''),'STRICT_ALL_TABLES'))").await?;
-            command(&mut self.conn, "SET SESSION sql_mode=IF(FIND_IN_SET('NO_AUTO_VALUE_ON_ZERO',@@sql_mode),@@sql_mode,CONCAT_WS(',',NULLIF(@@sql_mode,''),'NO_AUTO_VALUE_ON_ZERO'))").await?;
-            let mut dispositions = Vec::with_capacity(rows.len());
-            for row in rows {
+            command(&mut self.conn, "SET SESSION sql_mode=CONCAT_WS(',',NULLIF(@@sql_mode,''),IF(FIND_IN_SET('STRICT_ALL_TABLES',@@sql_mode),NULL,'STRICT_ALL_TABLES'),IF(FIND_IN_SET('NO_AUTO_VALUE_ON_ZERO',@@sql_mode),NULL,'NO_AUTO_VALUE_ON_ZERO'))").await?;
+            let values = rows.iter().map(|row| binding.values(row)).collect::<Res<Vec<_>>>()?;
+            // In particular, an explicit NULL must never reserve an automatic primary key.
+            if values.iter().any(|row| binding.keys.iter().any(|&index| row[index] == Value::Null)) {
+                return Err(TableFailure::Invalid.into());
+            }
+            if mode == Append || mode == InsertMissing && binding.distinct_exact_keys(&values)? {
                 if !current().await { return Err(TableFailure::Changed.into()); }
-                let values = binding.values(row)?;
+                let reviewed = values.iter().collect::<Vec<_>>();
+                let existing = if mode == InsertMissing {
+                    binding.lookup_rows(&mut self.conn, &reviewed, KeyLookup::Exists(key_lock)).await?
+                } else {
+                    vec![false; rows.len()]
+                };
+                let inserts = reviewed.into_iter().zip(&existing)
+                    .filter_map(|(row, &exists)| (!exists).then_some(row))
+                    .collect::<Vec<_>>();
+                binding.insert_rows(&mut self.conn, &inserts, &mut current).await?;
+                if !current().await { return Err(TableFailure::Changed.into()); }
+                if !binding.lookup_rows(&mut self.conn, &inserts, KeyLookup::Values { equivalent_keys: false }).await?
+                    .into_iter().all(|matched| matched)
+                {
+                    return Err(TableFailure::Changed.into());
+                }
+                if !current().await { return Err(TableFailure::Changed.into()); }
+                return Ok(existing.into_iter().map(|exists| if exists { Skipped } else { Inserted }).collect());
+            }
+            let insert = format!("{}{}", binding.insert, binding.marks);
+            let mut dispositions = Vec::with_capacity(rows.len());
+            for values in values {
+                if !current().await { return Err(TableFailure::Changed.into()); }
                 let keys = binding.key(&values)?;
                 dispositions.push(bounded(async {
                     // Lock the reviewed primary key or its InnoDB gap. DML against
@@ -733,7 +1012,7 @@ impl MysqlConnection {
                         }
                         (_, false) => {
                             let params = values.iter().map(parameter).collect::<Res<Vec<_>>>()?;
-                            self.conn.exec_drop(&binding.statement, params).await?;
+                            self.conn.exec_drop(&insert, params).await?;
                             if self.conn.affected_rows() != 1 { return Err(TableFailure::Changed.into()); }
                             Inserted
                         }
@@ -767,8 +1046,17 @@ impl MysqlConnection {
         columns: &[String],
         rows: &[Row],
     ) -> Res<u64> {
-        self.movement_verify_rows(expected, &expected.primary_key, columns, rows, false)
-            .await
+        self.movement_verify_rows(
+            expected,
+            &expected.primary_key,
+            columns,
+            rows,
+            KeyLookup::Values {
+                equivalent_keys: false,
+            },
+            true,
+        )
+        .await
     }
 
     pub async fn movement_verify_keyed(
@@ -778,8 +1066,17 @@ impl MysqlConnection {
         columns: &[String],
         rows: &[Row],
     ) -> Res<u64> {
-        self.movement_verify_rows(expected, match_columns, columns, rows, true)
-            .await
+        self.movement_verify_rows(
+            expected,
+            match_columns,
+            columns,
+            rows,
+            KeyLookup::Values {
+                equivalent_keys: true,
+            },
+            true,
+        )
+        .await
     }
 
     async fn movement_verify_rows(
@@ -788,30 +1085,33 @@ impl MysqlConnection {
         match_columns: &[String],
         columns: &[String],
         rows: &[Row],
-        equivalent_keys: bool,
+        lookup: KeyLookup,
+        expected_match: bool,
     ) -> Res<u64> {
         self.movement_snapshot().await?;
-        let admitted = self.movement_admit(expected).await?;
-        let binding = Bindings::new(&admitted, match_columns, columns)?;
-        let mut verified = 0;
-        for row in rows {
-            let expected = binding.values(row)?;
-            let observed = bounded(read_row(
-                &mut self.conn,
-                &binding.fields,
-                &binding.lookup,
-                &binding.key(&expected)?,
-            ))
-            .await?;
-            if observed
-                .as_ref()
-                .is_some_and(|actual| binding.matches(actual, &expected, equivalent_keys))
-            {
-                verified += 1;
+        let result = async {
+            let admitted = self.movement_admit(expected).await?;
+            let binding = Bindings::new(&admitted, match_columns, columns)?;
+            let mut verified = 0;
+            for page in rows.chunks(PAGE_ROWS) {
+                let reviewed = page
+                    .iter()
+                    .map(|row| binding.values(row))
+                    .collect::<Res<Vec<_>>>()?;
+                let reviewed = reviewed.iter().collect::<Vec<_>>();
+                let observed = binding
+                    .lookup_rows(&mut self.conn, &reviewed, lookup)
+                    .await?;
+                verified += observed
+                    .into_iter()
+                    .filter(|&matched| matched == expected_match)
+                    .count() as u64;
             }
+            Ok(verified)
         }
-        self.table_rollback().await?;
-        Ok(verified)
+        .await;
+        let rollback = self.table_rollback().await;
+        result.and_then(|verified| rollback.map(|()| verified))
     }
 
     pub async fn movement_observe(
@@ -867,28 +1167,15 @@ impl MysqlConnection {
             MovementWriteMode::UpdateOnly => false,
             MovementWriteMode::Append => return Err(TableFailure::Invalid.into()),
         };
-        self.movement_snapshot().await?;
-        let admitted = self.movement_admit(expected).await?;
-        let binding = Bindings::new(&admitted, match_columns, columns)?;
-        let lookup = format!(
-            "SELECT 1 FROM {} WHERE {} LIMIT 1",
-            admitted.shape.qualified(),
-            binding.predicate
-        );
-        let mut verified = 0;
-        for row in rows {
-            let expected = binding.values(row)?;
-            let observed: Option<u8> = bounded(async {
-                Ok(self
-                    .conn
-                    .exec_first(&lookup, binding.key(&expected)?)
-                    .await?)
-            })
-            .await?;
-            verified += u64::from(observed.is_some() == exists);
-        }
-        self.table_rollback().await?;
-        Ok(verified)
+        self.movement_verify_rows(
+            expected,
+            match_columns,
+            columns,
+            rows,
+            KeyLookup::Exists(""),
+            exists,
+        )
+        .await
     }
 
     pub async fn movement_ddl(&mut self, statement: &str) -> Res<MovementWrite> {

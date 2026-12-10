@@ -1,7 +1,7 @@
 use super::{GONE, SqlServer, grid::same_target, tab};
 use crate::data_movement::adapter::{
-    BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, Relational,
-    RowDisposition, Schema, Table,
+    BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, ReadError,
+    ReadLimit, Relational, RowDisposition, Schema, Table,
 };
 use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::workbench::sqlserver::SavedSqlServer;
@@ -12,7 +12,7 @@ use datastratum_core::{
 };
 use datastratum_sqlserver::{
     CatalogColumn, Identity, Session,
-    grid::{GridPlan, GridTable, MovementCommit},
+    grid::{GridPlan, GridTable, MovementCommit, MovementReadError},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -389,13 +389,19 @@ impl Relational for Adapter {
             .map(|(_, observed)| observed))
     }
 
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         let (mut connection, _permit) = self.connect().await?;
         let grid = self.checked(&mut connection, table).await?;
         connection
-            .movement_stream(&grid, output, PAGE_BYTES)
+            .movement_stream_with_limits(&grid, output, PAGE_BYTES)
             .await
-            .map_err(message)
+            .map_err(|error| match error {
+                MovementReadError::Native(error) => ReadError::Other(message(error)),
+                MovementReadError::RowBytes(bytes) => ReadError::Limit(ReadLimit::RowBytes(bytes)),
+                MovementReadError::ResponseBytes { bytes, .. } => {
+                    ReadError::Limit(ReadLimit::FrameBytes(bytes))
+                }
+            })
     }
 
     async fn append(

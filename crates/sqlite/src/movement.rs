@@ -25,6 +25,29 @@ const ROW_BYTES: usize = 1024 * 1024;
 
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(Debug)]
+pub enum StreamError {
+    Native(String),
+    RowBytes(usize),
+}
+
+impl From<String> for StreamError {
+    fn from(reason: String) -> Self {
+        Self::Native(reason)
+    }
+}
+
+impl From<StreamError> for String {
+    fn from(error: StreamError) -> Self {
+        match error {
+            StreamError::Native(reason) => reason,
+            StreamError::RowBytes(bytes) => format!(
+                "A SQLite row exceeds the {bytes}-byte decoded transfer row limit. Prepare a narrower table or use smaller values."
+            ),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Movement {
     loc: Arc<Location>,
@@ -182,7 +205,10 @@ impl Movement {
         Ok(session)
     }
 
-    fn snapshot<T>(&self, operation: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    fn snapshot<T, E: From<String>>(
+        &self,
+        operation: impl FnOnce(&Connection) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let mut session = self.open(false)?;
         session.db.execute_batch("BEGIN").map_err(error)?;
         let result = operation(&session.db);
@@ -261,8 +287,16 @@ impl Movement {
         let strict: bool = record.get(2).map_err(error)?;
         let root: i64 = record.get(3).map_err(error)?;
         let definition: String = record.get(4).map_err(error)?;
-        if !(1..=LIMIT).contains(&width) || definition.len() > METADATA_BYTES {
-            return Err(TOO_WIDE.into());
+        if width > LIMIT {
+            return Err(format!(
+                "This SQLite table has {width} columns. Prepare a source table with at most {LIMIT} columns for transfer."
+            ));
+        }
+        if width == 0 {
+            return Err(CHANGED.into());
+        }
+        if definition.len() > METADATA_BYTES {
+            return Err(table_metadata_limit());
         }
         let schema_version: i32 = db
             .query_row("PRAGMA main.schema_version", [], |row| row.get(0))
@@ -282,12 +316,16 @@ impl Movement {
             let generated: u32 = row.get(4).map_err(error)?;
             let default: Option<String> = row.get(5).map_err(error)?;
             bytes += name.len() + native_type.len() + default.as_ref().map_or(0, String::len);
-            if bytes > METADATA_BYTES
-                || columns.len() >= width
-                || name.len() > NAME_BYTES
-                || name.contains('\0')
-            {
-                return Err(TOO_WIDE.into());
+            if bytes > METADATA_BYTES {
+                return Err(table_metadata_limit());
+            }
+            if name.len() > NAME_BYTES {
+                return Err(format!(
+                    "A SQLite column name exceeds the {NAME_BYTES}-byte metadata limit. Prepare a table with shorter column names for transfer."
+                ));
+            }
+            if columns.len() >= width || name.contains('\0') {
+                return Err(CHANGED.into());
             }
             if pk > 0 {
                 keys.push((pk, columns.len()));
@@ -414,11 +452,15 @@ impl Movement {
         }
     }
 
-    pub fn stream(
+    pub fn stream(&self, relation: &Relation, send: impl FnMut(Row) -> Result<()>) -> Result<()> {
+        self.stream_with_limits(relation, send)
+    }
+
+    pub fn stream_with_limits<E: From<StreamError> + From<String>>(
         &self,
         relation: &Relation,
-        mut send: impl FnMut(Row) -> Result<()>,
-    ) -> Result<()> {
+        mut send: impl FnMut(Row) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
         self.snapshot(|db| {
             self.require(db, relation)?;
             let columns = relation
@@ -1023,7 +1065,14 @@ fn mapped_keys(
         .collect()
 }
 
-fn decode(row: &rusqlite::Row<'_>, width: usize) -> Result<Row> {
+fn table_metadata_limit() -> String {
+    format!(
+        "The SQLite table definition and column metadata exceed the {} KiB transfer limit. Prepare a table with a simpler definition or fewer columns.",
+        METADATA_BYTES / 1024
+    )
+}
+
+fn decode(row: &rusqlite::Row<'_>, width: usize) -> std::result::Result<Row, StreamError> {
     let mut values = Vec::with_capacity(width);
     let mut bytes = 0;
     for index in 0..width {
@@ -1034,7 +1083,7 @@ fn decode(row: &rusqlite::Row<'_>, width: usize) -> Result<Row> {
                 _ => 16,
             };
         if bytes > ROW_BYTES {
-            return Err("A source SQLite row exceeds the movement value budget.".into());
+            return Err(StreamError::RowBytes(ROW_BYTES));
         }
         values.push(match raw {
             ValueRef::Null => Value::Null,
@@ -1149,6 +1198,44 @@ fn same_value(left: &Value, right: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::{Intent, Selection};
+
+    #[test]
+    fn sqlite_transfer_distinguishes_decoded_row_size_from_column_count() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("source.sqlite3");
+        let database = Connection::open(&file).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE payload (id INTEGER PRIMARY KEY, first BLOB, second BLOB);
+             INSERT INTO payload VALUES (1, zeroblob(530000), zeroblob(530000));",
+            )
+            .unwrap();
+        let columns = (0..=LIMIT)
+            .map(|i| format!("c{i} INT"))
+            .collect::<Vec<_>>()
+            .join(",");
+        database
+            .execute(&format!("CREATE TABLE wide ({columns})"), [])
+            .unwrap();
+        drop(database);
+        let movement = Selection::capture(&file, &root.path().join("private"), Intent::Open)
+            .unwrap()
+            .open(Access::ReadOnly)
+            .unwrap()
+            .movement()
+            .unwrap();
+        let payload = movement
+            .inspect(&DiagramObjectRef::new("main", "payload"))
+            .unwrap()
+            .unwrap();
+        let read = movement.stream_with_limits(&payload, |_| Ok::<_, StreamError>(()));
+        assert!(matches!(read, Err(StreamError::RowBytes(ROW_BYTES))));
+        let metadata = movement
+            .inspect(&DiagramObjectRef::new("main", "wide"))
+            .unwrap_err();
+        assert!(metadata.contains("has 257 columns"));
+        assert!(metadata.contains("at most 256 columns"));
+    }
 
     #[test]
     fn sqlite_movement_uses_a_verified_composite_unique_key_without_a_primary_key() {

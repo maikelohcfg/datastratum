@@ -269,10 +269,10 @@ fn capture(
         from,
         &columns,
         &formats,
-        limits.row,
-        limits.cell,
+        (limits.row, limits.cell),
         positional,
         Some(limits.rows + 1),
+        false,
     );
     let (rows, more) = engine.bound_strings(
         &query,
@@ -317,20 +317,39 @@ pub(super) fn stream_movement(
     from: &str,
     columns: &[Column],
     mut send: impl FnMut(Row) -> Result<()>,
+    mut on_limit: impl FnMut(super::movement::StreamError),
 ) -> Result<()> {
     let formats = formats(columns)?;
     let sql = projection(
         from,
         columns,
         &formats,
-        EXPORT_ROW_BYTES,
-        EXPORT_CELL_BYTES,
+        (EXPORT_ROW_BYTES, EXPORT_CELL_BYTES),
         false,
         None,
+        true,
     );
     engine.stream_strings(&sql, formats.len() + 1, |row| {
         let mut cells = row.into_iter();
-        if cells.next().flatten() != Some("0") {
+        let marker = cells.next().flatten();
+        if marker != Some("0") {
+            if marker == Some("-1") {
+                on_limit(super::movement::StreamError::RowBytes(EXPORT_ROW_BYTES));
+            } else if let Some(index) = marker
+                .and_then(|value| value.parse::<usize>().ok())
+                .and_then(|value| value.checked_sub(1))
+                .filter(|&i| i < columns.len())
+            {
+                let bytes = if matches!(formats[index], Format::Blob) {
+                    EXPORT_CELL_BYTES / 2
+                } else {
+                    EXPORT_CELL_BYTES
+                };
+                on_limit(super::movement::StreamError::Cell {
+                    column: columns[index].name.clone(),
+                    bytes,
+                });
+            }
             return Err(Kind::Limit.into());
         }
         let decoded = formats
@@ -372,14 +391,15 @@ fn projection(
     from: &str,
     columns: &[Column],
     formats: &[Format],
-    row_bytes: usize,
-    cell_bytes: usize,
+    (row_bytes, cell_bytes): (usize, usize),
     positional: bool,
     limit: Option<usize>,
+    report_cell: bool,
 ) -> String {
     let mut raw = Vec::with_capacity(columns.len());
     let mut sizes = Vec::with_capacity(columns.len());
     let mut kept = Vec::with_capacity(columns.len());
+    let mut exceeded_cell = Vec::new();
     for (i, (field, format)) in columns.iter().zip(formats).enumerate() {
         let col = if positional {
             format!("s.c{i}")
@@ -400,6 +420,9 @@ fn projection(
             ),
         };
         raw.push(format!("{text} AS v{i}"));
+        if report_cell {
+            exceeded_cell.push(format!("WHEN {len}>{cell_bytes} THEN {}", i + 1));
+        }
         if cell_bytes == row_bytes {
             sizes.push(format!("coalesce({len},0)::BIGINT"));
         } else {
@@ -424,9 +447,20 @@ fn projection(
         String::new()
     };
     let limit = limit.map_or_else(String::new, |rows| format!(" LIMIT {rows}"));
+    let (marker, diagnostic) = if report_cell {
+        (
+            "CAST(exceeded_cell AS VARCHAR)",
+            format!(
+                ", CASE {} ELSE -1 END AS exceeded_cell",
+                exceeded_cell.join(" ")
+            ),
+        )
+    } else {
+        ("'1'", String::new())
+    };
     format!(
-        "SELECT CASE WHEN total>{row_bytes} THEN '1' ELSE '0' END, {} FROM
-        (SELECT {}, ({}) AS total FROM {} AS s{aliases}{limit}) AS captured",
+        "SELECT CASE WHEN total>{row_bytes} THEN {marker} ELSE '0' END, {} FROM
+        (SELECT {}, ({}) AS total{diagnostic} FROM {} AS s{aliases}{limit}) AS captured",
         kept.join(","),
         raw.join(","),
         sizes.join("+"),
@@ -467,10 +501,10 @@ pub(super) fn stream_query(
         &format!("({query})"),
         &columns,
         &formats,
-        EXPORT_ROW_BYTES,
-        EXPORT_CELL_BYTES,
+        (EXPORT_ROW_BYTES, EXPORT_CELL_BYTES),
         true,
         None,
+        false,
     );
     if let Err(error) = callback(StreamEvent::Columns(&columns)) {
         return Ok(StreamOutcome {

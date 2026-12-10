@@ -2,8 +2,8 @@ use super::{Profiles, State, Workbench};
 use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
-        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, Relational, Schema,
-        Table,
+        BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
+        Relational, Schema, Table,
     },
     workspaces::Workspace,
 };
@@ -12,8 +12,8 @@ use datastratum_core::{
     MovementStep, MovementWriteMode, Row, Value,
 };
 use datastratum_mysql::{
-    Family, INSERT_BLOCKER, MovementColumn, MovementTable, MovementWrite, MysqlConnection,
-    TableError,
+    Family, INSERT_BLOCKER, MovementColumn, MovementReadLimit, MovementTable, MovementWrite,
+    MysqlConnection, TableError, TableFailure,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -106,7 +106,7 @@ impl MysqlMovement {
         let native = connection
             .movement_table(&expected.object.name)
             .await
-            .map_err(native_error)?
+            .map_err(|error| metadata_error(&expected.object, error))?
             .ok_or(CHANGED)?;
         if describe(expected.object.clone(), &native) == *expected {
             Ok(native)
@@ -126,6 +126,16 @@ fn message(message: &str, code: Option<impl std::fmt::Display>, state: Option<&s
 
 fn native_error(error: TableError) -> String {
     message(&error.to_string(), error.code, error.sqlstate.as_deref())
+}
+
+fn metadata_error(object: &DiagramObjectRef, error: TableError) -> String {
+    if error.kind == TableFailure::Limit && error.movement_read_limit().is_none() {
+        return format!(
+            "The native catalog definition of {:?}.{:?} exceeds the transfer metadata limit. Review a table with a simpler schema.",
+            object.schema, object.name,
+        );
+    }
+    native_error(error)
 }
 
 fn data_type(column: &MovementColumn) -> DataType {
@@ -300,19 +310,30 @@ impl Relational for MysqlMovement {
         let table = connection
             .movement_table(&object.name)
             .await
-            .map_err(native_error)?;
+            .map_err(|error| metadata_error(object, error))?;
         self.check_current().await?;
         Ok(table.map(|table| describe(object.clone(), &table)))
     }
 
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String> {
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError> {
         let mut connection = self.fresh().await?;
         let native = self.admitted(&mut connection, table).await?;
         connection
             .movement_stream(&native, output)
             .await
-            .map_err(native_error)?;
-        self.check_current().await
+            .map_err(|error| match error.movement_read_limit() {
+                Some(MovementReadLimit::Cell { column, bytes }) => {
+                    ReadError::Limit(ReadLimit::Cell {
+                        column: column.clone(),
+                        bytes: *bytes,
+                    })
+                }
+                Some(MovementReadLimit::Row { bytes }) => {
+                    ReadError::Limit(ReadLimit::RowBytes(*bytes))
+                }
+                None => native_error(error).into(),
+            })?;
+        Ok(self.check_current().await?)
     }
 
     async fn append(
@@ -497,7 +518,7 @@ impl Relational for MysqlMovement {
         let definition = connection
             .movement_definition(&native)
             .await
-            .map_err(native_error)?;
+            .map_err(|error| metadata_error(&table.object, error))?;
         self.check_current().await?;
         let defaults = definition
             .defaults

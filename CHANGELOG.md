@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Multi-table transfers to MySQL and MariaDB now group eligible inserts and destination checks. Transfer receipts identify the affected source table and the applicable size limit when a source read is too large. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
+
 Save named multi-table transfer setups, repair changed mappings before running them again, and use supported text or UUID match keys. Eligible uncertain write receipts can compare current destination rows with the expected values. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
 
 Transfer data across multiple tables in one reviewed job, with per-table mappings and write policies. The workbench can resume eligible transfers, export an entire captured query result, open databases under a saved SQL Server connection, browse keyless tables and review relationship changes in the database diagram. [Desktop guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data) · [Verification](docs/verification/workbench-data-workflows.md)

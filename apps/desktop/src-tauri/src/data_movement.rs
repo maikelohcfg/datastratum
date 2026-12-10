@@ -211,7 +211,7 @@ impl DataMovement {
         boundary: Boundary,
         batch: Option<&batch::State>,
         evidence: Option<&batch::VerifiedPage>,
-        recovery: Option<&recovery::Evidence>,
+        detail: Option<journal::Detail<'_>>,
     ) -> Result<()> {
         let mut pool = self.pool()?;
         let job = pool.jobs.get_mut(&id).ok_or(STALE)?;
@@ -219,7 +219,7 @@ impl DataMovement {
         history.receipt = receipt.clone();
         let saved = self
             .journal()?
-            .save_with_batch(&history, boundary, batch, evidence, recovery);
+            .save_with_batch(&history, boundary, batch, evidence, detail);
         if saved.is_ok() {
             job.history.receipt = history.receipt;
         } else if boundary == Boundary::Terminal {

@@ -12,6 +12,92 @@ pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
 pub(crate) const DUPLICATE_MATCH_KEY: &str =
     "Two source rows have the same mapped match key under destination equality.";
 
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    Other(String),
+    Limit(ReadLimit),
+}
+
+impl From<String> for ReadError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum ReadLimit {
+    Cell { column: String, bytes: usize },
+    RowBytes(usize),
+    FrameBytes(usize),
+    Batch,
+    Snapshot,
+}
+
+pub(super) struct SourceLimit {
+    pub table: DiagramObjectRef,
+    pub database: String,
+    pub limit: ReadLimit,
+}
+
+impl SourceLimit {
+    pub fn message(&self) -> String {
+        let label = if self.table.schema.is_empty() {
+            display_identifier(&self.table.name)
+        } else {
+            format!(
+                "{}.{}",
+                display_identifier(&self.table.schema),
+                display_identifier(&self.table.name)
+            )
+        };
+        let table = if self.database.is_empty() || self.database == self.table.schema {
+            label
+        } else {
+            format!("{label} in database {}", display_identifier(&self.database))
+        };
+        match &self.limit {
+            ReadLimit::Cell { column, bytes } => format!(
+                "A source value in column {} of {table} exceeds the {} per-value transfer limit. Prepare a source table with smaller values in this column before reviewing a new transfer.",
+                display_identifier(column),
+                limit_size(*bytes),
+            ),
+            ReadLimit::RowBytes(bytes) => format!(
+                "A source row from {table} exceeds the {} transfer row limit. Prepare a narrower source table or use smaller values before reviewing a new transfer.",
+                limit_size(*bytes),
+            ),
+            ReadLimit::FrameBytes(bytes) => format!(
+                "A database response while reading {table} reached the {} native response limit. Prepare a narrower source table or use smaller values before reviewing a new transfer.",
+                limit_size(*bytes),
+            ),
+            ReadLimit::Batch => format!(
+                "A row batch from {table} exceeds the transfer batch budget of {} or {PAGE_ROWS} rows. Prepare a narrower source table or use smaller values before reviewing a new transfer.",
+                limit_size(PAGE_BYTES),
+            ),
+            ReadLimit::Snapshot => format!(
+                "The transfer reached the 2 GiB private snapshot limit while staging {table}. Review fewer tables per transfer. If the table exceeds the limit on its own, prepare smaller source tables and review them separately."
+            ),
+        }
+    }
+}
+
+fn display_identifier(name: &str) -> String {
+    let mut bounded = name.chars().take(96).collect::<String>();
+    if bounded.len() < name.len() {
+        bounded.push('…');
+    }
+    format!("{bounded:?}")
+}
+
+fn limit_size(bytes: usize) -> String {
+    if bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", bytes / (1024 * 1024))
+    } else if bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} byte")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DataType {
     Boolean,
@@ -279,7 +365,7 @@ pub(crate) trait Relational: Send + Sync {
 
     /// Send every row in descriptor column order from one stable, bounded read snapshot.
     /// Routers enforce PAGE_ROWS and PAGE_BYTES through backpressure, with only one queued page.
-    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), String>;
+    async fn stream(&self, table: &Table, output: mpsc::Sender<Vec<Row>>) -> Result<(), ReadError>;
 
     /// Append a batch under one native transaction, checking the live destination definition
     /// after acquiring its write lock. An Err is a pre-dispatch rejection or confirmed rollback.

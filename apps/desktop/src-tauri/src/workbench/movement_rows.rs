@@ -1,4 +1,4 @@
-use crate::data_movement::adapter::{PAGE_BYTES, PAGE_ROWS};
+use crate::data_movement::adapter::{PAGE_BYTES, PAGE_ROWS, ReadError, ReadLimit};
 use datastratum_core::{Row, Value};
 use tokio::sync::mpsc;
 
@@ -17,7 +17,7 @@ impl Rows {
         }
     }
 
-    pub fn push(&mut self, row: Row) -> Result<(), String> {
+    pub fn push(&mut self, row: Row) -> Result<(), ReadError> {
         let bytes: usize = row
             .iter()
             .map(|value| {
@@ -31,7 +31,7 @@ impl Rows {
             })
             .sum();
         if bytes > PAGE_BYTES {
-            return Err("A source row exceeds the movement value budget.".into());
+            return Err(ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)));
         }
         if self.rows.len() >= PAGE_ROWS || self.bytes + bytes > PAGE_BYTES {
             self.flush()?;
@@ -41,7 +41,7 @@ impl Rows {
         Ok(())
     }
 
-    pub fn flush(&mut self) -> Result<(), String> {
+    pub fn flush(&mut self) -> Result<(), ReadError> {
         if !self.rows.is_empty() {
             self.output
                 .blocking_send(std::mem::take(&mut self.rows))

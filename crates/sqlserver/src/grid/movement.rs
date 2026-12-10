@@ -3,7 +3,7 @@ use super::{
     edit::{control, observe_row},
     meta, page_statement, select_rows,
 };
-use crate::{Error, Kind, Session};
+use crate::{Error, Kind, RESPONSE_LIMIT, Session};
 use datastratum_core::{
     DiagramObjectRef, MovementObjects, MovementWriteMode, Row, TableQuery, Value,
 };
@@ -15,6 +15,19 @@ pub enum MovementCommit {
     Committed,
     Rejected(Error),
     Unknown(Error),
+}
+
+#[derive(Debug)]
+pub enum MovementReadError {
+    Native(Error),
+    RowBytes(usize),
+    ResponseBytes { bytes: usize, cause: Error },
+}
+
+impl From<Error> for MovementReadError {
+    fn from(error: Error) -> Self {
+        Self::Native(error)
+    }
 }
 
 pub struct MovementSchema {
@@ -261,8 +274,23 @@ impl Session {
         output: mpsc::Sender<Vec<Row>>,
         byte_limit: usize,
     ) -> Result<(), Error> {
+        self.movement_stream_with_limits(table, output, byte_limit)
+            .await
+            .map_err(|error| match error {
+                MovementReadError::Native(error)
+                | MovementReadError::ResponseBytes { cause: error, .. } => error,
+                _ => Error::new(Kind::Limit),
+            })
+    }
+
+    pub async fn movement_stream_with_limits(
+        &mut self,
+        table: &GridTable,
+        output: mpsc::Sender<Vec<Row>>,
+        byte_limit: usize,
+    ) -> Result<(), MovementReadError> {
         if table.key.is_empty() || !(3..=super::BYTE_LIMIT).contains(&byte_limit) {
-            return Err(Error::new(Kind::Invalid));
+            return Err(Error::new(Kind::Invalid).into());
         }
         let mut client = self.grid_client()?;
         let result = async {
@@ -281,19 +309,26 @@ impl Session {
                 let position = cursor.as_ref().map(|row: &Row| GridPosition::Key(row.clone()));
                 let (statement, order, offset) = page_statement(table, &query, position.as_ref())?;
                 if offset.is_some() {
-                    return Err(Error::new(Kind::TargetChanged));
+                    return Err(Error::new(Kind::TargetChanged).into());
                 }
-                let result = timeout(READ_TIMEOUT, select_rows(&mut client, &self.budget, &statement, usize::from(query.limit)))
-                    .await.map_err(|_| Error::new(Kind::TimedOut))??;
+                let response = timeout(READ_TIMEOUT, select_rows(&mut client, &self.budget, &statement, usize::from(query.limit))).await;
+                let result = response.map_err(|_| Error::new(Kind::TimedOut)).and_then(|response| response)
+                    .map_err(|cause| if self.budget.exceeded() {
+                        MovementReadError::ResponseBytes { bytes: RESPONSE_LIMIT, cause }
+                    } else {
+                        MovementReadError::Native(cause)
+                    })?;
                 let next = if result.limited {
-                    let last = result.rows.last().ok_or_else(|| Error::new(Kind::Limit))?;
+                    // An empty clipped result means its first row exceeds the
+                    // grid's byte budget, which is at least the movement budget.
+                    let last = result.rows.last().ok_or(MovementReadError::RowBytes(byte_limit))?;
                     Some(order.iter().map(|sort| last[sort.index].clone()).collect::<Row>())
                 } else { None };
                 let mut batch = Vec::new();
                 let mut bytes = 2;
                 for row in result.rows {
                     let len = serde_json::to_vec(&row).map_err(|_| Error::new(Kind::Limit))?.len() + 1;
-                    if len + 2 > byte_limit { return Err(Error::new(Kind::Limit)); }
+                    if len + 2 > byte_limit { return Err(MovementReadError::RowBytes(byte_limit)); }
                     if bytes + len > byte_limit {
                         output.send(std::mem::take(&mut batch)).await.map_err(|_| Error::new(Kind::Cancelled))?;
                         bytes = 2;
@@ -305,7 +340,7 @@ impl Session {
                     output.send(batch).await.map_err(|_| Error::new(Kind::Cancelled))?;
                 }
                 if next.is_none() { break; }
-                if cursor == next { return Err(Error::new(Kind::TargetChanged)); }
+                if cursor == next { return Err(Error::new(Kind::TargetChanged).into()); }
                 cursor = next;
             }
             Ok(())
@@ -325,7 +360,7 @@ impl Session {
         if rollback.is_ok() {
             self.client = Some(client);
         }
-        result.and(rollback)
+        result.and(rollback.map_err(Into::into))
     }
 
     pub async fn movement_verify(

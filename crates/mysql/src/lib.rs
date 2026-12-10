@@ -16,9 +16,9 @@ pub use editor::{
 };
 pub use table::{
     INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex,
-    MovementTable, MovementWrite, TABLE_GRID_COLUMN_LIMIT, TableApply, TableColumn, TableError,
-    TableFailure, TableGridApply, TableGridBatch, TableGridCursor, TableGridEvidence, TablePage,
-    TableReview,
+    MovementReadLimit, MovementTable, MovementWrite, TABLE_GRID_COLUMN_LIMIT, TableApply,
+    TableColumn, TableError, TableFailure, TableGridApply, TableGridBatch, TableGridCursor,
+    TableGridEvidence, TablePage, TableReview,
 };
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};

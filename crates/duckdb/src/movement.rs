@@ -15,6 +15,27 @@ const COLUMNS: usize = 256;
 const METADATA_BYTES: usize = 512 * 1024;
 const ROWS: usize = 256;
 
+#[derive(Debug)]
+pub enum StreamError {
+    Native(super::Error),
+    Cell { column: String, bytes: usize },
+    RowBytes(usize),
+}
+
+impl From<StreamError> for String {
+    fn from(error: StreamError) -> Self {
+        match error {
+            StreamError::Native(error) => error.to_string(),
+            StreamError::Cell { column, bytes } => format!(
+                "A value in DuckDB column {column:?} exceeds the {bytes}-byte transfer limit. Prepare a source with smaller values."
+            ),
+            StreamError::RowBytes(bytes) => format!(
+                "A DuckDB row exceeds the {bytes}-byte encoded transfer row limit. Prepare a narrower source or use smaller values."
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Column {
@@ -298,15 +319,24 @@ impl Session {
     pub fn movement_stream(
         &self,
         relation: &Relation,
-        mut send: impl FnMut(Row) -> std::result::Result<(), String>,
+        send: impl FnMut(Row) -> std::result::Result<(), String>,
     ) -> std::result::Result<(), String> {
-        self.status().map_err(|error| error.to_string())?;
+        self.movement_stream_with_limits(relation, send)
+    }
+
+    pub fn movement_stream_with_limits<E: From<StreamError>>(
+        &self,
+        relation: &Relation,
+        mut send: impl FnMut(Row) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        self.status().map_err(StreamError::Native)?;
         let columns = relation
             .columns
             .iter()
             .map(native_column)
             .collect::<Vec<_>>();
         let mut output_error = None;
+        let mut read_limit = None;
         let result = self.engine.read_for(Duration::from_secs(600), || {
             self.check_relation(relation)?;
             let mut from = self.movement_from(&relation.object)?;
@@ -319,15 +349,23 @@ impl Session {
                     .join(", ");
                 from = format!("(SELECT * FROM {from} ORDER BY {order})");
             }
-            preview::stream_movement(&self.engine, &from, &columns, |row| {
-                send(row).map_err(|reason| {
-                    output_error = Some(reason);
-                    Kind::Unavailable.into()
-                })
-            })
+            preview::stream_movement(
+                &self.engine,
+                &from,
+                &columns,
+                |row| {
+                    send(row).map_err(|reason| {
+                        output_error = Some(reason);
+                        Kind::Unavailable.into()
+                    })
+                },
+                |limit| read_limit = Some(limit),
+            )
         });
-        self.status().map_err(|error| error.to_string())?;
-        result.map_err(|error| output_error.unwrap_or_else(|| error.to_string()))
+        self.status().map_err(StreamError::Native)?;
+        result.map_err(|error| {
+            output_error.unwrap_or_else(|| read_limit.unwrap_or(StreamError::Native(error)).into())
+        })
     }
 
     pub fn movement_append(&self, batch: &Batch) -> Result<Outcome> {
@@ -795,6 +833,51 @@ fn equal(left: &Value, right: &Value) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duckdb_transfer_reports_native_cell_and_encoded_row_limits() {
+        let fixture = tempfile::tempdir().unwrap();
+        let database = fixture.path().join("source.duckdb");
+        let parquet = fixture.path().join("source.parquet");
+        let private = fixture.path().join("private");
+        let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+        engine.execute(
+            "CREATE TABLE wide AS SELECT repeat('x', 800000) AS a, repeat('y', 800000) AS b, repeat('z', 800000) AS c;"
+        ).unwrap();
+        drop(engine);
+        let engine = Engine::open(None).unwrap();
+        engine.execute("LOAD parquet").unwrap();
+        engine
+            .execute(&format!(
+                "COPY (SELECT from_hex(repeat('A5', 524289)) AS payload) TO {} (FORMAT PARQUET)",
+                literal(parquet.to_str().unwrap())
+            ))
+            .unwrap();
+        drop(engine);
+        let report = |path: &std::path::Path, kind, table| {
+            let source = Selection::capture(path, &private, kind)
+                .unwrap()
+                .open()
+                .unwrap();
+            let table = source
+                .movement_inspect(&DiagramObjectRef::new("main", table))
+                .unwrap()
+                .unwrap();
+            source
+                .movement_stream_with_limits(&table, |_| -> std::result::Result<(), StreamError> {
+                    panic!("an oversized source row reached the receiver");
+                })
+                .unwrap_err()
+        };
+        assert!(matches!(
+            report(&database, SourceKind::Database, "wide"),
+            StreamError::RowBytes(2_097_152)
+        ));
+        assert!(matches!(
+            report(&parquet, SourceKind::Parquet, "parquet"),
+            StreamError::Cell { column, bytes: 524_288 } if column == "payload"
+        ));
+    }
 
     #[test]
     fn duckdb_movement_accepts_binary_text_with_uuid_and_rejects_declared_key_collation() {

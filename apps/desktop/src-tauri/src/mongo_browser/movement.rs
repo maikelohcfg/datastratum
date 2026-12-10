@@ -287,7 +287,13 @@ impl NativeObjects for MongoMovement {
             let Some(record) = reader
                 .next(PAGE_BYTES)
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(|error| match error {
+                    datastratum_mongodb::Error::MovementLimit => format!(
+                        "A source BSON document and its encoded identifier exceed the {} MiB transfer limit. Prepare a collection with smaller documents before reviewing a new transfer.",
+                        PAGE_BYTES / (1024 * 1024)
+                    ),
+                    error => error.to_string(),
+                })?
             else {
                 break;
             };
