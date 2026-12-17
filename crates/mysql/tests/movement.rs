@@ -904,3 +904,107 @@ async fn active_roles_and_process_prove_metadata_visibility() {
         ("ds_hidden", "child-x", "odd-follows", "SET NULL")
     );
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn a_foreign_key_added_during_a_write_never_commits_unseen() {
+    use std::{sync::Arc, time::Duration};
+    use tokio::sync::Mutex;
+    const PARENT: &str = "fixture_late_parent";
+    const CHILD: &str = "fixture_late_child";
+    ddl(&format!("DROP TABLE IF EXISTS {CHILD}")).await;
+    ddl(&format!("DROP TABLE IF EXISTS {PARENT}")).await;
+    ddl(&format!(
+        "CREATE TABLE {PARENT} (id INT PRIMARY KEY, code VARCHAR(10) NOT NULL UNIQUE) ENGINE=InnoDB"
+    ))
+    .await;
+    ddl(&format!(
+        "CREATE TABLE {CHILD} (id INT PRIMARY KEY, code VARCHAR(10)) ENGINE=InnoDB"
+    ))
+    .await;
+    let mut seed = open().await;
+    let table = seed.movement_table(PARENT).await.unwrap().unwrap();
+    let columns = ["id".to_owned(), "code".into()];
+    let row = |code: &str| -> Row { vec![Value::Int64("1".into()), Value::Text(code.into())] };
+    let (seeded, _) = seed
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &columns,
+            &[row("x")],
+            Mode::InsertMissing,
+            || async { true },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(seeded, MovementWrite::Committed));
+    // While the Upsert holds its transaction open, another session adds a
+    // cascading foreign key. Either the server makes it wait for the write,
+    // or the write sees it before COMMIT and rolls back.
+    let alter = Arc::new(Mutex::new(None::<tokio::task::JoinHandle<MovementWrite>>));
+    let finished_during_write = Arc::new(Mutex::new(false));
+    let (write, _) = open()
+        .await
+        .movement_write(
+            &table,
+            &table.primary_key,
+            &columns,
+            &[row("y")],
+            Mode::Upsert,
+            || {
+                let alter = alter.clone();
+                let finished = finished_during_write.clone();
+                async move {
+                    let mut alter = alter.lock().await;
+                    if alter.is_none() {
+                        let mut task = tokio::spawn(async {
+                            open()
+                                .await
+                                .movement_ddl(&format!(
+                                    "ALTER TABLE {CHILD} ADD CONSTRAINT fixture_late_follows \
+                                     FOREIGN KEY (code) REFERENCES {PARENT} (code) ON UPDATE CASCADE"
+                                ))
+                                .await
+                                .unwrap()
+                        });
+                        if let Ok(done) =
+                            tokio::time::timeout(Duration::from_secs(3), &mut task).await
+                        {
+                            assert!(matches!(done.unwrap(), MovementWrite::Committed));
+                            *finished.lock().await = true;
+                            *alter = Some(tokio::spawn(async { MovementWrite::Committed }));
+                        } else {
+                            *alter = Some(task);
+                        }
+                    }
+                    true
+                }
+            },
+        )
+        .await
+        .unwrap();
+    match &write {
+        MovementWrite::Committed => println!("write committed"),
+        MovementWrite::Rejected(error) | MovementWrite::Unknown(error) => {
+            println!("write ended: {error:?}");
+        }
+    }
+    let added = alter.lock().await.take().unwrap().await.unwrap();
+    assert!(matches!(added, MovementWrite::Committed));
+    if *finished_during_write.lock().await {
+        println!("the foreign key was added during the write, which rolled back");
+        assert!(matches!(write, MovementWrite::Rejected(_)));
+    } else {
+        // MySQL 8.4 holds the ALTER on the metadata lock. Describing the
+        // table again before COMMIT then meets that lock, and the server
+        // ends the write with a deadlock (1213) and rolls it back.
+        println!("the server held the foreign key until the write ended");
+        assert!(match &write {
+            MovementWrite::Committed => true,
+            MovementWrite::Rejected(error) => error.code == Some(1213),
+            MovementWrite::Unknown(_) => false,
+        });
+    }
+    ddl(&format!("DROP TABLE {CHILD}")).await;
+    ddl(&format!("DROP TABLE {PARENT}")).await;
+}

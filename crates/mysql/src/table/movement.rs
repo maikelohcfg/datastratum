@@ -1231,6 +1231,13 @@ impl MysqlConnection {
             if !current().await { return Err(TableFailure::Changed.into()); }
             Ok(dispositions)
         }.await;
+        // Describe the table again before COMMIT, as PostgreSQL does, so a
+        // trigger or foreign key added during the write rolls it back.
+        // INFORMATION_SCHEMA reads the current dictionary, not the snapshot.
+        let result = match result {
+            Ok(dispositions) => self.movement_admit(expected).await.map(|_| dispositions),
+            Err(error) => Err(error),
+        };
         match result {
             Ok(dispositions) => match command(&mut self.conn, "COMMIT").await {
                 Ok(()) => {
