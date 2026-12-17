@@ -221,16 +221,19 @@ impl Shape {
             catalog::Error::Busy(n) => Error {
                 kind: Failure::Busy,
                 code: Some(n),
+                detail: None,
             },
             catalog::Error::File(error) => error.into(),
             catalog::Error::SchemaChanged => Failure::Changed.into(),
             catalog::Error::ModuleUnavailable(n) => Error {
                 kind: Failure::Unavailable,
                 code: Some(n),
+                detail: None,
             },
             catalog::Error::Unavailable(code) => Error {
                 kind: Failure::Unavailable,
                 code,
+                detail: None,
             },
         })?;
         let mut stmt = db.prepare(

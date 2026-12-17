@@ -622,3 +622,91 @@ fn native_typed_grid_pager_and_multi_row_transaction_preserve_exact_values() {
         Value::Text(String::new())
     );
 }
+#[test]
+fn numeric_affinity_edits_change_storage_class_exactly_and_keep_the_original_check() {
+    use datastratum_core::{TableEditAction, TableFieldEdit, TableQuery};
+    let fixture = Fixture::new(
+        "CREATE TABLE prices(id INTEGER PRIMARY KEY, price DECIMAL(10,2), qty INTEGER);
+         INSERT INTO prices VALUES (1, '3.00', 1), (2, 3.5, 2), (3, 7, 3);",
+    );
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut tab = table(&mut session, "prices");
+    let query = TableQuery {
+        limit: 25,
+        ..Default::default()
+    };
+    let page = tab.page_with(&query, None).unwrap();
+    assert_eq!(page.rows[0][1], Some(Value::Int64("3".into())));
+    assert_eq!(page.rows[1][1], Some(Value::Float("3.5".into())));
+    let edit = |row, column, value: &str| {
+        page.change(
+            Some(row),
+            TableEditAction::Update,
+            &[TableFieldEdit {
+                column,
+                value: Some(value.into()),
+            }],
+        )
+    };
+    let message = |row, column, value| edit(row, column, value).err().unwrap().to_string();
+    assert_eq!(message(0, 1, "abc"), "Enter a number for this column.");
+    assert!(message(0, 1, "3.141592653589793238").contains("cannot store this number exactly"));
+    assert!(message(0, 1, "9007199254740993.5").contains("cannot store this number exactly"));
+    assert_eq!(
+        message(2, 2, "3.5"),
+        "Enter a whole number for this INTEGER value."
+    );
+    // The same number in another spelling is not a change.
+    assert!(edit(0, 1, "3.00").is_err());
+    let changes = vec![
+        edit(0, 1, "3.50").unwrap(),
+        edit(1, 1, "4").unwrap(),
+        edit(2, 1, "1e2").unwrap(),
+    ];
+    assert!(matches!(
+        tab.apply_batch(&changes).unwrap(),
+        BatchApply::Committed
+    ));
+    let stored: Vec<(String, String)> = fixture
+        .db()
+        .prepare("SELECT typeof(price), price FROM prices ORDER BY id")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, rusqlite::types::Value>(1)
+                    .map(|v| format!("{v:?}"))?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        stored,
+        [
+            ("real".into(), "Real(3.5)".into()),
+            ("integer".into(), "Integer(4)".into()),
+            ("integer".into(), "Integer(100)".into()),
+        ]
+    );
+    // The optimistic check still compares the value the operator saw.
+    let page = tab.page_with(&query, None).unwrap();
+    let change = page
+        .change(
+            Some(0),
+            TableEditAction::Update,
+            &[TableFieldEdit {
+                column: 1,
+                value: Some("5".into()),
+            }],
+        )
+        .unwrap();
+    fixture
+        .db()
+        .execute("UPDATE prices SET price = 3.25 WHERE id = 1", [])
+        .unwrap();
+    assert!(matches!(
+        tab.apply_batch(&[change]).unwrap(),
+        BatchApply::Conflict(0, Some(_))
+    ));
+}
