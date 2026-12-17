@@ -392,10 +392,23 @@ async fn the_operator_signs_in_an_assistant_with_the_typed_code() {
 /// Register, show the sign-in page, approve with the shown code and fetch the tokens.
 /// Returns the access token.
 async fn sign_in(host: &AssistantTrust, port: u16) -> String {
-    use datastratum_core::McpAssistantTrust;
+    sign_in_as(
+        host,
+        port,
+        "Codex",
+        datastratum_core::McpAssistantTrust::UntilRevoked,
+    )
+    .await
+}
+async fn sign_in_as(
+    host: &AssistantTrust,
+    port: u16,
+    name: &str,
+    trust: datastratum_core::McpAssistantTrust,
+) -> String {
     let resource = format!("http://127.0.0.1:{port}/mcp");
     let registration = format!(
-        r#"{{"client_name":"Codex","redirect_uris":["{REDIRECT}"],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"application_type":"native"}}"#
+        r#"{{"client_name":"{name}","redirect_uris":["{REDIRECT}"],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"application_type":"native"}}"#
     );
     let json = [("Content-Type", "application/json")];
     let (_, _, body) = http(port, "POST", "/register", &json, &registration).await;
@@ -412,8 +425,7 @@ async fn sign_in(host: &AssistantTrust, port: u16) -> String {
         .filter(char::is_ascii_digit)
         .collect();
     let login = host.state().await.logins[0].id.clone();
-    host.approve(&login, &shown, McpAssistantTrust::UntilRevoked)
-        .await;
+    host.approve(&login, &shown, trust).await;
     let (_, head, _) = http(
         port,
         "GET",
@@ -556,4 +568,243 @@ fn assistant_names_refuse_what_paired_labels_refuse() {
             assert!(datastratum_assistant_endpoint::deceptive(c), "{c:?}");
         }
     }
+}
+
+/// An assistant's HTTP side: its access token and, once open, its session.
+struct Assistant {
+    port: u16,
+    bearer: String,
+    session: Option<String>,
+}
+impl Assistant {
+    async fn post(&self, body: &str) -> (u16, String, String) {
+        let mut headers = vec![
+            ("Authorization", self.bearer.as_str()),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+            ("MCP-Protocol-Version", "2025-06-18"),
+        ];
+        if let Some(session) = &self.session {
+            headers.push(("Mcp-Session-Id", session));
+        }
+        http(self.port, "POST", "/mcp", &headers, body).await
+    }
+    /// A new conversation with an access token from an earlier sign-in. No code.
+    async fn open(port: u16, access: &str) -> Self {
+        let mut new = Self {
+            port,
+            bearer: format!("Bearer {access}"),
+            session: None,
+        };
+        let (status, head, body) = new
+            .post(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+            .await;
+        assert_eq!(status, 200, "{body}");
+        new.session = head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("mcp-session-id")
+                .then(|| v.trim().to_owned())
+        });
+        assert!(new.session.is_some());
+        let (status, _, _) = new
+            .post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .await;
+        assert_eq!(status, 202);
+        new
+    }
+    /// The HTTP status, and the tool's own JSON answer with 200.
+    async fn call(&self, tool: &str, arguments: serde_json::Value) -> (u16, serde_json::Value) {
+        let request = serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+            "params":{"name":tool,"arguments":arguments}});
+        let (status, _, body) = self.post(&request.to_string()).await;
+        let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let content = answer["result"]["content"][0]["text"].as_str();
+        (
+            status,
+            content.map_or(answer.clone(), |t| {
+                serde_json::from_str(t).unwrap_or_else(|_| t.into())
+            }),
+        )
+    }
+}
+
+/// Trust and database access end to end, on a real SQLite file through the operator's
+/// own commands: trust opens no database, a grant belongs to one session, an expired
+/// grant ends access but not trust, ending one session leaves the others, and revoking
+/// trust ends every session of that assistant only.
+#[test]
+fn trust_never_widens_database_access() {
+    use crate::{
+        editor_commands::test_invoke,
+        mcp_clients::{self as mcp, McpClients, trusted_links},
+        sqlite_file_ipc_tests::{Desktop, request},
+        workbench::Workbench,
+        workspaces::{Scoped, Workspaces},
+    };
+    use datastratum_core::{
+        McpAccessOptions, McpAssistantTrust, RestrictedReadCaps, SqliteFileIntent,
+    };
+    use serde_json::json;
+    use tauri::Manager;
+
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("trusted-fixture.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES(73);")
+        .unwrap();
+    let pick = desktop.capture(&path, SqliteFileIntent::Open);
+    let opened = test_invoke(
+        &desktop.main,
+        "sqlite_file_admit",
+        request(&pick, "read_only"),
+    )
+    .unwrap();
+    let database = opened["receipt"]["sessionId"].as_str().unwrap().to_owned();
+    desktop
+        .app
+        .manage(McpClients::new(desktop.private.path().to_owned()));
+    let clients = desktop.app.state::<McpClients>();
+    let workspace = desktop.app.state::<Workspaces>().sole().key();
+    let app = || desktop.app.handle().clone();
+    let workbench = || Scoped::<Workbench>::sole(&desktop.app);
+    let trust_dir = desktop.private.path().join("trust");
+
+    tauri::async_runtime::block_on(async {
+        let host = AssistantTrust::new(trust_dir);
+        host.link(trusted_links(app()));
+        host.launch().await;
+        let port = host.set_enabled(true).await.port.unwrap();
+        let codex = sign_in_as(&host, port, "Codex", McpAssistantTrust::UntilRevoked).await;
+        // Another app that signs in under the same name is a separate trust.
+        let imitator = sign_in_as(&host, port, "Codex", McpAssistantTrust::Day).await;
+        assert_eq!(host.state().await.trusts.len(), 2);
+
+        let a = Assistant::open(port, &codex).await;
+        let (status, context) = a.call("get_session_context", json!({})).await;
+        assert_eq!(status, 200);
+        assert_eq!(context["connections"], json!([]), "{context}");
+        let listed = clients.listed_clients();
+        assert_eq!(listed.len(), 1);
+        let client = listed[0].id.clone();
+        let signed_in = listed[0].signed_in.clone().unwrap();
+        let state = host.state().await;
+        let trust = state
+            .trusts
+            .iter()
+            .find(|t| t.id == signed_in.trust_id)
+            .unwrap();
+        // The registry and the trust list name the same session.
+        assert_eq!(trust.sessions.len(), 1);
+        assert_eq!(trust.sessions[0].id, signed_in.session_id);
+
+        // The operator reviews and grants one database to this session.
+        let scope = mcp::mcp_access_inspect(
+            app(),
+            workbench(),
+            client.clone(),
+            workspace.to_string(),
+            database.clone(),
+        )
+        .await
+        .unwrap();
+        let options = |minutes| McpAccessOptions {
+            permissions: None,
+            capabilities: vec!["schema".into(), "sql".into()],
+            objects: None,
+            minutes,
+            caps: RestrictedReadCaps::default(),
+            automatic_release: false,
+        };
+        let review = mcp::mcp_access_review(
+            app(),
+            workbench(),
+            client.clone(),
+            scope.id,
+            options(15.into()),
+            None,
+        )
+        .await
+        .unwrap();
+        let grant = mcp::mcp_access_grant(app(), workbench(), client, review.id, true, false)
+            .await
+            .unwrap();
+        let sql = json!({"grant":grant.sql_grant_id.clone().unwrap(),"sql":"SELECT id FROM items"});
+        let (_, context) = a.call("get_session_context", json!({})).await;
+        assert_eq!(
+            context["connections"].as_array().unwrap().len(),
+            1,
+            "{context}"
+        );
+        // Trust does not skip the review of a result either.
+        let (_, held) = a.call("execute_read_query", sql.clone()).await;
+        assert_eq!(held["status"], "pending_review", "{held}");
+        assert!(held["rows"].is_null());
+        let result = held["result"].as_str().unwrap().to_owned();
+        mcp::mcp_sql_release(app(), result.clone()).await.unwrap();
+        let (_, released) = a.call("get_query_result", json!({"result": result})).await;
+        assert_eq!(released["status"], "released", "{released}");
+        assert!(released["rows"].to_string().contains("73"));
+
+        // Neither another conversation of the same trust nor the app with the same
+        // name can use it.
+        let b = Assistant::open(port, &codex).await;
+        let c = Assistant::open(port, &imitator).await;
+        for other in [&b, &c] {
+            let (_, context) = other.call("get_session_context", json!({})).await;
+            assert_eq!(context["connections"], json!([]), "{context}");
+            let (status, refused) = other.call("execute_read_query", sql.clone()).await;
+            assert_eq!(status, 200);
+            assert!(refused["status"].is_null(), "{refused}");
+            assert!(!refused.to_string().contains("73"), "{refused}");
+        }
+
+        // The grant expires: access stops, the session and its trust stay.
+        clients.expire_access(&grant.id);
+        let (_, refused) = a.call("execute_read_query", sql.clone()).await;
+        assert!(refused["status"].is_null(), "{refused}");
+        let (status, context) = a.call("get_session_context", json!({})).await;
+        assert_eq!(status, 200);
+        assert_eq!(context["connections"], json!([]), "{context}");
+        let state = host.state().await;
+        let trust = state
+            .trusts
+            .iter()
+            .find(|t| t.id == signed_in.trust_id)
+            .unwrap();
+        assert!(!trust.disabled);
+        assert_eq!(trust.sessions.len(), 2);
+
+        // End one session. The other conversation and the other trust continue.
+        assert!(host.end_session(&signed_in.session_id).await);
+        assert_eq!(a.call("get_session_context", json!({})).await.0, 404);
+        assert_eq!(b.call("get_session_context", json!({})).await.0, 200);
+        assert_eq!(c.call("get_session_context", json!({})).await.0, 200);
+        // Codex reconnects with what it stored: no sign-in request, and no database.
+        let again = Assistant::open(port, &codex).await;
+        assert!(host.state().await.logins.is_empty());
+        let (_, context) = again.call("get_session_context", json!({})).await;
+        assert_eq!(context["connections"], json!([]), "{context}");
+
+        // Revoke the trust: all its sessions end and its token opens nothing. The
+        // imitator keeps its own.
+        host.revoke_trust(&signed_in.trust_id).await.unwrap();
+        assert_eq!(b.call("get_session_context", json!({})).await.0, 401);
+        assert_eq!(again.call("get_session_context", json!({})).await.0, 401);
+        assert_eq!(c.call("get_session_context", json!({})).await.0, 200);
+        for _ in 0..200 {
+            if clients.listed_clients().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let left = clients.listed_clients();
+        assert_eq!(left.len(), 1);
+        assert_ne!(
+            left[0].signed_in.as_ref().unwrap().trust_id,
+            signed_in.trust_id
+        );
+        host.shutdown().await;
+    });
 }
