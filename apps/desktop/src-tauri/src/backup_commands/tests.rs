@@ -273,35 +273,57 @@ fn journal_recovery_cases(template: &Record) {
     // Two local instances cannot both consume an approved job or overlap its target.
     r.owner = a.instance.to_string();
     let id = uuid(&r.status.id).unwrap();
-    store.save(&r).unwrap();
+    store.save(&mut r).unwrap();
     assert_eq!(b.status(id).unwrap().phase, Phase::Blocked);
     assert_eq!(a.status(id).unwrap().phase, Phase::Ready);
     let lease = store.lease(id).unwrap();
     r.status.phase = Phase::Restoring;
     r.status.approval_id = None;
     r.held = true;
-    store.save(&r).unwrap();
+    store.save(&mut r).unwrap();
     assert!(b.ledger().unwrap().lease(id).is_err());
     let mut conflicting = r.clone();
     conflicting.status.id = Uuid::new_v4().to_string();
-    assert!(matches!(store.save(&conflicting),Err(e) if e.contains("unverified restore")));
+    assert!(matches!(store.save(&mut conflicting),Err(e) if e.contains("unverified restore")));
     drop(lease);
     assert_eq!(b.status(id).unwrap().phase, Phase::Failed);
     assert!(!b.status(id).unwrap().unknown_outcome);
     r.commit_possible = true;
     r.status.exit_code = Some(0);
-    store.save(&r).unwrap();
+    store.save(&mut r).unwrap();
     let unknown = b.status(id).unwrap();
     assert_eq!(unknown.phase, Phase::Unknown);
     assert!(unknown.unknown_outcome);
+    assert!(unknown.holds_target);
+    // A receipt held by an earlier version was stored without holdsTarget.
+    let file = temp.path().join("postgres-backups/receipts.sqlite");
+    let raw = rusqlite::Connection::open(&file).unwrap();
+    let stripped = raw
+        .execute(
+            "UPDATE receipt SET body=json_remove(body,'$.status.holdsTarget') WHERE id=?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(stripped, 1);
+    let body: String = raw
+        .query_row(
+            "SELECT body FROM receipt WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!body.contains("holdsTarget"));
+    drop(raw);
+    assert!(b.status(id).unwrap().holds_target);
     assert_eq!(unknown.exit_code, Some(0));
     // Page past a full set of local receipts without reusing a cursor across profiles.
     r.held = false;
     for _ in 0..55 {
         r.status.id = Uuid::new_v4().to_string();
         r.status.phase = Phase::Blocked;
-        store.save(&r).unwrap();
+        store.save(&mut r).unwrap();
     }
+    assert!(!b.status(uuid(&r.status.id).unwrap()).unwrap().holds_target);
     let profile = &r.status.source.profile_id;
     let (page, cursor) = store.list(profile, None).unwrap();
     assert_eq!(page.len(), 50);
@@ -368,6 +390,7 @@ fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation(
         exit_code: None,
         sqlstate: None,
         unknown_outcome: false,
+        holds_target: false,
         updated_ms: now().to_string(),
         checks: vec![],
         differences: vec![],
@@ -375,7 +398,7 @@ fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation(
         target_samples: vec![],
     };
     let archive_id = Uuid::new_v4();
-    let archived = Record {
+    let mut archived = Record {
         status: status(archive_id, Op::Backup, Phase::Saved),
         source_session: String::new(),
         source_auth: auth.clone(),
@@ -400,7 +423,7 @@ fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation(
         held: false,
         commit_possible: false,
     };
-    store.save(&archived).unwrap();
+    store.save(&mut archived).unwrap();
     let id = Uuid::new_v4();
     let mut held = archived.clone();
     held.archive = None;
@@ -412,11 +435,11 @@ fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation(
     held.target = Some(database);
     held.held = true;
     held.commit_possible = true;
-    store.save(&held).unwrap();
+    store.save(&mut held).unwrap();
     let overlapping = || {
         let mut next = held.clone();
         next.status.id = Uuid::new_v4().to_string();
-        store.save(&next)
+        store.save(&mut next)
     };
     assert!(matches!(overlapping(), Err(e) if e.contains("unverified restore")));
 

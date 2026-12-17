@@ -28,6 +28,7 @@ fn definitions(capture: &CapturedSchema) -> Json {
         "keys": t.keys.iter().map(|k|json!([k.name,match k.kind {
             SnapshotKeyKind::Primary => "Primary key", SnapshotKeyKind::Foreign => "Foreign key", SnapshotKeyKind::Check => "Check constraint",
             SnapshotKeyKind::Unique => "Unique constraint", SnapshotKeyKind::Exclusion => "Exclusion constraint",
+            SnapshotKeyKind::NotNull => "Not-null constraint",
         },k.definition])).collect::<Vec<_>>(),
         "indexes":t.indexes.iter().map(|i|json!([i.name,i.definition])).collect::<Vec<_>>(),
     })).collect();
@@ -579,4 +580,75 @@ async fn check_domain_depth(schema: String) {
         snapshot::capture(&mut reader, &schema).await,
         Err(SnapshotError::Limit)
     ));
+}
+
+#[tokio::test]
+#[ignore = "requires the local development PostgreSQL fixture"]
+async fn unvalidated_not_null_is_captured_as_nullable_with_its_constraint() {
+    with_schema(check_unvalidated_not_null).await;
+}
+async fn check_unvalidated_not_null(schema: String) {
+    let mut owner = session().await;
+    let version = match &rows(&mut owner, "SHOW server_version_num").await[0][0] {
+        datastratum_core::Value::Text(text) => text.parse::<u32>().unwrap(),
+        _ => panic!("server version type"),
+    };
+    rows(
+        &mut owner,
+        &format!("CREATE TABLE {schema}.pending (id int PRIMARY KEY, v int, w int NOT NULL)"),
+    )
+    .await;
+    rows(
+        &mut owner,
+        &format!("INSERT INTO {schema}.pending VALUES (1,NULL,1),(2,5,2)"),
+    )
+    .await;
+    // PostgreSQL 18 sets attnotnull for a NOT VALID constraint even though row 1 holds NULL.
+    let unvalidated = version >= 180000;
+    if unvalidated {
+        rows(
+            &mut owner,
+            &format!("ALTER TABLE {schema}.pending ADD CONSTRAINT v_present NOT NULL v NOT VALID"),
+        )
+        .await;
+    }
+    let capture = snapshot::capture(&mut owner, &schema).await.unwrap();
+    let table = &capture.content.tables[0];
+    let nullable: Vec<_> = table.columns.iter().map(|c| c.nullable).collect();
+    assert_eq!(nullable, [false, true, false]);
+    let pending: Vec<_> = table
+        .keys
+        .iter()
+        .filter(|k| k.kind == SnapshotKeyKind::NotNull)
+        .map(|k| (k.name.as_str(), k.definition.as_deref().unwrap()))
+        .collect();
+    if unvalidated {
+        assert_eq!(pending, [("v_present", "NOT NULL v NOT VALID")]);
+    } else {
+        assert!(pending.is_empty());
+    }
+
+    let designed = datastratum_postgres::designer::capture(&mut owner, &schema, "pending")
+        .await
+        .unwrap();
+    let nullable: Vec<_> = designed.columns.iter().map(|c| c.nullable).collect();
+    assert_eq!(nullable, [false, true, false]);
+    let column = |name: &str| {
+        designed
+            .definitions
+            .iter()
+            .find(|d| d.kind == "column" && d.name == name)
+            .unwrap()
+            .definition
+            .clone()
+    };
+    assert_eq!(
+        column("v"),
+        if unvalidated {
+            "integer NOT NULL NOT VALID"
+        } else {
+            "integer"
+        }
+    );
+    assert_eq!(column("w"), "integer NOT NULL");
 }

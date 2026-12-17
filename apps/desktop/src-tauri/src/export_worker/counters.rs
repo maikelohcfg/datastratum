@@ -41,6 +41,7 @@ impl Fixture {
             started_at_ms: datastratum_export_jobs::now_ms(),
             elapsed_ms: 0,
             message: None,
+            statement_completed: false,
         };
         let Admission::New(run) = store.admit(id, &[1; 32], job, grant).unwrap() else {
             panic!("new writer")

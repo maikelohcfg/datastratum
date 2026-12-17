@@ -11,6 +11,7 @@ export const stepNames = {
 } satisfies Record<MigrationStepKind, string>;
 export const keyKindNames = {
   primary: "primary key", foreign: "foreign key", check: "CHECK constraint", unique: "UNIQUE constraint", exclusion: "EXCLUDE constraint",
+  not_null: "unvalidated NOT NULL constraint",
 } satisfies Record<SnapshotKeyKind, string>;
 const blocking = { reads_and_writes: "Blocks reads and writes", writes: "Blocks writes", schema_changes: "Blocks schema changes" } satisfies Record<MigrationRisk["blocking"], string>;
 const data = { none: null, scans: "Scans table data", validates: "Validates existing rows" } satisfies Record<MigrationRisk["data"], string | null>;

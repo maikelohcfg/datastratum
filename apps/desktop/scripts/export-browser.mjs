@@ -68,8 +68,17 @@ export async function verifyExports(browser, origin, watch) {
       elapsedMs: 2100,
       message: null,
     };
+    const cancelled = (id, destination, statementCompleted, message) => ({
+      ...previous, id, destination, scope: "Run and export", phase: "cancelled", statementCompleted, message, startedAtMs: 900,
+    });
+    const recorded = [
+      cancelled("recorded-run", "Exports/run.csv", true,
+        "The database acknowledged the statement. Cancellation arrived after it completed, so its changes were not undone. No output was published."),
+      cancelled("recorded-stop", "Exports/stopped.csv", false, "Cancellation confirmed. No output was published."),
+      previous,
+    ];
     const jobs = new Map(
-      (JSON.parse(sessionStorage.getItem("fixture-export-records") || "null") ?? [previous]).map(j => [j.id, j])
+      (JSON.parse(sessionStorage.getItem("fixture-export-records") || "null") ?? recorded).map(j => [j.id, j])
     );
     const save = () => sessionStorage.setItem("fixture-export-records", JSON.stringify([...jobs.values()]));
     const grants = new Map();
@@ -232,6 +241,17 @@ export async function verifyExports(browser, origin, watch) {
   try {
     await page.goto(origin);
     await button("Activity").click();
+    await page.getByRole("button", { name: /run\.csv.*Cancelled after the statement completed/ }).click();
+    await dock().getByText("The statement's changes were not undone.", { exact: true }).waitFor();
+    await dock().getByText(/Cancellation arrived after it completed/).waitFor();
+    assert.equal(await dock().getByText("Cancellation confirmed.", { exact: true }).count(), 0);
+    await dock().getByRole("button", { name: "Job details" }).click();
+    const record = page.getByRole("dialog", { name: "Export job details" });
+    await record.getByText("Cancelled after the statement completed").first().waitFor();
+    assert.equal(await record.getByText("Cancellation confirmed.", { exact: true }).count(), 0);
+    await record.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /stopped\.csv.*Cancelled/ }).click();
+    await dock().getByText("Cancellation confirmed.", { exact: true }).waitFor();
     await page.getByRole("button", { name: /old\.csv.*Interrupted/ }).click();
     await dock().getByRole("button", { name: "Check local files" }).click();
     await dock().getByRole("button", { name: "Remove temporary file" }).click();

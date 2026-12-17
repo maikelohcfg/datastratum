@@ -18,6 +18,7 @@ function checked(s: BackupStatus) {
     || (s.operation === "restore" && (!s.archiveId || !s.target || !endpoint(s.target))) || (s.operation === "backup" && s.target)
     || (s.archiveHash !== null && !digest.test(s.archiveHash)) || (s.baselineHash !== null && !digest.test(s.baselineHash))
     || (s.phase === "ready" && (!s.approvalId || !s.archiveHash || !s.baselineHash))
+    || (s.holdsTarget !== undefined && typeof s.holdsTarget !== "boolean")
     || !Array.isArray(s.checks) || !Array.isArray(s.differences)) throw Error(mismatch);
   return s;
 }
@@ -58,5 +59,16 @@ export async function backupAction(prior: BackupStatus, action: BackupAction, tr
   if (s.id !== prior.id || s.operation !== prior.operation || s.archiveId !== prior.archiveId || !sameEndpoint(s.source, prior.source)
     || (prior.target && (!s.target || !sameEndpoint(s.target, prior.target))) || (prior.archiveHash && s.archiveHash !== prior.archiveHash)
     || (prior.baselineHash && s.baselineHash !== prior.baselineHash) || s.archivePath !== prior.archivePath) throw Error(mismatch);
+  return s;
+}
+// A held restore is observed through a chosen current profile. The original database and role must stay the same.
+export async function verifyThrough(prior: BackupStatus, profile: BackupEndpoint) {
+  if (prior.operation !== "restore" || !prior.holdsTarget || !prior.target || !endpoint(profile)) throw Error(mismatch);
+  const s = checked(await invoke<BackupStatus>("backup_verify_through", { id: prior.id, profileId: profile.profileId, revision: profile.revision }));
+  const bound = s.target && (sameEndpoint(s.target, prior.target) || (s.target.profileId === profile.profileId && s.target.revision === profile.revision
+    && s.target.host === profile.host && s.target.port === profile.port && s.target.role === profile.role));
+  if (s.id !== prior.id || s.operation !== prior.operation || s.archiveId !== prior.archiveId || !sameEndpoint(s.source, prior.source)
+    || !bound || s.target!.database !== prior.target.database || s.target!.role !== prior.target.role
+    || s.archiveHash !== prior.archiveHash || s.baselineHash !== prior.baselineHash || s.archivePath !== prior.archivePath) throw Error(mismatch);
   return s;
 }

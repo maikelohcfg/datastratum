@@ -60,7 +60,7 @@ pub(super) async fn launch(
             "Reading a consistent PostgreSQL snapshot and checking the custom archive before publication.",
         );
     }
-    app.ledger()?.save(&r)?;
+    app.ledger()?.save(&mut r)?;
     let response = r.status.clone();
     let stop = Arc::new(AtomicBool::new(false));
     app.running
@@ -93,7 +93,7 @@ pub(super) async fn launch(
                     "Waiting for PostgreSQL commit",
                     "pg_restore finished decoding the archive. Waiting for PostgreSQL to acknowledge the transaction.",
                 );
-                app.ledger()?.save(&intent)
+                app.ledger()?.save(&mut intent)
             };
             persist().is_ok()
         };
@@ -112,7 +112,7 @@ pub(super) async fn launch(
             stage(&mut r.status, phase, label, message(&e));
         }
         // A failure to persist the terminal outcome leaves the durable intent available to recovery.
-        let _ = app.ledger().and_then(|s| s.save(&r));
+        let _ = app.ledger().and_then(|s| s.save(&mut r));
         if let Ok(mut running) = app.running.lock() {
             running.remove(&id);
         }
@@ -316,7 +316,7 @@ pub(super) async fn verify(
             e,
         ),
     }
-    store.save(&r)?;
+    store.save(&mut r)?;
     Ok(r.status)
 }
 async fn observe(

@@ -737,7 +737,11 @@ export type BackupStatus = { id: string, operation: BackupOperation, archiveId: 
 /**
  * Original outcome, independent of what the subsequent target observation found.
  */
-unknownOutcome: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, baselineSamples: Array<BackupTableSample>, targetSamples: Array<BackupTableSample>, };
+unknownOutcome: boolean,
+/**
+ * The receipt still excludes other restores into its target until a fresh observation resolves it.
+ */
+holdsTarget: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, baselineSamples: Array<BackupTableSample>, targetSamples: Array<BackupTableSample>, };
 
 export type TransferPhase = "mapping" | "ready" | "running" | "stopping" | "paused" | "conflict" | "unknown" | "writer_active" | "resumable" | "retryable" | "transferred" | "verified" | "different" | "blocked";
 
@@ -823,7 +827,7 @@ startedAtMs?: number, mode: MovementMode, source: string, destination: string, r
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
-export type SnapshotKeyKind = "primary" | "foreign" | "check" | "unique" | "exclusion";
+export type SnapshotKeyKind = "primary" | "foreign" | "check" | "unique" | "exclusion" | "not_null";
 
 export type SnapshotColumn = { name: string, nativeType: string, nullable: boolean, defaultExpression: string | null, };
 
@@ -1621,7 +1625,11 @@ export type ExportDestination = { token: string, displayPath: string, };
 
 export type ExportPhase = "queued" | "streaming" | "cancelling" | "publishing" | "published" | "cancelled" | "failed" | "interrupted" | "partial_identified" | "cleaned" | "publication_unconfirmed";
 
-export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null, };
+export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null,
+/**
+ * A Run and export statement completed in the database before the job stopped.
+ */
+statementCompleted: boolean, };
 
 export type QueryExportEngine = "postgres" | "mysql" | "sqlite" | "duckdb" | "sqlserver";
 

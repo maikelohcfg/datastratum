@@ -75,4 +75,7 @@ pub struct ExportJob {
     #[ts(type = "number")]
     pub elapsed_ms: u64,
     pub message: Option<String>,
+    /// A Run and export statement completed in the database before the job stopped.
+    #[serde(default)]
+    pub statement_completed: bool,
 }

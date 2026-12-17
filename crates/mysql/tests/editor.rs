@@ -41,6 +41,16 @@ async fn success(editor: &mut MysqlEditor, sql: &str) -> StatementOutcome {
     assert!(out.state.is_some());
     out
 }
+async fn version_at_least(editor: &mut MysqlEditor, wanted: u32) -> bool {
+    let r = success(editor, "SELECT VERSION()").await;
+    let Value::Text(version) = r.sets[0].value(0, 0) else {
+        panic!("server version type");
+    };
+    let mut parts = version
+        .split(['.', '-'])
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    parts.next().unwrap_or(0) * 1000 + parts.next().unwrap_or(0) >= wanted
+}
 async fn handshake(root: &Path, phase: &str) {
     fs::write(root.join(phase), "").unwrap();
     tokio::time::timeout(Duration::from_secs(30), async {
@@ -244,6 +254,23 @@ async fn independent_verified_editor() {
     );
     assert_eq!(set.value(0, 5), Value::Null);
     assert_eq!(set.value(1, 5), Value::Text("".into()));
+    if family == Family::Mariadb && version_at_least(&mut a, 11_004).await {
+        // MariaDB 11.4 defaults utf8mb4 to utf8mb4_uca1400_ai_ci, whose collation
+        // id exceeds the classic range. Its values must still read as text.
+        let uca = "SELECT _utf8mb4'caf\u{e9}' COLLATE utf8mb4_uca1400_ai_ci AS a, \
+                   _utf8mb3'caf\u{e9}' COLLATE utf8mb3_uca1400_as_cs AS b";
+        for names in [
+            "SET NAMES utf8mb4",
+            "SET NAMES utf8mb4 COLLATE utf8mb4_uca1400_ai_ci",
+        ] {
+            success(&mut a, names).await;
+            let r = success(&mut a, uca).await;
+            let set = &r.sets[0];
+            assert_eq!(set.value(0, 0), Value::Text("caf\u{e9}".into()), "{names}");
+            assert_eq!(set.value(0, 1), Value::Text("caf\u{e9}".into()), "{names}");
+        }
+        success(&mut a, "SET NAMES utf8mb4").await;
+    }
     let multi = success(&mut a, "CALL editor_result_sets()").await;
     assert_eq!(multi.sets.len(), 2);
     assert_eq!(multi.sets[0].value(0, 0), Value::Int64("17".into()));

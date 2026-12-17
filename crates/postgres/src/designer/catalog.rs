@@ -332,7 +332,9 @@ pub(super) async fn created_shape(
     }
     let columns = c
         .query(
-            r#"SELECT a.attname::text,format_type(a.atttypid,a.atttypmod),a.attnotnull,a.atthasdef,
+            r#"SELECT a.attname::text,format_type(a.atttypid,a.atttypmod),
+                 a.attnotnull AND NOT EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid
+                   AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated),a.atthasdef,
                  a.attidentity::text,
                  a.attgenerated='' AND a.attislocal AND a.attndims=0 AND a.attcollation=t.typcollation
                    AND col_description(a.attrelid,a.attnum) IS NULL
@@ -440,15 +442,22 @@ pub(super) async fn inspect(c: &Client, schema: &str, table: &str) -> Result<Obs
             let sig: Value = serde_json::from_str(&rec.signature).map_err(|_| malformed())?;
             let attrs = &sig["attribute"];
             let expression = sig["expression"].as_str().map(str::to_owned);
+            // PostgreSQL 18 sets attnotnull for a NOT VALID constraint, whose existing rows can hold NULL.
+            let declared = attrs["attnotnull"].as_bool().ok_or_else(malformed)?;
+            let unvalidated = sig["unvalidated"].as_bool().ok_or_else(malformed)?;
             base.columns.push(DesignerColumn {
                 name: rec.name.clone(),
                 native_type: rec.definition.clone(),
-                nullable: !attrs["attnotnull"].as_bool().ok_or_else(malformed)?,
+                nullable: !declared || unvalidated,
                 expression: expression.clone(),
             });
             let mut details = rec.definition.clone();
-            if attrs["attnotnull"] == true {
-                details.push_str(" NOT NULL");
+            if declared {
+                details.push_str(if unvalidated {
+                    " NOT NULL NOT VALID"
+                } else {
+                    " NOT NULL"
+                });
             }
             if let Some(expr) = expression {
                 if attrs["attgenerated"]

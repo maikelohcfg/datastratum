@@ -59,6 +59,7 @@ fn fixture(
                 started_at_ms: now_ms(),
                 elapsed_ms: 0,
                 message: None,
+                statement_completed: false,
             },
             destination,
         )
@@ -158,6 +159,7 @@ async fn cancellation_after_the_statement_completed_records_that_it_completed() 
     record_failure(&run, failure).unwrap();
     let job = store.get(id).unwrap().unwrap();
     assert_eq!(job.phase, ExportPhase::Cancelled);
+    assert!(job.statement_completed);
     let message = job.message.unwrap();
     assert!(
         message.contains("database acknowledged the statement"),

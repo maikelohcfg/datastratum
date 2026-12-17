@@ -144,8 +144,18 @@ mod tests {
     fn ordinary_volumes_keep_atomic_publication() {
         let root = tempfile::tempdir().unwrap();
         let dir = File::open(root.path()).unwrap();
-        assert!(!lacks_atomic_rename(&dir, false).unwrap());
-        assert!(!lacks_atomic_rename(&dir, true).unwrap());
+        assert!(!lacks_atomic_rename(&dir, false));
+        assert!(!lacks_atomic_rename(&dir, true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unanswered_capability_query_leaves_the_decision_to_publication() {
+        let missing = c"/datastratum-no-such-volume";
+        assert_eq!(volume_lacks_atomic_rename(missing.as_ptr(), false), None);
+        assert_eq!(volume_lacks_atomic_rename(missing.as_ptr(), true), None);
+        let root = c"/";
+        assert_eq!(volume_lacks_atomic_rename(root.as_ptr(), true), Some(false));
     }
 }
 
@@ -180,14 +190,21 @@ fn same_partial(recorded: &FileId, actual: &FileId) -> bool {
 
 /// Whether the volume reports that it cannot rename without replacing
 /// (`replace == false`) or exchange two entries (`replace == true`).
-/// Unreported capabilities are left to the publication call.
+/// Unreported capabilities, and volumes whose capabilities cannot be read,
+/// are left to the publication call, which still refuses a non-atomic rename.
 #[cfg(target_os = "macos")]
-fn lacks_atomic_rename(directory: &File, replace: bool) -> io::Result<bool> {
+fn lacks_atomic_rename(directory: &File, replace: bool) -> bool {
     use std::os::unix::io::AsRawFd;
     let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(directory.as_raw_fd(), &mut volume) } != 0 {
-        return Err(io::Error::last_os_error());
+        return false;
     }
+    volume_lacks_atomic_rename(volume.f_mntonname.as_ptr(), replace).unwrap_or(false)
+}
+
+/// `None` when the mount point does not answer the capability query.
+#[cfg(target_os = "macos")]
+fn volume_lacks_atomic_rename(mount: *const libc::c_char, replace: bool) -> Option<bool> {
     let mut request: libc::attrlist = unsafe { std::mem::zeroed() };
     request.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     request.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES;
@@ -199,7 +216,7 @@ fn lacks_atomic_rename(directory: &File, replace: bool) -> io::Result<bool> {
     let mut reply: Reply = unsafe { std::mem::zeroed() };
     if unsafe {
         libc::getattrlist(
-            volume.f_mntonname.as_ptr(),
+            mount,
             (&raw mut request).cast(),
             (&raw mut reply).cast(),
             std::mem::size_of::<Reply>(),
@@ -207,7 +224,7 @@ fn lacks_atomic_rename(directory: &File, replace: bool) -> io::Result<bool> {
         )
     } != 0
     {
-        return Err(io::Error::last_os_error());
+        return None;
     }
     let bit = if replace {
         libc::VOL_CAP_INT_RENAME_SWAP
@@ -215,13 +232,15 @@ fn lacks_atomic_rename(directory: &File, replace: bool) -> io::Result<bool> {
         libc::VOL_CAP_INT_RENAME_EXCL
     };
     let interfaces = libc::VOL_CAPABILITIES_INTERFACES;
-    Ok(reply.capabilities.valid[interfaces] & bit != 0
-        && reply.capabilities.capabilities[interfaces] & bit == 0)
+    Some(
+        reply.capabilities.valid[interfaces] & bit != 0
+            && reply.capabilities.capabilities[interfaces] & bit == 0,
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
-fn lacks_atomic_rename(_directory: &File, _replace: bool) -> io::Result<bool> {
-    Ok(false)
+fn lacks_atomic_rename(_directory: &File, _replace: bool) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -349,7 +368,7 @@ impl Destination {
         let directory_id =
             identity(&dir, &dir.metadata().map_err(|_| FILE_ERROR)?).map_err(|_| FILE_ERROR)?;
         let original = observed(&path)?;
-        if lacks_atomic_rename(&dir, original.is_some()).map_err(|_| FILE_ERROR)? {
+        if lacks_atomic_rename(&dir, original.is_some()) {
             return Err(NOT_ATOMIC.into());
         }
         Ok(Self {
@@ -424,9 +443,7 @@ impl Destination {
 
     pub(crate) fn create(&self, id: Uuid) -> Result<(File, Partial), String> {
         self.check()?;
-        if lacks_atomic_rename(&self.directory()?, self.original.is_some())
-            .map_err(|_| FILE_ERROR)?
-        {
+        if lacks_atomic_rename(&self.directory()?, self.original.is_some()) {
             return Err(NOT_ATOMIC.into());
         }
         let file = private_file(&self.partial(id))

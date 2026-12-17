@@ -278,6 +278,20 @@ fn check_writer(tag: &str) -> Result<()> {
         Ok(())
     }
 }
+/// A physical standby shares its primary's system identifier, database oid, name
+/// and roles, but its pg_stat_activity lists only its own backends and its data can
+/// lag. Writer and verification reads therefore refuse a server in recovery, in the
+/// same statement or transaction as the read they protect. Not covered: a promoted
+/// copy (no longer in recovery) while the old primary still runs with the writer.
+pub const STANDBY: &str =
+    "This connection reaches a standby server. Verify through the primary server.";
+fn primary_only(in_recovery: bool) -> Result<()> {
+    if in_recovery {
+        Err(Error::new(STANDBY))
+    } else {
+        Ok(())
+    }
+}
 pub async fn writer_active(s: &mut Session, db: &Database, tag: &str) -> Result<bool> {
     check_writer(tag)?;
     if !db.same(&probe(s).await?) {
@@ -285,7 +299,9 @@ pub async fn writer_active(s: &mut Session, db: &Database, tag: &str) -> Result<
             "The verification connection no longer identifies the restore target and role.",
         ));
     }
-    Ok(client(s)?.query_one("SELECT EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE datid=$1 AND usename=current_user AND application_name=$2 AND pid<>pg_catalog.pg_backend_pid())", &[&db.oid,&tag]).await?.get(0))
+    let r = client(s)?.query_one("SELECT pg_catalog.pg_is_in_recovery(), EXISTS(SELECT FROM pg_catalog.pg_stat_activity WHERE datid=$1 AND usename=current_user AND application_name=$2 AND pid<>pg_catalog.pg_backend_pid())", &[&db.oid,&tag]).await?;
+    primary_only(r.get(0))?;
+    Ok(r.get(1))
 }
 pub async fn restore(
     s: &mut Session,
@@ -431,6 +447,11 @@ pub async fn verify(s: &mut Session, target: &Database, archive: &Archive) -> Re
                 "The fresh session does not identify the original target and role.",
             ));
         }
+        primary_only(
+            c.query_one("SELECT pg_catalog.pg_is_in_recovery()", &[])
+                .await?
+                .get(0),
+        )?;
         let actual = capture(c).await?;
         let mut differences: Vec<Difference> = archive
             .baseline

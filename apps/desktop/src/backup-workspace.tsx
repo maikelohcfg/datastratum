@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { BackupPhase, BackupStatus } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { inProgress, sameEndpoint } from "./backup-native";
-import { Approval, Archive, Button, Detail, Fact, Flow, Notice, Panel, Proof, Utility, bytes, label } from "./backup-panels";
+import { Approval, Archive, Button, Detail, Fact, Flow, Notice, Panel, Proof, Utility, VerifyThrough, bytes, label } from "./backup-panels";
 import { useBackup } from "./use-backup";
 import "./schema-snapshot.css";
 import "./backup.css";
@@ -39,13 +39,14 @@ export default function BackupWorkspace({target, overview, opened, active, open,
   const model = useBackup(target,opened,active);
   const {s,entry,selecting,busy,error,uncertain,destination} = model;
   const [decision,setDecision] = useState<BackupStatus | null>(null);
+  const [through,setThrough] = useState<BackupStatus | null>(null);
   const canAct = !busy && !uncertain && active;
   const validDecision = !!(decision && decision === s && model.reviewed && decision.target && destination && sameEndpoint(decision.target,destination) && canAct);
   const dismiss = () => setDecision(null);
   const visible = useRef(active); visible.current = active;
   useEffect(() => {
-    if (!active) setDecision(null);
-    const hide = () => { if (document.hidden) setDecision(null); };
+    if (!active) { setDecision(null); setThrough(null); }
+    const hide = () => { if (document.hidden) { setDecision(null); setThrough(null); } };
     document.addEventListener("visibilitychange",hide);
     return () => document.removeEventListener("visibilitychange",hide);
   }, [active]);
@@ -131,7 +132,8 @@ export default function BackupWorkspace({target, overview, opened, active, open,
   } else if (s && verification) {
     title = s.phase === "restored" ? "Restore receipt" : s.phase === "failed" ? "Restore failed" : "Restore recovery";
     top = action(s.phase === "restored" ? "Verify restored database" : "Check on fresh connection",()=>model.act(s,"verify"));
-    body = <><Notice title={phases[s.phase]} tone={s.phase === "restored" ? undefined : "warn"}>{s.message}</Notice>
+    body = <><Notice title={phases[s.phase]} tone={s.phase === "restored" ? undefined : "warn"}
+      action={s.holdsTarget && s.target && action("Verify with another saved profile…",()=>setThrough(s),false)}>{s.message}</Notice>
       <div className="bk-grid"><Archive s={s}/><Activity s={s}/></div></>;
   } else if (s) {
     title = s.operation === "restore" ? "Restore blocked" : "Backup incomplete";
@@ -149,6 +151,8 @@ export default function BackupWorkspace({target, overview, opened, active, open,
     {body}
     {s && !setup && <div className="bk-return">{action("Back to backups",model.reset,false)}</div>}
     {busy && <p role="status" className="bk-working">{busy}…</p>}
+    {through && through === s && s.holdsTarget && s.target && entry && canAct && <VerifyThrough s={through} profiles={entry.destinations}
+      dismiss={()=>setThrough(null)} confirm={profile => { setThrough(null); if (visible.current) model.verifyWith(through,profile); }}/>}
     {validDecision && decision && <Approval key={decision.approvalId} s={decision} dismiss={dismiss} confirm={trustedArchiveHash => {
       setDecision(null); if (visible.current) model.act(decision,"restore",trustedArchiveHash);
     }}/>}
