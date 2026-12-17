@@ -839,10 +839,11 @@ mod tests {
     /// On macOS the DuckDB writer changes the process working directory to
     /// open its file and requires a private file, directory and WAL. The app
     /// runs it in its own process with a private umask, so a writer test runs
-    /// alone in a child process the same way. Returns whether the caller should
-    /// run the test body.
-    fn writer_process(test: &str, database: &std::path::Path) -> bool {
-        if cfg!(not(target_os = "macos")) {
+    /// alone in a child process the same way. A test that sets the host time
+    /// zone also runs in a child process. Returns whether the caller should run
+    /// the test body.
+    fn writer_process(test: &str, database: &std::path::Path, zone: Option<&str>) -> bool {
+        if cfg!(not(target_os = "macos")) && zone.is_none() {
             return true;
         }
         use std::{fs, os::unix::fs::PermissionsExt};
@@ -854,15 +855,18 @@ mod tests {
             unsafe { libc::umask(0o077) };
             return true;
         }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args([
                 "--exact",
                 &format!("movement::tests::{test}"),
                 "--test-threads=1",
             ])
-            .env("DS_DUCK_WRITER_TEST", "1")
-            .output()
-            .unwrap();
+            .env("DS_DUCK_WRITER_TEST", "1");
+        if let Some(zone) = zone {
+            child.env("TZ", zone);
+        }
+        let output = child.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -929,6 +933,7 @@ mod tests {
         if !writer_process(
             "duckdb_movement_accepts_binary_text_with_uuid_and_rejects_declared_key_collation",
             &database,
+            None,
         ) {
             return;
         }
@@ -995,6 +1000,7 @@ mod tests {
         if !writer_process(
             "duckdb_movement_copies_parquet_into_a_pinned_table_and_verifies_from_a_fresh_handle",
             &database,
+            None,
         ) {
             return;
         }
@@ -1099,6 +1105,74 @@ mod tests {
         assert_eq!(
             readback.movement_schema(&migrated).unwrap().indexes[0].name,
             "copied_note"
+        );
+    }
+
+    #[test]
+    fn duckdb_movement_reads_timestamptz_in_utc_whatever_the_host_zone() {
+        let fixture = tempfile::tempdir().unwrap();
+        let database = fixture.path().join("instants.duckdb");
+        let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+        engine
+            .execute(
+                "CREATE TABLE instants(id BIGINT PRIMARY KEY, instant TIMESTAMPTZ);
+                 INSERT INTO instants VALUES (1, '1850-01-01 12:00:00.25Z'),
+                   (2, '2024-07-01 12:00:00-05:00'), (3, 'infinity');",
+            )
+            .unwrap();
+        drop(engine);
+        // A historical offset of this zone is not a whole number of minutes.
+        if !writer_process(
+            "duckdb_movement_reads_timestamptz_in_utc_whatever_the_host_zone",
+            &database,
+            Some("America/Cancun"),
+        ) {
+            return;
+        }
+        let zone = Engine::open(None)
+            .unwrap()
+            .strings("SELECT current_setting('TimeZone')::VARCHAR", 1, 1, 128)
+            .unwrap()
+            .0;
+        assert_eq!(zone, [[Some("America/Cancun".to_owned())]]);
+        let source = Selection::capture(
+            &database,
+            &fixture.path().join("private"),
+            SourceKind::Database,
+        )
+        .unwrap()
+        .open()
+        .unwrap();
+        let relation = source
+            .movement_inspect(&DiagramObjectRef::new("main", "instants"))
+            .unwrap()
+            .unwrap();
+        let mut read = Vec::new();
+        source
+            .movement_stream(&relation, |row| {
+                read.push(row[1].clone());
+                Ok(())
+            })
+            .unwrap();
+        let temporal = |text: &str| Value::Temporal(text.into());
+        assert_eq!(
+            read,
+            [
+                temporal("1850-01-01 12:00:00.25Z"),
+                temporal("2024-07-01 17:00:00Z"),
+                temporal("infinity"),
+            ]
+        );
+        let observed = source
+            .movement_observe(
+                &relation,
+                &["id".into(), "instant".into()],
+                &[vec![Value::Int64("1".into())]],
+            )
+            .unwrap();
+        assert_eq!(
+            observed,
+            [Some(vec![Value::Int64("1".into()), read[0].clone()])]
         );
     }
 }
