@@ -112,6 +112,7 @@ impl Workbench {
             columns,
             rows,
             entire_unavailable,
+            text_unavailable: None,
             read,
             guard,
         })

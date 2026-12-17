@@ -8,7 +8,8 @@
 //! Parquet supports declared decimal precision through 38 with nonnegative
 //! scale no greater than precision. UUID, bytea and microsecond timestamps
 //! retain their native representations. Unsupported OIDs or unrepresentable
-//! values fail the export. Successful completion synchronizes the private file.
+//! values fail the export. Query results refuse native payloads that have no
+//! text form, because their hex would read as bytea. Successful completion synchronizes the private file.
 mod schema;
 mod text;
 mod typed;
@@ -55,6 +56,10 @@ pub enum ExportError {
         "Column {column} has PostgreSQL type OID {oid} without a lossless mapping to this format."
     )]
     Unsupported { column: usize, oid: u32 },
+    #[error(
+        "These result columns have no exact text form in this export: {columns}. Cast them to text in the query to export them."
+    )]
+    NoExactText { columns: String },
     #[error("A row does not match the captured export columns.")]
     RowShape,
     #[error("A value in column {column} cannot be represented with its selected export type.")]

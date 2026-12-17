@@ -46,6 +46,7 @@ pub fn query_plan(
             }
             Ok(Column {
                 name: column.name.clone(),
+                native_type: column.native_type.clone(),
                 kind: Kind::QueryValue,
                 nullable: true,
                 ordinal: i + 1,
@@ -56,6 +57,8 @@ pub fn query_plan(
 
 pub struct Column {
     pub name: String,
+    /// The engine's type name for query results. Table plans use type OIDs.
+    pub native_type: String,
     pub kind: Kind,
     pub nullable: bool,
     pub ordinal: usize,
@@ -108,6 +111,7 @@ pub fn plan(format: ExportFormat, columns: &[ExportColumn]) -> Result<Vec<Column
             };
             Ok(Column {
                 name: c.name.clone(),
+                native_type: String::new(),
                 kind,
                 nullable: c.nullable,
                 ordinal: i + 1,
@@ -134,9 +138,20 @@ impl Column {
         }
     }
 
+    pub fn describe(&self) -> String {
+        format!("{} \"{}\" ({})", self.ordinal, self.name, self.native_type)
+    }
+
     pub fn check(&self, value: &Value) -> Result<(), ExportError> {
         use Kind::*;
         let valid = match (self.kind, value) {
+            // An engine payload without a text form would be written as hex,
+            // which cannot be told apart from a real binary value.
+            (QueryValue, Value::NativeBinary(_)) => {
+                return Err(ExportError::NoExactText {
+                    columns: self.describe(),
+                });
+            }
             (QueryValue, _) => true,
             (_, Value::Null) => self.nullable,
             (Bool, Value::Bool(_))
