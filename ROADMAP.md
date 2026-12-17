@@ -29,7 +29,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 
 ## Next: first public preview (0.2)
 
-- Publish signed and notarized installers with checksums and an SBOM, built by the release workflow from one tagged revision.
+- Publish installers with checksums and an SBOM, built by the release workflow from one tagged revision. The first release ships unsigned, because the project does not yet have code-signing certificates. Signed and notarized installers follow once it does.
 - Run the installers on clean Windows 11 x64, macOS (Apple Silicon and Intel), Ubuntu and Fedora, and record the results.
 - Qualify SQL Server 2022 and 2025 on supported x64 hosts, including the desktop.
 - Stream PostgreSQL imports instead of holding the reviewed file in memory.
