@@ -31,6 +31,10 @@ int main(int argc, const char *argv[]) {
                                           options:NSRegularExpressionSearch];
             if (match.location != NSNotFound) {
                 puts([text substringWithRange:match].UTF8String);
+                // Second line: whether the window's process took focus.
+                NSRunningApplication *owner =
+                    [NSRunningApplication runningApplicationWithProcessIdentifier:atoi(argv[1])];
+                puts(owner.active ? "active" : "inactive");
                 return 0;
             }
         }
