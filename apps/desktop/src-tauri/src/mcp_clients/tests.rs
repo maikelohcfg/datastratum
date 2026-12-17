@@ -1233,3 +1233,40 @@ fn the_approval_store_is_excluded_from_backups() {
     assert!(value.starts_with(b"bplist00"));
     assert!(value.windows(17).any(|part| part == b"com.apple.backupd"));
 }
+#[test]
+fn an_ended_grant_with_sql_results_stays_listed_after_newer_discovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let session_only = grant(&clock, clock.now().unwrap());
+    store
+        .scoped(
+            &Audit::describe("assistant", &session_only),
+            "SQL result delivered to STDIO",
+            5,
+        )
+        .unwrap();
+    // Reconnects give a remembered assistant new grants, each with
+    // discovery; none of them is live and none disclosed rows.
+    for _ in 0..20 {
+        let other = grant(&clock, clock.now().unwrap());
+        store
+            .scoped(
+                &Audit::describe("assistant", &other),
+                "Discovery disclosure admitted",
+                0,
+            )
+            .unwrap();
+    }
+    let summaries: Vec<_> = store
+        .activity()
+        .unwrap()
+        .into_iter()
+        .filter(|line| line.starts_with("Summary · "))
+        .collect();
+    assert_eq!(summaries.len(), 16);
+    assert!(
+        summaries[0].contains(&session_only.id[..8]) && summaries[0].contains("5 row(s)"),
+        "{summaries:?}"
+    );
+}

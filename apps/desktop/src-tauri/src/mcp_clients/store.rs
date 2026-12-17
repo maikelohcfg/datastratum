@@ -285,11 +285,13 @@ impl Store {
             .db
             .prepare(
                 "SELECT substr(grant_id,1,8),substr(client,1,8),disclosures,rows_count,bytes_count,first_utc,last_utc,grant_id
-                 FROM journal_summary ORDER BY disclosures > 0 DESC, last_utc DESC",
+                 FROM journal_summary
+                 ORDER BY (rows_count > 0 OR bytes_count > 0) DESC, disclosures > 0 DESC, last_utc DESC",
             )
             .map_err(|_| PRIVATE)?;
-        // Grants that still exist come first, then those that disclosed
-        // anything, newest first. At most 16 are listed.
+        // Grants that still exist come first, then those that disclosed rows
+        // or SQL results, then any other disclosure, newest first. Grants that
+        // only received discovery cannot push a data disclosure out of the 16.
         let mut rows: Vec<(bool, String)> = stmt
             .query_map([], |r| {
                 Ok(format!(
