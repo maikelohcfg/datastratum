@@ -50,21 +50,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/check-signoffs.py "$BASE" "$HEAD"
-      # A pull request is checked for the secrets it introduces; main is
-      # scanned in full. .github/gitleaks.toml holds the reviewed exceptions.
+      # A pull request is checked for the secrets its own commits introduce;
+      # main is scanned in full.
       - name: Scan the pull request's commits for secrets
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          # Use the exceptions reviewed on the base branch, not ones the pull
-          # request adds for itself. Without them the default rules apply.
-          config=()
-          if git show "$BASE:.github/gitleaks.toml" > "$RUNNER_TEMP/gitleaks.toml" 2> /dev/null; then
-            config=(--config "$RUNNER_TEMP/gitleaks.toml")
-          fi
-          gitleaks git "${config[@]}" --redact=100 --no-banner --log-opts="--full-history -m $BASE..$HEAD" .
+        run: gitleaks git --redact=100 --no-banner --log-opts="--full-history -m $BASE..$HEAD" .
       - name: Scan the full history for secrets
         if: github.event_name != 'pull_request'
-        run: gitleaks git --config .github/gitleaks.toml --redact=100 --no-banner --log-opts='--all --full-history -m' .
+        run: gitleaks git --redact=100 --no-banner --log-opts='--all --full-history -m' .

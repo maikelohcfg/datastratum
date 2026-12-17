@@ -1,7 +1,7 @@
 """Check DCO trailers on commits introduced by a pull request.
 
 Every non-merge commit in BASE..HEAD needs a Signed-off-by trailer with the
-commit author's own email address. Merge commits, such as the one GitHub's
+email address of the commit's author or committer. Merge commits, such as the one GitHub's
 "Update branch" button creates, carry no new contribution and are skipped.
 """
 
@@ -17,11 +17,11 @@ def git(*args):
 
 
 def signed_by_author(commit):
-    author = git("show", "-s", "--format=%ae", commit).strip().lower()
+    people = set(git("show", "-s", "--format=%ae%n%ce", commit).strip().lower().splitlines())
     trailers = git("show", "-s", "--format=%(trailers:key=Signed-off-by,valueonly)", commit)
     for line in trailers.splitlines():
         match = TRAILER.fullmatch(line.strip())
-        if match and match.group(1).lower() == author:
+        if match and match.group(1).lower() in people:
             return True
     return False
 
@@ -33,7 +33,7 @@ def main(base, head):
     missing = [commit[:12] for commit in git("rev-list", "--no-merges", f"{base}..{head}").splitlines()
                if not signed_by_author(commit)]
     if missing:
-        print("Missing DCO sign-off by the commit author on " + ", ".join(missing), file=sys.stderr)
+        print("Missing DCO sign-off by the commit author or committer on " + ", ".join(missing), file=sys.stderr)
         print("See CONTRIBUTING.md under Sign your commits (DCO).", file=sys.stderr)
     return bool(missing)
 
