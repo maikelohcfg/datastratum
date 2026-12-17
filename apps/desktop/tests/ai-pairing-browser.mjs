@@ -545,6 +545,19 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     assert.equal(await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Remembered access" }) }).locator("dd").innerText(),
       "Warehouse / sales\nResumes without asking you when Claude Code reconnects with its saved key. Pause or Forget to stop that.", "remembered access is shown, not None");
+    // Last activity comes from the host's recent activity lines for exactly
+    // this assistant's client ids; without such a line the row says so.
+    const lastActivity = card => card.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Last activity" }) }).locator("dd");
+    const codexAt = await p.evaluate(() => window.pairFixture.activity.filter(line => /^\S+ · Client codex-no · /.test(line) && !line.startsWith("Summary")).at(-1).split(" · ")[0]);
+    assert.equal(await lastActivity(codex).locator("time").getAttribute("datetime"), codexAt);
+    assert.match(await lastActivity(codex).innerText(), /\d{1,2}:\d{2}/);
+    assert.equal(await lastActivity(claude).innerText(), "None in recent activity");
+    const before = await claude.evaluate(card => card.getBoundingClientRect().height);
+    await fixture(p, () => { window.pairFixture.activity.push(new Date().toISOString() + " · Client claude · Assistant paused"); window.pairFixture.poll(); });
+    await lastActivity(claude).locator("time").waitFor();
+    assert.equal(await claude.evaluate(card => card.getBoundingClientRect().height), before, "the card keeps its height when activity appears");
+    await fixture(p, () => { window.pairFixture.activity.pop(); window.pairFixture.poll(); });
+    await lastActivity(claude).getByText("None in recent activity", { exact: true }).waitFor();
     // Remembered access can be paused while the assistant is offline.
     await claude.getByRole("button", { name: "Pause access" }).click();
     await claude.getByRole("button", { name: "Resume access" }).waitFor();

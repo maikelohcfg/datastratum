@@ -38,7 +38,24 @@ function activeSql(summary: McpAssistantSummary, grant: McpAccessGrant) {
   return !!sql && sql.status === "active" && live(sql.expiresAt);
 }
 
+// The latest time per client id prefix in the host's recent activity (the
+// last 48 journal events, each "<UTC time> · Client <first 8 characters of
+// the id> · …"). A prefix counts only if exactly one known client has it.
+function lastSeen(state: McpClientsState) {
+  const owners = new Map<string, number>();
+  for (const c of state.clients) owners.set(c.id.slice(0, 8), (owners.get(c.id.slice(0, 8)) ?? 0) + 1);
+  const latest = new Map<string, string>();
+  for (const line of state.activity) {
+    const m = eventLine.exec(line);
+    if (!m || owners.get(m[2]) !== 1 || !Number.isFinite(Date.parse(m[1]))) continue;
+    const seen = latest.get(m[2]);
+    if (!seen || Date.parse(m[1]) > Date.parse(seen)) latest.set(m[2], m[1]);
+  }
+  return latest;
+}
+
 export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assistant[] {
+  const seen = lastSeen(state);
   const byKey = new Map<string, McpClient[]>();
   for (const client of state.clients) {
     const key = client.clientKeyFingerprint ? "key:" + client.clientKeyFingerprint : "label:" + client.label;
@@ -66,8 +83,8 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
     const remembered = (state.persistent ?? []).filter(item => ids.has(item.clientId));
     const pauseState = new Map(summaries.map(s => [s.clientId, s.paused]));
     for (const item of remembered) if (!pauseState.has(item.clientId)) pauseState.set(item.clientId, item.paused);
-    const times = summaries.map(s => (s as { lastActivityAt?: unknown }).lastActivityAt)
-      .filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).sort();
+    const times = registrations.map(c => seen.get(c.id.slice(0, 8)))
+      .filter((t): t is string => !!t).sort((x, y) => Date.parse(x) - Date.parse(y));
     return {
       key, registrations, sessions, summaries, grants, label: registrations[registrations.length - 1].label,
       primary: sessions[sessions.length - 1] ?? registrations[registrations.length - 1],
@@ -165,7 +182,7 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended
         })()}</>
         : "None"}</dd></div>
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
-      <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time> : "None in this session"}</dd></div>
+      <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{when(a.lastActivity)}</time> : "None in recent activity"}</dd></div>
     </dl>
     <div className="ai-buttons">
       {/* Every button is always present, so the row never rewraps. */}
