@@ -35,7 +35,7 @@ The [release workflow](.github/workflows/release.yml):
 - signs when signing secrets exist; otherwise Windows and Linux are unsigned and the macOS app, CLI, companion and DuckDB framework are signed ad hoc, which the workflow verifies;
 - confirms the licence files in every installer, writes a `.sha256` and an SPDX 2.3 inventory per installer and one `SHA256SUMS`;
 - records build provenance attestations for every installer once the repository is public;
-- creates one **draft** release on the built commit, checks that GitHub holds exactly the verified files and deletes the draft if not, marked as a prerelease below 1.0, with notes that state per platform what the signing means for the person installing it.
+- creates one **draft** release on the built commit, checks that GitHub holds exactly the verified files (names, sizes and SHA-256 digests) and deletes the draft if not, marked as a prerelease below 1.0, with notes that state per platform what the signing means for the person installing it.
 
 If any platform fails, no release is created. Fix the cause on `main` and run it again with the same version: no tag exists until a draft is published.
 

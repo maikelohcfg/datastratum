@@ -125,11 +125,17 @@ assemble collect --dist "$sandbox/other" --output "$sandbox/out-release" --versi
 # The uploaded draft must hold exactly the release files.
 listing() {
   "$python" - "$sandbox/release" "$@" <<'PY'
-import json, sys
+import hashlib, json, sys
 from pathlib import Path
 files = sorted(Path(sys.argv[1]).iterdir())
 drop = sys.argv[2] if len(sys.argv) > 2 else ""
-assets = [{"name": f.name, "size": f.stat().st_size, "state": "uploaded"} for f in files if f.name != drop]
+assets = [{"name": f.name, "size": f.stat().st_size, "state": "uploaded",
+           "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()} for f in files if f.name != drop]
+if drop == "nodigest":
+    for asset in assets:
+        del asset["digest"]
+if drop == "baddigest":
+    assets[0]["digest"] = "sha256:" + "0" * 64
 drafts = [{"id": 41, "draft": True, "tag_name": "v1.2.3", "assets": assets}]
 if drop == "twice":
     drafts.append(dict(drafts[0], id=42))
@@ -143,6 +149,27 @@ listing twice > "$sandbox/listing.json"
 refuse assemble uploaded --release "$sandbox/release" --tag v1.2.3 < "$sandbox/listing.json"
 listing > "$sandbox/listing.json"
 refuse assemble uploaded --release "$sandbox/release" --tag v9.9.9 < "$sandbox/listing.json"
+listing baddigest > "$sandbox/listing.json"
+refuse assemble uploaded --release "$sandbox/release" --tag v1.2.3 < "$sandbox/listing.json"
+test "$(listing nodigest | assemble uploaded --release "$sandbox/release" --tag v1.2.3)" = 41 || fail "listing without digests"
+# The failure path lists the drafts to delete for a tag, and only those.
+test "$(listing twice | assemble drafts --tag v1.2.3 | tr '\n' ' ')" = '41 42 ' || fail "drafts for the tag"
+test -z "$(listing | assemble drafts --tag v1.2.2)" || fail "a published release is not a draft"
+printf '{"id": 1}' > "$sandbox/listing.json"
+refuse assemble drafts --tag v1.2.3 < "$sandbox/listing.json"
+# gh refuses --slurp together with --jq or --template before sending anything,
+# so no workflow may combine them.
+"$python" - "$root"/.github/workflows/*.yml <<'PY' || fail "a workflow combines gh --slurp with --jq or --template"
+import re, sys
+bad = []
+for name in sys.argv[1:]:
+    text = re.sub(r"\\\n\s*", " ", open(name, encoding="utf-8").read())
+    for number, line in enumerate(text.splitlines(), 1):
+        if "gh api" in line and "--slurp" in line and re.search(r"(--jq|--template|\s-q\s|\s-t\s)", line):
+            bad.append(f"{name}: {line.strip()}")
+if bad:
+    sys.exit("\n".join(bad))
+PY
 
 # --- MSIX ------------------------------------------------------------------
 msix() { "$python" "$root/scripts/release/msix.py" "$@"; }

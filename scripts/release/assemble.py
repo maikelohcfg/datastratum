@@ -210,24 +210,37 @@ def notes(release, version, commit, repository, run_url, attested, signing):
     return "\n".join(lines)
 
 
+def drafts(tag, listing):
+    """Return the ids of every draft for TAG in a slurped releases listing."""
+    pages = json.loads(listing)
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise AssemblyError("Unexpected releases listing")
+    return [r["id"] for page in pages for r in page
+            if isinstance(r, dict) and r.get("draft") and r.get("tag_name") == tag]
+
+
 def uploaded(release, tag, listing):
     """Return the id of the draft for TAG if its assets match RELEASE exactly.
 
     LISTING is the output of `gh api --paginate --slurp repos/OWNER/NAME/releases`.
     """
     pages = json.loads(listing)
-    drafts = [r for page in pages for r in page if r.get("draft") and r.get("tag_name") == tag]
-    if len(drafts) != 1:
-        raise AssemblyError(f"Expected one draft for {tag}, found {len(drafts)}")
-    draft = drafts[0]
-    expected = {p.name: p.stat().st_size for p in release.iterdir() if p.is_file()}
-    found = {a["name"]: a["size"] for a in draft.get("assets", []) if a.get("state") == "uploaded"}
-    if found != expected:
-        missing = sorted(set(expected) - set(found))
-        extra = sorted(set(found) - set(expected))
-        changed = sorted(n for n in set(expected) & set(found) if expected[n] != found[n])
+    matching = [r for page in pages for r in page if r.get("draft") and r.get("tag_name") == tag]
+    if len(matching) != 1:
+        raise AssemblyError(f"Expected one draft for {tag}, found {len(matching)}")
+    draft = matching[0]
+    expected = {p.name: (p.stat().st_size, "sha256:" + sha256(p)) for p in release.iterdir() if p.is_file()}
+    # GitHub reports a sha256 digest for each asset; an older API without it
+    # leaves the size as the only check.
+    found = {a["name"]: (a["size"], a.get("digest")) for a in draft.get("assets", []) if a.get("state") == "uploaded"}
+    missing = sorted(set(expected) - set(found))
+    extra = sorted(set(found) - set(expected))
+    changed = sorted(n for n in set(expected) & set(found)
+                     if found[n][0] != expected[n][0] or found[n][1] not in (None, expected[n][1]))
+    if missing or extra or changed:
         raise AssemblyError(
-            f"Draft {draft['id']} does not match the release files: missing {missing}, extra {extra}, size {changed}"
+            f"Draft {draft['id']} does not match the release files: missing {missing}, extra {extra}, "
+            f"size or digest {changed}"
         )
     return draft["id"]
 
@@ -250,10 +263,15 @@ def main(argv=None):
     u = commands.add_parser("uploaded", help="check a draft's assets; reads the releases listing on stdin")
     u.add_argument("--release", type=Path, required=True)
     u.add_argument("--tag", required=True)
+    d = commands.add_parser("drafts", help="print the ids of the drafts for TAG; reads the releases listing on stdin")
+    d.add_argument("--tag", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "uploaded":
             print(uploaded(args.release, args.tag, sys.stdin.read()))
+        elif args.command == "drafts":
+            for draft_id in drafts(args.tag, sys.stdin.read()):
+                print(draft_id)
         elif args.command == "collect":
             sums, signing = collect(args.dist, args.output, args.version)
             print("".join(sums), end="")
