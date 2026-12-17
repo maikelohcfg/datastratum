@@ -28,7 +28,7 @@ export function AppearanceButton(){
     choice=value;apply();
     try{localStorage.setItem(key,value);setIssue("");}catch{setIssue("Applied for this window. Local preference storage is unavailable.");}
   }
-  return <><button type="button" className="rail-button" aria-label="Appearance" title="Appearance" aria-haspopup="dialog" onClick={()=>setOpen(true)}>
+  return <><button type="button" className="rail-button" title="Theme" aria-haspopup="dialog" onClick={()=>setOpen(true)}>
     <Icon name="appearance"/><span>Theme</span></button>
     {open && <TableDialog compact title="Appearance" close={()=>setOpen(false)} footer={<button type="button" className="td-primary" onClick={()=>setOpen(false)}>Done</button>}>
       <fieldset className="appearance-options"><legend>Cobalt theme</legend>{(["system","light","dark"] as const).map(value=><label key={value}>

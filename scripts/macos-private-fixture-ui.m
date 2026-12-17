@@ -29,7 +29,8 @@ int main(int argc, const char *argv[]) {
                 actionName = @"Configure one turn";
             } else {
                 step(@"Checking the fixture entry in the connected database overview");
-                press(mongoControl(@"postgres"));
+                expandExplorerBranch(@"Database tools");
+                press(mongoControl(@"Database overview"));
                 waitName(@"Private fixture", @"AXHeading", NO);
                 actionName = @"Create private fixture…";
                 waitName(@"Open a saved PostgreSQL connection to create a private fixture.", nil, NO);

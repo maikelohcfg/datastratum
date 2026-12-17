@@ -70,7 +70,7 @@ export function DiagramFind({ noun, query, setQuery, available, search, local, i
   const open = !!needle && available && focused;
   const optionId = (index: number) => `${listId}-${index}`;
   const activeId = open && active >= 0 && active < candidates.length ? optionId(active) : undefined;
-  const label = `Find ${noun}`;
+  const label = native && noun === "tables" ? "Find any table" : `Find ${noun}`;
   useEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId]);

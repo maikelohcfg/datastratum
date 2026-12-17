@@ -31,8 +31,10 @@ def verify_saved(executable, fixture, state, capture, destination):
             command.extend(("--screenshot", str(capture)))
         subprocess.run(command, cwd=REPO, env=env, timeout=220, check=True)
         with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-            old = db.execute("PRAGMA user_version").fetchone() == (3,)
-            common, direct = ("connection_profile", "mongo_profile") if old else ("saved_profile", "direct_profile")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            old = version == 3
+            common = "connection_profile" if old else "saved_profile" if version < 6 else "server_profile"
+            direct = "mongo_profile" if old else "direct_profile"
             profiles = db.execute("SELECT c.id,c.revision,c.storage,c.native_ref,m.auth_database,m.ca_sha256,m.ca_pem "
                                   f"FROM {common} c JOIN {direct} m ON m.profile_id=c.id").fetchall()
         if len(profiles) != 1 or profiles[0][1:] != (1, "session", None, AUTH_DATABASE, digest, pem):

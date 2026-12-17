@@ -73,7 +73,16 @@ export async function verifyPostgresAdmin(browser,origin,watch) {
     await roster.getByLabel("Session filter").selectOption("all");await roster.getByRole("searchbox").fill("DS_BATCH");
     await note("1–4 of 6",roster);await b("Next",roster).click();await note("5–6 of 6",roster);
     await roster.getByRole("searchbox").fill("missing");await note("No matching sessions",roster);
-    await roster.getByRole("searchbox").fill("4401");await b("Inspect PID 4401",roster).click();
+    await roster.getByRole("searchbox").fill("4401");
+    const focused = await b("Inspect PID 4401",roster).evaluate(async button => {
+      button.focus();
+      button.click();
+      // After React commits, the next keystroke must already reach the inspector.
+      // A delayed focus can steal End from a user who moved back to the tabs.
+      await Promise.resolve();
+      return document.activeElement.textContent;
+    });
+    assert.equal(focused,"PID 4401");
     await section("Sessions").press("End");await note("Effective privileges",grants);
     await grants.getByLabel("Inspect scope").selectOption({label:"Schema · dispatch"});await note("USAGE",grants);
     await grants.getByLabel("Inspect scope").selectOption({label:"Table · dispatch.orders"});

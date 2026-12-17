@@ -2,6 +2,8 @@
 
 **December 2, 2026 · Product baseline `2a76bd7` · Technical preview 0.1.0**
 
+For subsequent results, see the [verification guide](verification/README.md) and [cross-engine desktop QA](verification/workbench-qa-2026-12-09.md).
+
 This note records where the technical preview stands: what works, what has been verified, and what remains before a release. DataStratum is a technical preview and is not production-ready. Start with the [accepted implementation plan](implementation-plan.md). It defines milestones M0–M8, dependencies and the ten POC scenarios. The repository contains a working desktop product. The shortest path to a releasable POC is to package the latest security fixes, complete SQL Server and Windows workspace qualification, and close the platform and performance gates. A separate QA contributor exercised all ten scenarios on the preceding candidate. Eight met their functional criteria. [Independent results and receipt IDs](verification/independent-reproduction.md)
 
 ## Establish the baseline

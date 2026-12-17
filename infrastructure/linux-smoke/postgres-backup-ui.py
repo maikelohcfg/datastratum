@@ -178,7 +178,7 @@ class BackupSurface(snapshot.SnapshotSurface):
                 receipt = self.wait(
                     "saved restore receipt",
                     lambda n: (
-                        n.get_role_name() == "push button"
+                        n.get_role_name() in ("button", "push button")
                         and "orders_recovery" in n.get_name()
                         and "restore" in n.get_name().lower()
                     ),

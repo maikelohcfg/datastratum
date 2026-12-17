@@ -38,6 +38,22 @@ function admitted(context: WorkbenchContext, selected: FileSelection, access: Fi
 /** Read one workspace's status. A pane names its own workspace, never the one on screen. */
 const read = (workspace?: string | null) => invoke<WorkbenchContext>("workbench_context", { retry: false }, { workspace });
 export const sqliteApi = {
+  async sample(workspace: string) {
+    const requestId = crypto.randomUUID();
+    const matches = (result: WorkbenchContext | null) => result?.state === "sqlite" && result.receipt?.sample
+      && result.receipt.requestId === requestId && !!result.receipt.sessionId && result.receipt.access === "read_write"
+      ? result : null;
+    try {
+      const result = matches(await invoke<WorkbenchContext>("sqlite_sample_open", { requestId }, { workspace }));
+      if (result) return result;
+    } catch (error) {
+      if (nativeProblem(error) && error.kind !== "uncertain") throw error;
+    }
+    // A lost acknowledgement must never create another sample or adopt an unrelated file.
+    const existing = matches(await read(workspace).catch(() => null));
+    if (existing) return existing;
+    throw new Error("The sample could not be confirmed. Check Explorer before trying again.");
+  },
   async pick(intent: FileIntent, workspace?: string | null) {
     const selected = await invoke<FileSelection | null>("sqlite_file_pick", { intent }, { workspace });
     if (!selected) return null;

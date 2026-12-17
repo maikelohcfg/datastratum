@@ -1,6 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { Icon } from "./icons";
 import "./grid-edit-controls.css";
+import "./compact-grid.css";
 
 export type GridValueKind = "text" | "long_text" | "boolean" | "enum" | "integer" | "decimal" | "json" | "date" | "time" | "datetime";
 
@@ -33,14 +34,50 @@ type ValueProps = {
   placeholder?: string;
   invalid?: boolean;
   pickerIcons?: boolean;
+  describedBy?: string;
+  dateTimeSeparator?: "T" | " ";
   inputRef?: Ref<Input>;
 };
 
+// Keep the typed date and time intact, including offsets and the engine's
+// date-time separator. The pickers only replace the part they edit.
+function TemporalInput({ label, nativeType, kind, value, onChange, dateTimeSeparator, pickerIcons, inputRef, ...props }:
+  Omit<ValueProps, "kind" | "options"> & { kind: "date" | "time" | "datetime" }) {
+  const date = /^(\d{4,}-\d{2}-\d{2})(?=$|[Tt ])([Tt]| +)?/.exec(value);
+  const timeText = kind === "datetime" && date ? value.slice(date[0].length) : value;
+  const clock = /^((?:[01]\d|2[0-3]):[0-5]\d)(:(?:[0-5]\d|60)(?:\.\d+)?)?( ?(?:[+-]\d{2}(?::?\d{2}){0,2}|[a-z][a-z_0-9/+\-]*))?$/i.exec(timeText);
+  const pickerClock = clock && !/^(?:am|pm)$/i.test(clock[3]?.trim() ?? "") ? clock : null;
+  const offsetRequired = /^datetimeoffset\b/i.test(nativeType);
+  const separator = date?.[2] ?? dateTimeSeparator ?? (/^(?:datetime2|datetimeoffset|smalldatetime)\b/i.test(nativeType) ? "T" : " ");
+  const defaultOffset = offsetRequired ? "+00:00" : "";
+  const clockAvailable = (kind !== "datetime" || !!date) && (!timeText || !!pickerClock);
+  return <span className="grid-value-temporal">
+    <input aria-label={label} aria-describedby={props.describedBy} aria-invalid={props.invalid || undefined}
+      data-dialog-autofocus={props.autoFocus || undefined}
+      value={value} disabled={props.disabled} autoFocus={props.autoFocus} maxLength={props.maxLength}
+      onChange={event => onChange(event.target.value)} spellCheck={false}
+      ref={inputRef as Ref<HTMLInputElement>} autoComplete="off"
+      placeholder={kind === "time" ? "HH:mm:ss" : kind === "date" ? "YYYY-MM-DD" : "YYYY-MM-DD" + separator + "HH:mm:ss"}/>
+    {kind !== "time" && <TemporalPicker type="date" label={label} value={date?.[1] ?? ""} disabled={props.disabled} icon={pickerIcons}
+      pick={picked => {
+        if (!picked) return;
+        onChange(kind === "date" ? picked : picked + separator + (date && timeText ? timeText : "00:00:00" + defaultOffset));
+      }}/>}
+    {kind !== "date" && <TemporalPicker type="time" label={label} value={pickerClock?.[1] ?? ""}
+      disabled={props.disabled || !clockAvailable} icon={pickerIcons}
+      pick={picked => {
+        if (!picked || !clockAvailable) return;
+        onChange((kind === "datetime" ? date![1] + separator : "") + picked.slice(0, 5) +
+          (pickerClock?.[2] ?? ":00") + (pickerClock?.[3] ?? defaultOffset));
+      }}/>}
+  </span>;
+}
+
 export function GridValueInput({label, nativeType, kind = gridValueKind(nativeType), options = [], value, onChange, disabled, autoFocus,
-  maxLength, singleLine, unselected, placeholder, invalid, pickerIcons, inputRef}: ValueProps) {
+  maxLength, singleLine, unselected, placeholder, invalid, pickerIcons, describedBy, dateTimeSeparator, inputRef}: ValueProps) {
   const attributes = {
-    "aria-label": label, "aria-invalid": invalid || undefined, "data-dialog-autofocus": autoFocus || undefined,
-    value, disabled, autoFocus,
+    "aria-label": label, "aria-describedby": describedBy, "aria-invalid": invalid || undefined,
+    "data-dialog-autofocus": autoFocus || undefined, value, disabled, autoFocus,
     onChange: (event: React.ChangeEvent<Input>) => onChange(event.target.value),
   };
   if (kind === "boolean" || (kind === "enum" && options.length)) {
@@ -58,25 +95,9 @@ export function GridValueInput({label, nativeType, kind = gridValueKind(nativeTy
     return <textarea {...text} placeholder={placeholder} ref={inputRef as Ref<HTMLTextAreaElement>} rows={2}/>;
   }
   if (kind === "date" || kind === "time" || kind === "datetime") {
-    const parsedDate = /^\d{4}-\d{2}-\d{2}/.exec(value)?.[0] ?? "";
-    const clockStart = kind === "datetime" ? 11 : 0;
-    const parsedClock = /^\d{2}:\d{2}/.exec(value.slice(clockStart))?.[0] ?? "";
-    return <span className="grid-value-temporal">
-      <input {...text} ref={inputRef as Ref<HTMLInputElement>} autoComplete="off"
-        placeholder={kind === "time" ? "HH:mm:ss" : kind === "date" ? "YYYY-MM-DD" : "YYYY-MM-DD HH:mm:ss"}/>
-      {kind !== "time" && <TemporalPicker type="date" label={label} value={parsedDate} disabled={disabled} icon={pickerIcons}
-        pick={picked => {
-          if (!picked) return;
-          if (kind === "datetime") onChange(picked + (parsedDate && value.length > 10 ? value.slice(10) : " 00:00:00"));
-          else onChange(picked);
-        }}/>}
-      {kind !== "date" && <TemporalPicker type="time" label={label} value={parsedClock}
-        disabled={disabled || kind === "datetime" && !parsedDate} icon={pickerIcons}
-        pick={picked => {
-          if (!picked) return;
-          onChange(value.slice(0, clockStart) + picked + (parsedClock ? value.slice(clockStart + 5) : ":00"));
-        }}/>}
-    </span>;
+    return <TemporalInput label={label} nativeType={nativeType} kind={kind} value={value} onChange={onChange}
+      disabled={disabled} autoFocus={autoFocus} maxLength={maxLength} describedBy={describedBy} invalid={invalid}
+      dateTimeSeparator={dateTimeSeparator} pickerIcons={pickerIcons} inputRef={inputRef}/>;
   }
   return <input {...text} ref={inputRef as Ref<HTMLInputElement>} autoComplete="off"
     placeholder={placeholder} inputMode={kind === "decimal" || kind === "integer" ? "decimal" : undefined}/>;
@@ -106,18 +127,24 @@ export type GridEditDirection = "forward" | "backward" | "down";
 
 export function gridEditKey(event: KeyboardEvent, {cancel, accept}: {
   cancel: () => void;
-  accept: (direction: GridEditDirection) => void;
+  accept: (direction: GridEditDirection) => boolean | void;
 }) {
-  if (event.nativeEvent.isComposing) return;
+  if (event.defaultPrevented || event.nativeEvent.isComposing) return;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
     cancel();
-  } else if (event.key === "Tab" || event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    event.stopPropagation();
-    accept(event.key === "Enter" ? "down" : event.shiftKey ? "backward" : "forward");
+    return;
   }
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  if (!(target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement && target.type === "text")) return;
+  const tab = event.key === "Tab";
+  if (!tab && (event.key !== "Enter" || event.shiftKey)) return;
+  if (tab && !event.shiftKey && target.closest(".grid-value-temporal")?.querySelector(".grid-value-picker:enabled")) return;
+  event.stopPropagation();
+  const applied = accept(tab ? event.shiftKey ? "backward" : "forward" : "down");
+  if (!tab || applied !== false) event.preventDefault();
 }
 
 export function useGridSelection() {

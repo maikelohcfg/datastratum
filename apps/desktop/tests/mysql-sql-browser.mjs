@@ -40,6 +40,12 @@ export function installSqlHost() {
     if(text==="COMMIT"||text==="ROLLBACK")doc.transaction="idle";
     if(text==="SET autocommit=0")doc.autocommit=false;
     if(text.includes("absent_column")){Object.assign(step,{state:"failed",code:1054,sqlstate:"42S22",message:"Unknown column in field list."});return;}
+    if(text.includes("fixture_scalar_error")){
+      // Some servers announce columns before reporting a failed scalar subquery.
+      Object.assign(step,{state:"failed",code:1242,sqlstate:"21000",message:"A subquery returned more than one row. Check that it returns a single value.",
+        results:[{rows:"0",pages:1,limited:false,incomplete:true}]});
+      return;
+    }
     if(text==="COMMIT" && f.loseCommit){
       Object.assign(doc,{available:false,autocommit:null,transaction:"unknown"});
       Object.assign(step,{state:"outcome_unknown",message:"The connection ended before acknowledgement."}); return;
@@ -64,7 +70,8 @@ export function installSqlHost() {
   }
   f.finish=(id,outcome)=>{
     const e=f.editors[id], batch=e.batch, running=batch.statements.find(s=>s.state==="running" || s.state==="cancelling");
-    if(outcome==="cancelled") Object.assign(running,{state:"cancelled",code:1317,sqlstate:"70100",message:"Query execution was interrupted."});
+    if(outcome==="cancelled") Object.assign(running,{state:"cancelled",code:1317,sqlstate:"70100",message:"Query execution was interrupted.",
+      results:[{rows:"0",pages:1,limited:false,incomplete:true}]});
     else finish(e,running,runSql.get(id));
     for(const step of batch.statements) if(step.state==="queued")step.state="not_run";
     batch.active=false;
@@ -204,6 +211,10 @@ async function exercise(browser,origin,watch,family) {
       await page.locator("#mysql-catalog-query").click();
     }else await page.locator("#mysql-new-query").click();
     await editor(1).waitFor();assert.equal(await button("Run statement").isDisabled(),true);assert.deepEqual(await starts(),[]);
+    const execution=page.getByRole("group",{name:"Run on Fixture development / datastratum_fixture · Development",exact:true});
+    await execution.waitFor();
+    assert.equal(await execution.locator(".target-tag").getAttribute("data-environment"),"development");
+
     if(family==="MySQL")assert.deepEqual(await page.evaluate(()=>window.mysqlCatalog.calls),[],"A query can open on the saved receipt before any catalog read.");
     await declare(script,statements);await setText(1,script);await run();assert.equal((await starts())[0].sql,script);
     await grid.waitFor();
@@ -230,6 +241,13 @@ async function exercise(browser,origin,watch,family) {
     }
     await by("notes","1, NULL").focus();await page.keyboard.press("Enter");await dialog("Inspect value").getByText("SQL NULL",{exact:true}).waitFor();await page.keyboard.press("Escape");
     await page.setViewportSize({width:1440,height:900});
+    const pagesBeforeError=(await calls("page")).length;
+    await setText(1,"SELECT (SELECT id FROM fixture_scalar_error);");await run();
+    await tab("Statement 1 · Failed").waitFor();
+    assert.equal(await tab("Messages").getAttribute("aria-selected"),"true","Column headers without any rows must not hide an error.");
+    await note("1242 · SQLSTATE 21000").waitFor();
+    await note("A subquery returned more than one row. Check that it returns a single value.").waitFor();
+    assert.equal((await calls("page")).length,pagesBeforeError,"No automatic page read for a failed statement with only headers.");
     if(family==="MariaDB"){
       await setText(1,"SELECT seq, payload FROM fixture_large_result");await run();
       await page.getByText("Rows 1–50 of 1260",{exact:true}).waitFor();
@@ -248,17 +266,17 @@ async function exercise(browser,origin,watch,family) {
       await button("Next result page").click();
       await page.getByText("Rows 1001–1260 of 1260",{exact:true}).waitFor();
       assert.ok(await button("Next result page").isDisabled());
-      await button("Export…").click();
-      await dialog("Export query result").getByText("This page contains omitted values.",{exact:true}).waitFor();
-      assert.equal(await dialog("Export query result").getByRole("radio",{name:"Current page",exact:true}).isDisabled(),true);
+      await button("Export loaded rows…").click();
+      await dialog("Export loaded rows").getByText("This page contains omitted values.",{exact:true}).waitFor();
+      assert.equal(await dialog("Export loaded rows").getByRole("radio",{name:"Current page",exact:true}).isDisabled(),true);
       assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1).source.page),{index:1,size:1000});
-      await dialog("Export query result").getByRole("button",{name:"Back",exact:true}).click();
+      await dialog("Export loaded rows").getByRole("button",{name:"Back",exact:true}).click();
       await button("Previous result page").click();
       await page.getByText("Rows 1–1000 of 1260",{exact:true}).waitFor();
-      await button("Export…").click();
-      await dialog("Export query result").getByRole("radio",{name:"Current page · 1000 rows",exact:true}).check();
+      await button("Export loaded rows…").click();
+      await dialog("Export loaded rows").getByRole("radio",{name:"Current page · 1000 rows",exact:true}).check();
       assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1).source.page),{index:0,size:1000});
-      await dialog("Export query result").getByRole("button",{name:"Back",exact:true}).click();
+      await dialog("Export loaded rows").getByRole("button",{name:"Back",exact:true}).click();
       assert.equal((await starts()).length,runId);
       const resized=(await calls("page")).slice(-3);
       assert.equal(new Set((await calls("page")).slice(-7).map(call=>call.runId)).size,1);
@@ -298,18 +316,18 @@ async function exercise(browser,origin,watch,family) {
       const savedRun=await page.evaluate(()=>window.mysqlSql.editors["mysql-sql-1"].batch.id);
       const runCount=(await starts()).length;
       await setText(1,"SELECT 999;");
-      await footer.getByRole("button",{name:"Run and export all rows…",exact:true}).click();
-      const reviewedCap=dialog("Run and export").getByLabel("SQL to execute",{exact:true});
+      await footer.getByRole("button",{name:"Run again and export all rows…",exact:true}).click();
+      const reviewedCap=dialog("Run again and export").getByLabel("SQL to execute",{exact:true});
       await reviewedCap.waitFor();assert.equal(await reviewedCap.textContent(),capped[1]);
       assert.deepEqual(await page.evaluate(()=>window.mysqlSql.exports.at(-1)),{kind:"run",source:{engine:"mysql",sessionId:(await starts()).at(-1).source.sessionId,
         editorId:"mysql-sql-1",previousRunId:savedRun,sql:cappedSql,start:cappedSql.indexOf(capped[1]),end:cappedSql.length-1,bindings:[],sequence:null}});
-      await dialog("Run and export").getByRole("button",{name:"Back",exact:true}).click();
+      await dialog("Run again and export").getByRole("button",{name:"Back",exact:true}).click();
       assert.equal((await starts()).length,runCount);
       await tab("Statement 1 · Completed").click();
-      assert.equal(await footer.getByRole("button",{name:"Run and export all rows…"}).count(),0);
+      assert.equal(await footer.getByRole("button",{name:"Run again and export all rows…"}).count(),0);
       await setText(1,"SELECT * FROM fixture_failed_result_storage");await run();
       await page.locator(".sql-warning").getByText(/Temporary result storage unavailable/).waitFor();
-      assert.equal(await footer.getByRole("button",{name:"Run and export all rows…"}).count(),0);
+      assert.equal(await footer.getByRole("button",{name:"Run again and export all rows…"}).count(),0);
       await setText(1,"SELECT * FROM fixture_packet_result");await run();
       await tab("Statement 1 · Outcome unknown").waitFor();
       await note("Result packet too large").waitFor();assert.equal(await button("Open fresh query").count(),1);
@@ -325,6 +343,7 @@ async function exercise(browser,origin,watch,family) {
     const part=["SELECT 'paid; 💳' AS marker","SELECT 'it''s ready' AS phase"];
     const delim="DELIMITER $$\n"+part[0]+"$$\n"+part[1]+"$$\nDELIMITER ;";await declare(delim,part);
     await setText(1,delim);await run();const d=(await starts()).at(-1);assert.equal(d.sql,delim);assert.equal(d.scope,"all");
+    assert.equal(await note("Formatting undone.").count(),0,"A format notice belongs to the draft that produced it.");
     assert.deepEqual(await page.evaluate(()=>window.mysqlSql.dispatched.slice(-2).map(i=>i.sql)),part);
     const pair=["SELECT '💳' AS tag","SELECT 22"],two=pair.join(";\n")+";";await declare(two,pair);await setText(1,two);
     const firstLine=async()=>{
@@ -359,13 +378,13 @@ async function exercise(browser,origin,watch,family) {
     const ambiguous="/*! unsupported executable comment */ SELECT 1;";await setText(1,ambiguous);
     await note("The document has an unsupported SQL boundary.").waitFor();assert.ok(await button("Run all").isDisabled());
     await button("Transaction · Idle").click();await button("Start transaction").click();await button("Transaction · Open").waitFor();
-    await page.getByRole("group",{name:/SQL session · Query 1.*Autocommit on · Transaction open/}).waitFor();
+    await page.getByRole("contentinfo",{name:/SQL session · Query 1.*Autocommit on · Transaction open/}).waitFor();
     await button("New query tab").click();await editor(2).waitFor();await button("Transaction · Idle").waitFor();
     const owned=await calls("open");assert.deepEqual(owned[0].source,owned[1].source);assert.notEqual(owned[0].requestId,owned[1].requestId);
     await tab("Query 1").click();await button("Transaction · Open").click();await button("Rollback transaction").click();await button("Transaction · Idle").waitFor();
     await tab("Query 2").click();await setText(2,"SELECT 2;");await run();
     const second=(await starts()).at(-1);assert.equal(second.editorId,"mysql-sql-2");assert.equal(second.previousRunId,null);
-    await setText(2,"SET autocommit=0;");await run();await page.getByRole("group",{name:/SQL session · Query 2.*Autocommit off · Transaction idle/}).waitFor();
+    await setText(2,"SET autocommit=0;");await run();await page.getByRole("contentinfo",{name:/SQL session · Query 2.*Autocommit off · Transaction idle/}).waitFor();
     await setText(2,"SELECT 777;");await page.waitForFunction(()=>!document.querySelector(".mysql-query:not([hidden]) .sql-run-all")?.disabled);
     await set({defer:"mysql_editor_preview"});const beforeLate=(await starts()).length;await button("Run all").click();
     await page.waitForFunction(()=>!!window.mysqlSql.release);await tab("Query 1").click();await tab("Query 2").click();

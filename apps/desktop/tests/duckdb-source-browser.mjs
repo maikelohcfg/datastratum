@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
+import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 export function sourceHost() {
   window.isTauri = true;
@@ -230,16 +232,25 @@ function writableHost() {
     }
     if(kind==="stage"){
       const staged=args.command.changes[0];
-      snapshot.batch={version:1,changes:[{id:"change",action:"update",fields:staged.fields,original:structuredClone(snapshot.rows[0]),defaultValues:false}]};
+      snapshot.batch={version:snapshot.batch.version+1,changes:[{id:"change",action:"update",fields:staged.fields,original:structuredClone(snapshot.rows[0]),defaultValues:false}]};
+      snapshot.batchReview=null;snapshot.batchReceipt=null;
     }
     if(kind==="review"){
-      snapshot.batchReview={id:"review",version:1,tabId:args.dataId,statements:[{changeId:"change",sql:"UPDATE analytics.main.type_samples SET exact_integer = CAST(? AS BIGINT) WHERE id = CAST(? AS INTEGER)",parameters:[{label:"exact_integer",nativeType:"BIGINT",value:snapshot.batch.changes[0].fields[0].value}]}]};
+      snapshot.batchReview={id:"review",version:snapshot.batch.version,tabId:args.dataId,statements:[{changeId:"change",sql:"UPDATE analytics.main.type_samples SET exact_integer = CAST(? AS BIGINT) WHERE id = CAST(? AS INTEGER)",parameters:[{label:"exact_integer",nativeType:"BIGINT",value:snapshot.batch.changes[0].fields[0].value}]}]};
     }
-    if(kind==="apply"){
+    if(kind==="apply" && window.duckConflict){
+      // Another writer changed the captured row; nothing is written.
+      window.duckConflict=false;
+      const currentRow=structuredClone(snapshot.rows[0]);currentRow[1]={kind:"int64",value:"7"};
+      snapshot.batchReceipt={reviewId:"review",state:"conflict",message:"The captured row changed.",affectedRows:[],auditRecorded:true,sqlstate:null,changeId:"change",currentRow,currentRead:true,currentVersion:null,originalVersion:null,matchedRows:"0"};
+    }else if(kind==="apply"){
       snapshot.batchReceipt={reviewId:"review",state:"committed",message:"DuckDB committed the reviewed transaction.",affectedRows:["1"],auditRecorded:true,sqlstate:null,changeId:null,currentRow:null,currentRead:false,currentVersion:null,originalVersion:null,matchedRows:null};
       snapshot.rows[0][1].value=snapshot.batch.changes[0].fields[0].value;
       snapshot.batch.changes=[];
       snapshot.batchReview=null;
+    }
+    if(kind==="discard"){
+      snapshot.batch={version:snapshot.batch.version+1,changes:[]};snapshot.batchReview=null;snapshot.batchReceipt=null;
     }
     snapshot.version++;
     return structuredClone(snapshot);
@@ -249,6 +260,7 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   try {
     watch(page);
+    await page.addInitScript(closeReviewHost);
     await page.addInitScript({content:`(${sourceHost.toString()})();(${writableHost.toString()})();`});
     await page.goto(origin);
     const button=name=>page.getByRole("button",{name,exact:true});
@@ -260,9 +272,38 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     const receipt=page.getByRole("region",{name:"DuckDB connection receipt"});
     await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
     const cell=page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9007199254740993",exact:true});
+    await cell.waitFor();
+    await page.setViewportSize({width:760,height:500});
+    await assertVisibleRows(page.locator(".mt-grid-clip:visible"));
+    assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
+    await page.setViewportSize({width:1440,height:900});
     await cell.press("F2");
     const edit=page.getByRole("textbox",{name:"Value for exact_integer",exact:true});
     await edit.fill("9223372036854775806");
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();
+    const dataTab=page.getByRole("tab",{name:/^Table Data · /});
+    await dataTab.click();
+    assert.equal(await edit.inputValue(),"9223372036854775806");
+    assert.ok(await button("Refresh rows").isDisabled());
+    // The open editor names its table, column and row key. Paging and filtering wait for it.
+    const data=page.locator(".duck-data-workspace:visible");
+    assert.equal(await data.locator("h1").innerText(),"type_samples");
+    await data.getByRole("region",{name:"exact_integer",exact:true}).getByText("id = 1",{exact:true}).waitFor();
+    for(const control of [button("Filter rows"),page.getByRole("combobox",{name:"Rows per page",exact:true}),page.getByRole("textbox",{name:"Page number",exact:true})])
+      assert.ok(await control.isDisabled());
+    await page.getByRole("button",{name:/^Close Table Data · /}).click();
+    await page.getByRole("dialog",{name:"Close Table Data?"}).getByRole("button",{name:"Keep editing"}).click();
+    // Window close and Disconnect ask before discarding the open cell.
+    await page.waitForFunction(()=>window.closeReview.pending()===true);
+    await page.evaluate(()=>window.closeReview.trigger({ticket:"duckdb-cell",quit:false,windows:1}));
+    await page.getByRole("dialog",{name:"Close this window?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.closeReview.decisions()),[{ticket:"duckdb-cell",discard:false}]);
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();await button("Disconnect").click();
+    await page.getByRole("dialog",{name:"Disconnect this source?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    await dataTab.click();
+    assert.equal(await edit.inputValue(),"9223372036854775806");
+    assert.equal((await page.evaluate(()=>window.duck.calls.filter(([name])=>name==="workbench_disconnect").length)),0);
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,0);
     await edit.press("Enter");
     await edit.press("Tab");
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,0);
@@ -270,10 +311,25 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     await page.getByText("DuckDB committed the reviewed transaction.",{exact:true}).waitFor();
     await page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9223372036854775806",exact:true}).waitFor();
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,1);
+    await page.waitForFunction(()=>window.closeReview.pending()===false);
+    // Save cell staged one update bound to the captured row handle and version; the native change kept the original row.
+    const saved=(await page.evaluate(()=>window.writeCalls)).find(c=>c.kind==="stage");
+    assert.deepEqual(saved,{kind:"stage",version:1,changes:[{kind:"update",rowId:"row-1",fields:[{column:1,value:"9223372036854775806"}]}]});
     await page.getByRole("gridcell",{name:"notes, row 1, VARCHAR · NULL",exact:true}).press("F2");
     await page.getByRole("checkbox",{name:"Set NULL",exact:true}).uncheck();
     await page.getByRole("textbox",{name:"Value for notes",exact:true}).press("Escape");
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,1);
+    // Another writer changed the row: Save cell compares captured, current and proposed values instead of overwriting.
+    await page.evaluate(()=>{window.duckConflict=true;});
+    await page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9223372036854775806",exact:true}).press("F2");
+    await edit.fill("42");await edit.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+s":"Control+s");
+    const conflict=page.getByRole("dialog",{name:"Compare conflicting row",exact:true});
+    const compared=conflict.getByRole("row").filter({has:page.getByRole("rowheader",{name:"exact_integer",exact:true})});
+    assert.match(await compared.innerText(),/^exact_integer\s+9223372036854775806\s+7\s+42$/);
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,2);
+    await conflict.getByRole("button",{name:"Discard conflicting change",exact:true}).click();
+    await conflict.waitFor({state:"hidden"});
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,2);
     console.log("DuckDB opt-in, explicit keyboard save and exact cell value browser workflow passed");
   } finally { await page.close(); }
 }

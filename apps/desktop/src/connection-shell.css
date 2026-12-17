@@ -5,13 +5,26 @@
 }
 .connection-shell[data-explorer-open=false] { grid-template-columns: var(--window-rail-width) 0 minmax(0, 1fr); }
 .connection-shell::before { content: ""; grid-column: 1; grid-row: 1; background: var(--rail); }
+.window-skip {
+  position: fixed; z-index: 100; top: 10px; left: 10px;
+  transform: translateY(calc(-100% - 20px));
+}
+.window-skip:focus-within { transform: none; }
+.window-skip button {
+  padding: 10px 14px; color: var(--emphasis); background: var(--paper);
+  border: 1px solid var(--rule); border-radius: 5px; font-weight: 650;
+}
 .window-brand { grid-column: 1; grid-row: 1; z-index: 1; }
 .connection-shell:has(.connection-pane:not([hidden]) .workbench > .rail) > .window-brand { display: none; }
+.window-explorer-area {
+  grid-column: 2; grid-row: 1; min-height: 0; min-width: 0;
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
 .window-explorer {
-  grid-column: 2; grid-row: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--side);
+  grid-area: 1 / 1; min-height: 0; min-width: 0; overflow: auto; background: var(--side);
   border-right: 1px solid var(--line);
 }
-.connection-shell > .side-splitter { grid-row: 1; z-index: 5; }
+.window-explorer-area > .side-splitter { grid-area: 1 / 1; z-index: 5; }
 .window-explorer .side-heading {
   position: sticky; top: 0; z-index: 4; height: 53px; margin-bottom: 11px;
   background: var(--side); border-bottom: 1px solid var(--line);
@@ -28,11 +41,21 @@
   display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .explorer-node-label small { font-size: 10px; color: var(--muted); }
+.explorer-node-label button { min-width: 0; max-width: 100%; }
+.explorer-node-label strong { font-weight: inherit; }
+/* A retained database no longer has a parent row to identify its server. */
+.explorer-line > .described-choice .explorer-node-label small,
+.explorer-sessions > li > .explorer-line .explorer-node-label :is(bdi, small),
+.explorer-sessions > .explorer-line .explorer-node-label :is(bdi, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .window-explorer [aria-current=true] { background: var(--active); color: var(--emphasis); }
 .explorer-tree .tree-item { min-width: 0; text-align: left; }
 .explorer-tree .icon { flex-shrink: 0; }
 .explorer-tree .tree-note { margin: 4px 6px 6px; overflow-wrap: anywhere; }
 .explorer-node-action { width: 25px; height: 25px; }
+.explorer-sessions-heading { margin-top: 18px; }
 .window-explorer > .explorer-transfer { width: calc(100% - 14px); margin: 12px 7px; text-align: left; }
 .explorer-more { margin: 5px 9px; }
 .explorer-actions { position: relative; }
@@ -45,7 +68,7 @@
 .explorer-menu button:hover { background: var(--active); }
 .explorer-manual { display: grid; gap: 5px; margin: 6px; }
 .explorer-manual input { display: block; width: 100%; min-width: 0; padding: 5px; background: var(--paper); border: 1px solid var(--line); }
-.connection-content, .connection-pane { min-width: 0; min-height: 0; display: flex; flex: 1 1 0; flex-direction: column; }
+.connection-content, .connection-pane, .movement-main, .workspace-landing { min-width: 0; min-height: 0; display: flex; flex: 1 1 0; flex-direction: column; }
 .connection-content { position: relative; grid-column: 3; grid-row: 1; }
 .connection-shell .workbench { height: auto; flex: 1 1 0; min-height: 0; grid-template-columns: 0 var(--side-width) minmax(0, 1fr); }
 .connection-shell .workbench > .rail { position: fixed; inset: 0 auto 0 0; width: var(--window-rail-width); z-index: 3; }
@@ -62,7 +85,7 @@
 .window-document-tabs .editor-tab small { max-width: 100%; color: var(--muted); font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .window-document-label { display: flex; align-items: center; gap: 6px; max-width: 100%; }
 .window-document-label .icon { flex: none; }
-.connection-notice { order: 1; margin: 0; padding: 7px 14px; border-top: 1px solid var(--line); color: var(--sub); font-size: 12px; }
+.connection-notice { order: 1; margin: 0; padding: 7px 14px; border-top: 1px solid var(--line); color: var(--sub); font-size: 12px; overflow-wrap: anywhere; max-height: 30vh; overflow-y: auto; }
 .connection-notice button { margin-inline: 5px; }
 .window-show-explorer { position: absolute; bottom: 0; left: 1px; z-index: 2; background: var(--paper); }
 .window-workspace-empty { display: grid; place-content: center; justify-items: center; flex: 1; color: var(--sub); }

@@ -37,7 +37,7 @@ class PrivateFixture(transfer.TransferSurface):
         assert field.set_text_contents(path)
         self.wait(
             "the selected test destination",
-            lambda n: n.get_text_iface() is not None and n.get_text(0, 1024) == path,
+            lambda n: n.get_text_iface() is not None and ui.Atspi.Text.get_text(n, 0, 1024) == path,
             chooser,
         )
         self.action("Choose location", chooser)
@@ -53,7 +53,9 @@ class PrivateFixture(transfer.TransferSurface):
             )
         finally:
             secret[:] = bytes(len(secret))
-        self.press("postgres")
+        self.open_database_tree("Development", "postgres")
+        self.expand_explorer_branch("Database tools")
+        self.press("Database overview")
         self.press("Create private fixture…")
         self.press("Create device key…")
         self.field("Key label", None, "Support fixtures")
@@ -74,7 +76,7 @@ class PrivateFixture(transfer.TransferSurface):
         self.press("Orders · 12")
         parent = self.wait(
             "the transformed order's parent",
-            lambda n: n.get_role_name() == "push button"
+            lambda n: n.get_role_name() in ("button", "push button")
             and (n.get_name() or "").startswith("Inspect parent customer "),
         )
         self.press(parent.get_name())

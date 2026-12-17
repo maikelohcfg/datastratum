@@ -48,7 +48,7 @@ class ComparisonSurface(mcp.Surface):
         def payload(node):
             if node.get_text_iface() is None:
                 return None
-            value = node.get_text(0, 8192)
+            value = ui.Atspi.Text.get_text(node, 0, 8192)
             return (
                 value
                 if value.startswith("{")

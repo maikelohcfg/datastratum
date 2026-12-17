@@ -86,7 +86,7 @@ class Surface(transfer.TransferSurface):
         def config_text(node):
             if node.get_text_iface() is None:
                 return None
-            text = node.get_text(0, 8192)
+            text = ui.Atspi.Text.get_text(node, 0, 8192)
             return text if text.startswith("{") and '"mcpServers"' in text else None
 
         block = self.wait("installed client configuration", config_text)
@@ -102,7 +102,7 @@ class Surface(transfer.TransferSurface):
         pick = self.wait(
             "authenticated pairing request",
             lambda n: (
-                n.get_role_name() == "push button"
+                n.get_role_name() in ("button", "push button")
                 and "GTK fixture client" in n.get_name()
                 and "Confirm pairing code" in n.get_name()
             ),

@@ -31,10 +31,30 @@ export function multiHost() {
     if (!window.hostLaunchFixture) create({ state: "connected", target: t("prod", "Orders prod", "orders", "production") });
   }
   const grants = new Map();
+  const handlers = new Map();
+  let callbackId = 0;
+  if (window.hostCloseFixture) {
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    host.triggerClose = payload => handlers.get(host.closeHandler)({ event: "workbench-close-review", payload });
+  }
   const names = (names, limited = false, message = null) => ({ names, next: null, limited, message });
-  window.__TAURI_INTERNALS__ = { async invoke(cmd, args = {}, options) {
+  window.__TAURI_INTERNALS__ = {
+    ...(window.hostCloseFixture && {
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+      transformCallback(callback) { handlers.set(++callbackId, callback); return callbackId; },
+    }),
+    async invoke(cmd, args = {}, options) {
     const key = options?.headers?.["datastratum-workspace"] ?? null;
     host.calls.push({ cmd, args: structuredClone(args), key });
+    if (window.hostCloseFixture) {
+      if (cmd === "plugin:event|listen") {
+        if (args.event === "workbench-close-review") host.closeHandler = args.handler;
+        return args.handler;
+      }
+      if (cmd === "workbench_window_decide" && host.workChanged && args.discard) throw "Work changed";
+      if (cmd === "plugin:event|unlisten" || cmd === "workbench_window_changes" || cmd === "workbench_window_decide"
+        || cmd === "workbench_window_acknowledge") return;
+    }
     if (cmd === "sqlserver_launcher") return false;
     if (cmd === "workbench_window_start") return null;
     if (cmd === "workbench_window_open") return;
@@ -61,6 +81,9 @@ export function multiHost() {
     if (cmd === "data_movement_endpoints") {
       const snapshot = [...host.spaces].flatMap(([workspaceId, entry]) => {
         const target = entry.current.target;
+        const file = entry.current.receipt;
+        if (file && !file.sample) return [{ id: { workspaceId, sessionId: file.sessionId }, engine: "sqlite", name: file.name,
+          database: "main", environment: "local", writeBlocker: null }];
         return target ? [{ id: { workspaceId, sessionId: target.sessionId }, engine: target.engine === "MariaDB" ? "mariadb" : "postgres",
           name: target.connectionName, database: target.database, environment: target.environment, writeBlocker: null,
           setupBinding: `${target.connectionId}/${target.database}/${target.connectionRevision}` }] : [];
@@ -164,11 +187,53 @@ export function multiHost() {
       case "editor_snapshot": return structuredClone(host.editors.get(args.editorId)?.snapshot);
       case "editor_close": host.editors.delete(args.editorId); return;
       case "sqlite_file_pick": {
-        const file = { selectionId: "grant-" + ++host.serial, intent: args.intent, name: "local.sqlite3", path: "/fixture/local.sqlite3" };
+        const path = host.nextFilePath ?? "/fixture/local.sqlite3";
+        const file = { selectionId: "grant-" + ++host.serial, intent: args.intent, name: path.split(/[\\/]/u).at(-1), path };
         grants.set(file.selectionId, { file, key });
         return structuredClone(file);
       }
       case "sqlite_file_forget": grants.delete(args.selectionId); return;
+      case "sqlite_sample_open": {
+        if (space.current.state !== "disconnected") throw { kind: "busy", message: "Workspace occupied" };
+        space.current = { state: "sqlite", receipt: { selectionId: "sample-selection", requestId: args.requestId,
+          access: "read_write", sessionId: "sample-" + ++host.serial, name: "Sample shop", path: "", created: true,
+          sample: true, sqliteVersion: "3.54.1", sizeBytes: "24576" } };
+        if (host.loseSampleReply) { host.loseSampleReply = false; throw "Lost reply"; }
+        return structuredClone(space.current);
+      }
+      case "sqlite_file_disconnect":
+        space.current = { state: "disconnected" };
+        if (host.cleanupFailure) throw { kind: "unavailable", message: "The temporary sample file could not be removed safely." };
+        return structuredClone(space.current);
+      case "sqlite_catalog_objects":
+        return { sessionId: session, pageId: "inventory-" + session, schemaVersion: 1, offset: 0, hasNext: false,
+          objects: ["customers", "order_items", "orders", "products"].map(name => ({ name, kind: "table", objectId: session + "-" + name })) };
+      case "sqlite_table_open": {
+        if (args.pageId !== "inventory-" + session || args.objectId !== session + "-orders") throw "Wrong grant";
+        const order = (id, customer, status, date) => ({ rowId: "row-" + id, readOnlyReason: null,
+          values: [{ kind: "int64", value: id }, { kind: "int64", value: customer },
+            { kind: "text", value: status }, { kind: "text", value: date }] });
+        space.rows = [order("101", "1", "Shipped", "2026-11-25"), order("102", "2", "Processing", "2026-11-27")];
+        space.data = { sessionId: session, requestId: args.requestId, dataId: "data-" + session, objectName: "orders",
+          objectKind: "table", access: space.current.receipt.access, schemaVersion: 1, version: 1, page: 1,
+          columns: ["id", "customer_id", "status", "ordered_on"].map((name, index) => ({
+            name, declaredType: index < 2 ? "INTEGER" : "TEXT", editable: index > 0, insertable: true, nullable: false, hasDefault: false,
+          })),
+          keyColumns: [0], rows: space.rows, batch: { changes: [], version: 0 }, canDelete: true,
+          query: { filters: [], order: [], limit: 25 }, batchReview: null, batchReceipt: null, batchVerification: null,
+          hasNext: false, hasPrevious: false, limited: false, draft: null, receipt: null, readOnlyReason: null, readError: null };
+        return structuredClone(space.data);
+      }
+      case "sqlite_table_grid": {
+        if (args.command.kind !== "query" || args.dataId !== space.data.dataId || args.version !== space.data.version) throw "Unexpected sample change";
+        const { query } = args.command;
+        space.data.query = query;
+        space.data.rows = space.rows.filter(row => query.filters.every(f => row.values[f.column].value === f.value.value));
+        space.data.version++;
+        return structuredClone(space.data);
+      }
+      case "sqlite_table_status": return structuredClone(space.data);
+      case "sqlite_table_close": delete space.data; return;
       case "sqlite_file_admit": {
         const grant = grants.get(args.selectionId);
         if (!grant || grant.key !== key) throw { kind: "stale", message: "Choose the file again." };
@@ -178,7 +243,7 @@ export function multiHost() {
           sqliteVersion: "3.54.1", sizeBytes: "8192" } };
         return structuredClone(space.current);
       }
-      case "sqlite_editor_open": return { sessionId: session, requestId: args.requestId, editorId: "sqlite-editor", access: space.current.receipt.access,
+      case "sqlite_editor_open": return { sessionId: session, requestId: args.requestId, editorId: "sqlite-editor-" + ++host.serial, access: space.current.receipt.access,
         transaction: "idle", autocommit: true, available: true, batch: null };
       default: throw "Not available in this synthetic host: " + cmd;
     }
@@ -189,17 +254,17 @@ export async function verifyMultiConnection(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
   const explorer = page.getByRole("complementary", { name: "Explorer" });
-  const strip = page.getByRole("tablist", { name: "Workspace documents" });
+  const strip = page.getByRole("navigation", { name: "Open documents" }).getByRole("tablist", { name: "Workspace documents" });
   const tabs = strip.getByRole("tab");
   const selected = strip.getByRole("tab", { selected: true });
-  const dev = explorer.locator(":scope > ul > li").filter({ has: page.getByRole("button", { name: /^Orders dev/ }) });
-  const prod = explorer.locator(":scope > ul > li").filter({ has: page.getByRole("button", { name: /^Orders prod/ }) });
+  const dev = explorer.getByRole("list", { name: "Connections", exact: true }).locator(":scope > li").filter({ has: page.getByRole("button", { name: /^Orders dev/ }) });
+  const prod = explorer.getByRole("list", { name: "Connections", exact: true }).locator(":scope > li").filter({ has: page.getByRole("button", { name: /^Orders prod/ }) });
   const visible = page.locator(".connection-pane:not([hidden])");
   const query = explorer.getByRole("button", { name: "New SQL for selected database" });
-  const splitter = page.getByRole("separator", { name: "Explorer width" });
+  const splitter = explorer.getByRole("separator", { name: "Explorer width" });
   const calls = command => page.evaluate(cmd => window.host.calls.filter(call => call.cmd === cmd), command);
   try {
-    await page.addInitScript(multiHost);
+    await page.addInitScript({ content: "window.hostCloseFixture = true; (" + multiHost.toString() + ")();" });
     await page.goto(origin);
     await dev.getByRole("button", { name: /^Orders dev/ }).waitFor();
     const width = () => explorer.evaluate(element => element.getBoundingClientRect().width);
@@ -250,6 +315,8 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await page.waitForFunction(() => window.host.calls.some(call => call.cmd === "editor_start"));
     assert.equal((await calls("editor_start"))[0].key, reportingKey);
     await visible.getByRole("button", { name: "Transaction · Active" }).waitFor();
+    await page.waitForFunction(() => window.host.calls.some(c => c.cmd === "workbench_window_changes" && c.args.pending));
+    const activeTransaction = (await calls("workbench_window_changes")).length;
 
     await dev.getByRole("button", { name: "slow", exact: true }).click();
     await page.waitForFunction(() => typeof window.releaseSlow === "function");
@@ -262,7 +329,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await query.getAttribute("title"), "New SQL · Orders prod / orders");
     assert.equal(await tabs.count(), 1);
     if (process.env.DATASTRATUM_EXPLORER_SCREENSHOT) {
-      await explorer.evaluate(element => { element.scrollTop = 0; });
+      await explorer.locator("#window-explorer").evaluate(element => { element.scrollTop = 0; });
       await page.screenshot({ path: process.env.DATASTRATUM_EXPLORER_SCREENSHOT });
     }
 
@@ -270,7 +337,27 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const production = strip.getByRole("tab", { name: /query-1.sql.*Orders prod.*orders/ });
     await production.waitFor();
     assert.equal(await selected.getAttribute("aria-controls"), "workspace-pane-" + prodKey);
+    const sqlPanel = visible.getByRole("tabpanel", { name: /query-1.sql.*Orders prod.*orders/ });
+    assert.equal(await sqlPanel.getAttribute("aria-labelledby"), await production.getAttribute("id"));
+    assert.ok(await sqlPanel.evaluate(node => !node.parentElement.closest('[role="tabpanel"]')),
+      "only the document is announced as a panel, with the correct connection");
     assert.equal(await tabs.count(), 2);
+    assert.equal((await calls("workbench_window_changes")).length, activeTransaction,
+      "a clean editor must not clear the transaction in a hidden workspace");
+    await page.evaluate(() => {
+      window.host.workChanged = true;
+      window.host.triggerClose({ ticket: "stale", quit: false, windows: 1 });
+    });
+    await page.getByRole("button", { name: "Discard and close" }).click();
+    await page.getByText("The window stayed open.", { exact: false }).waitFor();
+    await page.locator(".window-work-warning").getByRole("button", { name: "Dismiss" }).click();
+    assert.equal((await calls("workspace_close")).length, 0);
+    assert.equal((await calls("editor_start")).length, 1);
+    assert.equal(await selected.getAttribute("aria-controls"), "workspace-pane-" + prodKey);
+    await dev.getByRole("button", { name: "orders", exact: true }).click();
+    assert.equal(await query.getAttribute("title"), "New SQL · Orders dev / orders");
+    const runOn = visible.getByRole("group", { name: /^Run on Orders prod \/ orders/ });
+    await runOn.locator('[data-environment="production"]').waitFor();
     await visible.getByRole("textbox", { name: "SQL editor query-1.sql" }).focus();
     await page.keyboard.insertText("SELECT 2");
     await visible.getByRole("button", { name: "Run all" }).click();
@@ -294,6 +381,8 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await page.getByRole("dialog", { name: "Disconnect Orders dev / reporting?" }).getByRole("button", { name: "Disconnect" }).click();
     await reporting.waitFor({ state: "detached" });
     assert.equal(await production.count(), 1);
+    assert.equal((await calls("workbench_window_changes")).length, activeTransaction,
+      "disconnecting the first workspace must leave the other unsaved query protected");
     await dev.getByRole("button", { name: "Open database", exact: true }).click();
     await dev.getByRole("button", { name: "Disconnect database reporting" }).waitFor();
     assert.notEqual(await page.evaluate(() => window.host.order.at(-1)), reportingKey);
@@ -328,6 +417,9 @@ export async function verifyMultiConnection(browser, origin, watch) {
       await route.continue();
     });
     await blank.goto(origin);
+    await blank.getByRole("region", { name: "Home", exact: true }).getByRole("heading", { name: "Set up your first connection" }).waitFor();
+    assert.equal(await blank.getByRole("region", { name: "Output" }).count(), 0);
+    assert.equal(await blank.evaluate(() => window.host.calls.filter(c => c.cmd === "sqlite_sample_open").length), 0);
     await blank.getByRole("button", { name: "Create a connection", exact: true }).click();
     const sheet = blank.getByRole("dialog", { name: "New connection" });
     await sheet.getByRole("button", { name: "SQLite", exact: true }).waitFor();
@@ -368,6 +460,215 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await blank.close();
   }
 
+  const files = await browser.newPage({ viewport: { width: 1200, height: 720 } });
+  watch(files);
+  try {
+    await files.addInitScript({ content: "window.hostBlankFixture = true; (" + multiHost.toString() + ")();" });
+    await files.goto(origin);
+    const button = name => files.getByRole("button", { name, exact: true });
+    for (const directory of ["development", "production"]) {
+      await files.evaluate(dir => { window.host.nextFilePath = "/fixture/" + dir + "/orders.db"; }, directory);
+      await button(directory === "development" ? "Create a connection" : "New connection").click();
+      await button("SQLite").click();
+      await button("Choose file…").click();
+      await files.getByRole("radio", { name: /Read and write/ }).check();
+      await button("Open database").click();
+      const branch = files.locator("#window-explorer > ul > li").filter({
+        has: button("Close " + (directory === "production" ? "production/" : "") + "orders.db"),
+      });
+      await branch.getByRole("button", { name: "New SQL editor", exact: true }).click();
+      await files.getByRole("group", { name: directory === "production" ? /Run on production\/orders.db/ : /Run on orders.db/ }).waitFor();
+    }
+    const tab = name => files.getByRole("tab", { name: "Query 1 · " + name, exact: true });
+    const run = name => files.getByRole("group", { name: "Run on " + name + " / main", exact: false });
+    await run("production/orders.db").waitFor();
+    for (const name of ["development/orders.db", "production/orders.db"]) {
+      await button("Close " + name).waitFor();
+      await tab(name).click();
+      await run(name).waitFor();
+    }
+    await button("Close development/orders.db").click();
+    await files.getByRole("dialog", { name: "Disconnect development/orders.db?" }).waitFor();
+    await button("Keep editing").click();
+    await button("Transfer data…").click();
+    for (const side of ["Source", "Destination"]) {
+      const select = files.getByRole("combobox", { name: side + " connection", exact: true });
+      await select.locator("option", { hasText: "production/orders.db" }).waitFor({ state: "attached" });
+      assert.equal(await select.locator("option", { hasText: "development/orders.db" }).count(), 1);
+    }
+    assert.ok(!(await files.locator("body").innerText()).includes("/fixture/"), "no full path in the transfer chooser");
+  } finally {
+    await files.close();
+  }
+
+  const sample = await browser.newPage({ viewport: { width: 760, height: 500 } });
+  watch(sample);
+  try {
+    await sample.addInitScript({ content: "window.hostBlankFixture = window.hostCloseFixture = true; (" + multiHost.toString() + ")();window.host.loseSampleReply = true;" });
+    await sample.goto(origin);
+    const button = name => sample.getByRole("button", { name, exact: true });
+    const focused = target => target.evaluate(node => node === document.activeElement);
+    await button("Try a sample database").waitFor();
+    await sample.keyboard.press("Tab");
+    const skip = button("Skip to workspace");
+    assert.ok(await focused(skip));
+    assert.equal(await sample.getByRole("tabpanel").count(), 0, "no document panel before a document opens");
+    assert.ok(await skip.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+    }), "the first Tab reveals the workspace shortcut");
+    await sample.keyboard.press("Enter");
+    assert.ok(await button("Try a sample database").evaluate(el => el === document.activeElement));
+    assert.ok(!await sample.evaluate(() => window.host.calls.some(c => c.cmd === "sqlite_sample_open")),
+      "the shortcut only moves focus");
+    await button("Open a file").click();
+    await button("SQLite").click();
+    await sample.getByRole("dialog", { name: "Open database file" }).waitFor();
+    await sample.keyboard.press("Escape");
+    await button("Try a sample database").click();
+    await button("View orders").waitFor();
+    const calls = () => sample.evaluate(() => window.host.calls);
+    const opens = (await calls()).filter(c => c.cmd === "sqlite_sample_open");
+    assert.equal(opens.length, 1, "reconcile the missing reply without opening another sample");
+    assert.deepEqual(Object.keys(opens[0].args), ["requestId"]);
+    assert.ok(!(await calls()).some(c => /^(profile_credential|profile_connect|sqlite_file_pick|sqlite_file_admit)$/.test(c.cmd)));
+    await button("View orders").press("Enter");
+    await sample.getByRole("gridcell", { name: /Shipped/ }).waitFor();
+    assert.equal(await sample.getByRole("tabpanel").count(), 1, "one table document");
+    assert.equal(await sample.getByRole("tabpanel").getAttribute("aria-labelledby"),
+      await sample.getByRole("tab", { selected: true }).getAttribute("id"));
+    assert.equal((await calls()).filter(c => c.cmd === "sqlite_table_open").length, 1);
+    await sample.waitForFunction(() => document.activeElement?.matches('[role="gridcell"][data-cell="0-0"]'));
+    const first = sample.getByRole("gridcell", { name: /^id, row 1,/ });
+    assert.ok(await first.evaluate(cell => {
+      const row = cell.getBoundingClientRect(), clip = cell.closest(".mt-grid-clip").getBoundingClientRect();
+      const header = cell.closest("table").querySelector("th").getBoundingClientRect();
+      return row.top >= Math.max(header.bottom, clip.top) - 1 && row.bottom <= Math.min(innerHeight, clip.bottom) + 1;
+    }), "at least the first complete row fits below the sticky header");
+    await sample.keyboard.press("ArrowRight");
+    await sample.keyboard.press("ArrowRight");
+    const status = sample.getByRole("gridcell", { name: /^status, row 1, Shipped/ });
+    assert.ok(await focused(status));
+    await sample.keyboard.press("Shift+F10");
+    const byValue = sample.getByRole("menuitem", { name: "Filter by this value…" });
+    await byValue.waitFor();
+    const itemCount = await sample.getByRole("menuitem").count();
+    for (let i = 0; i < itemCount && !await focused(byValue); i++) await sample.keyboard.press("ArrowDown");
+    assert.ok(await focused(byValue));
+    await sample.keyboard.press("Enter");
+    const dialog = sample.getByRole("dialog", { name: "Filter status" });
+    await dialog.waitFor();
+    const valueInput = sample.getByRole("textbox", { name: "Filter value 1" });
+    assert.equal(await valueInput.inputValue(), "Shipped");
+    assert.ok(await focused(valueInput), "a cell filter opens on the value");
+    await sample.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await sample.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("status, row 1,"));
+    assert.ok(await focused(status));
+    await sample.setViewportSize({ width: 1200, height: 740 });
+    await button("Sort rows").click();
+    const sortColumn = n => sample.getByLabel("Sort column " + n, { exact: true });
+    // Focus moves after the next frame once a row is added or removed.
+    const focusedSoon = async target => {
+      for (let attempt = 0; attempt < 20 && !await focused(target); attempt++) await sample.waitForTimeout(25);
+      return focused(target);
+    };
+    assert.ok(await focusedSoon(sortColumn(1)), "the sort form opens on its first column");
+    await button("Remove sort 1").press("Enter");
+    assert.ok(await focusedSoon(button("Add sort column")));
+    await button("Add sort column").press("Enter");
+    assert.ok(await focusedSoon(sortColumn(1)));
+    await button("Add sort column").press("Enter");
+    assert.ok(await focusedSoon(sortColumn(2)));
+    await button("Remove sort 2").press("Enter");
+    assert.ok(await focusedSoon(sortColumn(1)));
+    await button("Cancel").click();
+    await button("Filter rows").click();
+    assert.ok(await focused(sample.getByLabel("Filter column 1", { exact: true })), "the filter form opens on its first column");
+    await sample.keyboard.press("Tab");
+    assert.ok(await focused(sample.getByRole("combobox", { name: "Filter operator 1" })));
+    await sample.keyboard.press("Tab");
+    await sample.keyboard.type("not a number");
+    await button("Apply filter").click();
+    assert.ok(await focused(valueInput), "return to an invalid number");
+    assert.equal(await valueInput.getAttribute("aria-invalid"), "true");
+    await valueInput.fill("101");
+    await sample.getByRole("combobox", { name: "Filter operator 1" }).selectOption("between");
+    await button("Apply filter").click();
+    const upper = sample.getByRole("textbox", { name: "Filter upper bound 1" });
+    assert.ok(await focused(upper), "return to the missing upper bound");
+    assert.equal(await upper.getAttribute("aria-describedby"), await sample.getByRole("alert").getAttribute("id"));
+    // The page-size preference may reload rows. No filter may reach native code yet.
+    const filteredGrid = c => c.cmd === "sqlite_table_grid" && c.args.command.query.filters.length > 0;
+    assert.ok(!(await calls()).some(filteredGrid));
+    await sample.getByLabel("Filter column 1", { exact: true }).click();
+    await sample.getByRole("combobox", { name: "Search filter column 1", exact: true }).fill("status");
+    await sample.getByRole("option", { name: /^status / }).click();
+    await sample.getByRole("combobox", { name: "Filter operator 1" }).selectOption("eq");
+    await sample.getByRole("textbox", { name: "Filter value 1" }).fill("Shipped");
+    await button("Apply filter").click();
+    await button("Filter rows (1)").waitFor();
+    const filtered = (await calls()).find(filteredGrid);
+    assert.deepEqual(filtered.args.command.query.filters, [{ column: 2, operator: "eq", value: { kind: "text", value: "Shipped" } }]);
+    assert.equal(await sample.getByRole("gridcell", { name: /Processing/ }).count(), 0);
+    const shipped = sample.getByRole("gridcell", { name: /Shipped/ });
+    const protections = async () => (await calls()).filter(c => c.cmd === "workbench_window_changes").map(c => c.args);
+    const beforeEdit = await protections();
+    assert.ok(!beforeEdit.at(-1)?.pending);
+    await shipped.press("F2");
+    const entry = sample.getByRole("textbox", { name: "Value for status", exact: true });
+    await entry.fill("");
+    await entry.pressSequentially("Pending");
+    assert.deepEqual((await protections()).slice(beforeEdit.length), [{ pending: true }]);
+    const requestClose = payload => sample.evaluate(p => window.host.triggerClose(p), payload);
+    const single = { ticket: "first", quit: false, windows: 1 };
+    await requestClose(single);
+    await requestClose(single);
+    const closeWindow = sample.getByRole("dialog", { name: "Close this window?" });
+    assert.equal(await closeWindow.getAttribute("aria-describedby"), await closeWindow.locator("p").getAttribute("id"));
+    assert.match(await closeWindow.locator("p").innerText(), /unfinished work in this window/);
+    assert.ok(await focused(closeWindow.getByRole("button", { name: "Keep editing" })));
+    await sample.keyboard.press("Escape");
+    await closeWindow.waitFor({ state: "hidden" });
+    assert.equal(await entry.inputValue(), "Pending");
+    assert.ok(await focused(entry));
+    await requestClose({ ticket: "second", quit: true, windows: 2 });
+    const quit = sample.getByRole("dialog", { name: "Quit DataStratum?" });
+    assert.match(await quit.innerText(), /2 windows/);
+    await quit.getByRole("button", { name: "Discard and quit" }).click();
+    await quit.waitFor({ state: "hidden" });
+    // The page confirms each question it shows, so native code never asks a second time.
+    assert.deepEqual((await calls()).filter(c => c.cmd === "workbench_window_acknowledge").map(c => c.args.ticket),
+      ["first", "first", "second"]);
+    assert.deepEqual((await calls()).filter(c => c.cmd === "workbench_window_decide").map(c => c.args),
+      [{ ticket: "first", discard: false }, { ticket: "second", discard: true }]);
+    assert.equal(await entry.inputValue(), "Pending", "native close can still be canceled by the job review");
+    await entry.press("Escape");
+    await entry.waitFor({ state: "hidden" });
+    await shipped.waitFor();
+    assert.deepEqual((await protections()).at(-1), { pending: false });
+    assert.equal((await calls()).filter(filteredGrid).length, 1, "Cancel only discarded the edit");
+    assert.ok((await calls()).filter(c => c.cmd.startsWith("sqlite_")).every(c => c.key === opens[0].key));
+    await button("Close Table Data").click();
+    await button("View orders").waitFor();
+    await button("Disconnect").click();
+    const review = sample.getByRole("dialog", { name: "Discard this sample?" });
+    await review.getByRole("button", { name: "Keep editing" }).click();
+    assert.ok(!(await calls()).some(c => c.cmd === "sqlite_file_disconnect"));
+    await button("Disconnect").click();
+    await review.getByRole("button", { name: "Disconnect" }).click();
+    await button("Try a sample database").waitFor();
+    assert.ok(!(await calls()).some(c => c.cmd === "sqlite_table_apply" || c.cmd === "sqlite_editor_run"));
+    await sample.evaluate(() => { window.host.cleanupFailure = true; });
+    await button("Try a sample database").click();
+    await button("Disconnect").click();
+    await review.getByRole("button", { name: "Disconnect" }).click();
+    await sample.getByText(/temporary sample file could not be removed safely/).waitFor();
+    await button("Try a sample database").waitFor();
+  } finally {
+    await sample.close();
+  }
+
   const launch = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(launch);
   try {
@@ -388,7 +689,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await navigation.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { window.copied = value; } } }));
     await navigation.goto(origin);
     const tree = navigation.getByRole("complementary", { name: "Explorer" });
-    const server = name => tree.locator(":scope > ul > li").filter({ has: navigation.getByRole("button", { name: new RegExp("^" + name) }) });
+    const server = name => tree.getByRole("list", { name: "Connections", exact: true }).locator(":scope > li").filter({ has: navigation.getByRole("button", { name: new RegExp("^" + name) }) });
     const button = (root, name) => root.getByRole("button", { name, exact: true });
     const development = server("Orders dev"), production = server("Orders prod");
     await development.getByRole("button", { name: /^Orders dev/ }).click();
@@ -401,11 +702,11 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const late = button(sales, "z_item");
     await late.press("Enter");
     const strip = navigation.getByRole("tablist", { name: "Workspace documents" });
-    const lateTab = strip.getByRole("tab", { name: "sales.z_item · Orders dev / reporting", exact: true });
+    const lateTab = strip.getByRole("tab", { name: "z_item · sales · Orders dev / reporting", exact: true });
     await lateTab.waitFor();
     const waitFocus = async tab => navigation.waitForFunction(id => document.activeElement?.id === id, await tab.getAttribute("id"));
     await waitFocus(lateTab);
-    const latePanel = navigation.getByRole("tabpanel", { name: "sales.z_item · Orders dev / reporting", exact: true });
+    const latePanel = navigation.getByRole("tabpanel", { name: "z_item · sales · Orders dev / reporting", exact: true });
     assert.equal(await latePanel.getAttribute("aria-labelledby"), await lateTab.getAttribute("id"));
     assert.equal(await late.getAttribute("aria-current"), "true");
 
@@ -414,7 +715,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await button(production, "public").click();
     const prodItems = button(production, "items");
     await prodItems.click();
-    const prodTab = strip.getByRole("tab", { name: "public.items · Orders prod / orders", exact: true });
+    const prodTab = strip.getByRole("tab", { name: "items · public · Orders prod / orders", exact: true });
     await waitFocus(prodTab);
     await button(production, "New table…").click();
     const designerTab = strip.getByRole("tab", { name: /New table.*Orders prod/ });
@@ -443,8 +744,13 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await lateTab.getAttribute("aria-selected"), "true");
     const devItems = button(sales, "items");
     await devItems.click();
-    const devItemsTab = strip.getByRole("tab", { name: "sales.items · Orders dev / reporting", exact: true });
+    const devItemsTab = strip.getByRole("tab", { name: "items · sales · Orders dev / reporting", exact: true });
     await waitFocus(devItemsTab);
+    const actions = navigation.getByRole("group", { name: "Document actions" });
+    for (const tab of [devItemsTab, prodTab]) {
+      const id = await tab.getAttribute("id");
+      assert.equal(await actions.locator(`button[aria-describedby="${id}"]`).count(), 1);
+    }
     await devItemsTab.press("Delete");
     await devItemsTab.waitFor({ state: "detached" });
     await waitFocus(lateTab);

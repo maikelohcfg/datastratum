@@ -23,15 +23,15 @@ class Catalog(sqlite_files.LocalFile):
     def receipt(self, filename):
         def available(node):
             label = node.get_name() or ""
-            return node.get_role_name() in ("push button", "page tab", "radio button") and (
-                label in ("Browse objects", "Connection details", "Connection")
+            return node.get_role_name() in ("button", "push button", "page tab", "radio button") and (
+                label in ("Browse tables", "Connection details", "Connection")
                 or label == filename
                 or label.startswith(filename + " Open")
             )
 
         control = self.wait("SQLite receipt or Explorer file", available)
         label = control.get_name()
-        if label == "Browse objects":
+        if label == "Browse tables":
             return
         if label == filename or label.startswith(filename + " Open"):
             if not control.get_state_set().contains(ui.Atspi.StateType.EXPANDED):
@@ -52,7 +52,7 @@ class Catalog(sqlite_files.LocalFile):
                     control + " enabled=" + str(enabled),
                     lambda node: (
                         node.get_name() == control
-                        and node.get_role_name() == "push button"
+                        and node.get_role_name() in ("button", "push button")
                         and node.get_state_set().contains(ui.Atspi.StateType.ENABLED) == enabled
                     ),
                 )
@@ -70,7 +70,7 @@ class Catalog(sqlite_files.LocalFile):
             expected,
             lambda node: (
                 node.get_name() == expected
-                or (node.get_text_iface() is not None and expected in node.get_text(0, -1))
+                or (node.get_text_iface() is not None and expected in ui.Atspi.Text.get_text(node, 0, -1))
             ),
         )
 
@@ -86,7 +86,7 @@ class Catalog(sqlite_files.LocalFile):
             label = node.get_name() or ""
             if role == "heading":
                 headings.add(label)
-            elif role == "push button" and label.startswith("Inspect "):
+            elif role in ("button", "push button") and label.startswith("Inspect "):
                 names.append(label_text(label))
             if label == "Column definitions":
                 columns = True
@@ -156,7 +156,7 @@ class Catalog(sqlite_files.LocalFile):
                 control = self.wait(
                     args[0],
                     lambda n: (
-                        n.get_role_name() == "push button" and label_text(n.get_name() or "") == label_text(args[0])
+                        n.get_role_name() in ("button", "push button") and label_text(n.get_name() or "") == label_text(args[0])
                     ),
                 )
                 self.action(control.get_name())
@@ -204,7 +204,7 @@ if __name__ == "__main__":
             # Only this disposable application's visible catalog messages and controls.
             for node in ui.accessible_nodes(app.application):
                 role = node.get_role_name()
-                if role in ("heading", "alert", "status bar", "page tab", "push button"):
+                if role in ("heading", "alert", "status bar", "page tab", "button", "push button"):
                     print("GTK catalog state:", role, node.get_name() or ui.text_runs(node)[:220], flush=True)
         raise
     finally:

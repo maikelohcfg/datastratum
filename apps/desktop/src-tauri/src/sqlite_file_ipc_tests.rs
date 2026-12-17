@@ -24,6 +24,7 @@ impl Desktop {
         let private = tempfile::tempdir().unwrap();
         let app = mock_builder()
             .manage(Profiles::new(private.path().to_owned()))
+            .manage(crate::sqlserver::SqlServer::new(false))
             .manage(crate::workspaces::Workspaces::single_with_mongo(
                 Workbench::new(None),
                 MongoBrowser::new(None),
@@ -67,6 +68,9 @@ impl Desktop {
                 sqlite_files::sqlite_file_forget,
                 sqlite_files::sqlite_file_admit,
                 sqlite_files::sqlite_file_disconnect,
+                sqlite_files::sqlite_sample_open,
+                crate::data_movement::data_movement_endpoints,
+                crate::data_movement::data_movement_objects,
                 crate::workbench::sqlite_tables::sqlite_table_open,
                 crate::workbench::sqlite_tables::sqlite_table_status,
                 crate::workbench::sqlite_tables::sqlite_table_page,
@@ -80,6 +84,7 @@ impl Desktop {
                 crate::workbench::sqlite_catalog::sqlite_catalog_objects,
                 crate::workbench::sqlite_catalog::sqlite_catalog_columns,
                 crate::workbench::sqlite_catalog::sqlite_catalog_validate,
+                crate::workbench::live_diagram::live_diagram_read,
             ])
             .build(desktop_context())
             .unwrap();
@@ -111,6 +116,268 @@ impl Desktop {
 }
 pub(super) fn request(selection: &str, access: &str) -> Value {
     json!({"selectionId":selection,"requestId":Uuid::new_v4().to_string(),"access":access})
+}
+
+#[test]
+fn native_sample_opens_only_for_its_workspace_and_supports_real_sqlite_tabs() {
+    use std::time::{Duration, Instant};
+
+    let desktop = Desktop::new();
+    let window = &desktop.main;
+    let registry = desktop.app.state::<crate::workspaces::Workspaces>();
+    let workspace = registry.sole();
+    let request = json!({"requestId":Uuid::new_v4()});
+    let unrelated = WebviewWindowBuilder::new(&desktop.app, "unrelated", Default::default())
+        .build()
+        .unwrap();
+    assert!(invoke(&unrelated, "sqlite_sample_open", request.clone()).is_err());
+    assert_eq!(
+        invoke(
+            window,
+            "sqlite_sample_open",
+            json!({"requestId":"bad UUID"})
+        )
+        .unwrap_err()["kind"],
+        "stale"
+    );
+    let opened = invoke(window, "sqlite_sample_open", request.clone()).unwrap();
+    let receipt = &opened["receipt"];
+    let session = &receipt["sessionId"];
+    assert_eq!(opened["state"], "sqlite");
+    assert_eq!(receipt["requestId"], request["requestId"]);
+    assert_eq!(receipt["name"], "Sample shop");
+    assert_eq!(receipt["sample"], true);
+    assert_eq!(receipt["created"], true);
+    assert_eq!(receipt["access"], "read_write");
+    assert_eq!(receipt["path"], "");
+    assert!(!receipt["sqliteVersion"].as_str().unwrap().is_empty());
+    let path = tauri::async_runtime::block_on(workspace.workbench.sqlite_sample_test_path());
+    assert_eq!(
+        receipt["sizeBytes"],
+        path.metadata().unwrap().len().to_string()
+    );
+    assert_eq!(
+        invoke(window, "sqlite_sample_open", request.clone()).unwrap(),
+        opened
+    );
+    assert_eq!(
+        invoke(
+            window,
+            "sqlite_sample_open",
+            json!({"requestId":Uuid::new_v4()})
+        )
+        .unwrap_err()["kind"],
+        "busy"
+    );
+    assert_eq!(invoke(window, "sqlite_file_admit", json!({"selectionId":receipt["selectionId"],"requestId":request["requestId"],"access":"read_write"})).unwrap_err()["kind"], "stale");
+
+    assert_eq!(
+        invoke(window, "data_movement_endpoints", json!({})).unwrap(),
+        json!([])
+    );
+    assert!(
+        invoke(
+            window,
+            "data_movement_objects",
+            json!({"endpoint":{"workspaceId":workspace.key(),"sessionId":session}})
+        )
+        .is_err()
+    );
+    let catalog = invoke(
+        window,
+        "sqlite_catalog_objects",
+        json!({"sessionId":session,"direction":"first"}),
+    )
+    .unwrap();
+    let objects = catalog["objects"].as_array().unwrap();
+    assert_eq!(
+        objects
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["customers", "order_items", "orders", "products"]
+    );
+    let data = invoke(window, "sqlite_table_open", json!({"sessionId":session,"pageId":catalog["pageId"],"objectId":objects[0]["objectId"],"requestId":Uuid::new_v4()})).unwrap();
+    assert_eq!(
+        data["rows"][0]["values"][1],
+        json!({"kind":"text","value":"Maya Chen"})
+    );
+    let orders = invoke(window, "sqlite_table_open", json!({"sessionId":session,"pageId":catalog["pageId"],"objectId":objects[2]["objectId"],"requestId":Uuid::new_v4()})).unwrap();
+    assert_eq!(orders["objectName"], "orders");
+    assert_eq!(orders["access"], "read_write");
+    assert_eq!(orders["columns"][2]["name"], "status");
+    let grid = |snapshot: &Value, command: Value| {
+        invoke(window, "sqlite_table_grid", json!({"sessionId":session,"dataId":snapshot["dataId"],"version":snapshot["version"],"command":command})).unwrap()
+    };
+    let filtered = grid(
+        &orders,
+        json!({"kind":"query","query":{
+            "filters":[{"column":2,"operator":"eq","value":{"kind":"text","value":"Shipped"}}],
+            "order":[{"column":0,"descending":false,"nullsFirst":false}],"limit":25
+        }}),
+    );
+    let order_ids = |snapshot: &Value| {
+        snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["values"][0]["value"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order_ids(&filtered), [json!("101"), json!("103")]);
+    let staged = grid(
+        &filtered,
+        json!({"kind":"stage","changes":[
+            {"kind":"update","rowId":filtered["rows"][0]["rowId"],"fields":[{"column":3,"value":"2026-11-26"}]},
+            {"kind":"update","rowId":filtered["rows"][1]["rowId"],"fields":[{"column":2,"value":"Processing"}]}
+        ]}),
+    );
+    let reviewed = grid(&staged, json!({"kind":"review"}));
+    assert_eq!(
+        reviewed["batchReview"]["statements"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let committed = grid(
+        &reviewed,
+        json!({"kind":"apply","reviewId":reviewed["batchReview"]["id"]}),
+    );
+    assert_eq!(
+        committed["batchReceipt"]["state"], "committed",
+        "{committed}"
+    );
+    assert_eq!(committed["batchReceipt"]["affectedRows"], json!(["1", "1"]));
+    assert_eq!(order_ids(&committed), [json!("101")]);
+    assert_eq!(committed["rows"][0]["values"][3]["value"], "2026-11-26");
+
+    let diagram = invoke(
+        window,
+        "live_diagram_read",
+        json!({"source":{"engine":"sqlite","sessionId":session},
+        "page":{"after":null,"search":"","includeSystemTables":false}}),
+    )
+    .unwrap();
+    assert_eq!(diagram["database"], "Sample shop");
+    let relationships = diagram["relationships"].as_array().unwrap();
+    for (source, source_column, target) in [
+        ("orders", "customer_id", "customers"),
+        ("order_items", "order_id", "orders"),
+        ("order_items", "product_id", "products"),
+    ] {
+        assert!(
+            relationships
+                .iter()
+                .any(|relationship| relationship["source"]["name"] == source
+                    && relationship["target"]["name"] == target
+                    && relationship["pairs"] == json!([{"source":source_column,"target":"id"}])),
+            "{diagram}"
+        );
+    }
+
+    let editor = invoke(
+        window,
+        "sqlite_editor_open",
+        json!({"sessionId":session,"requestId":Uuid::new_v4()}),
+    )
+    .unwrap();
+    let mut editor_args = json!({"sessionId":session,"editorId":editor["editorId"]});
+    let mut run = editor_args.clone();
+    run["sql"] = json!(
+        "UPDATE orders SET status='Processing' WHERE id=101; SELECT c.name,o.status FROM customers c JOIN orders o ON o.customer_id=c.id WHERE o.id=101;"
+    );
+    run["requestId"] = json!(Uuid::new_v4());
+    run["start"] = json!(0);
+    run["end"] = json!(0);
+    run["scope"] = json!("all");
+    invoke(window, "sqlite_editor_run", run).unwrap();
+    let start = Instant::now();
+    loop {
+        let state = invoke(window, "sqlite_editor_status", editor_args.clone()).unwrap();
+        if state["batch"]["active"] == false {
+            editor_args["runId"] = state["batch"]["id"].clone();
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "sample query did not complete"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    editor_args["statement"] = json!(1);
+    editor_args["page"] = json!(0);
+    let page = invoke(window, "sqlite_editor_page", editor_args).unwrap();
+    assert_eq!(
+        page["page"]["rows"][0],
+        json!([{"kind":"text","value":"Maya Chen"},{"kind":"text","value":"Processing"}])
+    );
+
+    assert_eq!(desktop.close(session).unwrap()["state"], "disconnected");
+    assert!(!path.parent().unwrap().exists());
+    assert_eq!(
+        invoke(window, "sqlite_sample_open", request).unwrap_err()["kind"],
+        "stale"
+    );
+    let another = invoke(
+        window,
+        "sqlite_sample_open",
+        json!({"requestId":Uuid::new_v4()}),
+    )
+    .unwrap();
+    assert_ne!(another["receipt"]["sessionId"], *session);
+    let another_path =
+        tauri::async_runtime::block_on(workspace.workbench.sqlite_sample_test_path());
+    assert_ne!(another_path, path);
+    assert_eq!(
+        rusqlite::Connection::open(&another_path)
+            .unwrap()
+            .query_row("SELECT status FROM orders WHERE id=101", [], |row| row
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+        "Shipped"
+    );
+    assert_eq!(desktop.close(session).unwrap_err()["kind"], "stale");
+    tauri::async_runtime::block_on(registry.close_window("main"));
+    assert!(!another_path.parent().unwrap().exists());
+}
+
+#[test]
+fn sample_open_leaves_a_regular_database_untouched() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("real.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE owned (x TEXT); INSERT INTO owned VALUES ('unchanged');")
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let picked = desktop.capture(&path, Intent::Open);
+    let real = invoke(
+        &desktop.main,
+        "sqlite_file_admit",
+        request(&picked, "read_write"),
+    )
+    .unwrap();
+    assert_eq!(real["receipt"]["sample"], false);
+    assert_eq!(
+        invoke(
+            &desktop.main,
+            "sqlite_sample_open",
+            json!({"requestId":Uuid::new_v4()})
+        )
+        .unwrap_err()["kind"],
+        "busy"
+    );
+    assert_eq!(desktop.context(), real);
+    assert_eq!(
+        invoke(&desktop.main, "data_movement_endpoints", json!({})).unwrap()[0]["id"]["sessionId"],
+        real["receipt"]["sessionId"]
+    );
+    desktop.close(&real["receipt"]["sessionId"]).unwrap();
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
 #[test]

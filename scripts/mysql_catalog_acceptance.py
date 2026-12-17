@@ -109,7 +109,7 @@ def server_checks(fixture, bridge, child):
 
 def private_receipts(state, fixture):
     with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-        saved, = db.execute("SELECT id,revision,engine,db_name,username FROM saved_profile").fetchall()
+        saved, = db.execute("SELECT id,revision,engine,db_name,username FROM server_profile").fetchall()
     if saved[1:] != (1, fixture.engine, DATABASE, USER):
         raise RuntimeError("The saved catalog target, account, engine or revision changed during the proof")
     owner = saved[:2]

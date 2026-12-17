@@ -79,6 +79,7 @@ if __name__ == "__main__":
                     "heading",
                     "alert",
                     "page tab",
+                    "button",
                     "push button",
                     "table",
                     "status bar",

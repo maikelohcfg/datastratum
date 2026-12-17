@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -327,8 +327,17 @@ export async function verifyMysqlEditorCaret(browser, origin, watch) {
 }
 
 export async function verifySqlEditorDev(browser, _origin, watch) {
-  const cacheDir = await mkdtemp(join(tmpdir(), "datastratum-vite-sql-"));
   const root = fileURLToPath(new URL("../", import.meta.url));
+  // Check the production bundle as well as Vite dev. The lockfile alone
+  // cannot tell us whether Monaco loaded its own embedded sanitizer.
+  const manifest = JSON.parse(await readFile(join(root, "../../package.json"), "utf8"));
+  // pnpm places Monaco's resolved dompurify beside it in the store.
+  const monaco = await realpath(join(root, "node_modules/monaco-editor"));
+  const sanitizer = JSON.parse(await readFile(join(monaco, "../dompurify/package.json"), "utf8")).version;
+  const notices = await readFile(join(root, "dist/third-party-licenses.md"), "utf8");
+  assert.ok(manifest.pnpm.overrides["monaco-editor>dompurify"] && notices.includes(`## dompurify - ${sanitizer} `),
+    "Verify the editor's sanitizer on dependency upgrades");
+  const cacheDir = await mkdtemp(join(tmpdir(), "datastratum-vite-sql-"));
   const server = await createServer({root,cacheDir,logLevel:"silent",server:{host:"127.0.0.1",port:0,strictPort:true}});
   try {
     await server.listen();
@@ -336,6 +345,10 @@ export async function verifySqlEditorDev(browser, _origin, watch) {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     try {
       watch(page, origin);
+      const embedded = [];
+      page.on("request", request => {
+        if (request.url().includes("/vs/base/browser/dompurify/")) embedded.push(request.url());
+      });
       await page.addInitScript(discardTextRowGeometry);
       await page.addInitScript(installSqlFixture);
       await page.goto(origin);
@@ -344,6 +357,7 @@ export async function verifySqlEditorDev(browser, _origin, watch) {
       const editor=page.getByRole("textbox",{name:"SQL editor query-1.sql"});
       await editor.waitFor({timeout:20_000});
       await verifyEditorCaret(page,editor);
+      assert.deepEqual(embedded, [], "The dev editor should also use the patched dependency");
     } finally { await page.close(); }
     const mariadb = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     try {
@@ -390,6 +404,7 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await button("type_cases").waitFor();
   await newDoc.click();
   await editor(1).waitFor();
+  await page.getByRole("group",{name:"Run on Workbench QA / fixture / public · Development",exact:true}).waitFor();
   assert.equal(await button("Run all").isDisabled(), true);
   assert.equal(await editor(1).getAttribute("aria-multiline"), "true");
   await page.getByRole("contentinfo").getByText("Unsent editor · No database session", { exact: true }).waitFor();
@@ -639,8 +654,9 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await note("Query completed. Showing the first 2 rows.").waitFor();
   assert.equal(await page.locator(".sql-warning:visible").count(),0);
   await setText(2,"SELECT 56;");
-  await button("Run and export all rows…").click();
-  const cappedReview=page.getByRole("dialog",{name:"Run and export"});
+  await button("Run again and export all rows…").click();
+  const cappedReview=page.getByRole("dialog",{name:"Run again and export",exact:true});
+  await cappedReview.getByText(/Data may have changed since the original run/).waitFor();
   await cappedReview.getByText(cappedStatements[1],{exact:true}).waitFor();
   const cappedExport=(await calls("query_export_options")).at(-1).request.source;
   assert.deepEqual(cappedExport.bindings,[{key:":second",value:"34"}]);

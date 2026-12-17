@@ -40,10 +40,23 @@ static void connectMysqlProfile(BOOL reopen) {
     }
     step(@"Opening a fresh saved session");
     press(mongoControl(@"Connect"));
+    selectExplorerServerAction(profile, @"Connection details");
     waitName(@"Session open",nil,NO);
     waitName([NSString stringWithFormat:@"%@ %@",family,env[@"DS_PROOF_VERSION"]],nil,NO);
     waitName(user,nil,NO);
     waitName(@"datastratum_fixture",nil,NO);
+}
+
+// Connection and query tabs include the profile and database in their accessible names.
+static id mysqlWorkspaceTab(NSString *label) {
+    NSString *family = NSProcessInfo.processInfo.environment[@"DS_PROOF_FAMILY"];
+    NSString *target = [NSString stringWithFormat:@"%@ saved fixture / datastratum_fixture", family];
+    NSString *name = label;
+    if ([label isEqualToString:@"Connection"]) name = [NSString stringWithFormat:@"%@ %@", label, target];
+    else if ([label hasPrefix:@"Query "]) name = [NSString stringWithFormat:@"%@ · %@", label, target];
+    return await(name, ^id {
+        return lookup(name, @"AXRadioButton", NO) ?: lookup(name, @"AXTabButton", NO);
+    });
 }
 
 static void exerciseMysqlProfile(BOOL reopen, NSString *capture) {
@@ -51,5 +64,7 @@ static void exerciseMysqlProfile(BOOL reopen, NSString *capture) {
     if (capture) screenshot(capture);
     press(mongoControl(@"Connection profile"));
     press(mongoControl(@"Disconnect"));
+    waitName(@"Session disconnected",nil,NO);
+    press(mongoControl(@"Close connection setup"));
     waitName(@"Disconnected",nil,NO);
 }

@@ -51,7 +51,7 @@ export function scalarType(raw: string) {
 export function MongoFilter({ database, collection, applied, comparison, identity = false, preferredField, preferredValue, dismiss, submit }: {
   database: string; collection: string; applied: MongoEqualityFilter | null; identity?: boolean; dismiss: () => void;
   comparison: MongoGridComparison | null; preferredField?: string; preferredValue?: string;
-  submit: (value: MongoEqualityFilter, comparison: MongoGridComparison | null) => Promise<string | undefined>;
+  submit: (value: MongoEqualityFilter, comparison: MongoGridComparison | null) => Promise<string | false | undefined>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null), input = useRef<HTMLInputElement>(null), valueInput = useRef<HTMLTextAreaElement>(null);
   const [field, setField] = useState(identity ? "_id" : preferredField ?? applied?.field ?? "");
@@ -97,7 +97,8 @@ export function MongoFilter({ database, collection, applied, comparison, identit
       pending.current = false;
       if (mounted.current) {
         setBusy(false);
-        if (failure) setServerError(failure); else dismiss();
+        if (failure) setServerError(failure);
+        else if (failure !== false) dismiss();
       }
     }}>
       <header><h2 id="mg-filter-title">{identity ? "Select document by _id" : preferredField ? "Filter " + preferredField : "Filter documents"}</h2><p>{database} / {collection}</p></header>

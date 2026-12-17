@@ -1,3 +1,5 @@
+import { SqlExecutionTarget } from "./sql-execution-target";
+import { useWindowWork } from "./window-work";
 import {createPortal} from "react-dom";
 import {copyExplorerName,ExplorerActionMenu} from "./explorer-action-menu";
 import {explorerObjectKey,qualifiedExplorerName,type ExplorerObject} from "./explorer-identity";
@@ -17,13 +19,14 @@ const text=(value:string)=>catalogText(value).text;
 const cancelledBeforeSubmission = "Execution cancelled before submission.";
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
 type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
-export function ServerDocument({opened,name,initialSql = "",visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice,transport}:{
+export function ServerDocument({opened,name,initialSql = "",visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice,transport,connection}:{
   opened:SqlServerOpened;name:string;initialSql?:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
   openGrid:(item:SqlServerCatalogObject)=>void;openingGrid:boolean;
   explorerHost:HTMLDivElement|null;explorerVisible:boolean;currentObject:ExplorerObject|null;
   reveal:{object:ExplorerObject;serial:number}|null;showInDiagram:(item:SqlServerCatalogObject)=>void;
   transfer:(item:SqlServerCatalogObject)=>void;migrate:()=>void;notice:(text:string)=>void;
   transport:string;
+  connection?: {connectionName:string;environment:string;host:string;port:number};
 }){
   const documentTabId = useDocumentTabId();
   const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
@@ -85,7 +88,9 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
   useLayoutEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   useLayoutEffect(()=>{
     if(!host.current)return;
-    const made=createEditor(host.current,name,sessionId,initialSql,()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));},
+    // A cancelled submission describes the run, independent of later draft edits.
+    const editorNote=(value:string)=>setNote(old=>old===cancelledBeforeSubmission ? old : value);
+    const made=createEditor(host.current,name,sessionId,initialSql,()=>null,editorNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));},
       "sql",!!initialSql,undefined,undefined,()=>completion.current);
     editor.current=made;setDraft(readDraft(made.view));
     return ()=>{editor.current=null;made.dispose();};
@@ -208,6 +213,7 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
     catch(e){if(live.current){setIssue(problem(e,"Closing the native session was not confirmed."));keep();}}finally{end();}
   }
   const risk=!!draft.source || !tx || tx.depth>0;
+  useWindowWork(risk || !!action);
   useEffect(()=>{if(visible && closeRequested && !risk && !lock.current)void close(false);},[visible,closeRequested,risk,action]);
   const shortcuts=useRef(execute);shortcuts.current=execute;
   useEffect(()=>{
@@ -255,16 +261,18 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
         <dd>Length {c.maxLength===-1?"max":c.maxLength} · Precision {c.precision} · Scale {c.scale}</dd></div>)}</dl> : <p>No visible columns.</p> : <p>{action==="columns"?"Reading columns…":"Column receipt unavailable."}</p>}</section>}</div></aside>;
   return <>{explorerHost && explorerVisible && createPortal(explorer,explorerHost)}<div className="tds-document" hidden={!visible}>
     <section role="tabpanel" aria-labelledby={documentTabId("tds-tab-"+sessionId)} className="sql-document tds-pane">
-      <header className="target-bar sql-toolbar"><div className="sql-target-line"><span className="target-tag">{retired?"Session unavailable":transport}</span>
-      <strong className="target-connection">{text(identity.database)}</strong><span>{text(identity.databaseUser)} · SPID {identity.spid}</span></div>
+      <section className="target-bar sql-toolbar" aria-label="Execution target">
+      <SqlExecutionTarget name={connection?.connectionName ?? "SQL Server"} database={identity.database}
+        environment={connection?.environment} access={transport} available={!retired}
+        detail={[connection && connection.host + ":" + connection.port,transport,text(identity.databaseUser)].filter(Boolean).join(" · ")}/>
       <div className="sql-actions"><button className="sql-button sql-format" disabled={!!action || !draft.source.trim()} onClick={()=>void format()}><Icon name="format"/>{action==="format"?"Formatting…":selected?"Format selection":"Format document"}</button>
       <button className="sql-button" onClick={()=>setShowTx(true)} aria-haspopup="dialog" disabled={!!action || retired}><Icon name="transaction"/>Transaction · {transactionName(tx)}</button>
       <button className="sql-button" disabled={action!=="execute" || canceling} onClick={()=>void cancel()}><Icon name="stop"/>{canceling?"Cancelling…":"Cancel"}</button>
-      <QueryExportButton request={exportRequest} disabled={!allowed || !visible} label="Run batch and export first result set…"
-        runLabel="Run batch and export first result set"
+      <QueryExportButton request={exportRequest} disabled={!allowed || !visible} label={selected ? "Run selection and export first result set…" : "Run batch and export first result set…"}
+        runLabel={selected ? "Run selection and export first result set" : "Run batch and export first result set"}
         onAccepted={job=>{if(exportInput.current)exportAccepted(job,exportInput.current);}} onSettled={job=>void exportSettled(job)}/>
-      <button className="sql-button sql-run-all" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter" disabled={!allowed} onClick={()=>void execute("all")}><Icon name="runAll"/>Run all</button>
-      <button className="sql-button sql-primary" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={!allowed} onClick={()=>void execute(selected?"selection":"batch")}><Icon name="run"/>{selected?"Run selection":"Run batch"}</button></div></header>
+      <button className="sql-button sql-run-all" title="Run all batches in this editor" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter" disabled={!allowed} onClick={()=>void execute("all")}><Icon name="runAll"/>Run all</button>
+      <button className="sql-button sql-primary" aria-keyshortcuts="Control+Enter Meta+Enter" disabled={!allowed} onClick={()=>void execute(selected?"selection":"batch")}><Icon name="run"/>{selected?"Run selection":"Run batch"}</button></div></section>
       <div className="sql-editor-area"><div className="sql-editor-host" ref={host}/></div>
       <div className="sql-meta"><span>{selected?"Selected SQL":"Current GO-delimited batch"}</span>{canUndo && <button className="text-action" onClick={undoFormat}>Undo formatting</button>}<span className="sql-caret">Ln {draft.line}, Col {draft.column}</span></div>
       <div role="status" aria-atomic="true" className={status ? "sql-warning" : undefined}>

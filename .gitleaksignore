@@ -1,0 +1,3 @@
+# Historical keysHash is the SHA-256 of the ordered fictional customer IDs.
+# See docs/design/postgres-mysql-transfer-v1/review.md. Only this occurrence is exempt.
+ddb4b4d131113583d5080f48f1b78c40c7d8947a:docs/design/postgres-mysql-transfer-v1/transfer.js:generic-api-key:16

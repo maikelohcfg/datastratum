@@ -124,8 +124,9 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
             && (Object.keys(next.target) as (keyof Target)[]).every(key => previous.target[key] === next.target[key])) return previous;
           return next;
         });
+        return next;
       },
-      (error: unknown) => {
+      (error: unknown): undefined => {
         if (issued !== request.current) return;
         if (error && typeof error === "object" && "engine" in error && (error.engine === "mongodb" || error.engine === "redis" || error.engine === "valkey")) {
           const message = "message" in error && typeof error.message === "string" ? error.message
@@ -138,9 +139,11 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
   useEffect(() => {
     read(attempt > 0, attempt > 0 || !initial);
     return () => { request.current++; };
-  }, [read, attempt]);
+  // Reused, previously idle workspaces can receive a new native sample after mount.
+  // Reconfirm the host's current state instead of installing a cached receipt.
+  }, [read, attempt, initial]);
 
-  const checkCurrent = useCallback(() => read(false, false), [read]);
+  const checkCurrent = useCallback(async () => read(false, false), [read]);
   useEffect(() => {
     if (context.state !== "connected" && context.state !== "sqlite") return;
     function checkVisible() {
@@ -150,7 +153,7 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
     }
     window.addEventListener("focus", checkVisible);
     document.addEventListener("visibilitychange", checkVisible);
-    // MySQL and MariaDB also ping the existing session. Polling never opens a new saved connection.
+    // MySQL, MariaDB and SQL Server also ping the existing session. Polling never opens a new saved connection.
     const timer = window.setInterval(checkVisible, 30_000);
     return () => {
       window.removeEventListener("focus", checkVisible);

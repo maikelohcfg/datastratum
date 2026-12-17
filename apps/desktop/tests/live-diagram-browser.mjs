@@ -17,6 +17,11 @@ function mongoHost() {
     if (command === "shell_ready" || command === "mongo_close") return;
     if (command === "mongo_open" && args.slot === "catalog") return { sessionId: target.sessionId, generation: args.generation,
       pageId: "diagram-collections", data: { kind: "catalog", collections: ["orders", "inventory"], hasMore: false } };
+    if (command === "mongo_open" && args.slot === "collection") {
+      if (args.collection !== "later_collection") throw new Error("The diagram opened the wrong collection.");
+      return { sessionId: target.sessionId, generation: args.generation, pageId: "opened-from-diagram",
+        data: { kind: "documents", documents: [], end: "exhausted" } };
+    }
     throw new Error("Unexpected MongoDB diagram fixture command " + command);
   }};
 }
@@ -55,6 +60,7 @@ function diagramHost({engine, schema, sessionId, parquet}) {
   };
   const database = engine === "sqlserver" ? "Diagram SQL Server" : "Diagram fixture";
   const data = (objects,relationships=[],nextAfter=null,notes=[]) => ({engine,database,objects,relationships,nextAfter,notes});
+  let sqliteTable;
   let openedSqlServer=0;
   window.__TAURI_INTERNALS__.invoke = async (command, args={}) => {
     if (engine === "sqlserver" && command === "sqlserver_launcher") return true;
@@ -63,6 +69,28 @@ function diagramHost({engine, schema, sessionId, parquet}) {
       return {sessionId:sequence===1?`${sessionId}-query`:sessionId,identity:{spid:162+sequence,database,login:"owner",databaseUser:"owner",version:"16",edition:"Developer"}};
     }
     if (engine === "sqlserver" && command === "sqlserver_close") {fixture.calls.push({command,args});return;}
+    if (engine === "sqlite" && command === "sqlite_catalog_objects") {
+      if (args.sessionId !== sessionId || args.pageId !== null || args.direction !== "first" || !args.inventory) {
+        throw new Error("The diagram did not request the SQLite inventory on its owning session.");
+      }
+      return {sessionId,pageId:"sqlite-diagram-inventory",schemaVersion:15,offset:0,hasPrevious:false,hasNext:false,
+        objects:[...objects,...later].map(object=>({objectId:"inventory-"+object.name,name:object.name,kind:"table",
+          strict:false,withoutRowid:false,columnCount:object.columns.length}))};
+    }
+    if (engine === "sqlite" && command === "sqlite_table_open") {
+      if (args.sessionId !== sessionId || args.pageId !== "sqlite-diagram-inventory" || args.objectId !== "inventory-later_warehouse") {
+        throw new Error("The diagram did not open the chosen table from the SQLite inventory.");
+      }
+      fixture.sqliteOpen = structuredClone(args);
+      sqliteTable = {sessionId,requestId:args.requestId,dataId:"sqlite-diagram-table",objectName:"later_warehouse",objectKind:"table",
+        schemaVersion:15,access:"read_write",version:1,page:1,hasNext:false,hasPrevious:false,limited:false,readOnlyReason:null,
+        columns:[{name:"id",declaredType:"INTEGER",editable:false,nullable:false,hasDefault:false,insertable:true}],
+        columnOptions:["id"],columnLimit:1,keyColumns:[0],rows:[{rowId:"warehouse-1",readOnlyReason:null,values:[{kind:"int64",value:"51"}]}],
+        draft:null,receipt:null,readError:null,query:{filters:[],order:[],limit:25},canDelete:true,
+        batch:{version:0,changes:[]},batchReview:null,batchReceipt:null,batchVerification:null};
+      return structuredClone(sqliteTable);
+    }
+    if (engine === "sqlite" && command === "sqlite_table_status") return structuredClone(sqliteTable);
     if (!command.includes("diagram")) return base(command,args);
     fixture.calls.push({command,args:structuredClone(args)});
     if ((args.source?.sessionId ?? args.sessionId)!==sessionId || args.source && args.source.engine!==engine) throw "This diagram request belongs to a different session.";
@@ -167,6 +195,20 @@ function diagramHost({engine, schema, sessionId, parquet}) {
 const button = (parent, name) => parent.getByRole("button", {name,exact:true});
 const commands = page => page.evaluate(() => window.diagramFixture.calls);
 const card = (root, name) => root.locator(".live-diagram-card-name").filter({hasText:name});
+const contrast = control => control.evaluate(element => {
+  function lightness(color) {
+    const components = color.match(/\d+(?:\.\d+)?/g).slice(0,3).map(value => {
+      const fraction = Number(value) / 255;
+      return fraction <= 0.04045 ? fraction / 12.92 : ((fraction + 0.055) / 1.055) ** 2.4;
+    });
+    return components[0] * 0.2126 + components[1] * 0.7152 + components[2] * 0.0722;
+  }
+  const foreground = lightness(getComputedStyle(element).color);
+  let surface = element;
+  while (surface.parentElement && getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") surface = surface.parentElement;
+  const background = lightness(getComputedStyle(surface).backgroundColor);
+  return (Math.max(foreground,background) + 0.05) / (Math.min(foreground,background) + 0.05);
+});
 
 async function open(page, origin, engine) {
   const schema = { postgres:"public", mysql:"datastratum_fixture", mariadb:"datastratum_fixture",
@@ -227,16 +269,43 @@ async function inspectRelations(page, root, schema, engine) {
   assert.deepEqual(await rows.nth(2).getByRole("cell").allTextContents(),["2","order_id","id"]);
   await button(inspector,`${schema}.orders`).click();
   await inspector.getByRole("heading",{name:`${schema}.orders`,exact:true}).waitFor();
+  await button(inspector,"Open rows").waitFor();
+  if (engine==="postgres") {
+    const controls=[button(inspector,"Open rows"),button(inspector,"Show related tables"),button(root,"Fit visible tables"),inspector.getByText("Edit structure",{exact:true})];
+    for (const scheme of ["dark","light"]) {
+      await page.emulateMedia({colorScheme:scheme});
+      await page.waitForFunction(value=>document.documentElement.dataset.appearance===value,scheme);
+      for (const control of controls) assert.ok(await contrast(control) >= 4.5);
+    }
+  }
   await button(inspector,"Show related tables").click();
   await card(canvas,"inventory").waitFor({state:"detached"});
   await card(canvas,"later_warehouse").waitFor();
   await card(canvas,"later_audit").waitFor();
   assert.equal(await canvas.locator(".live-diagram-card").count(),4);
+  // orders and later_warehouse are stacked. The incoming arrow should end
+  // outside the card, even when the diagram has scaled to fit the window.
+  const arrow=button(canvas,`Inspect fk_warehouse on ${schema}.orders`).locator(".live-diagram-edge");
+  assert.ok(await arrow.evaluate(path=>{
+    const card=[...path.closest(".live-diagram-chart").querySelectorAll(".live-diagram-card")]
+      .find(item=>item.querySelector("strong")?.textContent==="later_warehouse").getBoundingClientRect();
+    const point=path.getPointAtLength(path.getTotalLength()-5).matrixTransform(path.getScreenCTM());
+    return point.y>card.top && point.y<card.bottom && (point.x>card.right || point.x<card.left);
+  }),"the arrow to later_warehouse is hidden under the card");
   assert.deepEqual((await commands(page)).filter(call=>call.args.page?.relatedTo).map(call=>call.args.page.after),[null,{schema,name:"line_items"}]);
-  await button(root,"Fit database").click();
+  await button(root,"Zoom in").click();
+  const beforeFit=(await commands(page)).length;
+  await button(root,"Fit visible tables").press("Enter");
+  assert.equal((await commands(page)).length,beforeFit);
+  assert.equal(await canvas.locator(".live-diagram-card").count(),4);
+  assert.equal(await card(canvas,"inventory").count(),0);
+  await inspector.getByRole("heading",{name:`${schema}.orders`,exact:true}).waitFor();
+  await button(root,"Back to catalog diagram").press("Enter");
   await card(canvas,"inventory").waitFor();
   await card(canvas,"later_warehouse").waitFor({state:"detached"});
-  const search=root.getByRole("combobox",{name:"Find tables",exact:true});
+  assert.equal((await commands(page)).length,beforeFit);
+  assert.ok(await card(canvas,"orders").evaluate(element=>element===document.activeElement));
+  const search=root.getByRole("combobox",{name:"Find any table",exact:true});
   await search.fill("later_");
   await root.getByRole("option",{name:`${schema}.later_warehouse`,exact:true}).waitFor();
   assert.equal((await commands(page)).filter(call=>call.args.page?.namesOnly).length,2);
@@ -262,7 +331,14 @@ async function inspectRelations(page, root, schema, engine) {
   await search.fill("no-such-table");
   await root.getByText("No matching objects in the accessible catalog.",{exact:true}).waitFor();
   await search.press("Escape");
-  if (engine==="sqlite") await verifyLayout(page,root,canvas,schema);
+  if (engine==="sqlite") {
+    await card(canvas,"later_warehouse").click();
+    await button(inspector,"Open rows").press("Enter");
+    await page.getByRole("gridcell",{name:/^id, row 1,.*51/}).waitFor();
+    assert.equal(await page.evaluate(()=>window.diagramFixture.sqliteOpen.objectId),"inventory-later_warehouse");
+    await page.getByRole("tab",{name:"Database diagram",exact:true}).click();
+    await verifyLayout(page,root,canvas,schema);
+  }
   if(engine==="postgres") {
     await page.evaluate(()=>{window.diagramFixture.delayedSearch="inventory";});
     await search.fill("inventory");
@@ -281,7 +357,7 @@ async function inspectRelations(page, root, schema, engine) {
 async function verifyLayout(page, root, canvas, schema) {
   const panel = card(canvas,"inventory").locator("xpath=..");
   const position = () => panel.evaluate(node => ({ x:parseFloat(node.style.left), y:parseFloat(node.style.top) }));
-  await button(root,"Fit database").click();
+  await button(root,"Fit visible tables").click();
   await button(root,"Zoom in").click();
   const scale = () => canvas.locator(".live-diagram-chart").evaluate(node=>Number(node.style.transform.slice(6,-1)));
   const originalScale = await scale();
@@ -314,6 +390,13 @@ async function verifyLayout(page, root, canvas, schema) {
 
 async function reviewChange(page, root, schema, engine) {
   await card(root,"inventory").click();
+  const inspector=root.getByRole("complementary",{name:"Diagram inspector"});
+  const disclosure=inspector.getByText("Edit structure",{exact:true});
+  await inspector.getByRole("heading",{name:`${schema}.inventory`,exact:true}).waitFor();
+  assert.equal(await button(inspector,"Rename table").count(),0);
+  assert.equal(await button(inspector,"Rename column sku").count(),0);
+  await disclosure.press("Enter");
+  await button(inspector,"Rename column sku").waitFor();
   await button(root,"Rename table").click();
   const form=page.getByRole("dialog",{name:"Rename table"});
   await form.getByLabel("New name",{exact:true}).fill("inventory_archive");
@@ -353,6 +436,7 @@ async function reviewChange(page, root, schema, engine) {
 
 async function resumeUnknownOutcome(page,root) {
   await card(root,"inventory_archive").click();
+  await root.getByText("Edit structure",{exact:true}).press("Enter");
   await button(root,"Add column").click();
   const form=page.getByRole("dialog",{name:"Add column"});
   await form.getByLabel("Column name",{exact:true}).fill("stock_count");
@@ -466,6 +550,8 @@ export async function verifyLiveDiagram(browser,origin,watch) {
       await inspector.getByText("DECIMAL(18,2)",{exact:true}).waitFor();
       await root.getByText("Parquet exposes file fields. Table keys and relationships are unavailable.",{exact:true}).waitFor();
       assert.equal(await root.getByRole("button",{name:/^Rename table$|^Add column$|^Add foreign key$/}).count(),0);
+      assert.equal(await button(inspector,"Open rows").count(),0);
+      assert.equal(await root.getByRole("combobox").count(),0);
       assert.equal(await root.locator(".live-diagram-edge").count(),0);
       return;
     }
@@ -480,7 +566,11 @@ export async function verifyLiveDiagram(browser,origin,watch) {
       await root.getByRole("option",{name:"later_collection",exact:true}).click();
       await inspector.getByRole("heading",{name:"later_collection",exact:true}).waitFor();
       await inspector.getByRole("table",{name:"Observed and declared fields"}).waitFor();
+      await button(inspector,"Open documents").press("Enter");
+      await page.getByRole("heading",{name:"later_collection",exact:true}).waitFor();
+      await page.getByRole("heading",{name:"No documents on this read",exact:true}).waitFor();
     } else {
+      assert.equal(await button(inspector,"Open rows").count(),0);
       const find=root.getByRole("combobox",{name:"Find key groups",exact:true});
       const before=(await commands(page)).length;
       await find.fill("not-observed");

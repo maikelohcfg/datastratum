@@ -102,7 +102,7 @@ def steps(path, version, objects, columns):
     ]
     flow = [
         *open_file,
-        ["press", "Browse objects"],
+        ["press", "Browse tables"],
         ["text", f"{len(objects)} objects"],
         ["objects", objects],
         ["text", f"Schema version {version}"],
@@ -114,7 +114,7 @@ def steps(path, version, objects, columns):
         ["screenshot"],
         ["receipt", path.name],
         ["text", "Session open"],
-        ["press", "Browse objects"],
+        ["press", "Browse tables"],
         rows("inventory"),
     ]
     for kind, name in [("table", "shipments"), ("view", "totals"), ("virtual table", "search_inventory")]:
@@ -145,7 +145,7 @@ def steps(path, version, objects, columns):
             ["receipt", path.name],
             ["text", "Session open"],
             ["observe", "change_hidden"],
-            ["press", "Browse objects"],
+            ["press", "Browse tables"],
             ["text", "Schema changed"],
             ["withdrawn"],
             ["press", "Reload objects"],
@@ -177,7 +177,7 @@ def steps(path, version, objects, columns):
             ["press", "Open database"],
             ["receipt", "empty.sqlite3"],
             ["text", "Session open"],
-            ["press", "Browse objects"],
+            ["press", "Browse tables"],
             ["text", "No tables or views"],
             ["objects", []],
             ["receipt", "empty.sqlite3"],

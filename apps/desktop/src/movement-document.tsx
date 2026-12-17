@@ -24,6 +24,7 @@ export function useMovementDocument(checkSource: (source: NonNullable<Handoff["i
   const [document, setDocument] = useState<(Handoff & { serial: number }) | null>(null);
   const [active, setActive] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<Handoff | null>(null);
+  const [closing, setClosing] = useState<"draft" | "running" | null>(null);
   const serial = useRef(0);
   const status = useRef<MovementWorkspaceStatus | null>(null);
   const report = useCallback((next: MovementWorkspaceStatus) => { status.current = next; }, []);
@@ -54,6 +55,13 @@ export function useMovementDocument(checkSource: (source: NonNullable<Handoff["i
   }
 
   function close() {
+    if (status.current?.executing) setClosing("running");
+    else if (status.current?.unfinished) setClosing("draft");
+    else finishClose();
+  }
+
+  function finishClose() {
+    setClosing(null);
     status.current = null;
     setDocument(null);
     setActive(false);
@@ -64,7 +72,13 @@ export function useMovementDocument(checkSource: (source: NonNullable<Handoff["i
     <DataMovementWorkspace key={document.serial} mode={document.mode} initialSource={document.initialSource}
       close={close} report={report} connections={connections}/>
   </Suspense>;
-  const review = switchTarget && <CloseReview title="Switch data movement?" keep="Keep current work"
+  const review = closing ? <CloseReview title={document?.mode === "migrate" ? "Close migration tab?" : "Close transfer tab?"}
+    keep="Keep tab open" action={closing === "running" ? "Close tab" : "Discard and close"}
+    body={closing === "running"
+      ? "A write may still be running. Closing this tab hides progress without stopping the write. Check Recent receipts before retrying."
+      : "Closing this tab discards your current selections, mappings and review. Saved setups and recorded operations stay available."}
+    dismiss={() => setClosing(null)} apply={finishClose}/>
+    : switchTarget && <CloseReview title="Switch data movement?" keep="Keep current work"
     action={switchTarget.mode === "migrate" ? "Open new migration" : "Open new transfer"}
     body={status.current?.executing
       ? "This switches the tab while the current write may still be running. Use Recent receipts to check recorded writes."
