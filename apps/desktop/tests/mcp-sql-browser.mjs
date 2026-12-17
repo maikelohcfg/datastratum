@@ -127,7 +127,7 @@ export async function verifyMcpSql(browser, origin, watch) {
   try {
     await p.addInitScript(sqlBridge); await p.goto(origin);
     await b("AI integrations").click();
-    await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review SQL query grants").click(); await h("SQL query grants").waitFor();
     const table = p.getByRole("region",{name:"Saved connections"});
     await table.getByText("Structured reads only").waitFor();

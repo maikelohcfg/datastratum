@@ -99,7 +99,7 @@ export function ServerGrantReview({ review, scope, label, disabled, busy, uncert
       <p>The assistant may forward permitted results to its provider and retain what it receives.</p>
       {future && <label className="mcp-check"><input type="checkbox" checked={includeFuture} onChange={event => setIncludeFuture(event.currentTarget.checked)}/>
         <span>Allow future user databases on this connection to receive the default access without another approval.
-          {review.selection.defaults.automaticRelease && " SQL results from future databases may be shared automatically within the reviewed limits."}
+          {review.selection.defaults.automaticRelease && " Automatic release applies to the databases you review now. Databases added later start with result review."}
           {review.selection.defaults.capabilities.includes("schema") && " This includes metadata for all eligible objects, even those that become visible later."}</span></label>}
       {writable && <p className="mcp-notice">The reviewed login has privileges beyond this grant.</p>}
     </fieldset>
