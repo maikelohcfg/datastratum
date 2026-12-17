@@ -133,14 +133,15 @@ def collect(dist, output, version):
 OPEN = {
     "macos-arm64": {
         "unsigned": "Not signed. macOS reports the app as damaged; do not use this build.",
-        "ad-hoc": "Ad-hoc signed, not notarized. Open the app once, then choose System Settings › "
-        "Privacy & Security › Open Anyway and confirm.",
-        "signed": "Signed with a Developer ID, not notarized. macOS asks for confirmation in "
-        "System Settings › Privacy & Security › Open Anyway.",
+        "ad-hoc": "Ad-hoc signed, not notarized. Expected, not yet tried with a download: macOS refuses "
+        "the first launch; then choose System Settings › Privacy & Security › Open Anyway and confirm.",
+        "signed": "Signed with a Developer ID, not notarized. Expected, not yet tried: macOS asks for "
+        "confirmation in System Settings › Privacy & Security › Open Anyway.",
         "signed-notarized": "Signed with a Developer ID and notarized by Apple.",
     },
     "windows-x64": {
-        "unsigned": "Not signed. SmartScreen shows \"Windows protected your PC\": choose More info › Run anyway.",
+        "unsigned": "Not signed. Expected, not yet tried with a download: SmartScreen shows \"Windows "
+        "protected your PC\"; choose More info › Run anyway.",
         "signed": "Signed with the project's code-signing certificate. SmartScreen may still warn "
         "until the certificate builds reputation.",
     },

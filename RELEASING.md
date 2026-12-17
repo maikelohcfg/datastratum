@@ -13,7 +13,7 @@ Every installer contains the desktop application, the `datastratum` CLI, the `da
    git commit -s -am "Prepare 0.1.0"
    ```
 
-   The script changes `apps/desktop/src-tauri/tauri.conf.json`, the root `Cargo.toml`, the workspace crates in `Cargo.lock`, `package.json` and `apps/desktop/package.json`. A version is `MAJOR.MINOR.PATCH`, optionally followed by `-alpha.N`, `-beta.N`, `-preview.N` or `-rc.N`. Prefer plain versions: everything below 1.0 is already marked as a prerelease, the Store cannot carry a label, and the DEB and RPM packagers have not been tried with one. Debian, for example, could sort `0.1.0-preview.1` after `0.1.0` unless the packager rewrites it.
+   The script changes `apps/desktop/src-tauri/tauri.conf.json`, the root `Cargo.toml`, the workspace crates in `Cargo.lock`, `package.json` and `apps/desktop/package.json`. Use a plain `MAJOR.MINOR.PATCH` version. The script also accepts `-alpha.N`, `-beta.N`, `-preview.N` and `-rc.N`, but the release workflow refuses them for now: the DEB, RPM, NSIS and MSIX packagers have not been tried with a label, and Debian, for example, could sort `0.1.0-preview.1` after `0.1.0`. Everything below 1.0 is already marked as a prerelease.
 2. If a Rust dependency changed, regenerate the licence bundle and commit it. The release fails while it is stale.
 
    ```sh
@@ -35,7 +35,7 @@ The [release workflow](.github/workflows/release.yml):
 - signs when signing secrets exist; otherwise Windows and Linux are unsigned and the macOS app, CLI, companion and DuckDB framework are signed ad hoc, which the workflow verifies;
 - confirms the licence files in every installer, writes a `.sha256` and an SPDX 2.3 inventory per installer and one `SHA256SUMS`;
 - records build provenance attestations for every installer once the repository is public;
-- creates one **draft** release on the built commit, checks that GitHub holds exactly the verified files and deletes the draft if not, marked as a prerelease below 1.0 or with a label, with notes that state per platform what the signing means for the person installing it.
+- creates one **draft** release on the built commit, checks that GitHub holds exactly the verified files and deletes the draft if not, marked as a prerelease below 1.0, with notes that state per platform what the signing means for the person installing it.
 
 If any platform fails, no release is created. Fix the cause on `main` and run it again with the same version: no tag exists until a draft is published.
 

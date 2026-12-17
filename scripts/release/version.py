@@ -184,6 +184,7 @@ def main(argv=None):
     checking = commands.add_parser("check", help="confirm every file records VERSION")
     checking.add_argument("version")
     checking.add_argument("--github-output", type=Path, help="append version, tag and prerelease to this file")
+    checking.add_argument("--unlabelled", action="store_true", help="refuse -alpha, -beta, -preview and -rc versions")
     bumping = commands.add_parser("bump", help="write VERSION into every file")
     bumping.add_argument("version")
     args = parser.parse_args(argv)
@@ -191,6 +192,13 @@ def main(argv=None):
         if args.command == "current":
             print(current(args.root))
         elif args.command == "check":
+            if args.unlabelled and parse(args.version)[3]:
+                raise VersionError(
+                    f"{args.version} has a label, which the release workflow refuses for now: the DEB, RPM, "
+                    "NSIS and MSIX packagers have not been tried with one, and Debian could sort "
+                    "0.1.0-preview.1 after 0.1.0. Release a plain version such as 0.1.0; every version "
+                    "below 1.0 is already published as a prerelease."
+                )
             result = check(args.root, args.version)
             if args.github_output:
                 with args.github_output.open("a", encoding="utf-8") as output:

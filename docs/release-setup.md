@@ -16,7 +16,7 @@ In **Settings**:
 3. **Code security**:
    - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
    - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
-   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits, with the exceptions in `.github/gitleaks.toml` taken from the base branch, and on `main` over the full history.
+   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over the full history.
 4. **Rules › Rulesets › New branch ruleset** named `main`, enforcement *Active*, target the default branch:
    - *Restrict deletions* and *Block force pushes*.
    - *Require a pull request before merging* with 1 required approval and *Require review from Code Owners*. GitHub does not let you approve your own pull request, so add yourself (or, if the list offers only roles, *Repository admin*) to the bypass list for your own pull requests. Every outside pull request then needs your review.
@@ -64,7 +64,7 @@ No secret reaches pull requests: `checks.yml`, `native.yml` and `contributor-che
 
 The build steps that hold signing material also run the project's build scripts and their dependencies: on macOS the `APPLE_*` values are in the environment of `pnpm tauri build`, and on Windows the certificate is imported into the runner's user store before the build. This is how Tauri signs. Once there is a certificate, prefer one held in a cloud HSM with a `signCommand`, so the key never reaches the runner.
 
-**Dependabot and the DCO.** The sign-off check skips pull requests opened by `dependabot[bot]`: they are automated dependency updates, and GitHub sets the pull request author, so a commit cannot claim it. Merge commits, such as those from *Update branch*, are skipped as well. Every other commit needs a `Signed-off-by` with its author's email address.
+**Dependabot and the DCO.** The sign-off check skips pull requests opened by `dependabot[bot]`: they are automated dependency updates, and GitHub sets the pull request author, so a commit cannot claim it. Merge commits, such as those from *Update branch*, are skipped as well. Every other commit needs a `Signed-off-by` with its author's or committer's email address.
 
 ## 4. Attestations
 
@@ -114,7 +114,7 @@ Tauri builds only NSIS and MSI installers. The `msix` job installs the NSIS from
 
 - **Full trust.** Every entry point is `Windows.FullTrustApplication` and the package declares the restricted capability `runFullTrust`.
 - **Execution aliases.** The CLI and the companion are separate applications without a Start menu entry. Each has an alias, `datastratum.exe` and `datastratum-mcp.exe`, in `%LOCALAPPDATA%\Microsoft\WindowsApps`, which is on `PATH`. Check that both run from a new terminal, and that an MCP client can start the companion with standard input and output attached.
-- **Four-part version.** See step 1 above. A labelled version such as `0.1.0-preview.1` needs an explicit Store version like any other.
+- **Four-part version.** See step 1 above.
 - **Shared state directory.** Packaged apps normally write new files under `%LOCALAPPDATA%` into a private per-package copy that other processes cannot see and that Windows deletes on uninstall. DataStratum's desktop and CLI share `%LOCALAPPDATA%\org.datastratum.desktop`, so the manifest turns this off (`desktop6:FileSystemWriteVirtualization` set to `disabled`, with the restricted capability `unvirtualizedResources`, Windows 10 1903 or later). The state directory then stays where the NSIS build keeps it, also after an uninstall. If the Store refuses that capability, `msix.py --virtualization default` builds without it. The CLI must then be started through its alias so that it sees the same private copy.
 - **The companion's pipe is not affected.** On Windows the companion derives its named pipe from the state directory path and the user's SID only. Named pipes are not virtualized, so it reaches the desktop either way.
 - **Open: assistant configuration after Store updates.** The desktop writes the companion's absolute path (`current_exe()`'s folder) into assistant configurations. In a Store install that is `C:\Program Files\WindowsApps\<package>_<version>_…\datastratum-mcp.exe`, which changes with every update, and it is not certain that other applications may start a file there. The desktop should write the alias path `%LOCALAPPDATA%\Microsoft\WindowsApps\datastratum-mcp.exe` when it runs packaged. This needs a change in `apps/desktop/src-tauri/src/mcp_clients.rs`.

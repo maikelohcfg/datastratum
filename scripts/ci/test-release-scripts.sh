@@ -31,9 +31,12 @@ refuse version check "$next"
 version bump "$next" > /dev/null
 test "$(version current)" = "$next" || fail "bump did not reach every file"
 version check "$next" --github-output "$sandbox/output" > /dev/null
+refuse version check "$next" --unlabelled
+grep -Fq 'refuses for now' "$sandbox/out" || fail "labelled version refused without the reason"
 grep -Fxq "tag=v$next" "$sandbox/output" || fail "missing tag output"
 grep -Fxq "prerelease=true" "$sandbox/output" || fail "missing prerelease output"
 version bump 1.0.0 > /dev/null
+version check 1.0.0 --unlabelled > /dev/null || fail "plain version refused by --unlabelled"
 grep -Fq '"prerelease": false' <<< "$(version check 1.0.0)" || fail "1.0.0 should not be a prerelease"
 version bump "$current" > /dev/null
 for file in Cargo.toml Cargo.lock package.json apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json; do

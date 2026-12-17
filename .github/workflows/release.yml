@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version committed on the default branch, for example 0.1.0 or 0.1.0-preview.1
+        description: Version committed on the default branch, for example 0.1.0 (labelled versions are refused for now)
         required: true
         type: string
       store_version:
@@ -58,7 +58,8 @@ jobs:
         id: version
         env:
           VERSION: ${{ inputs.version }}
-        run: python3 scripts/release/version.py check "$VERSION" --github-output "$GITHUB_OUTPUT"
+        # Labelled versions are refused until the packagers are tried with one.
+        run: python3 scripts/release/version.py check "$VERSION" --unlabelled --github-output "$GITHUB_OUTPUT"
       - name: Refuse a tag or release that already exists
         env:
           GH_TOKEN: ${{ github.token }}
