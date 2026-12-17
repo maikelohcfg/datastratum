@@ -7,54 +7,46 @@ import { installSqlFixture } from "../scripts/sql-workspace-browser.mjs";
 function pairingFixture() {
   const native = window.__TAURI_INTERNALS__, base = native.invoke.bind(native);
   const key = n => "c".repeat(58) + String(n).padStart(6, "0");
+  let sequence = 0;
   const f = window.pairFixture = {
-    pending: [], clients: [], activity: [], outcomes: null, calls: [], codes: 0, showCodeFails: false, access: {}, sql: {}, paused: {},
+    pending: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
     request(id, label, extra = {}) {
       const existing = f.pending.find(p => p.id === id);
-      if (existing) Object.assign(existing, { remainingSeconds: 90, ...extra });
+      if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
       else f.pending.push({ id, label, keyFingerprint: key(f.pending.length + f.clients.length + 1), clientKeyFingerprint: null,
-        remainingSeconds: 90, attemptsLeft: 3, ...extra });
+        remainingSeconds: 300, attemptsLeft: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: sequence++, dismissed: false, ...extra });
     },
-    end(id, outcome) {
+    end(id, pairedElsewhere = false) {
       const p = f.pending.find(item => item.id === id);
       f.pending = f.pending.filter(item => item.id !== id);
-      if (outcome) f.outcomes = [...(f.outcomes ?? []), { id, label: p.label, outcome }];
-      if (outcome === "confirmed" || outcome === "paired-elsewhere")
-        f.clients.push({ id, label: p.label, keyFingerprint: p.keyFingerprint, clientKeyFingerprint: p.clientKeyFingerprint, connected: true, status: "paired", grant: null });
+      if (pairedElsewhere) f.clients.push({ id, label: p.label, keyFingerprint: p.keyFingerprint, clientKeyFingerprint: p.clientKeyFingerprint, connected: true, status: "paired", grant: null });
     },
     poll() { window.dispatchEvent(new Event("focus")); },
   };
-  const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: [], activity: f.activity,
-    changeReceipts: [], ...(f.outcomes && { pairingOutcomes: f.outcomes }) });
+  const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: [], activity: f.activity, changeReceipts: [] });
   const summary = c => ({ clientId: c.id, clientLabel: c.label, paused: !!f.paused[c.id], queryCount: 0, sessionAllowances: [], verificationKey: c.keyFingerprint,
     contextRequests: 0, catalog: null, access: f.access[c.id] ?? [], sets: [], sql: f.sql[c.id] ?? [], pendingSql: 0, requests: [] });
   native.invoke = async (cmd, a = {}) => {
     if (cmd === "mcp_inbox") return { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
-      clients: f.clients.filter(c => c.connected).map(summary) };
+      clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending) };
     if (cmd === "mcp_clients_state") return state();
     if (cmd === "mcp_preferences_list") return [];
-    if (cmd === "mcp_pairing_show_code") {
-      f.calls.push({ cmd, ...a });
-      if (f.showCodeFails) throw "The companion is unavailable.";
-      const p = f.pending.find(item => item.id === a.requestId);
-      if (!p) throw "Request ended";
-      p.codeShown = true;
-      return state();
-    }
-    if (cmd === "mcp_clients_confirm" || cmd === "mcp_clients_decline") {
+    if (["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"].includes(cmd)) {
       // Record only that a code arrived, never its digits.
       f.calls.push({ cmd, requestId: a.requestId, ...(cmd === "mcp_clients_confirm" && { code: /^\d{6}$/.test(a.code) }) });
       const p = f.pending.find(item => item.id === a.requestId);
       if (!p) throw "Request ended";
-      if (cmd === "mcp_clients_decline") { f.pending = f.pending.filter(item => item !== p); return state(); }
-      if (a.code !== "135790") {
+      if (cmd === "mcp_clients_review") {
+        if (f.reviewFails) throw "The companion is unavailable.";
+        Object.assign(p, { phase: "codeShown", attemptsLeft: 3, codeRemainingSeconds: 60 });
+      } else if (cmd === "mcp_clients_dismiss") p.dismissed = true;
+      else if (cmd === "mcp_clients_reject") f.pending = f.pending.filter(item => item !== p);
+      else if (p.phase !== "codeShown") throw "No code is shown for this request.";
+      else if (a.code !== "135790") {
         p.attemptsLeft--;
         if (!p.attemptsLeft) f.pending = f.pending.filter(item => item !== p);
         throw "The code did not match. " + p.attemptsLeft + " attempts remain.";
-      }
-      f.codes++;
-      f.end(p.id, "confirmed");
-      f.outcomes = null;
+      } else f.end(p.id, true);
       return state();
     }
     if (cmd === "mcp_client_pause") { f.calls.push({ cmd, ...a }); f.paused[a.clientId] = a.paused; return; }
@@ -105,7 +97,7 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     await p.waitForTimeout(300);
     assert.equal(await notices(p).count(), 0);
     assert.equal(await p.getByRole("dialog").count(), 0);
-    assert.deepEqual(await calls(p, "mcp_pairing_show_code"), []);
+    assert.deepEqual(await calls(p, "mcp_clients_review"), []);
     assert(await focusedInEditor(p));
 
     // First request: one notice, announced politely, focus stays in the editor.
@@ -117,7 +109,7 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     await p.locator(".sql-document:visible .view-lines").filter({ hasText: "SELECT 1 + 41" }).waitFor();
     assert(await focusedInEditor(p));
     assert.equal(await announced(p), "Codex is requesting access to DataStratum.");
-    assert.deepEqual(await calls(p, "mcp_pairing_show_code"), [], "the code is shown only after Review request");
+    assert.deepEqual(await calls(p, "mcp_clients_review"), [], "a code is created only after Review request");
     const box = await notices(p).boundingBox(), work = await p.locator(".sql-document:visible").boundingBox();
     assert(work.y + work.height <= box.y + 1, "the notice must sit below the work area, not over it");
     assert(box.y + box.height <= 780 + 1);
@@ -140,8 +132,9 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     // Dismiss hides the notice only. The request still waits in AI integrations.
     await notice(p, "Claude Code").getByRole("button", { name: "Dismiss", exact: true }).click();
     await notice(p, "Claude Code").waitFor({ state: "hidden" });
-    assert.equal(await p.evaluate(() => window.pairFixture.pending.some(r => r.id === "r3")), true);
-    assert.deepEqual(await calls(p, "mcp_clients_decline"), []);
+    assert.equal(await p.evaluate(() => window.pairFixture.pending.some(r => r.id === "r3" && r.dismissed)), true);
+    assert.deepEqual(await calls(p, "mcp_clients_dismiss"), [{ cmd: "mcp_clients_dismiss", requestId: "r3" }]);
+    assert.deepEqual(await calls(p, "mcp_clients_reject"), []);
     await p.getByRole("button", { name: "AI integrations", exact: true }).first().click();
     const inbox = p.getByRole("region", { name: "Approvals inbox" });
     await inbox.locator(".ai-request").filter({ hasText: "Claude Code" }).getByRole("button", { name: "Review request" }).waitFor();
@@ -155,19 +148,19 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     const choice = review(p).getByRole("group", { name: "2 requests from Codex" });
     await choice.getByRole("radio").first().waitFor();
     assert(await choice.getByRole("radio").first().isChecked());
-    await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_pairing_show_code").length === 1);
+    await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_clients_review").length === 1);
     await choice.getByRole("radio").nth(1).check();
-    await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_pairing_show_code").length === 2);
-    assert.deepEqual((await calls(p, "mcp_pairing_show_code")).map(c => c.requestId), ["r1", "r2"]);
+    await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_clients_review").length === 2);
+    assert.deepEqual((await calls(p, "mcp_clients_review")).map(c => c.requestId), ["r1", "r2"]);
     await review(p).getByRole("button", { name: "Reject request" }).click();
     await review(p).getByRole("status").getByText("Request from Codex rejected. The assistant can ask again later.").waitFor();
-    assert.deepEqual(await calls(p, "mcp_clients_decline"), [{ cmd: "mcp_clients_decline", requestId: "r2" }]);
+    assert.deepEqual(await calls(p, "mcp_clients_reject"), [{ cmd: "mcp_clients_reject", requestId: "r2" }]);
     assert.equal(await choice.count(), 0, "one request remains");
     await review(p).getByRole("button", { name: "Close", exact: true }).click();
     await review(p).waitFor({ state: "hidden" });
     await notice(p, "Codex").waitFor();
     assert.equal(await notice(p, "Codex").getByText("2 requests").count(), 0);
-    assert.deepEqual((await calls(p, "mcp_clients_decline")).length, 1, "Close is not a rejection");
+    assert.deepEqual((await calls(p, "mcp_clients_reject")).length, 1, "Close is not a rejection");
     assert.deepEqual(await p.evaluate(() => window.pairFixture.pending.map(r => r.id).sort()), ["r1", "r3"]);
     console.log("Assistant request notices passed · none on start, one per assistant, quiet retry, dismiss versus reject, grouped decisions, editor focus kept.");
   } finally { await p.close(); }
@@ -192,9 +185,10 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     await p.keyboard.press("Enter");
     await review(p).waitFor();
     const code = review(p).getByLabel("Six-digit code");
-    assert(await code.evaluate(e => e === document.activeElement));
+    // A waiting request gets its code only now; focus moves to the code field.
     await review(p).getByText(/A DataStratum window opened by Codex shows a six-digit code/).waitFor();
-    await review(p).getByText(/3 attempts left · \d:\d\d left/).waitFor();
+    await p.waitForFunction(() => document.activeElement?.getAttribute("inputmode") === "numeric");
+    await review(p).getByText(/3 attempts left · Code expires in \d:\d\d · Request ends in \d:\d\d/).waitFor();
     assert(await review(p).getByRole("button", { name: "Reject request" }).isEnabled());
     assert(await review(p).getByRole("button", { name: "Close", exact: true }).isEnabled());
     await p.keyboard.type("000000");
@@ -210,54 +204,63 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     await notices(p).getByText("Codex is paired. It has no database access until you grant it in AI integrations.").waitFor();
     assert.equal(await notice(p, "Codex").count(), 0);
     assert.equal(await p.evaluate(() => document.body.innerHTML.includes("135790")), false);
-    assert.deepEqual(await calls(p, "mcp_pairing_show_code"), [{ cmd: "mcp_pairing_show_code", requestId: "r1" }]);
+    assert.deepEqual(await calls(p, "mcp_clients_review"), [{ cmd: "mcp_clients_review", requestId: "r1" }]);
     assert.deepEqual(await calls(p, "mcp_clients_confirm"), [
       { cmd: "mcp_clients_confirm", requestId: "r1", code: true }, { cmd: "mcp_clients_confirm", requestId: "r1", code: true }]);
     assert(await p.evaluate(() => document.activeElement?.textContent?.includes("AI integrations")), "focus returns to AI integrations");
 
-    // Escape closes the review and keeps the request.
+    // Escape closes the review and keeps the request. Reopening a request whose
+    // code is showing creates no new code until the operator asks for one.
     await fixture(p, () => { window.pairFixture.request("r2", "Codex"); window.pairFixture.poll(); });
     await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
-    await review(p).waitFor();
+    await review(p).getByText(/shows a six-digit code/).waitFor();
     await p.keyboard.press("Escape");
     await review(p).waitFor({ state: "hidden" });
     await notice(p, "Codex").waitFor();
-    assert.deepEqual(await calls(p, "mcp_clients_decline"), []);
-
-    // The review closes itself on each outcome, reported by the host or inferred.
-    const outcomes = [
-      ["host-rejected", { outcome: "rejected" }, "Request from Codex rejected. The assistant can ask again later."],
-      ["host-expired", { outcome: "expired" }, "The request from Codex expired. The assistant can ask again."],
-      ["host-disconnected", { outcome: "disconnected" }, "Codex disconnected before pairing finished."],
-      ["host-confirmed", { outcome: "confirmed" }, "Codex is paired. It has no database access until you grant it in AI integrations."],
-      ["clock-expired", { remainingSeconds: 2 }, "The request from Codex expired. The assistant can ask again."],
-      ["dropped", {}, "Codex disconnected before pairing finished."],
-      ["paired-elsewhere", { outcome: "paired-elsewhere" }, "Codex is paired. It has no database access until you grant it in AI integrations."],
-    ];
+    assert.deepEqual(await calls(p, "mcp_clients_reject"), []);
+    await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
+    await review(p).getByText(/shows a six-digit code/).waitFor();
+    assert.equal((await calls(p, "mcp_clients_review")).filter(c => c.requestId === "r2").length, 1);
+    await review(p).getByRole("button", { name: "Show a new code" }).click();
+    await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_clients_review" && c.requestId === "r2").length === 2);
+    await review(p).getByRole("button", { name: "Close", exact: true }).click();
     await fixture(p, () => { window.pairFixture.end("r2"); window.pairFixture.poll(); });
     await notice(p, "Codex").waitFor({ state: "hidden" });
-    for (const [id, how, message] of outcomes) {
-      await fixture(p, ([id, how]) => { window.pairFixture.request(id, "Codex", how.remainingSeconds ? { remainingSeconds: how.remainingSeconds } : {}); window.pairFixture.poll(); }, [id, how]);
+
+    // The review closes itself on each outcome with a short message.
+    const outcomes = [
+      ["rejected", "Request from Codex rejected. The assistant can ask again later."],
+      ["attempts", "The request from Codex ended after too many incorrect codes."],
+      ["expired", "The request from Codex expired. The assistant can ask again."],
+      ["disconnected", "Codex disconnected before pairing finished."],
+      ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
+    ];
+    for (const [id, message] of outcomes) {
+      await fixture(p, id => { window.pairFixture.request(id, "Codex", id === "expired" ? { remainingSeconds: 3 } : {}); window.pairFixture.poll(); }, id);
       await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
-      await review(p).waitFor();
-      await p.waitForFunction(id => window.pairFixture.calls.some(c => c.cmd === "mcp_pairing_show_code" && c.requestId === id), id);
-      if (id === "clock-expired") await review(p).getByText(/0:00 left/).waitFor();
-      await fixture(p, ([id, outcome]) => {
-        const f = window.pairFixture;
-        if (outcome === "paired-elsewhere") f.end(id, outcome); else f.end(id, outcome);
-        if (outcome === "paired-elsewhere") f.outcomes = null;
-        f.poll();
-      }, [id, how.outcome]);
+      await review(p).getByText(/shows a six-digit code/).waitFor();
+      if (id === "rejected") await review(p).getByRole("button", { name: "Reject request" }).click();
+      else if (id === "attempts") for (const left of [2, 1, 0]) {
+        await code.fill("111111");
+        await review(p).getByRole("button", { name: "Confirm pairing" }).click();
+        if (left) await review(p).getByRole("alert").getByText(`The code did not match. ${left} attempts remain.`).waitFor();
+      }
+      else if (id === "expired") {
+        await review(p).getByText(/Request ends in 0:00/).waitFor();
+        await fixture(p, () => { window.pairFixture.end("expired"); window.pairFixture.poll(); });
+      } else await fixture(p, id => { window.pairFixture.end(id, id === "paired-elsewhere"); window.pairFixture.poll(); }, id);
       await review(p).waitFor({ state: "hidden" });
       await notices(p).getByText(message, { exact: true }).waitFor();
-      await fixture(p, () => { window.pairFixture.outcomes = null; });
     }
+    assert.deepEqual((await calls(p, "mcp_clients_reject")).map(c => c.requestId), ["rejected"]);
 
     // A failed request to show the code can be retried; nothing is decided.
-    await fixture(p, () => { window.pairFixture.showCodeFails = true; window.pairFixture.request("r9", "Codex"); window.pairFixture.poll(); });
+    await fixture(p, () => { window.pairFixture.reviewFails = true; window.pairFixture.request("r9", "Codex"); window.pairFixture.poll(); });
     await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
     await review(p).getByText("DataStratum could not ask the assistant to show its code.").waitFor();
-    await fixture(p, () => { window.pairFixture.showCodeFails = false; });
+    assert(await review(p).getByRole("button", { name: "Close", exact: true }).evaluate(e => e === document.activeElement), "focus never starts on Reject");
+    assert(await review(p).getByLabel("Six-digit code").isDisabled());
+    await fixture(p, () => { window.pairFixture.reviewFails = false; });
     await review(p).getByRole("button", { name: "Show the code again" }).click();
     await review(p).getByText(/A DataStratum window opened by Codex shows a six-digit code/).waitFor();
     await review(p).getByRole("button", { name: "Close", exact: true }).click();

@@ -53,10 +53,10 @@ type Props = {
 // Pairing requests wait here until they are confirmed, rejected or expire,
 // including requests whose window notice was dismissed.
 export function PairingList({state,busy,pair}:Pick<Props,"state"|"busy"|"pair">) {
-  return <>{state.pending.map(p=><div className="ai-request" key={p.id}>
+  return <>{[...state.pending].sort((a,b)=>a.sequence-b.sequence).map(p=><div className="ai-request" key={p.id}>
     <div><strong><bdi>{text(p.label)}</bdi></strong><p>Requesting access to DataStratum · Pairing</p>
-      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.attemptsLeft} {p.attemptsLeft===1?"attempt":"attempts"} left · {p.remainingSeconds}s left</small></div>
-    <button disabled={busy || p.remainingSeconds<=0 || p.attemptsLeft<=0} onClick={()=>pair(p.id)}>Review request</button>
+      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.phase==="codeShown" ? "Code shown" : "Waiting for review"}{p.dismissed ? " · Notice dismissed" : ""} · Ends in {p.remainingSeconds}s</small></div>
+    <button disabled={busy || p.remainingSeconds<=0} onClick={()=>pair(p.id)}>Review request</button>
   </div>)}</>;
 }
 

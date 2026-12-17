@@ -1,36 +1,28 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { McpClientsState, McpInbox, McpPending } from "../../../packages/contracts/src/index";
 
-// A pairing request exists only after an assistant asks for data. The host
-// may add when it was made and whether the companion is showing its code.
-// The renderer never receives the code itself.
-export type PairingRequest = McpPending & { codeShown?: boolean; requestedAt?: string };
-export type PairingOutcomeKind = "confirmed" | "rejected" | "expired" | "disconnected";
-export type PairingOutcome = { id: string; label: string; outcome: PairingOutcomeKind; at?: string };
-type HostState = McpClientsState & { pairingOutcomes?: PairingOutcome[] };
-type HostInbox = McpInbox & { pairing?: PairingRequest[] };
+// A pairing request exists only after an assistant asks for data. It starts
+// `waiting`; a code exists only after the operator opens its review. The
+// renderer never receives the code itself.
+export type PairingRequest = McpPending;
+export type PairingOutcomeKind = "confirmed" | "rejected" | "expired" | "attempts" | "disconnected";
 
-const outcomeKinds = new Set<string>(["confirmed", "rejected", "expired", "disconnected"]);
-
-function validRequest(value: unknown): value is PairingRequest {
+export function validRequest(value: unknown): value is PairingRequest {
   const r = value as PairingRequest;
   return !!r && typeof r.id === "string" && !!r.id && typeof r.label === "string" && typeof r.keyFingerprint === "string"
     && Number.isInteger(r.remainingSeconds) && r.remainingSeconds >= 0 && Number.isInteger(r.attemptsLeft) && r.attemptsLeft >= 0
     && (r.clientKeyFingerprint === null || typeof r.clientKeyFingerprint === "string")
-    && (r.codeShown === undefined || typeof r.codeShown === "boolean")
-    && (r.requestedAt === undefined || (typeof r.requestedAt === "string" && Number.isFinite(Date.parse(r.requestedAt))));
+    && (r.phase === "waiting" || r.phase === "codeShown")
+    && (r.codeRemainingSeconds === null || (Number.isInteger(r.codeRemainingSeconds) && r.codeRemainingSeconds >= 0))
+    && typeof r.group === "string" && Number.isInteger(r.sequence) && typeof r.dismissed === "boolean";
 }
-
-export function pairingFromState(state: McpClientsState) {
-  const outcomes = ((state as HostState).pairingOutcomes ?? []).filter(o => o && typeof o.id === "string"
-    && typeof o.label === "string" && outcomeKinds.has(o.outcome));
-  return { requests: state.pending.filter(validRequest), outcomes };
-}
+export const groupKey = (r: PairingRequest) => r.group || r.label;
+const ordered = (list: unknown) => Array.isArray(list) ? list.filter(validRequest).sort((a, b) => a.sequence - b.sequence) : [];
 
 // Shared between the window notice and AI integrations so that a request has
-// one review and one dismissal, whichever surface opened it.
-type Store = { reviewing: string | null; dismissed: ReadonlySet<string>; message: { text: string; serial: number } | null };
-let store: Store = { reviewing: null, dismissed: new Set(), message: null };
+// one review, whichever surface opened it.
+type Store = { reviewing: string | null; hidden: ReadonlySet<string>; message: { text: string; serial: number } | null };
+let store: Store = { reviewing: null, hidden: new Set(), message: null };
 const listeners = new Set<() => void>();
 function update(next: Partial<Store>) {
   store = { ...store, ...next };
@@ -44,18 +36,21 @@ export function openPairingReview(id: string) { update({ reviewing: id }); }
 export function closePairingReview(message?: string) {
   update({ reviewing: null, ...(message && { message: { text: message, serial: (store.message?.serial ?? 0) + 1 } }) });
 }
-export function dismissPairingNotice(ids: string[]) {
-  update({ dismissed: new Set([...store.dismissed, ...ids]) });
+// Dismiss hides the notice only. The host records it for every window; hide
+// it here at once so the notice does not wait for the next inbox read.
+export async function dismissPairingNotice(ids: string[]) {
+  update({ hidden: new Set([...store.hidden, ...ids]) });
+  const { mcpNative } = await import("./mcp-clients-native");
+  await Promise.allSettled(ids.map(id => mcpNative.dismiss(id)));
 }
 export function clearPairingMessage(serial: number) {
   if (store.message?.serial === serial) update({ message: null });
 }
-// Forget dismissals for requests that ended so the set stays bounded.
-function pruneDismissed(live: Set<string>) {
-  if ([...store.dismissed].some(id => !live.has(id))) update({ dismissed: new Set([...store.dismissed].filter(id => live.has(id))) });
+function pruneHidden(live: Set<string>) {
+  if ([...store.hidden].some(id => !live.has(id))) update({ hidden: new Set([...store.hidden].filter(id => live.has(id))) });
 }
 
-export function outcomeMessage(kind: PairingOutcomeKind | "attempts", label: string) {
+export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
   switch (kind) {
     case "confirmed": return `${label} is paired. It has no database access until you grant it in AI integrations.`;
     case "rejected": return `Request from ${label} rejected. The assistant can ask again later.`;
@@ -65,15 +60,13 @@ export function outcomeMessage(kind: PairingOutcomeKind | "attempts", label: str
   }
 }
 
-// The inbox is read in every window. Pairing details come from the inbox when
-// the host includes them, otherwise from the client state while any request
-// is pending, under review or has just ended.
+// Every window reads its inbox, which lists pending pairing requests. While a
+// review is open, the client state is read too, so an outcome can be told
+// apart: a confirmed request becomes a connected client.
 export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boolean) {
   const [requests, setRequests] = useState<PairingRequest[]>([]);
-  const [outcomes, setOutcomes] = useState<PairingOutcome[]>([]);
   const [clients, setClients] = useState<McpClientsState["clients"]>([]);
-  const inflight = useRef<Promise<PairingRequest[] | null> | null>(null), again = useRef(false), active = useRef(true), watching = useRef(false);
-  const fromInbox = (inbox as HostInbox | undefined)?.pairing;
+  const inflight = useRef<Promise<PairingRequest[] | null> | null>(null), again = useRef(false), active = useRef(true);
 
   // Resolve with the latest confirmed list, or null when the host could not be read.
   const read = useCallback((): Promise<PairingRequest[] | null> => {
@@ -86,12 +79,9 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
           const { mcpNative } = await import("./mcp-clients-native");
           const state = await mcpNative.state();
           if (!active.current) return null;
-          const next = pairingFromState(state);
-          setRequests(next.requests);
-          setOutcomes(next.outcomes);
+          latest = ordered(state.pending);
+          setRequests(latest);
           setClients(state.clients);
-          watching.current = next.requests.length > 0;
-          latest = next.requests;
         } catch { /* Keep the last confirmed list; the next inbox poll retries. */ }
       } while (again.current && active.current);
       return latest;
@@ -102,15 +92,11 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
 
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
-    if (Array.isArray(fromInbox)) {
-      setRequests(fromInbox.filter(validRequest));
-      if (reviewing) void read();
-      return;
-    }
     if (!inbox) return;
-    // Read once more after the last request leaves so the review sees its outcome.
-    if (inbox.pending > 0 || reviewing || watching.current) void read();
-  }, [inbox, fromInbox, reviewing, read]);
-  useEffect(() => { if (inbox) pruneDismissed(new Set(requests.map(r => r.id))); }, [inbox, requests]);
-  return { requests, outcomes, clients, read };
+    const next = ordered(inbox.pairing);
+    setRequests(next);
+    pruneHidden(new Set(next.map(r => r.id)));
+    if (reviewing) void read();
+  }, [inbox, reviewing, read]);
+  return { requests, clients, read };
 }

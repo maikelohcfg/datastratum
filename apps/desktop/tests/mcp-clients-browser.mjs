@@ -10,7 +10,7 @@ function bridge() {
     command:"/installed/DataStratum/bin/datastratum-mcp",args:["serve","--transport","stdio"]}}},null,2)};
   const f = window.mcpFixture = { view, target, calls:[], scopes:[], unavailable:false, loseReply:false, connected:true, contextRequests:4, verificationAmbiguous:false, setupCalls:[], canApply:true, invalidPreview:false,
     add(id,label,independent=false) {view.pending.push({id,label,keyFingerprint:"b".repeat(58)+id.padEnd(6,"0"),clientKeyFingerprint:independent?"a".repeat(64):null,
-      attemptsLeft:3,remainingSeconds:90});}
+      attemptsLeft:0,remainingSeconds:300,phase:"waiting",codeRemainingSeconds:null,group:label,sequence:view.pending.length,dismissed:false});}
   };
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {async invoke(cmd,a={}) {
@@ -19,7 +19,7 @@ function bridge() {
     if (cmd === "schema_objects") return {context:target,schema:"public",objects:["orders","archived"].map(name=>({kind:"BASE TABLE",name})),nextAfter:null};
     if (cmd === "mcp_inbox") {
       f.lastContextSent=f.contextRequests;
-      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,
+      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,pairing:structuredClone(view.pending),
         clients:view.clients.map(c=>({clientId:c.id,paused:c.id==="agentA" && !!f.paused,queryCount:c.id==="agentA"?3:0,
           access:c.id==="agentA" && c.connected ? f.access ?? [] : [],contextRequests:c.id==="agentA"?f.contextRequests:0,
           verificationKey:f.verificationAmbiguous?null:c.keyFingerprint,catalog:null,sql:c.id==="agentA" && c.connected ? f.sql ?? [] : [],pendingSql:0,requests:[]})) };
@@ -31,7 +31,6 @@ function bridge() {
       return;
     }
     if (cmd === "mcp_preferences_list") return [];
-    if (cmd === "mcp_pairing_show_code") { f.calls.push({op:"show_code",...a}); return structuredClone(view); }
     if (cmd === "mcp_setup_preview") {
       f.setupCalls.push({cmd,...a});
       const id = "review-"+f.setupCalls.length;
@@ -59,6 +58,14 @@ function bridge() {
     if (op === "state") {if (f.unavailable) throw Error("Disconnected"); return structuredClone(view);}
     // Keep one-time input out of test calls and snapshot activity.
     f.calls.push({op,...Object.fromEntries(Object.entries(a).filter(([k])=>k!=="code"))});
+    if (op === "review" || op === "reject" || op === "dismiss") {
+      const p = view.pending.find(p=>p.id===a.requestId);
+      if (!p) throw Error("Request ended");
+      if (op === "review") Object.assign(p,{phase:"codeShown",attemptsLeft:3,codeRemainingSeconds:90});
+      if (op === "dismiss") p.dismissed=true;
+      if (op === "reject") view.pending=view.pending.filter(item=>item!==p);
+      return structuredClone(view);
+    }
     if (op === "confirm" || op === "decline") {
       const p = view.pending.find(p=>p.id===a.requestId);
       if (!p && op === "decline") {
@@ -196,7 +203,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     await dialog.getByText(/2 attempts remain/).waitFor();
     await code.fill("024680");await p.keyboard.press("Enter"); await dialog.waitFor({state:"hidden"});
     await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It has no database access until you grant it in AI integrations.").waitFor();
-    assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="show_code").map(c=>c.requestId)),["agentB","agentA"]);
+    assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="review").map(c=>c.requestId)),["agentB","agentA"]);
     await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h("Paired").waitFor();
     await assistantStatus.getByText("1 paired assistant", {exact:true}).waitFor();
     await assistantStatus.getByText("1 awaiting review", {exact:true}).waitFor();
