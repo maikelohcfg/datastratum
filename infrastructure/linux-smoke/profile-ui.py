@@ -22,7 +22,7 @@ from gi.repository import Atspi, Gdk, Gio, GLib, Gtk
 
 PROFILE = "Debian TLS profile"
 TABLE = "desktop_tls_sample"
-PRIVATE_SOURCE = ("-- Revisión de orders 📦\n"
+PRIVATE_SOURCE = ("-- Revisión de órdenes 📦\n"
                   "SELECT :amount::numeric AS amount, 'private-draft-note-68  '::text AS note;")
 PRIVATE_EDIT = PRIVATE_SOURCE + "\n-- unfinished private-draft-edit-72\nSELECT "
 PRIVATE_RESUMED = PRIVATE_EDIT.replace("📦", "nº 17") + "sample_id FROM public.desktop_tls_sample WHERE "
@@ -103,8 +103,9 @@ def visible_text(node, expected):
         return False
     if node.get_state_set().contains(Atspi.StateType.EDITABLE):
         return False
+    # In AT-SPI 2.56 Accessible.get_text() now returns the interface itself.
     text = node.get_text_iface()
-    return text is not None and expected in text.get_text(0, 512)
+    return text is not None and expected in Atspi.Text.get_text(node, 0, 512)
 
 
 def text_runs(node, depth=0):
@@ -112,7 +113,7 @@ def text_runs(node, depth=0):
     if not node or depth > 24:
         return ""
     interface = node.get_text_iface()
-    text = interface.get_text(0, 8192) if interface is not None else ""
+    text = Atspi.Text.get_text(node, 0, 8192) if interface is not None else ""
     if text and "\ufffc" not in text:
         return text
     children = [text_runs(node.get_child_at_index(i), depth + 1) for i in range(node.get_child_count())]
@@ -169,6 +170,13 @@ class Keyboard:
     def keys(self, sequence):
         if self.lib.xdo_send_keysequence_window(self.handle, 0, sequence.encode("ascii"), 3000):
             raise RuntimeError("X11 could not send the keyboard action")
+        if sequence == "ctrl+v":
+            # GTK owns this fixture's clipboard. Dispatch the selection request
+            # before a synchronous AT-SPI call can block both processes. The
+            # callers still check the actual pasted draft or planner state.
+            loop = GLib.MainLoop()
+            GLib.timeout_add(200, loop.quit)
+            loop.run()
 
     def close(self):
         self.lib.xdo_free(self.handle)
@@ -192,8 +200,30 @@ class Surface:
         self.disconnected()
 
     def disconnected(self):
-        target = self.wait("execution target", lambda n: n.get_name() == "Execution target")
-        self.label("Disconnected", target)
+        self.label("Disconnected")
+        self.label("Create a connection")
+
+    def expand_explorer_branch(self, name):
+        def matches(node):
+            label = node.get_name() or ""
+            state = node.get_state_set()
+            return (node.get_role_name() in ("button", "push button", "toggle button")
+                    and (label == name or label.startswith(name + " "))
+                    and state.contains(Atspi.StateType.ENABLED)
+                    and state.contains(Atspi.StateType.EXPANDABLE))
+
+        branch = self.wait("Explorer branch " + name, matches)
+        if not branch.get_state_set().contains(Atspi.StateType.EXPANDED):
+            self.action(branch.get_name(), branch)
+            self.wait("Expanded " + name, lambda n: matches(n) and n.get_state_set().contains(Atspi.StateType.EXPANDED))
+
+    def select_server_action(self, name, action):
+        # The server menu uses HTML summary. WebKitGTK can expose its action
+        # without a name. Activate the same keyboard control a user would.
+        label = "Actions for " + name
+        self.wait(label, lambda n: n.get_name() == label and n.grab_focus())
+        self.keyboard.keys("space")
+        self.action(action)
 
     def stop(self):
         if self.process and self.process.poll() is None:
@@ -227,8 +257,16 @@ class Surface:
         return self.wait(name, lambda n: visible_text(n, name), root)
 
     def action(self, name, root=None):
-        control = self.wait(name, lambda n: n.get_name() == name and n.get_n_actions() > 0
-                            and n.get_state_set().contains(Atspi.StateType.ENABLED), root)
+        # WebKit exposes headings and landmarks like Explorer with an empty action.
+        # Wait for a real control, even when a heading precedes it in the tree.
+        def actionable(node):
+            if node.get_name() != name or not node.get_state_set().contains(Atspi.StateType.ENABLED):
+                return False
+            return node.get_role_name() == "page tab" or any(
+                node.get_action_name(i) for i in range(node.get_n_actions())
+            )
+
+        control = self.wait(name, actionable, root)
         actions = [control.get_action_name(i).lower() for i in range(control.get_n_actions())]
         for i, action in enumerate(actions):
             if action in ("click", "press", "activate", "toggle", "switch", "expand", "collapse") or (
@@ -259,11 +297,11 @@ class Surface:
             raise RuntimeError(f"Could not focus {name}")
         self.keyboard.select_all()
         self.keyboard.enter(ctypes.create_string_buffer(value.encode("utf-8")))
-        self.wait("entered " + name, lambda n: matches(n) and n.get_text(0, 512) == value)
+        self.wait("entered " + name, lambda n: matches(n) and Atspi.Text.get_text(n, 0, 512) == value)
 
     def key_action(self, name):
         # WebKitGTK exposes a button with aria-haspopup="dialog" as a combo box.
-        control = self.wait(name, lambda n: n.get_name() == name and n.get_role_name() in ("push button", "page tab", "combo box")
+        control = self.wait(name, lambda n: n.get_name() == name and n.get_role_name() in ("button", "push button", "page tab", "combo box")
                             and n.get_state_set().contains(Atspi.StateType.ENABLED))
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {name}")
@@ -272,7 +310,7 @@ class Surface:
     def open_editor_parameters(self):
         # The badge can arrive between AT-SPI calls. Focus the control by its
         # stable label prefix instead of searching again for its former name.
-        self.wait("SQL Parameters toolbar button", lambda n: n.get_role_name() == "push button"
+        self.wait("SQL Parameters toolbar button", lambda n: n.get_role_name() in ("button", "push button")
                   and (n.get_name() or "").startswith("Parameters")
                   and n.get_state_set().contains(Atspi.StateType.ENABLED) and n.grab_focus())
         self.keyboard.keys("space")
@@ -288,7 +326,7 @@ class Surface:
         self.keyboard.keys(expected[0].lower())
         rendered = "Zero characters" if expected == "Empty text" else "SQL NULL"
         self.wait(expected + " for " + key, lambda n: (n.get_name() or "").startswith("Value for " + key)
-                  and n.get_text_iface() and n.get_text(0, 64) == rendered)
+                  and n.get_text_iface() and Atspi.Text.get_text(n, 0, 64) == rendered)
 
     def capture_window(self, destination):
         window = self.wait("packaged workbench window", lambda n: n.get_role_name() in ("frame", "window"))
@@ -343,12 +381,12 @@ class Surface:
         if not device:
             self.action("Use for this session", dialog)
             return
-        primary = self.wait("native credential confirmation", lambda n: n.get_role_name() == "push button"
+        primary = self.wait("native credential confirmation", lambda n: n.get_role_name() in ("button", "push button")
                             and n.get_name() in ("Use credential", "Save credential", "Review replacement")
                             and n.get_state_set().contains(Atspi.StateType.ENABLED), dialog).get_name()
         self.action(primary, dialog)
         if primary == "Review replacement":
-            confirm = self.wait("confirmed replacement of the fixture credential", lambda n: n.get_role_name() == "push button"
+            confirm = self.wait("confirmed replacement of the fixture credential", lambda n: n.get_role_name() in ("button", "push button")
                                 and n.get_name() in ("Use replacement", "Replace credential"), dialog)
             self.action(confirm.get_name(), dialog)
 
@@ -356,10 +394,14 @@ class Surface:
         self.action("Connect")
         self.label("Session connected")
         self.action("Close connection setup")
+        self.expand_explorer_branch(PROFILE)
+        self.expand_explorer_branch(os.environ["PGDATABASE"])
+        self.expand_explorer_branch("public")
         self.action(TABLE)
-        self.label("public." + TABLE)
+        workspace = "public." + TABLE + " Data workspace"
+        region = self.wait(workspace, lambda n: n.get_name() == workspace)
         grid = self.wait("Table Data grid", lambda node: node.get_name() == "Table data"
-                         and node.get_role_name() in ("table", "tree table"))
+                         and node.get_table_iface() is not None, region)
         self.label("sample_id", grid)
         self.label("74041", grid)
         self.label("1 row shown")
@@ -402,7 +444,7 @@ class Surface:
         suggested = TABLE + ".json"
         name = self.wait("native suggested JSON filename",
                          lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)
-                         and n.get_text_iface() is not None and n.get_text(0, 512) == suggested, chooser)
+                         and n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 512) == suggested, chooser)
         progress("The packaged app opened a native GTK Save As dialog with the JSON extension")
         with tempfile.TemporaryDirectory(dir=os.environ["XDG_RUNTIME_DIR"]) as folder:
             destination = Path(folder) / "verified-row.json"
@@ -412,7 +454,7 @@ class Surface:
             self.keyboard.enter(ctypes.create_string_buffer(os.fsencode(destination)))
             self.wait("entered native JSON destination", lambda n: n.get_text_iface() is not None
                       and n.get_state_set().contains(Atspi.StateType.EDITABLE)
-                      and n.get_text(0, 1024) == str(destination), chooser)
+                      and Atspi.Text.get_text(n, 0, 1024) == str(destination), chooser)
             self.action("Save", chooser)
             # GTK may recreate WebKit accessibility objects when it returns focus.
             # Reacquire the action. A confirmed grant is required to enable it.
@@ -421,9 +463,11 @@ class Surface:
                                          and n.get_state_set().contains(Atspi.StateType.ENABLED))
                               or n.get_role_name() == "alert")
             if ready.get_role_name() == "alert":
-                raise RuntimeError("The export setup rejected the destination: " + ready.get_text(0, 512))
+                raise RuntimeError("The export setup rejected the destination: " + Atspi.Text.get_text(ready, 0, 512))
             self.action("Start export")
-            dock = self.wait("background job dock", lambda n: n.get_name() == "Background jobs")
+            # Explorer has a button with the same name as the expanded jobs dock.
+            dock = self.wait("background job dock", lambda n: n.get_name() == "Background jobs"
+                             and any(child.get_name() == "Collapse" for child in accessible_nodes(n)))
             self.label("File published", dock)
 
             if set(Path(folder).iterdir()) != {destination} or destination.is_symlink():
@@ -457,6 +501,8 @@ class Surface:
                               and n.get_state_set().contains(Atspi.StateType.EDITABLE))
             if not field.grab_focus():
                 raise RuntimeError("Could not focus the SQL editor")
+            self.wait("focused SQL document", lambda n: n.get_name().startswith("SQL editor query-1.sql")
+                      and n.get_state_set().contains(Atspi.StateType.FOCUSED))
 
         def cell(value):
             grid = self.wait("read-only SQL result", lambda n: n.get_name() == "Read-only result"
@@ -563,7 +609,7 @@ class Surface:
         self.label("Statement 2, Not run")
         self.wait("selected Messages tab", lambda n: n.get_name() == "Messages" and n.get_state_set().contains(Atspi.StateType.SELECTED))
         output = self.wait("SQL output", lambda n: n.get_name() == "SQL output")
-        self.wait("SQLSTATE 42P18 from PostgreSQL", lambda n: n.get_text_iface() and "42P18" in n.get_text(0, 512), output)
+        self.wait("SQLSTATE 42P18 from PostgreSQL", lambda n: n.get_text_iface() and "42P18" in Atspi.Text.get_text(n, 0, 512), output)
         progress("An ambiguous parameter opened Messages with SQLSTATE 42P18 and stopped execution before statement 2")
         self.keep_private_draft(focus, clipboard)
 
@@ -574,8 +620,11 @@ class Surface:
         self.keyboard.select_all()
         clipboard.set_text("SELECT 'unselected-estimate-marker';\n" + selected, -1)
         self.keyboard.keys("ctrl+v")
-        self.keyboard.keys("ctrl+End")
+        # The clipboard request crosses GTK and WebKit. Wait for the paste
+        # before selecting its second line, even on a busy shared runner.
+        self.label(f"Ln 2, Col {len(selected) + 1}")
         self.keyboard.keys("Home")
+        self.label("Ln 2, Col 1")
         self.keyboard.keys("shift+End")
         self.wait("one selected SQL line", lambda n: visible_text(n, "Selection · line 2"))
         self.key_action("Estimate")
@@ -591,8 +640,9 @@ class Surface:
         self.key_action("Estimated statement")
         dialog = self.wait("estimated statement dialog", lambda n: n.get_role_name() == "dialog"
                            and n.get_name() == "Estimated statement")
-        text = self.wait("original selected query", lambda n: n.get_text_iface()
-                         and selected in n.get_text(0, 1024), dialog).get_text(0, 1024)
+        query_node = self.wait("original selected query", lambda n: n.get_text_iface()
+                               and selected in Atspi.Text.get_text(n, 0, 1024), dialog)
+        text = Atspi.Text.get_text(query_node, 0, 1024)
         if "unselected-estimate-marker" in text or "ds-estimate-private-selection" in text:
             raise RuntimeError("Estimated statement did not preserve just the original placeholder query")
         self.keyboard.keys("Escape")
@@ -602,14 +652,15 @@ class Surface:
 
         focus()
         self.keyboard.select_all()
-        clipboard.set_text("SELECT :estimate_integer::integer;", -1)
+        invalid = "SELECT :estimate_integer::integer;"
+        clipboard.set_text(invalid, -1)
         self.keyboard.keys("ctrl+v")
-        self.keyboard.keys("ctrl+End")
+        self.label(f"Ln 1, Col {len(invalid) + 1}")
         self.key_action("Estimate")
         self.field("Value for :estimate_integer", None, "ds-estimate-private-invalid")
         self.key_action("Estimate statement")
         self.wait("visible failed planner SQLSTATE 22P02", lambda n:
-                  n.get_text_iface() and "22P02" in n.get_text(0, 512))
+                  n.get_text_iface() and "22P02" in Atspi.Text.get_text(n, 0, 512))
         self.key_action("Results")
         cell("74041")
         cell("9007199254740993.0700")
@@ -617,7 +668,7 @@ class Surface:
                  "and retained both prior result cells after an independent 22P02 planning failure")
 
     def exercise_builder(self):
-        self.key_action("public." + TABLE)
+        self.key_action(f"{TABLE} · public · {PROFILE} / {os.environ['PGDATABASE']}")
         self.action("Query builder")
         self.action("Open in SQL editor")
         field = self.wait("generated SQL draft", lambda n: n.get_name().startswith("SQL editor query-2.sql")
@@ -706,7 +757,7 @@ class Surface:
         self.open_editor_parameters()
         self.label("0 of 1 supplied")
         self.wait("unset private draft parameter", lambda n: (n.get_name() or "").startswith("Value for :amount")
-                  and n.get_state_set().contains(Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
+                  and n.get_state_set().contains(Atspi.StateType.EDITABLE) and Atspi.Text.get_text(n, 0, 512) == "")
         self.action("Close Parameters")
         if not restarted:
             focus()
@@ -817,7 +868,7 @@ class Surface:
         self.label("0 of 4 supplied")
         for key in keys:
             self.wait("empty history draft parameter " + key, lambda n: n.get_name().startswith("Value for " + key)
-                      and n.get_state_set().contains(Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
+                      and n.get_state_set().contains(Atspi.StateType.EDITABLE) and Atspi.Text.get_text(n, 0, 512) == "")
         self.action("Close Parameters")
         if sql_receipts() != receipts:
             raise RuntimeError("Opening or inspecting a history draft submitted additional SQL")
@@ -853,6 +904,8 @@ class Surface:
         self.launch()
         self.action("New connection")
         self.action("PostgreSQL")
+        self.wait("initial focus on Profile name", lambda n: n.get_attributes().get("id") == "profile-name"
+                  and n.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.field("Profile name", "profile-name", PROFILE)
         self.field("Database host", "db-host", os.environ["PGHOST"])
         self.field("Database", "db-name", os.environ["PGDATABASE"])

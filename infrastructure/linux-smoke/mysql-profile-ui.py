@@ -70,7 +70,7 @@ class Profile(saved.Profile):
                     or node.get_role_name() == "spin button" and node.get_name() == "Port"):
                 return False
             return ((node.get_value_iface() is not None and node.get_current_value() == 3306)
-                    or (node.get_text_iface() is not None and node.get_text(0, 12) == "3306"))
+                    or (node.get_text_iface() is not None and ui.Atspi.Text.get_text(node, 0, 12) == "3306"))
         self.wait("default SQL port 3306", default_port)
         self.field("Target database", "db-name", self.database)
         self.field("Database user", "db-user", self.user)
@@ -172,7 +172,7 @@ class Profile(saved.Profile):
         with ui.state_database("profiles.sqlite") as db:
             rows = db.execute("SELECT p.id,p.revision,p.engine,p.db_name,p.username,p.port,p.storage,p.native_ref,"
                               "d.ca_name,d.ca_sha256,d.ca_pem,d.auth_database "
-                              "FROM saved_profile p JOIN direct_profile d ON p.id=d.profile_id").fetchall()
+                              "FROM server_profile p JOIN direct_profile d ON p.id=d.profile_id").fetchall()
         check(len(rows) == 1 and rows[0][1:7] == (1, self.engine, self.database, self.user, 3306, "native")
               and (rows[0][7] or "").startswith("native:")
               and rows[0][8:] == (good.name, sha256(good), good.read_bytes(), None),
@@ -185,6 +185,7 @@ class Profile(saved.Profile):
 
     def connect(self, revision, phase):
         self.action("Connect")
+        self.select_server_action(self.name, "Connection details")
         self.label("Database connection")
         self.label("Session open")
         facts = self.wait("connected session details", lambda n: n.get_name() == "Connected session details")

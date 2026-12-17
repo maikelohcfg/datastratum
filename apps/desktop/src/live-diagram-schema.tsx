@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useWindowWork } from "./window-work";
 import type { DiagramChange, DiagramColumnType, DiagramEngine, DiagramObject, DiagramObjectRef, DiagramReferentialAction, DiagramRelationship, DiagramSchemaOutcome, DiagramSchemaPair, DiagramSchemaReview, LiveDiagramTarget } from "../../../packages/contracts/src/index";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
@@ -177,6 +178,7 @@ export function useDiagramSchema(source: LiveDiagramTarget | undefined, availabl
   const canEdit = !!source && available && !busy;
   const foreignKeys = canEdit && source.engine !== "duckdb";
   const waitingForVerification = review?.outcome?.state === "outcome_unknown";
+  useWindowWork(!!edit || stages.length > 0 || busy || waitingForVerification);
   const session = source?.sessionId;
   const engine = source?.engine;
   useEffect(() => {

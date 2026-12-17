@@ -47,6 +47,7 @@ function movementHost() {
     calls.push({ command, args: structuredClone(args) });
     switch (command) {
       case "data_movement_endpoints": {
+        if (window.noMovementConnections) return [];
         if (!window.changedSetupConnections) return endpoints;
         const dev = endpoints.find(endpoint => endpoint.name === "Orders dev");
         return [
@@ -56,6 +57,10 @@ function movementHost() {
       }
       case "data_movement_objects": {
         const selected = assertEndpoint(args.endpoint);
+        if (window.holdMovementCatalog === selected.name) {
+          window.holdMovementCatalog = null;
+          await new Promise(resolve => { window.releaseMovementCatalog = resolve; });
+        }
         if (selected.engine === "mysql") return { objects: [{ schema: "warehouse", name: "quality_01" }], nextAfter: null };
         if (sessionStorage.getItem("twenty-table-fixture") && selected.engine === "postgres")
           return { objects: Array.from({ length: 20 }, (_, i) => table(`quality_${String(i + 1).padStart(2, "0")}`)), nextAfter: null };
@@ -64,10 +69,14 @@ function movementHost() {
           return { objects: [{ schema: selected.database, name: selected.engine === "mongodb" ? "orders" : "keys" }], nextAfter: null };
         }
         if (!args.after) return { objects: [table("items")], nextAfter: table("items") };
-        return { objects: selected.name === "Orders dev" ? [table("invoice_archive"), table("invoices"), table("missing")] : [table("invoices_2026")], nextAfter: null };
+        const objects = selected.name === "Orders dev" ? [table("invoice_archive"), table("invoices"), table("missing")]
+          : window.hideInvoicesDestination ? [] : [table("invoices_2026")];
+        if (window.draftIntentFixture && selected.name === "Orders prod") objects.push({ schema: "archive", name: "invoice_copy" });
+        return { objects, nextAfter: null };
       }
       case "data_movement_review": {
         if (window.reviewFailure) throw window.reviewFailure;
+        if (window.holdReview) await new Promise(resolve => { window.finishReview = resolve; });
         const request = args.request;
         const source = assertEndpoint(request.source);
         const destination = assertEndpoint(request.destination);
@@ -82,14 +91,15 @@ function movementHost() {
           const incompatible = table.source.name === "items";
           const alternate = ["invoices", "quality_19"].includes(table.source.name);
           const columns = alternate ? [id, accountId] : [id];
-          const mapping = table.mappings?.[0] ?? { source: "id", destination: "id" };
-          const issue = incompatible && mapping.source !== "original_id" ? "There is no verified lossless conversion between these native types." : null;
+          const mappings = table.mappings ?? columns.map(({name}) => ({ source: name, destination: name }));
+          const idMapping = mappings.find(mapping => mapping.destination === "id");
+          const issue = copy && incompatible && idMapping?.source !== "original_id" ? "There is no verified lossless conversion between these native types." : null;
           const sourceChoices = incompatible ? sourceColumns : table.source.name === "quality_20" ? [id, column("legacy_id", "bigint")] : columns;
           return { table, sourceColumns: copy ? sourceChoices : [], destinationColumns: copy ? columns : [],
-            mappings: copy ? [{ mapping, sourceType: issue ? "jsonb" : "bigint", destinationType: "bigint", issue }] : [],
+            mappings: copy ? mappings.map(mapping => ({ mapping, sourceType: issue ? "jsonb" : "bigint", destinationType: "bigint", issue })) : [],
             matchColumns: copy ? table.matchColumns ?? ["id"] : [], issues: issue ? [issue] : [],
             matchCandidates: alternate && table.writeMode !== "append" ? [["id"], ["account_id"]] : undefined,
-            steps: table.action === "create" ? [{ description: `Create table public.${table.destination.name}`, statement: "CREATE TABLE …" }] : [] };
+            steps: table.action === "create" ? [{ description: `Create table ${table.destination.schema}.${table.destination.name}`, statement: "CREATE TABLE …" }] : [] };
         });
         const review = { id: crypto.randomUUID(), request, source, destination,
           sourceColumns: [], destinationColumns: [], mappings: [],
@@ -155,9 +165,27 @@ function movementHost() {
         store({ mode: review.request.mode, source: review.source.name, destination: review.destination.name, receipt, request: review.request });
         return receipt;
       }
+      case "data_movement_stop": {
+        const history = saved[args.reviewId];
+        if (history?.receipt.phase !== "running") throw "No running transfer.";
+        // Acknowledging a stop request is separate from observing the stop.
+        window.stopRequested = true;
+        return structuredClone(history.receipt);
+      }
       case "data_movement_status": {
         const history = saved[args.reviewId];
         if (!history) return null;
+        if (window.delayNextPoll) {
+          window.delayNextPoll = false;
+          const snapshot = structuredClone(history.receipt);
+          return new Promise(resolve => { window.finishOldPoll = () => resolve(snapshot); });
+        }
+        if (window.stopRequested) {
+          store({ ...history, receipt: { ...history.receipt, phase: "stopped", message: "Stopped as requested." } });
+          return saved[args.reviewId].receipt;
+        }
+        // Each IPC poll returns a new object even when the status hasn't changed.
+        if (window.holdCopy && history.receipt.phase === "running") return structuredClone(history.receipt);
         if (history.receipt.phase === "running" && window.transferFailure) {
           const message = window.transferFailure;
           const tables = history.receipt.tables.map((table, index) => index ? table : { ...table, phase: "failed", message });
@@ -205,6 +233,11 @@ function movementHost() {
   }
 }
 
+function mappingButton(copy, table) {
+  const action = label => copy.getByRole("button", { name: `${table} ${label} mapping`, exact: true });
+  return action("Edit").or(action("Hide"));
+}
+
 async function checkSavedSetup(page, copy, button) {
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
@@ -234,11 +267,20 @@ async function checkSavedSetup(page, copy, button) {
   await destination.selectOption({ label: "Orders prod · orders · production" });
   await load.click();
   await copy.getByText("1 of 4 tables changed since saving").waitFor();
+  await load.click();
+  const replace = page.getByRole("dialog", { name: "Load saved setup?" });
+  await button("Keep current work", replace).click();
+  assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_setups_load").length), 2);
+  const transferDestination = copy.getByLabel("Destination connection", { exact: true });
+  await transferDestination.selectOption("");
+  assert.equal(await button("Approve transfer…", copy).count(), 0);
+  await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
+  await copy.getByText("1 of 4 tables changed since saving").waitFor();
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 740 });
   assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
   await page.setViewportSize(viewport);
-  const pair = name => button(`Mapping for public.${name}`, copy);
+  const pair = name => mappingButton(copy, `public.${name}`);
   assert.equal(await pair("items").count(), 0);
   await button("Show all tables", copy).click();
   await pair("items").waitFor();
@@ -274,22 +316,238 @@ async function checkSavedSetup(page, copy, button) {
   assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
 }
 
+async function checkDraftIntent(page, copy, button, count) {
+  await page.evaluate(() => { window.noMovementConnections = true; window.draftIntentFixture = true; });
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
+  const source = copy.getByLabel("Source connection", { exact: true });
+  const destination = copy.getByLabel("Destination connection", { exact: true });
+  const chooseSource = (label = "Orders dev · PostgreSQL", database = "orders") => chooseDatabase(copy, "Source", label, database);
+  const chooseDestination = (label = "Orders prod · PostgreSQL", database = "orders") => chooseDatabase(copy, "Destination", label, database);
+  const pair = name => mappingButton(copy, `public.${name}`);
+  const pairText = name => pair(name).locator("..").innerText();
+  const review = name => button(name, copy);
+  const approve = button("Approve transfer…", copy);
+  const defaultMode = copy.getByLabel("Default write mode");
+  const action = copy.getByLabel("Destination action");
+  const existing = copy.getByLabel("Existing destination table");
+  const schema = copy.getByLabel("Destination schema");
+  const transferRequest = () => page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_review").at(-1).args.request);
+  const checkbox = name => copy.getByRole("checkbox", { name: `public.${name}`, exact: true });
+  // Open sessions still list their connections while the native endpoint read is empty.
+  await page.waitForFunction(() => window.movementCalls.some(call => call.command === "data_movement_endpoints"));
+  await source.locator("option", { hasText: "Orders dev · PostgreSQL" }).waitFor({ state: "attached" });
+  assert.equal(await copy.getByRole("heading", { name: "No open connections" }).count(), 0);
+  await page.evaluate(() => { window.noMovementConnections = false; });
+  await button("Refresh connections", copy).click();
+  await chooseSource();
+  await chooseDestination();
+  await copy.getByText("Production · Writes go to production", { exact: true }).waitFor();
+  await checkbox("items").check();
+  await checkbox("invoices").check();
+  await defaultMode.selectOption("upsert");
+  await pair("items").click();
+  await action.selectOption("skip");
+  await pair("invoices").click();
+  await action.selectOption("copy");
+  await existing.selectOption({ label: "public.invoices_2026" });
+  await copy.getByLabel("Write mode for this table").selectOption("insert_missing");
+  await review("Review transfer").click();
+  await copy.getByLabel("Destination match key").selectOption({ label: "account_id" });
+  await review("Update review").click();
+  assert.equal(await copy.getByLabel("Source for account_id", { exact: true }).inputValue(), "account_id");
+  const original = await transferRequest();
+  assert.deepEqual(original.tables.map(table => [table.source.name, table.action, table.writeMode]), [
+    ["items", "skip", "upsert"], ["invoices", "copy", "insert_missing"],
+  ]);
+  await destination.selectOption("");
+  assert.equal(await approve.isDisabled(), true);
+  await chooseDestination();
+  await copy.getByText("Destination restored. Review the plan again before approving.", { exact: true }).waitFor();
+  assert.equal(await defaultMode.inputValue(), "upsert");
+  assert.match(await pairText("items"), /Skipped/);
+  assert.match(await pairText("items"), /Excluded from transfer/);
+  assert.doesNotMatch(await pairText("items"), /Ready to review/);
+  assert.match(await pairText("invoices"), /Insert missing/);
+  assert.equal(await approve.isDisabled(), true);
+  await review("Update review").click();
+  assert.deepEqual(await transferRequest(), original);
+  await defaultMode.selectOption("insert_missing");
+  await source.selectOption("");
+  await chooseSource();
+  await copy.getByText("Source restored. Review the plan again before approving.", { exact: true }).waitFor();
+  await button("Remove public.items", copy).click();
+  await checkbox("items").check();
+  await button("Clear selection", copy).click();
+  await checkbox("invoices").check();
+  await checkbox("items").check();
+  assert.match(await pairText("items"), /Skipped/);
+  assert.equal(await defaultMode.inputValue(), "insert_missing");
+  await review("Update review").click();
+  assert.deepEqual((await transferRequest()).tables[0], original.tables[1]);
+  await schema.fill("");
+  assert.equal(await review("Review transfer").isDisabled(), true);
+  await schema.fill("public");
+  assert.equal(await approve.count(), 0);
+  assert.match(await pairText("invoices"), /public\.invoices_2026/);
+  await review("Review transfer").click();
+  assert.deepEqual((await transferRequest()).tables[0], original.tables[1]);
+  await page.evaluate(() => { window.hideInvoicesDestination = true; });
+  await button("Refresh connections", copy).click();
+  await copy.getByText(/selected destination table is no longer available/).filter({ visible: true }).waitFor();
+  assert.equal(await review("Update review").isDisabled(), true);
+  assert.equal(await approve.isDisabled(), true);
+  await schema.fill("archive");
+  await copy.getByText(/Destination schema changed\. Exclusions and write modes were kept/).waitFor();
+  assert.match(await pairText("items"), /Skipped/);
+  assert.match(await pairText("invoices"), /Choose a table in the new destination/);
+  assert.equal(await review("Review transfer").isDisabled(), true);
+  await pair("invoices").click();
+  assert.equal(await copy.getByLabel("Destination match key").count(), 0);
+  await existing.selectOption({ label: "archive.invoice_copy" });
+  await checkbox("missing").check();
+  await pair("missing").click();
+  await action.selectOption("create");
+  await copy.getByLabel("New table name").fill("invoice_copy");
+  await copy.getByText(/That table already exists/).filter({ visible: true }).waitFor();
+  assert.equal(await review("Review transfer").isDisabled(), true);
+  await copy.getByLabel("New table name").fill("new_missing");
+  await review("Review transfer").click();
+  const archive = await transferRequest();
+  assert.deepEqual(archive.tables.map(table => [table.source.name, table.action, table.destination?.schema, table.writeMode, table.matchColumns]), [
+    ["invoices", "copy", "archive", "insert_missing", null], ["items", "skip", undefined, "insert_missing", null],
+    ["missing", "create", "archive", "append", null],
+  ]);
+
+  await destination.selectOption("");
+  await page.evaluate(() => { window.holdMovementCatalog = "Orders prod"; });
+  await chooseDestination();
+  await page.waitForFunction(() => typeof window.releaseMovementCatalog === "function");
+  await chooseDestination("Warehouse · MySQL", "warehouse");
+  await page.evaluate(() => window.releaseMovementCatalog());
+  await pair("invoices").click();
+  await existing.locator("option", { hasText: "warehouse.quality_01" }).waitFor({ state: "attached" });
+  assert.equal(await existing.locator("option", { hasText: "archive.invoice_copy" }).count(), 0);
+  assert.equal(await existing.inputValue(), "");
+  assert.match(await pairText("items"), /Skipped/);
+  assert.equal(await defaultMode.inputValue(), "insert_missing");
+  assert.equal(await review("Review transfer").isDisabled(), true);
+  const initialSource = await source.inputValue();
+  await chooseSource("Warehouse · MySQL", "warehouse");
+  const change = page.getByRole("dialog", { name: "Change source connection?" });
+  await checkInView(button("Keep current work", change), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await source.inputValue(), initialSource);
+  assert.equal(await defaultMode.inputValue(), "insert_missing");
+  assert.match(await pairText("items"), /Skipped/);
+  await chooseSource("Warehouse · MySQL", "warehouse");
+  await button("Change source", change).click();
+  await copy.getByText("0 selected", { exact: true }).waitFor();
+  assert.equal(await pair("items").count(), 0);
+  await copy.getByRole("checkbox", { name: "warehouse.quality_01", exact: true }).check();
+  assert.equal(await defaultMode.inputValue(), "append", "a new source starts with the safest write mode");
+  assert.equal(await count("data_movement_start"), 0);
+  await page.reload();
+}
+
+// Locator.click() normally scrolls the control into view, which can hide a
+// broken handoff between the table list and the result of the review.
+async function checkInView(locator, focused = false) {
+  await locator.waitFor();
+  assert.ok(await locator.evaluate((node, focus) => {
+    const box = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth
+      && node.contains(hit) && (!focus || document.activeElement === node);
+  }, focused), `Expected ${locator} in view${focused ? " with focus" : ""}`);
+}
+
 async function checkTwentyTableSetup(page, copy, button) {
   await page.evaluate(() => sessionStorage.setItem("twenty-table-fixture", "1"));
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
   await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
-  await button("Select matching", copy).click();
-  await copy.getByLabel("Default write mode").selectOption("insert_missing");
+  const viewport = page.viewportSize();
+  const review = button("Review transfer", copy);
+  const mode = copy.getByLabel("Default write mode");
+  const match = button("Select matching", copy);
+  await match.press("Enter");
+  await copy.getByText("20 selected", { exact: true }).waitFor();
+  await checkInView(match, true);
+  assert.ok(await match.isDisabled());
+  await page.keyboard.press("Tab");
+  await checkInView(button("Go to write mode", copy), true);
+  await page.keyboard.press("Enter");
+  await checkInView(mode, true);
+  await mode.selectOption("insert_missing");
+
+  for (const size of [{ width: 760, height: 500 }, viewport]) {
+    await page.setViewportSize(size);
+    await copy.locator(".xf-scroll").evaluate(node => { node.scrollTop = 0; });
+    await checkInView(review);
+    await copy.locator(".xf-scroll").evaluate(node => { node.scrollTop = node.scrollHeight / 2; });
+    await checkInView(review);
+    await mode.press("Tab");
+    await checkInView(button("Go to review", copy), true);
+    await page.keyboard.press("Space");
+    await checkInView(review, true);
+    assert.equal(await button("Approve transfer…", copy).count(), 0);
+  }
+
+  // Find one unresolved destination at the very end of a long list.
+  const last = mappingButton(copy, "public.quality_20");
+  await last.click();
+  const destination = copy.getByLabel("Existing destination table");
+  const originalDestination = await destination.inputValue();
+  await destination.selectOption("");
+  await last.click();
+  assert.ok(await review.isDisabled());
+  assert.equal(await button("Go to review", copy).count(), 0);
+  await button("Find first incomplete mapping", copy).click();
+  await checkInView(last, true);
+  await page.keyboard.press("Enter");
+  await destination.selectOption(originalDestination);
+  assert.ok(await review.isEnabled());
+  assert.equal(await button("Find first incomplete mapping", copy).count(), 0);
+  await last.click();
   for (const name of ["quality_19", "quality_20"]) {
-    await button(`Mapping for public.${name}`, copy).click();
+    await mappingButton(copy, `public.${name}`).click();
     await copy.getByLabel("Write mode for this table").selectOption("upsert");
   }
-  await button("Review transfer", copy).click();
-  await button("Mapping for public.quality_19", copy).click();
-  await copy.getByLabel("Destination match key").selectOption({ label: "account_id" });
+  await review.click();
+  const ready = copy.getByRole("heading", { name: "Review ready" });
+  await checkInView(ready, true);
+  await copy.getByText(/20 tables in the reviewed plan · 18 Insert missing · 2 Upsert/).waitFor();
+  await checkInView(button("Approve transfer…", copy));
+  await mode.press("Tab");
+  await checkInView(button("Go to review summary", copy), true);
+  await page.keyboard.press("Enter");
+  await checkInView(ready, true);
+  await page.keyboard.press("Tab");
+  await checkInView(button("Approve transfer…", copy), true);
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const closeTab = button("Close transfer data");
+  const closeReview = page.getByRole("dialog", { name: "Close transfer tab?" });
+  await page.evaluate(() => { window.holdReview = true; });
   await button("Update review", copy).click();
+  await page.waitForFunction(() => typeof window.finishReview === "function");
+  await closeTab.focus();
+  await page.evaluate(() => { window.holdReview = false; window.finishReview(); });
+  await ready.waitFor();
+  assert.equal(await closeTab.evaluate(node => document.activeElement === node), true, "A late review stole focus");
+  await closeTab.click();
+  await checkInView(button("Keep tab open", closeReview), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await closeTab.evaluate(node => document.activeElement === node), true);
+  assert.equal(await button("Approve transfer…", copy).isEnabled(), true);
+  await mappingButton(copy, "public.quality_19").click();
+  await copy.getByLabel("Destination match key").selectOption({ label: "account_id" });
+  assert.equal(await ready.count(), 0);
+  await page.setViewportSize({ width: 760, height: 500 });
+  await button("Update review", copy).click();
+  await checkInView(ready, true);
+  await checkInView(button("Approve transfer…", copy));
+  await page.setViewportSize(viewport);
   await button("Save transfer setup…", copy).click();
   await copy.getByLabel("Setup name").fill("Refresh orders_staging");
   await button("Save setup", copy).click();
@@ -304,10 +562,34 @@ async function checkTwentyTableSetup(page, copy, button) {
   await button("Approve transfer…", copy).click();
   assert.match(await page.getByRole("dialog").innerText(), /20 tables in the reviewed plan · 18 Insert missing · 2 Upsert/);
   assert.equal(await page.evaluate(() => window.movementCalls.some(call => call.command === "data_movement_start")), false);
+  await page.evaluate(() => { window.holdCopy = true; });
   await button("Start copy", page.getByRole("dialog")).click();
+  const running = copy.getByRole("heading", { name: "Running", exact: true });
+  await checkInView(running, true);
+  await checkInView(button("Stop after this write", copy));
+  await page.waitForFunction(() => window.movementCalls.filter(call => call.command === "data_movement_status").length >= 2);
+  await closeTab.click();
+  await closeReview.getByText(/without stopping the write/).waitFor();
+  await button("Keep tab open", closeReview).click();
+  assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_stop").length), 0);
+  await page.evaluate(() => { window.holdCopy = false; });
   const repairName = "Repair mapping for public.quality_20";
   const tableReceipts = copy.getByRole("table", { name: "Table receipts" });
   await button(repairName, tableReceipts).waitFor();
+  await checkInView(copy.getByRole("heading", { name: "Partial", exact: true }));
+  await page.setViewportSize({ width: 760, height: 500 });
+  await tableReceipts.getByRole("columnheader", { name: "Rows", exact: true }).waitFor();
+  assert.equal(await tableReceipts.getByRole("columnheader").count(), 3);
+  await button("Show issue in public.quality_20", copy).click();
+  await checkInView(tableReceipts.getByRole("row").filter({ has: button(repairName) }), true);
+  await checkInView(button(repairName, tableReceipts));
+  await checkInView(tableReceipts.getByRole("columnheader", { name: "Outcome" }));
+  assert.ok(await copy.locator(".xf-scroll").evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await tableReceipts.getByRole("columnheader", { name: "Inserted" }).waitFor();
+  assert.equal(await tableReceipts.getByRole("columnheader").count(), 6);
+  await page.setViewportSize(viewport);
+  assert.match(await copy.locator(".movement-receipt-route").innerText(), /Orders dev[\s\S]+Orders prod/);
   assert.equal(await tableReceipts.getByRole("button", { name: /^Repair mapping/ }).count(), 1);
   const original = await page.evaluate(() => Object.values(JSON.parse(sessionStorage.getItem("movement-receipts")))
     .find(item => item.receipt.tables?.length === 20 && item.receipt.phase === "partial"));
@@ -319,6 +601,9 @@ async function checkTwentyTableSetup(page, copy, button) {
   const repairHeading = repair.getByRole("heading", { name: repairName, exact: true });
   assert.equal(await repairHeading.evaluate(node => node === document.activeElement), true);
   await repair.getByLabel("Source for id").selectOption("legacy_id");
+  await copy.getByRole("region", { name: "Recent operation receipts" }).getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).last().click();
+  await button("Keep current work", page.getByRole("dialog", { name: "Open an earlier receipt?" })).click();
+  assert.equal(await repair.getByLabel("Source for id").inputValue(), "legacy_id");
   await button("Review repaired transfer", repair).click();
   const dialog = page.getByRole("dialog");
   await button("Approve repaired transfer…", copy).click();
@@ -365,6 +650,34 @@ async function checkTwentyTableSetup(page, copy, button) {
   await page.evaluate(() => sessionStorage.removeItem("repair-reconnect"));
 }
 
+async function checkStopDuringPoll(page, copy, button, count) {
+  await page.reload();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
+  await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
+  await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
+  await button("Select matching", copy).click();
+  await button("Review transfer", copy).click();
+  await button("Approve transfer…", copy).click();
+  await page.evaluate(() => { window.delayNextPoll = true; });
+  await button("Start copy", page.getByRole("dialog")).click();
+  const stop = button("Stop after this write", copy);
+  await stop.focus();
+  const position = await stop.boundingBox();
+  await page.waitForFunction(() => typeof window.finishOldPoll === "function");
+  await checkInView(stop, true);
+  assert.deepEqual(await stop.boundingBox(), position, "A status check moved Stop");
+  assert.equal(await stop.isEnabled(), true);
+  await page.keyboard.press("Enter");
+  await button("Stop requested", copy).waitFor();
+  const stopped = copy.getByRole("heading", { name: "Stopped", exact: true });
+  await stopped.waitFor();
+  await page.evaluate(() => window.finishOldPoll());
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await checkInView(stopped);
+  assert.equal(await count("data_movement_start"), 1);
+  assert.equal(await count("data_movement_stop"), 1);
+}
+
 async function checkTransferWarnings(page, copy, button) {
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
@@ -376,6 +689,7 @@ async function checkTransferWarnings(page, copy, button) {
   await page.evaluate(message => { window.reviewFailure = message; }, reviewFailure);
   await button("Update review", copy).click();
   await copy.getByRole("alert").getByText(reviewFailure, { exact: true }).waitFor();
+  await checkInView(copy.getByRole("alert").filter({ hasText: reviewFailure }), true);
   assert.equal(await button("Approve transfer…", copy).isDisabled(), true);
   await page.evaluate(() => { window.reviewFailure = null; });
   await button("Update review", copy).click();
@@ -397,18 +711,24 @@ async function checkTransferWarnings(page, copy, button) {
 export async function verifyDataMovement(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
-  await page.addInitScript({ content: `(${multiHost.toString()})();(${movementHost.toString()})();` });
+  await page.addInitScript({ content: `window.hostCloseFixture = true;(${multiHost.toString()})();(${movementHost.toString()})();` });
   const button = (name, within = page) => within.getByRole("button", { name, exact: true });
   const copy = page.getByRole("region", { name: "Transfer data", exact: true });
   const count = command => page.evaluate(command => window.movementCalls.filter(call => call.command === command).length, command);
   const openCopy = () => page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   try {
     await page.goto(origin);
+    await checkDraftIntent(page, copy, button, count);
     await openCopy();
     await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
     const search = copy.getByLabel("Search source tables");
+    assert.ok(await search.evaluate(input => {
+      const field = input.getBoundingClientRect();
+      const label = input.parentElement.getBoundingClientRect();
+      return field.top > label.top && Math.abs(field.width - label.width) < 1;
+    }), "Place the search field below its label at the full available width");
     const checkbox = name => copy.getByRole("checkbox", { name, exact: true });
-    const pair = name => button(`Mapping for ${name}`, copy);
+    const pair = name => mappingButton(copy, name);
     await search.fill("invoice");
     await checkbox("public.invoices").waitFor();
     await button("Select matching", copy).click();
@@ -434,7 +754,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     await copy.getByLabel("Destination action").selectOption("create");
     await copy.getByLabel("New table name").fill("new_missing");
     await button("Review transfer", copy).click();
-    await copy.getByRole("heading", { name: "Review needs attention" }).waitFor();
+    await checkInView(copy.getByRole("heading", { name: "Review needs attention" }), true);
     assert.equal(await button("Approve transfer…", copy).isDisabled(), true);
     await copy.getByText("Create table public.new_missing", { exact: true }).click();
     await copy.getByText("CREATE TABLE …", { exact: true }).waitFor();
@@ -497,11 +817,18 @@ export async function verifyDataMovement(browser, origin, watch) {
     await page.reload();
     await openCopy();
     await copy.getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).click();
-    await button("Resume remaining tables…", copy).click();
+    const resume = button("Resume remaining tables…", copy);
+    await resume.click();
+    await checkInView(copy.getByRole("heading", { name: "Resume remaining tables", exact: true }), true);
+    await button("Cancel resume", copy).click();
+    await page.waitForFunction(() => document.activeElement?.textContent === "Resume remaining tables…");
+    await checkInView(resume, true);
+    await resume.click();
     await copy.getByLabel("Resume source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
     await copy.getByLabel("Resume destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
     await button("Review remaining tables", copy).click();
     await copy.getByRole("heading", { name: "Reviewed table outcomes" }).waitFor();
+    await checkInView(copy.getByRole("heading", { name: "Review ready", exact: true }), true);
     assert.equal(await count("data_movement_start"), 0);
     await button("Approve resume…", copy).click();
     await button("Resume transfer", dialog).click();
@@ -567,6 +894,8 @@ export async function verifyDataMovement(browser, origin, watch) {
       await page.keyboard.press("Escape");
       assert.equal(await count("data_movement_start"), 0);
       await button("Close", copy).click();
+      await button("Discard and close", page.getByRole("dialog", { name: "Close transfer tab?" })).click();
+      await copy.waitFor({ state: "hidden" });
     }
 
     const development = page.locator(".explorer-tree > li").filter({ has: page.getByRole("button", { name: /^Orders dev/ }) }).first();
@@ -576,7 +905,15 @@ export async function verifyDataMovement(browser, origin, watch) {
     await databaseMenu.click();
     await page.getByRole("menuitem", { name: "Migrate schema and data…" }).click();
     const migration = page.getByRole("region", { name: "Migrate schema and data", exact: true });
+    const pendingWork = () => page.evaluate(() => window.host.calls.filter(call => call.cmd === "workbench_window_changes").at(-1)?.args.pending);
+    await migration.getByLabel("Add a source object").waitFor();
+    assert.equal(await pendingWork(), false);
     await migration.getByLabel("Add a source object").selectOption({ label: "public.items" });
+    assert.equal(await pendingWork(), true, "Protect a migration selection before a destination is chosen");
+    await page.getByRole("tab", { name: "Migrate schema and data", exact: true }).press("Delete");
+    const closing = page.getByRole("dialog", { name: "Close migration tab?" });
+    await button("Keep tab open", closing).click();
+    await button("Remove public.items", migration).waitFor();
     assert.match(await migration.getByLabel("Source connection").locator("option:checked").innerText(), /Orders dev/);
     await chooseDatabase(migration, "Destination", "Orders prod · PostgreSQL", "orders");
     await migration.getByLabel("Destination namespace").fill("archive");
@@ -586,6 +923,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     assert.equal(await count("data_movement_start"), 0);
     await checkTwentyTableSetup(page, copy, button);
     await checkTransferWarnings(page, copy, button);
+    await checkStopDuringPoll(page, copy, button, count);
   } finally { await page.close(); }
   await verifyLiveTransferConnections(browser, origin, watch);
   await verifyDatabasePicker(browser, origin, watch);
@@ -636,7 +974,7 @@ async function verifyDatabasePicker(browser, origin, watch) {
     await destinationPanel.getByRole("button", { name: "Enter database name…", exact: true }).click();
     await destinationPanel.getByLabel("Destination database name", { exact: true }).fill("archive_quality");
     await destinationPanel.getByRole("button", { name: "Use database", exact: true }).click();
-    await copy.getByRole("button", { name: "Mapping for quality.items", exact: true }).waitFor();
+    await mappingButton(copy, "quality.items").waitFor();
     assert.equal(await destinationDatabase.inputValue(), "archive_quality");
     assert.equal(await copy.getByRole("checkbox", { name: "quality.items", exact: true }).isChecked(), true);
     assert.equal((await calls("profile_connect_saved")).length, 1);
@@ -682,7 +1020,7 @@ async function verifyLiveTransferConnections(browser, origin, watch) {
     await sourceTable.check();
     await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
     await copy.getByLabel("Default write mode").selectOption("insert_missing");
-    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    await mappingButton(copy, "public.items").click();
     await copy.getByLabel("Destination action").selectOption("create");
     await copy.getByLabel("New table name").fill("selected_items");
     await destination.selectOption({ label: "Archive copy · PostgreSQL" });
@@ -695,7 +1033,7 @@ async function verifyLiveTransferConnections(browser, origin, watch) {
     assert.equal((await calls("data_movement_objects")).some(call => call.args.endpoint.sessionId.startsWith("saved-session-")), false);
     await destination.selectOption({ label: "Orders prod · PostgreSQL" });
     await destinationDatabase.selectOption("orders");
-    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    await mappingButton(copy, "public.items").click();
     assert.equal(await copy.getByLabel("New table name").inputValue(), "selected_items");
     await actions("Archive copy").click();
     assert.equal(await page.getByRole("menuitem", { name: /Remove saved connection/ }).getAttribute("aria-disabled"), "true");
@@ -733,7 +1071,7 @@ async function verifyLiveTransferConnections(browser, origin, watch) {
     assert.equal(await destinationDatabase.inputValue(), "");
     assert.equal(await review.isDisabled(), true);
     await destinationDatabase.selectOption("orders");
-    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    await mappingButton(copy, "public.items").click();
     assert.equal(await sourceTable.isChecked(), true);
     assert.equal(await copy.getByLabel("New table name").inputValue(), "selected_items");
     assert.equal(await copy.getByLabel("Default write mode").inputValue(), "insert_missing");

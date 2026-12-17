@@ -118,6 +118,7 @@ def walk(root, db, command, env, password=None):
 
         inspect = ["press", "Inspect PID " + pid]
         recipe = [
+            ["expand", "Database tools"],
             ["press", "Administration"],
             ["contains", "Server overview"],
             ["contains", version],

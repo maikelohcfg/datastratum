@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectionDiscoveryPage, MovementEndpoint, ProfileSummary } from "../../../packages/contracts/src/index";
 import type { DatabaseSource } from "./explorer";
 import { discoverNames } from "./explorer-native";
+import { useFileLabel } from "./file-labels";
 import { movement } from "./data-movement-native";
 import { engineLabels, profileEngine, savedConnectionIssue } from "./profiles";
 import { nativeMessage } from "./sql-native";
@@ -44,24 +45,35 @@ type Route = {
   key: string;
   label: string;
   engine: string;
+  environment: string;
   profile?: ProfileSummary;
   server?: DatabaseSource;
   live: DatabaseSource[];
   endpoints: MovementEndpoint[];
 };
 
-export function movementRoutes(endpoints: MovementEndpoint[], connections: MovementConnections | undefined) {
+const productionRoute = (route: Route) => route.environment.toLowerCase() === "production";
+const environmentName = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
+
+/** Name local files by their window label, so a temporary sample never shows its storage path. */
+export function useMovementRoutes(endpoints: MovementEndpoint[], connections: MovementConnections | undefined) {
+  const fileLabel = useFileLabel();
+  return movementRoutes(endpoints, connections, endpoint => fileLabel(endpoint.id.workspaceId, endpoint.id.sessionId, endpoint.name));
+}
+
+export function movementRoutes(endpoints: MovementEndpoint[], connections: MovementConnections | undefined,
+  endpointLabel: (endpoint: MovementEndpoint) => string = endpoint => endpoint.name) {
   const routes = new Map<string, Route>();
   const liveRoutes = new Map<string, Route>();
   for (const profile of connections?.saved ?? []) {
     const engine = profileEngine(profile.fields);
     const key = profileKey(profile.id);
-    routes.set(key, { key, label: `${profile.fields.name} · ${engineLabels[engine]}`, engine, profile, live: [], endpoints: [] });
+    routes.set(key, { key, label: `${profile.fields.name} · ${engineLabels[engine]}`, engine, environment: profile.fields.environment, profile, live: [], endpoints: [] });
   }
   for (const live of connections?.live ?? []) {
     const { target } = live;
     const key = target.environmentLaunched ? launcherKey(sessionKey(live)) : profileKey(target.connectionId);
-    const route = routes.get(key) ?? { key, label: `${target.connectionName} · ${target.engine}`, engine: target.engine, live: [], endpoints: [] };
+    const route = routes.get(key) ?? { key, label: `${target.connectionName} · ${target.engine}`, engine: target.engine, environment: target.environment, live: [], endpoints: [] };
     if (live.root) route.server = live;
     route.live.push(live);
     liveRoutes.set(sessionKey(live), route);
@@ -72,7 +84,8 @@ export function movementRoutes(endpoints: MovementEndpoint[], connections: Movem
     const route = liveRoutes.get(endpointKey(endpoint));
     if (route) { route.endpoints.push(endpoint); continue; }
     const key = launcherKey(endpointKey(endpoint));
-    routes.set(key, { key, label: `${endpoint.name} · ${movementEngineLabels[endpoint.engine]}`, engine: endpoint.engine, live: [], endpoints: [endpoint] });
+    routes.set(key, { key, label: `${endpointLabel(endpoint)} · ${movementEngineLabels[endpoint.engine]}`, engine: endpoint.engine,
+      environment: endpoint.environment, live: [], endpoints: [endpoint] });
   }
   return [...routes.values()];
 }
@@ -209,6 +222,15 @@ export function MovementEndpointPicker({ side, routes, connections, bound, begin
       : !option.server && option.endpoints.length === 1 ? option.endpoints[0].writeBlocker : null
   );
   const namesAvailable = !!server || !!route?.live.length || !!route?.endpoints.length;
+  const selectedRoute = route ?? boundRoute;
+  const options = (items: Route[]) => items.map(option => {
+    const reason = blocker(option) || (connections?.atLimit && !option.server && option.profile ? "Session limit reached" : "");
+    const ambiguous = items.some(candidate => candidate !== option && candidate.label === option.label);
+    return <option key={option.key} value={option.key} disabled={!!reason}>
+      {option.label}{ambiguous ? ` · ${environmentName(option.environment)}` : ""}{reason ? ` — ${reason}` : ""}
+    </option>;
+  });
+  const productionRoutes = routes.filter(productionRoute);
   return <>
     <div className="movement-endpoint-fields">
       <label>Connection
@@ -216,13 +238,11 @@ export function MovementEndpointPicker({ side, routes, connections, bound, begin
           onChange={event => void chooseConnection(event.currentTarget.value)}>
           <option value="">Choose a connection</option>
           {choice.connection && !route && <option value={choice.connection} disabled>{boundRoute?.label ?? "Connection unavailable"}</option>}
-          {routes.map(option => {
-            const reason = blocker(option) || (connections?.atLimit && !option.server && option.profile ? "Session limit reached" : "");
-            return <option key={option.key} value={option.key} disabled={!!reason}>
-              {option.label}{reason ? ` — ${reason}` : ""}
-            </option>;
-          })}
+          {options(routes.filter(option => !productionRoute(option)))}
+          {productionRoutes.length > 0 && <optgroup label="Production">{options(productionRoutes)}</optgroup>}
         </select>
+        {selectedRoute && <small className="movement-environment" data-production={productionRoute(selectedRoute)}>
+          {environmentName(selectedRoute.environment)}{side === "Destination" && productionRoute(selectedRoute) && " · Writes go to production"}</small>}
       </label>
       <label>Database
         <select aria-label={side ? `${side} database` : undefined} value={databaseValue} disabled={disabled || !namesAvailable}

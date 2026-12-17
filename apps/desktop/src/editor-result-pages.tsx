@@ -14,7 +14,7 @@ export function submittedExportRequest(engine:QueryExportEngine,owner:{editorId:
   return {kind:"run" as const,source:{engine,...owner,previousRunId,sql,start:range.from,end:range.to,bindings:[],sequence:null}};
 }
 
-export function RetainedLimitNotice({rows,runAll,disabled,label="Run and export all rows…"}: {
+export function RetainedLimitNotice({rows,runAll,disabled,label="Run again and export all rows…"}: {
   rows:string;runAll?:()=>void;disabled?:boolean;label?:string;
 }) {
   return <div className="sql-result-limit">

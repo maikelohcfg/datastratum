@@ -1,12 +1,17 @@
 .sqlite-query-tab { position:relative; display:flex; align-items:stretch; flex:none; }
-.sqlite-query-tab .editor-tab { height:100%; padding-right:27px; }
-.sqlite-query-tab .icon-button { position:absolute; top:8px; right:2px; width:20px; height:23px; }
+.sqlite-query-tab .editor-tab { height:100%; }
 .sqlite-query-tab .icon,.sqlite-new-tab .icon { width:14px; height:14px; }
 .sqlite-new-tab { align-self:center; display:grid; place-items:center; width:29px; height:26px; border:1px solid var(--line); border-radius:4px; margin:0 4px; }
 .sqlite-query-status { font-weight:600; }
 .sqlite-query-notice { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:7px 14px; font-size:12px; background:var(--soft); }
 .sqlite-receipt-actions { justify-content:flex-start; flex-wrap:wrap; }
-.sqlite-receipt-actions .primary { margin-left:auto; }
+.sqlite-receipt-actions .sqlite-disconnect, .sqlite-receipt .sqlite-dismiss { margin-left:auto; }
+.sqlite-receipt .sqlite-dismiss { display:grid; place-content:center; padding:6px; }
+.sqlite-receipt .sqlite-sample-note { display:flex; gap:8px; align-items:center; padding:11px 13px; background:var(--side); border-left:3px solid var(--rule); }
+.sqlite-receipt .sqlite-access { color:var(--sub); }
+.sqlite-receipt .sqlite-access strong { color:var(--emphasis); }
+.sqlite-session-details { margin-top:24px; border-top:1px solid var(--line); }
+.sqlite-session-details summary { color:var(--sub); padding:13px 0; cursor:pointer; font-size:13px; font-weight:600; }
 .sc-header .sc-button.sc-new-query { margin-left:0; color:white; background:var(--dark-action-fill, var(--action)); border-color:var(--action); }
 .sc-new-query .icon { color:white; }
 .sqlite-storage-class { display:block; font:10px/1.4 var(--sans); color:var(--muted); }

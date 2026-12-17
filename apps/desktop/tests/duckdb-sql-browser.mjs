@@ -104,7 +104,7 @@ async function verifySharedDuckDbEditor(browser,origin,watch){
     await page.goto(origin);
     await button("Create a connection").click();await button("DuckDB").click();await button("Choose file…").click();await button("Open database").click();
     const explorer=page.getByRole("complementary",{name:"Explorer"});
-    await explorer.getByRole("button",{name:/^analytics.duckdb Open/}).click();
+    await explorer.getByRole("button",{name:/^analytics\.duckdb Open/,expanded:true}).waitFor();
     await explorer.getByRole("button",{name:"New SQL editor",exact:true}).click();
     const editor=page.getByRole("textbox",{name:"SQL editor Query 1",exact:true});
     const tab=page.getByRole("tab",{name:/Query 1.*analytics.duckdb/});
@@ -146,7 +146,7 @@ export async function verifyDuckdbSql(browser,origin,watch) {
     await page.goto(origin);await changes();await button("New query").click();await editor(1).waitFor();
     assert.equal((await calls("run")).length,0);
     const one=(await calls("open"))[0];
-    await page.getByRole("region",{name:"Execution target"}).getByText("main.type_samples").waitFor();
+    await page.getByRole("group",{name:/^Run on .* \/ main\.type_samples · Read only$/}).waitFor();
     await run("Run statement");await grid.waitFor();assert.equal((await calls("run"))[0].sql,"SELECT * FROM main.type_samples;");
     await tab("Connection").click();await page.getByRole("combobox",{name:"Table to preview"}).selectOption({label:"main.materialized_customers"});
     await button("New query").click();await editor(2).waitFor();
@@ -182,8 +182,8 @@ export async function verifyDuckdbSql(browser,origin,watch) {
     await text("Read only from this tab’s admitted relation.").waitFor();await tab("Statement 3 · Not sent").waitFor();
     await tab("Statement 1 · Completed").click();await text("Query completed. Showing the first 2 rows.").waitFor();
     assert.equal(await page.locator(".sql-warning:visible").count(),0);
-    await paste(1,"SELECT 42;");await button("Run and export all rows…").click();
-    const exportDialog=page.getByRole("dialog",{name:"Run and export"});
+    await paste(1,"SELECT 42;");await button("Run again and export all rows…").click();
+    const exportDialog=page.getByRole("dialog",{name:"Run again and export",exact:true});
     await exportDialog.getByText("SELECT 1;",{exact:true}).waitFor();
     await exportDialog.getByRole("button",{name:"Back"}).click();
     await paste(1,"SELECT absent_col;");await run();await text("Binder").waitFor();

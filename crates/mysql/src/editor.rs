@@ -75,7 +75,16 @@ impl fmt::Display for EditorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
             EditorFailure::Rejected => "The statement was not dispatched.",
-            EditorFailure::Database => "The server rejected the statement.",
+            // Never echo arbitrary server error text. It can contain SQL, identifiers and values.
+            EditorFailure::Database => match self.code {
+                Some(1046) => "Choose a database in Explorer and open a query there.",
+                Some(1054) => "A column could not be found. Check its name and the table alias.",
+                Some(1062) => "This value conflicts with a unique key. Check the existing row before trying again.",
+                Some(1064) => "Check the SQL syntax in this statement, including quotes and parentheses.",
+                Some(1146) => "This table could not be found. Check its name and the selected database.",
+                Some(1242) => "A subquery returned more than one row. Check that it returns a single value.",
+                _ => "The server rejected the statement.",
+            },
             EditorFailure::Interrupted if self.code.is_none() => {
                 "The cancellation stopped the statement before dispatch."
             }
@@ -774,7 +783,29 @@ impl MysqlEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::transaction_literal;
+    use super::{EditorError, EditorFailure, transaction_literal};
+
+    #[test]
+    fn database_guidance_uses_known_codes_only_for_confirmed_failures() {
+        let mut error = EditorError::new(EditorFailure::Database);
+        let generic = error.to_string();
+        for (code, hint) in [
+            (1046, "Choose a database"),
+            (1054, "column"),
+            (1062, "unique key"),
+            (1064, "syntax"),
+            (1146, "selected database"),
+            (1242, "single value"),
+        ] {
+            error.code = Some(code);
+            assert!(error.to_string().contains(hint));
+        }
+        error.code = Some(9999);
+        assert_eq!(error.to_string(), generic);
+        error.kind = EditorFailure::Unknown;
+        error.code = Some(1242);
+        assert!(error.to_string().contains("outcome is unknown"));
+    }
 
     #[test]
     fn text_controls_only_accept_the_complete_ascii_sql_command() {

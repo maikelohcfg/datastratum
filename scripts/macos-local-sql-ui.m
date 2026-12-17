@@ -122,6 +122,9 @@ static void localSqlAction(NSArray *action, NSString *root) {
             }
             return @YES;
         });
+    } else if ([op isEqualToString:@"file-details"]) {
+        sqliteFileDetails();
+        waitName(action[1],nil,NO);
     } else if ([op isEqualToString:@"text"] || [op isEqualToString:@"named"]) {
         waitName(action[1],nil,NO);
     } else if ([op isEqualToString:@"press"] || [op isEqualToString:@"tab"]) {
@@ -151,6 +154,8 @@ static void localSqlAction(NSArray *action, NSString *root) {
         });
     } else if ([op isEqualToString:@"table"]) {
         chooseWorkbenchOption(@"Table to preview", action[1]);
+    } else if ([op isEqualToString:@"max-page-size"]) {
+        chooseWorkbenchOption(@"Rows per page", @"1000");
     } else if ([op isEqualToString:@"pick"]) {
         raiseWorkbench();
         chooseFixture(@"Choose file…",action[1],@"open",root);

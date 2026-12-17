@@ -1,3 +1,4 @@
+import { SqlExecutionTarget } from "./sql-execution-target";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditorParameterStatement, EditorScope, EditorSnapshot, ExportJob, QueryExportRequest } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
@@ -49,7 +50,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   const [formatting, setFormatting] = useState(false);
   const formatJob = useRef<AbortController | null>(null);
   const undo = useRef<ReturnType<typeof replaceWithFormat> | null>(null);
-  const [exportRequest, setExportRequest] = useState<Extract<QueryExportRequest,{kind:"run"}>|null>(null);
+  const [exportReview, setExportReview] = useState<{request:Extract<QueryExportRequest,{kind:"run"}>;again:boolean}|null>(null);
+  const exportRequest = exportReview?.request;
   const [exportJob, setExportJob] = useState<ExportJob|null>(null);
   const [exportIssue, setExportIssue] = useState("");
   const exporting = !!exportJob && activePhase(exportJob.phase);
@@ -93,8 +95,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       try {
         const attached=await storage.deferred?.ensure();
         if(!stillCurrent())return;
-        setExportRequest({kind:"run",source:{engine:"postgres",sessionId:target.sessionId,editorId:attached?.editorId??id,
-          previousRunId:run.snapshot.batch?.id??null,sql:input.source,start:input.start,end:input.end,bindings:bindings??[],sequence:null}});
+        setExportReview({again:false,request:{kind:"run",source:{engine:"postgres",sessionId:target.sessionId,editorId:attached?.editorId??id,
+          previousRunId:run.snapshot.batch?.id??null,sql:input.source,start:input.start,end:input.end,bindings:bindings??[],sequence:null}}});
       } catch(error) {
         if(stillCurrent())setExportIssue(nativeMessage(error,"The export session could not be opened."));
       }
@@ -299,11 +301,8 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
   else if (scopeError) label = visibleScope === "selection" ? "Incomplete statement" : "Statement unavailable";
   return <div className="sql-document" id={`sql-panel-${id}`} role="tabpanel" aria-labelledby={editorTabId} hidden={!visible}>
     <section className="target-bar sql-toolbar" aria-label="Execution target">
-      <div className="sql-target-line" title={`${target.connectionName} · ${target.host}:${target.port} · ${target.database} / ${target.schema}`}>
-        <span className={available ? "target-tag" : "target-tag inactive"}><span className="connection-dot" />{available ? target.environment : "Session unavailable"}</span>
-        {target.connectionName !== target.environment && <span className="target-connection">{target.connectionName}</span>}
-        <Icon name="database" /><strong className="target-database">{target.database}</strong><span>/</span><span className="target-schema">{target.schema}</span>
-      </div>
+      <SqlExecutionTarget name={target.connectionName} database={target.database} schema={target.schema}
+        environment={target.environment} available={available} detail={target.host + ":" + target.port}/>
       <div className="sql-actions" ref={actions}>
         <button className="sql-button sql-format" disabled={handoffLocked || formatting || estimate.busy || !draft.source.trim()} onClick={() => void format()}
           aria-keyshortcuts="Alt+Shift+F" title="Format selection or document (Shift+Alt+F)"><Icon name="format" />{formatting ? "Formatting…" : "Format SQL"}</button>
@@ -326,10 +325,10 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
         <button className="sql-button sql-cancel" disabled={estimate.busy ? !estimate.canCancel : !snapshot.batch?.active || snapshot.batch.cancelRequested || run.working}
           aria-label="Cancel" title={estimate.busy ? "Cancel estimate" : "Cancel running query"}
           onClick={() => void (estimate.busy ? estimate.cancel() : run.cancel())}><Icon name="stop" /><span>Cancel</span></button>
-        <button className="sql-button sql-run-all" disabled={!canRun || oversized} onClick={event => execute("all", event.currentTarget)}
+        <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!canRun || oversized} onClick={event => execute("all", event.currentTarget)}
           aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll" />Run all</button>
         <div className="sql-run-group"><button className="sql-button sql-primary" disabled={!canRun || scopeRejected || oversized}
-          onClick={event => execute(scope, event.currentTarget)} aria-keyshortcuts="Control+Enter Meta+Enter"><Icon name="run" />{selection ? "Run selection" : "Run statement"} <small>{mod} ↵</small></button>
+          onClick={event => execute(scope, event.currentTarget)} aria-label={selection ? "Run selection" : "Run statement"} aria-keyshortcuts="Control+Enter Meta+Enter"><Icon name="run" />{selection ? "Run selection" : "Run statement"} <small aria-hidden="true">{mod} ↵</small></button>
           <button ref={runOptions} className="sql-more" title="Run options" aria-label="Run options" aria-expanded={menu === "run"} aria-controls={`run-${id}`}
             onClick={() => setMenu(menu === "run" ? null : "run")}>⌄</button>
           {menu === "run" && <div id={`run-${id}`} className="sql-popover" role="group" aria-label="Run options">
@@ -366,7 +365,7 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
         </div>}
         {snapshot.batch?.historyWarning && <div className="sql-warning" role="status"><Icon name="warning" />{snapshot.batch.historyWarning}</div>}
         <SqlResults documentId={id} openPlugins={openPlugins} snapshot={snapshot} sessionId={target.sessionId} source={run.runSource} parameterized={run.parameterizedRun} bindings={run.runBindings}
-          canRunExport={!locked && snapshot.transaction!=="failed"} reviewExport={setExportRequest}
+          canRunExport={!locked && snapshot.transaction!=="failed"} reviewExport={request=>setExportReview({request,again:true})}
           planRequest={estimate.viewRequest} plan={{ snapshot: estimate.snapshot, originalSql: estimate.capture?.text ?? null, name, target, editorId:storage.editorId,
             staleReason: earlierReason, notice: estimate.notice, issue: estimate.issue, uncertain: estimate.uncertain, working: estimate.working, cancelling: estimate.cancelling,
             transaction: snapshot.transaction, canEstimate, canCancel: estimate.canCancel, reviewingParameters: parameters.open && parameters.purpose === "estimate",
@@ -376,9 +375,9 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
       </div>
       {parameters.open && <SqlParameters controller={parameters} name={name} target={target} documentId={id} editorId={storage.deferred && !storage.deferred.opened ? null : storage.editorId} hasSelection={selection} onClose={closeParameters} />}
     </div>
-    {visible && exportRequest && <QueryExportDialog request={exportRequest} close={()=>setExportRequest(null)} accepted={job=>{
+    {visible && exportRequest && <QueryExportDialog request={exportRequest} again={exportReview?.again} close={()=>setExportReview(null)} accepted={job=>{
       run.trackExport(job.id,exportRequest.source.sql,exportRequest.source.bindings);
-      setExportJob(job);setExportRequest(null);revealResults();
+      setExportJob(job);setExportReview(null);revealResults();
     }}/>}
   </div>;
 }

@@ -50,9 +50,17 @@ class LocalFile(profile.Surface):
                           and n.get_state_set().contains(Atspi.StateType.FOCUSED), dialog)
         if not field.set_text_contents(target):
             raise RuntimeError("GTK refused the disposable fixture path")
-        self.wait("chosen file location", lambda n: n.get_text_iface() is not None and n.get_text(0, 1024) == target, dialog)
+        self.wait("chosen file location", lambda n: n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 1024) == target, dialog)
         self.action("Choose location" if create else "Open", dialog)
         self.label("Private DataStratum file" if kind == "protected" else target)
+
+    def file_details(self):
+        scope = self.wait("SQLite receipt region", lambda n: n.get_name() == "SQLite connection receipt")
+        # WebKitGTK may expose HTML summary with no named AT-SPI action.
+        self.wait("focus file details", lambda n: n.get_name() == "Connection details" and n.grab_focus(), scope)
+        self.keyboard.keys("space")
+        self.label("SQLite runtime", scope)
+        return scope
 
     def run(self):
         self.launch()
@@ -71,7 +79,7 @@ class LocalFile(profile.Surface):
                 self.label("Session closed")
             elif op == "receipt":
                 title, path, mode, phase = args
-                scope = self.wait("SQLite receipt region", lambda n: n.get_name() == "SQLite connection receipt")
+                scope = self.file_details()
                 for value in (title, path, mode):
                     self.label(value, scope)
                 labels = set()
@@ -79,7 +87,7 @@ class LocalFile(profile.Surface):
                     if node.get_name():
                         labels.add(node.get_name())
                     if node.get_text_iface() is not None:
-                        labels.add(node.get_text(0, 1024))
+                        labels.add(Atspi.Text.get_text(node, 0, 1024))
                 (self.root / (phase + ".json")).write_text(json.dumps(sorted(labels)))
             elif op == "observe":
                 (self.root / (args[0] + ".request")).touch()

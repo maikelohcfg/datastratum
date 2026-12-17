@@ -9,6 +9,11 @@ repository.workspace = true
 publish.workspace = true
 description="Verified TLS SQL Server sessions and bounded native TDS results"
 
+# Exercise the checked-in contract in the default workspace test suite.
+[[example]]
+name = "bindings"
+test = true
+
 [dependencies]
 datastratum-core.workspace=true
 datastratum-results={path="../results"}

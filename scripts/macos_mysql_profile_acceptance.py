@@ -33,7 +33,7 @@ def exercise(executable, fixture, capture):
         assert not fixture.sessions()
         with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as db:
             row, = db.execute("SELECT s.revision,s.engine,s.db_name,s.storage,s.native_ref,"
-                              "d.ca_sha256,d.ca_pem FROM saved_profile s JOIN direct_profile d ON s.id=d.profile_id")
+                              "d.ca_sha256,d.ca_pem FROM server_profile s JOIN direct_profile d ON s.id=d.profile_id")
             assert row == (1, fixture.engine, DATABASE, "session", None, digest, pem)
         if launch == 1:
             selected.rename(fixture.root / "moved-ca.pem")

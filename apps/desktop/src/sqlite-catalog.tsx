@@ -1,4 +1,4 @@
-import { useDocumentTabId } from "./workspace-documents";
+import { useDocumentTabId, useLocalFileName } from "./workspace-documents";
 import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogObject, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
@@ -94,6 +94,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   openData:(selection:TableSelection)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
 }) {
   const documentTabId = useDocumentTabId();
+  const fileName = useLocalFileName(receipt.name);
   const [page, setPage] = useState<Page>(empty);
   const [search,setSearch] = useState("");
   const [compactDetail,setCompactDetail] = useState(false);
@@ -228,7 +229,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
     ? "Check the connection receipt to confirm the file session." : issue?.message;
   const access = receipt.access === "read_only" ? "Read only" : "Read and write";
   return <section id="sqlite-catalog" role="tabpanel" aria-labelledby={documentTabId("sqlite-catalog-tab")} className="sqlite-catalog" hidden={!visible}>
-    <div className="sc-target"><Icon name="database"/><strong title={receipt.name}>{receipt.name}</strong><span>/</span><code>main</code><small>{access} · SQLite {receipt.sqliteVersion}</small></div>
+    <div className="sc-target"><Icon name="database"/><strong title={fileName}>{catalogText(fileName).text}</strong><span>/</span><code>main</code><small>{access} · SQLite {receipt.sqliteVersion}</small></div>
     <header className="sc-header"><div className="sc-glyph"><Icon name="schema"/></div><div><h1>Database catalog</h1><p>Tables and views in the main schema</p></div>
       <button className="sc-button" disabled={!confirmed || ended || page.pending} onClick={readObjects}><Icon name="refresh"/>Refresh catalog</button><button className="sc-button sc-new-query" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></header>
     {checking && <p className="sc-note" role="status">Checking catalog…</p>}

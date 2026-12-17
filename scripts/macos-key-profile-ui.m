@@ -39,6 +39,9 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
         waitName(@"Profile saved",nil,NO);
     }
     press(mongoControl(@"Connect"));
+    expandExplorerBranch(profile);
+    expandExplorerBranch(@"Database 1");
+    press(mongoControl(@"Browse keys"));
     mongoMessage(@"ready to scan");
     keyList(@[],0);
     press(mongoControl(@"Start scan"));
@@ -51,5 +54,7 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
     });
     editSavedProfile(profile);
     press(mongoControl(@"Disconnect"));
+    waitName(@"Session disconnected",nil,NO);
+    press(mongoControl(@"Close connection setup"));
     waitName(@"Disconnected",nil,NO);
 }

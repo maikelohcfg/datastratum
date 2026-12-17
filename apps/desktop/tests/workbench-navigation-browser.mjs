@@ -77,7 +77,7 @@ export async function verifyWorkbenchNavigation(browser, origin, watch) {
     assert.equal(await sourceDatabase.inputValue(), "orders");
     await page.evaluate(() => { window.mockTransferPhase = "failed"; });
     await activity.getByText("Transfer · Failed", { exact: false }).waitFor();
-    await button(content, "Close transfer data").click();
+    await button(page.getByRole("navigation", { name: "Open documents" }), "Close transfer data").click();
     await activity.getByText("Transfer · Failed", { exact: false }).waitFor();
     await page.evaluate(() => window.mockMenu("sql"));
     await sql.getByRole("button", { name: "query-1.sql" }).click();

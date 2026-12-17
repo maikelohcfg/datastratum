@@ -67,3 +67,23 @@
 .home-profile:focus-visible { background: var(--tint); }
 .home-profile .home-profile-action { flex-shrink: 0; }
 .home-profile small { margin-top: 2px; line-height: 1.4; }
+/* Local starts on Home: the temporary sample and local files. */
+.home-kicker { margin: 22px 0 0; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.home-choices { margin-top: 14px; border-block: 1px solid var(--line); }
+.home-choice {
+  width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 16px; padding: 16px 10px; text-align: left;
+}
+.home-choice + .home-choice, .home-formats + .home-choice { border-top: 1px solid var(--line); }
+.home-choice > .icon:first-child { width: 36px; height: 36px; padding: 8px; background: var(--tint); color: var(--action); border-radius: 8px; }
+.home-choice > .icon:last-child { color: var(--muted); }
+.home-choice:has([aria-expanded=true]) > .icon:last-child { transform: rotate(90deg); }
+.home-choice strong { display: block; margin-bottom: 3px; font-size: 15px; font-weight: 630; }
+.home-choice small { font-size: 13px; color: var(--sub); }
+.home-choice:has(button:enabled):hover { background: var(--side); color: var(--action); }
+.home-formats { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 10px 16px 62px; }
+.workbench-home { container-type: inline-size; }
+@container (max-width: 410px) {
+  .home-choice { padding: 14px 3px; gap: 9px; }
+  .home-formats { padding-left: 4px; }
+}

@@ -37,7 +37,30 @@ button { border: 0; padding: 0; background: transparent; cursor: pointer; }
 button:disabled { cursor: default; color: var(--muted); }
 :is(button, input, [tabindex]):focus-visible { outline: 2px solid var(--rule); outline-offset: -2px; }
 [hidden] { display: none !important; }
+.described-choice, .command-button { position: relative; }
+.described-choice button { display: block; text-align: left; }
+:is(.described-choice, .command-button) button::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+:is(.described-choice, .command-button):has(:focus-visible) { outline: 2px solid var(--rule); outline-offset: -2px; }
+:is(.described-choice, .command-button) button:focus-visible { outline: none; }
+.command-button button { display: flex; align-items: center; gap: 8px; }
+.described-choice small { display: block; }
 .icon { width: 16px; height: 16px; flex: 0 0 auto; }
+/* WebKit can render the default disclosure arrow as a colored emoji. */
+.disclosure > summary { cursor: pointer; list-style: none; }
+.disclosure > summary::-webkit-details-marker { display: none; }
+.disclosure > summary:focus-visible { outline: 2px solid var(--rule); outline-offset: 2px; }
+.disclosure > summary::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 9px 2px 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+.disclosure[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+
 .workbench {
   height: 100vh;
   height: 100dvh;
@@ -71,6 +94,15 @@ button:disabled { cursor: default; color: var(--muted); }
   content: ""; position: absolute; left: -5px; height: 25px; width: 3px; border-radius: 0 2px 2px 0; background: var(--accent);
 }
 .rail-button:focus-visible { outline-color: var(--rail-focus); }
+@media (forced-colors: active) {
+  .rail { --rail-ink: ButtonText; --rail-focus: Highlight; }
+  .rail-button[aria-pressed=true] {
+    color: ButtonText;
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .rail-button[aria-pressed=true]:focus-visible { outline-offset: 1px; }
+}
 .top-bar {
   grid-column: 2/-1; grid-row: 1; min-width: 0; display: flex; align-items: center; gap: 18px;
   padding: 0 20px; border-bottom: 1px solid var(--line);
@@ -142,7 +174,26 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .workspace-main, .workspace-dock { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .workspace-main { grid-column: 3; grid-row: 2; }
 .workspace-dock { flex: 1; }
+.target-tag[data-environment=production] {
+  color:var(--dark-amber-text, #785117); border-color:var(--dark-amber-edge, #d3b984);
+  background:var(--dark-amber-surface, #faf4e7);
+}
 .editor-tabs { min-height: 41px; flex: none; display: flex; align-items: stretch; gap: 2px; padding-left: 9px; overflow-x: auto; background: var(--side); border-bottom: 1px solid var(--line); }
+.document-strip { display: grid; column-gap: 2px; flex: none; align-self: stretch; }
+.document-strip:not(:has([role=tab])) { display: none; }
+.document-strip > :is([role=tablist], .document-actions) {
+  display: grid; grid-area: 1 / 1 / 2 / -1; grid-template-columns: subgrid;
+}
+.document-actions { align-items: center; pointer-events: none; }
+.document-actions > div { display: flex; justify-content: end; padding-right: 3px; }
+.document-actions > div > button {
+  z-index: 1; pointer-events: auto; position: relative; inset: auto;
+  display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border-radius: 4px; color: var(--muted);
+}
+.document-actions > div > button:hover { color: var(--action); background: var(--soft); }
+.document-actions > div > button .icon { width: 13px; height: 13px; }
+.document-strip :is(.table-doc-tab, .sql-doc-tab, .mysql-query-tab, .sqlite-query-tab) .editor-tab { padding-right: 31px; }
 .editor-tab {
   display: flex; position: relative; align-items: center; flex-shrink: 0; gap: 8px; max-width: 280px; padding: 0 14px;
   border-inline: 1px solid transparent; color: var(--sub); font-size: 12px;
@@ -241,10 +292,6 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .session-notice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: var(--dark-amber-text, #654919); background: var(--dark-amber-surface, #fff7e5); }
 
 .table-doc-tab { display: inline-flex; align-items: stretch; flex: none; position: relative; }
-.table-doc-tab .editor-tab { padding-right: 26px; }
-.table-close-tab { position: absolute; right: 2px; top: 9px; width: 20px; height: 23px; color: var(--muted); }
-.table-close-tab .icon { width: 12px; height: 12px; }
-.table-close-tab:hover { background: var(--soft); color: var(--action); }
 .table-open-status { padding: 12px 24px; color: var(--muted); }
 
 .query-library-switch { display: flex; gap: 5px; padding: 3px 10px; background: var(--paper); border-bottom: 1px solid var(--line); }

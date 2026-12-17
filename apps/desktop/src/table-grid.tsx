@@ -38,6 +38,7 @@ type GridProps = {
   active: boolean;
   selection?: GridRowSelection;
   inlineEditor?: (point: CellIndex) => ReactNode;
+  editing?: CellIndex;
   focusCell?: CellIndex | null;
 };
 export function TableGrid({
@@ -59,6 +60,7 @@ export function TableGrid({
   active,
   selection,
   inlineEditor,
+  editing,
   focusCell,
 }: GridProps) {
   const {order: columnOrder, query, revision, active: actionsActive, copy, cellActions, rowActions} = interactions;
@@ -245,7 +247,7 @@ export function TableGrid({
         rows.length && cell.row >= from && cell.row < until && visibleCols.some(c => c.i === cell.col) ? -1 : 0
       }
       onFocus={event => {
-        if (event.target === event.currentTarget && rows.length && visibleCols.length)
+        if (!editing && event.target === event.currentTarget && rows.length && visibleCols.length)
           move(Math.max(0, Math.floor(viewport.y / rowHeight)), visibleCols[0].i);
       }}
     >
@@ -327,6 +329,8 @@ export function TableGrid({
                     role="gridcell"
                     aria-colindex={position + 2}
                     aria-selected={selected}
+                    aria-label={change?.action === "delete" ? column.name + ", " + valueLabel(value) + ", staged for deletion"
+                      : field ? column.name + ", " + valueLabel(value) + ", staged " + textLabel(field.value) : undefined}
                     key={column.number}
                     data-cell={r + "-" + i}
                     data-numeric={["int64", "uint64", "float", "decimal"].includes(value.kind)}
@@ -334,20 +338,21 @@ export function TableGrid({
                     style={cellStyle(i, left, width)}
                     tabIndex={selected ? 0 : -1}
                     onFocus={event => {
-                      if (!selected && event.target === event.currentTarget) onCell({ row: r, col: i });
+                      if (!editing && !selected && event.target === event.currentTarget) onCell({ row: r, col: i });
                     }}
+                    onMouseDown={event => { if (editing && !editor && event.button === 0) event.preventDefault(); }}
                     onClick={e => {
-                      if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
+                      if (editing || e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
                       if (rowKey && (e.shiftKey || e.metaKey || e.ctrlKey)) selection?.toggle(rowKey, e.shiftKey);
                       e.currentTarget.focus();
                     }}
                     onDoubleClick={e => {
                       if (e.target instanceof Element && e.target.closest(".grid-inline-editor")) return;
-                      if (canEdit({ row: r, col: i })) onEdit({ row: r, col: i });
+                      if (editing || canEdit({ row: r, col: i })) onEdit({ row: r, col: i });
                       else onInspect({ row: r, col: i });
                     }}
                     onContextMenu={event => { if (!editor) menu.open(event, { kind: "cell", row: r, col: i }); }}
-                    onKeyDown={e => { if (e.target === e.currentTarget) key(e, r, i, keys); }}
+                    onKeyDown={e => { if (!editing && e.target === e.currentTarget) key(e, r, i, keys); }}
                   >
                     {editor ?? (field ? (
                       <span className="td-changed">
