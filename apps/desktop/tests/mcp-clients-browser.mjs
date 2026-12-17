@@ -36,7 +36,7 @@ function bridge() {
       const id = "review-"+f.setupCalls.length;
       f.setupReview = {
         id,assistant:f.invalidPreview?"other":a.assistant,remove:a.remove,
-        path:f.canApply?"/isolated/assistant/config":"/fixture/private-setup-path/config.json",
+        path:f.canApply?f.previewPath ?? "/isolated/assistant/config":"/fixture/private-setup-path/config.json",
         configuration:f.canApply?"datastratum = fixture":"unrelated_fixture_token = sample_secret",
         canApply:f.canApply,
         notice:f.canApply?"Only the DataStratum entry will change.":"A different entry already uses the name datastratum. Review it in your assistant’s settings.",
@@ -146,6 +146,15 @@ export async function verifyMcpClients(browser, origin, watch) {
     await action("Install configuration").waitFor();
     await b("Cursor").click();
     assert.equal(await action("Install configuration").count(),0,"switching assistants invalidates the visible install preview");
+    // The preview says that applying reformats the file beyond the entry.
+    await p.evaluate(()=>{window.mcpFixture.previewPath="/isolated/assistant/mcp.json";});
+    await action("Preview install").click();
+    await install.getByText("Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content.").waitFor();
+    await p.evaluate(()=>{window.mcpFixture.previewPath="/isolated/assistant/config.toml";});
+    await action("Preview removal").click();
+    await install.getByText("A comment written directly above the datastratum section may be removed with it.").waitFor();
+    await action("Cancel").click();
+    await p.evaluate(()=>{delete window.mcpFixture.previewPath;});
     await action("Preview install").click();
     await action("Install configuration").click();
     await install.getByRole("status").getByText("The local DataStratum entry was installed. Restart your assistant to load it.").waitFor();
@@ -156,8 +165,8 @@ export async function verifyMcpClients(browser, origin, watch) {
     await action("Remove configuration").click();
     await install.getByRole("status").getByText("The local DataStratum entry was removed. Existing client access can be revoked separately.").waitFor();
     assert.deepEqual((await setupCalls()).filter(c=>c.cmd==="mcp_setup_apply"),[
-      {cmd:"mcp_setup_apply",reviewId:"review-4",consent:true},
-      {cmd:"mcp_setup_apply",reviewId:"review-7",consent:true},
+      {cmd:"mcp_setup_apply",reviewId:"review-6",consent:true},
+      {cmd:"mcp_setup_apply",reviewId:"review-9",consent:true},
     ]);
     const recoveryNotice=entry=>`A concurrent configuration change could not be reconciled. Compare the configuration and the recovery entry ${entry} in the same directory before retrying. Keep the recovery entry until the intended settings are restored.`;
     const safeRecovery=recoveryNotice(".datastratum-aabbccdd-1234-4000-8000-aabbccddeeff.tmp");

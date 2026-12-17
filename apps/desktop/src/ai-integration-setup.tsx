@@ -117,6 +117,14 @@ function commandNotice(reason: unknown) {
     : reason && typeof reason === "object" && "message" in reason && typeof reason.message === "string" ? reason.message : "";
 }
 
+// Applying rewrites the file. Say what changes beyond the entry itself.
+function reformatting(preview: McpSetupPreview) {
+  const path = preview.path.toLowerCase();
+  if (path.endsWith(".json")) return "Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content. ";
+  if (path.endsWith(".toml") && preview.remove) return "Applying rewrites this file. A comment written directly above the datastratum section may be removed with it. ";
+  return "";
+}
+
 function previewFailure(reason: unknown) {
   const message = commandNotice(reason);
   return previewNotices.has(message) ? message : "DataStratum could not preview the assistant’s settings.";
@@ -184,7 +192,7 @@ function LocalSetup({app,showManual}: {app:Assistant;showManual:()=>void}) {
       <strong>{preview.remove ? "Remove" : "Install"} · {assistants[app]}</strong>
       <p><code dir="ltr">{text(preview.path)}</code></p><p>{text(preview.notice)}</p>
       {preview.configuration && <pre dir="ltr" tabIndex={0}>{preview.configuration}</pre>}
-      <p>Save your edits and close other editors for this file before applying.</p>
+      <p>{reformatting(preview)}Save your edits and close other editors for this file before applying.</p>
       <div className="ai-buttons">{preview.canApply && <button className="mcp-primary" onClick={()=>void apply(preview)}>
         {preview.remove ? "Remove configuration" : "Install configuration"}</button>}
         <button onClick={()=>setPreview(null)}>Cancel</button></div>
