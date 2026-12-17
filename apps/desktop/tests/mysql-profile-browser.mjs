@@ -301,7 +301,7 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
     await sheet.getByLabel("Database user", {exact:true}).fill("reader");
     assert.equal(await sheet.getByLabel("Target database", {exact:true}).inputValue(), "");
     await transport.selectOption("plain");
-    await sheet.getByText("This connection sends database traffic over unencrypted TCP.", {exact:true}).waitFor();
+    await sheet.getByText("This connection sends database traffic over unencrypted TCP. Others on the network can read it and can obtain the saved password.", {exact:true}).waitFor();
     await sheet.locator("#mysql-native-entry").click();
     await note("Credential ready for this target");
 
