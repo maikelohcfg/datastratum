@@ -22,7 +22,7 @@
 - [ ] `pnpm desktop:build`
 - [ ] Fixture tests for the affected engines (`python3 scripts/fixtures/manage.py exec ... -- cargo test ... -- --ignored`)
 - [ ] Browser tests for affected workbench flows (`pnpm desktop:test <group>`)
-- [ ] [First-use walkthrough](../docs/getting-started.md) for desktop changes, including keyboard navigation and canceling a change
+- [ ] First-use walkthrough (`docs/getting-started.md`) for desktop changes, including keyboard navigation and canceling a change
 
 ## Checklist
 

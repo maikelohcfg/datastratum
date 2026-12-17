@@ -24,7 +24,15 @@ if python3 "$scripts/check-doc-links.py" > links.log; then
 fi
 grep -Fq 'Missing anchor for docs/guide.md#missing' links.log
 grep -Fq 'Missing file or directory for docs/missing.png' links.log
-for message in 'Unsigned contribution' $'Invalid trailer\n\nSigned-off-by: missing-address'; do
+# A merge commit carries no new contribution and needs no sign-off.
+git checkout -q -b topic
+git -c commit.gpgsign=false commit --allow-empty -qsm 'Signed topic work'
+git checkout -q -
+git -c commit.gpgsign=false commit --allow-empty -qsm 'Signed base work'
+git -c commit.gpgsign=false merge -q --no-ff --no-edit topic
+python3 "$scripts/check-signoffs.py" "$base" HEAD
+for message in 'Unsigned contribution' $'Invalid trailer\n\nSigned-off-by: missing-address' \
+    $'Someone else signed\n\nSigned-off-by: Someone Else <other@example.test>'; do
     git -c commit.gpgsign=false commit --allow-empty -qm "$message"
     if python3 "$scripts/check-signoffs.py" HEAD^ HEAD; then
         echo 'Expected the DCO check to reject the fixture' >&2
@@ -39,7 +47,7 @@ PY
 git add fixture.txt
 git -c commit.gpgsign=false commit -qsm 'Synthetic scanner fixture'
 status=0
-gitleaks git --redact=100 --no-banner --exit-code 42 . || status=$?
+gitleaks git --config "$scripts/../../.github/gitleaks.toml" --redact=100 --no-banner --exit-code 42 . || status=$?
 if [[ $status != 42 ]]; then
     echo "Expected a synthetic detection, got exit status $status" >&2
     exit 1
