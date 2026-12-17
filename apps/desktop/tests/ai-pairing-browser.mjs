@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { installSqlFixture } from "../scripts/sql-workspace-browser.mjs";
 import { multiHost } from "./multi-connection-browser.mjs";
+import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 // The host announces a pairing request only after an assistant asks for data.
 // This fixture plays the host's part at the renderer's real entry point. It
@@ -276,6 +277,71 @@ export async function verifyAssistantRequestWindows(browser, origin, watch) {
     assert.deepEqual((await calls(b, "mcp_clients_reject")).map(c => c.requestId), ["w1"]);
     console.log("Assistant request windows passed · shown in every window, announced once where the operator is, dismissal and decision cleared everywhere.");
   } finally { await context.close(); }
+}
+
+// A pending request is the assistant's, not unfinished work in the window:
+// it never makes closing ask. When the window does ask, the close question
+// sits above the pairing review, and neither hides the other or the notice.
+export async function verifyAssistantRequestClose(browser, origin, watch) {
+  const p = await browser.newPage({ viewport: { width: 1240, height: 780 } });
+  watch(p);
+  try {
+    await p.addInitScript(closeReviewHost);
+    await p.addInitScript(install);
+    await p.goto(origin);
+    await p.getByRole("button", { name: "New SQL editor", exact: true }).click();
+    await fixture(p, () => { window.pairFixture.request("c1", "Codex"); window.pairFixture.poll(); });
+    await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
+    await review(p).getByLabel("Six-digit code").fill("135");
+    await p.waitForTimeout(600);
+    assert.notEqual(await p.evaluate(() => window.closeReview.pending()), true, "a pending request or a half-typed code does not block closing");
+
+    // Unfinished SQL makes the window ask. The question opens above the review and takes focus.
+    await review(p).getByRole("button", { name: "Close", exact: true }).click();
+    const input = p.locator(".sql-document:visible textarea.inputarea").first();
+    await input.focus();
+    await p.keyboard.insertText("SELECT 1");
+    await p.waitForFunction(() => window.closeReview.pending() === true);
+    await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
+    const code = review(p).getByLabel("Six-digit code");
+    await p.waitForFunction(() => document.activeElement?.getAttribute("inputmode") === "numeric");
+    await fixture(p, () => window.closeReview.trigger({ ticket: "close-1", quit: false, windows: 1 }));
+    const question = p.getByRole("dialog", { name: "Close this window?" });
+    await question.waitFor();
+    const top = async dialog => dialog.evaluate(d => {
+      const r = d.getBoundingClientRect();
+      return d.contains(document.elementFromPoint(r.x + r.width / 2, r.y + 12)) && d.contains(document.activeElement);
+    });
+    assert(await top(question), "the close question is on top and has focus");
+    await question.getByRole("button", { name: "Keep editing" }).click();
+    await question.waitFor({ state: "hidden" });
+    assert.deepEqual(await p.evaluate(() => window.closeReview.decisions()), [{ ticket: "close-1", discard: false }]);
+    assert(await top(review(p)), "the review is back on top with focus");
+    assert(await code.evaluate(el => el === document.activeElement), "focus returns to the code");
+
+    // A request that arrives while the question is open waits behind it.
+    await review(p).getByRole("button", { name: "Close", exact: true }).click();
+    await review(p).waitFor({ state: "hidden" });
+    await fixture(p, () => window.closeReview.trigger({ ticket: "close-2", quit: true, windows: 2 }));
+    const quit = p.getByRole("dialog", { name: "Quit DataStratum?" });
+    await quit.waitFor();
+    await fixture(p, () => { window.pairFixture.request("c2", "Claude Code"); window.pairFixture.poll(); });
+    await notice(p, "Claude Code").waitFor();
+    assert(await top(quit), "a new request does not cover the close question or take its focus");
+    assert.equal(await review(p).count(), 0, "no review opens by itself");
+    await quit.getByRole("button", { name: "Keep editing" }).click();
+    await quit.waitFor({ state: "hidden" });
+
+    // The close check warning takes its own row above the notices.
+    await p.evaluate(() => {
+      const warning = Object.assign(document.createElement("div"), { className: "window-work-warning", role: "alert", textContent: "Save your work before closing." });
+      document.querySelector("#root").insertBefore(warning, document.querySelector("#root > .ai-request-notices"));
+    });
+    const warning = await p.locator(".window-work-warning").boundingBox(), row = await notices(p).boundingBox();
+    assert(warning.y + warning.height <= row.y + 1, "the close warning does not cover the notices");
+    assert(row.y + row.height <= 780 + 1);
+    console.log("Assistant requests and closing passed · a pending request never blocks closing, the close question sits above the review and returns focus to it, the warning keeps its own row.");
+  } finally { await p.close(); }
 }
 
 export async function verifyAssistantRequestReview(browser, origin, watch) {

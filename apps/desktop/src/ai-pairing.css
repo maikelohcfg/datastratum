@@ -1,6 +1,9 @@
 /* The notice takes its own row below the window content instead of covering it. */
 #root:has(> .ai-request-notices) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
-#root:has(> .ai-request-notices) > :not(.ai-request-notices, .ai-inbox-announcement, dialog) { flex: 1 1 0; min-height: 0; height: auto; }
+#root:has(> .ai-request-notices) > :not(.ai-request-notices, .ai-inbox-announcement, dialog, .window-work-warning) { flex: 1 1 0; min-height: 0; height: auto; }
+/* The window close warning floats over the bottom edge. With a notice row
+   there, it takes its own row above the notice instead of covering it. */
+#root:has(> .ai-request-notices) > .window-work-warning { position: static; flex: none; margin: 0 auto 8px; }
 .ai-request-notices {
   flex: none; display: grid; max-height: 40vh; overflow: auto; color: var(--ink); background: var(--side);
   /* An inset line stops at the rail instead of crossing it. */
