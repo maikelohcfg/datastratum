@@ -28,7 +28,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 | Engine | Versions tested | Main workflows |
 | --- | --- | --- |
 | PostgreSQL | 15, 16, 17, 18 | Everything listed above. Most workflows were tested on 16 only. |
-| MySQL | 8.0, 8.4 | SQL editor, table editing, transfers, comparison with PostgreSQL |
+| MySQL | 8.0, 8.4 | SQL editor, table editing, transfers |
 | MariaDB | 10.11, 11.4, 11.6 | As MySQL |
 | SQL Server | 2022 | SQL editor with `GO` batches, table editing, transfers. 2025 is not tested yet. |
 | SQLite | 3.54 (bundled) | Open or create a file, SQL editor, table editing, transfers |

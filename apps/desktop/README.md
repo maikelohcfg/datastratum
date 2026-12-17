@@ -528,6 +528,8 @@ Choose **Create SQLite file…**, confirm the destination, and use **Verify sele
 
 ### Compare PostgreSQL and MySQL customers
 
+This comparison works only for a PostgreSQL `public.customers` table and a MySQL `customers` table with the seven-field mapping below. Other tables are refused.
+
 Open `public.customers` in **Table Data** from a saved PostgreSQL profile, then choose **Compare with MySQL…**. Select the saved MySQL connection for its database’s `customers` table. Review the seven fields, choose UTC interpretation for MySQL’s timezone-free DATETIME(6), and start the read.
 
 Each database supplies its own read-only snapshot. **Differences** shows the number of equal, changed, source-only and target-only keys. Select a retained key to inspect exact field values. **Mapping & snapshots** shows how the native types were compared. A new comparison opens two fresh snapshots. Raw example values are held in memory for the open comparison.
@@ -625,7 +627,7 @@ Open the source table from a saved PostgreSQL connection and choose **Transfer t
 
 In Explorer, select the database under a saved PostgreSQL connection and choose **Back up database…**. The workspace shows the source, read role, estimated relation size and detected tools. Choose an unused local filename, then **Create archive**. The receipt records the archive size, SHA-256 and verification baseline from the same PostgreSQL snapshot.
 
-From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation.
+From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection: definitions, row counts and a sample of up to 128 rows per table, so a changed value outside the sample is not detected. Ownership, grants, tablespaces, publications and subscriptions are not part of the archive. See [known limits](../../docs/verification/limits.md#data-exchange) for size and time bounds. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation.
 
 ## Inspect PostgreSQL administration
 
