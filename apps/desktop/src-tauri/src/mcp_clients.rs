@@ -284,6 +284,22 @@ impl Grant {
         })
     }
 }
+/// Grants whose journal summaries must stay: every saved reconnect grant and
+/// every remembered registration, member and member SQL grant.
+fn live_grants(
+    clients: &HashMap<String, Client>,
+    remembered: &HashMap<String, Arc<durable::Registration>>,
+) -> std::collections::HashSet<String> {
+    let saved = clients
+        .values()
+        .filter_map(|client| client.grant.as_ref().map(|grant| grant.id.clone()));
+    let kept = remembered.values().flat_map(|item| {
+        std::iter::once(item.id.clone()).chain(item.members.iter().flat_map(|member| {
+            std::iter::once(member.id.clone()).chain(member.sql.as_ref().map(|sql| sql.id.clone()))
+        }))
+    });
+    saved.chain(kept).collect()
+}
 impl Registry {
     fn open(directory: &Path) -> Result<Self> {
         let mut store = Store::open(directory)?;
@@ -325,15 +341,7 @@ impl Registry {
             );
         }
         let remembered = durable::load(&mut store, &mut clients)?;
-        let live = clients
-            .values()
-            .filter_map(|client| client.grant.as_ref().map(|grant| grant.id.clone()))
-            .chain(remembered.values().flat_map(|item| {
-                std::iter::once(item.id.clone())
-                    .chain(item.members.iter().map(|member| member.id.clone()))
-            }))
-            .collect();
-        store.prune_summaries(&live)?;
+        store.prune_summaries(&live_grants(&clients, &remembered))?;
         Ok(Self {
             remembered,
             pending_forget: Default::default(),

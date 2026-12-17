@@ -266,6 +266,11 @@ fn a_failed_durable_budget_write_suspends_sql_and_failed_resume_keeps_it_suspend
         &[],
     )
     .unwrap();
+    // The SQL grant's journal summary stays while this access is remembered.
+    assert!(
+        crate::mcp_clients::live_grants(&f.r.clients, &f.r.remembered).contains(&grant),
+        "a remembered member's SQL grant keeps its summary"
+    );
     let db = rusqlite::Connection::open(f._dir.path().join("external-mcp/grants.sqlite")).unwrap();
     let fail_persistence = || {
         db.execute_batch(
