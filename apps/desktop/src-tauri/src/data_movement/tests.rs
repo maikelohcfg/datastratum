@@ -94,10 +94,13 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
                 writable: true,
                 updatable: true,
                 defaulted: false,
+                generated: false,
             }],
             primary_key: if primary { vec!["id".into()] } else { vec![] },
             unique_keys: vec![],
             write_blocker: None,
+            update_references: vec![],
+            source_notice: None,
         },
     })
 }
@@ -151,6 +154,20 @@ async fn physical_scope_distinguishes_identical_table_names_and_native_object_id
             .issues
             .iter()
             .any(|issue| issue.contains("same native table"))
+    );
+}
+
+#[tokio::test]
+async fn unprovable_source_reads_are_stated_without_blocking_the_review() {
+    let mut source = catalog("cluster1.database42", "reader", true);
+    Arc::get_mut(&mut source).unwrap().table.source_notice =
+        Some("This login cannot see SQL Server security policies.".into());
+    let destination = catalog("cluster1.database43", "writer", true);
+    let review = preview(source, destination).await;
+    assert!(review.issues.is_empty(), "{:?}", review.issues);
+    assert_eq!(
+        review.steps[0].description,
+        "This login cannot see SQL Server security policies."
     );
 }
 
@@ -390,6 +407,43 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
         .unwrap()
         .unwrap();
     assert_eq!(saved.receipt.destination_observation, Some(observation));
+
+    // Many later receipts prune finished ones, never the unconfirmed write.
+    let journal = Journal::open(directory.path()).unwrap();
+    let mut finished = record.clone();
+    finished.receipt.verification_target = None;
+    let mut first = None;
+    for _ in 0..130 {
+        finished.receipt.id = Uuid::new_v4().to_string();
+        finished.receipt.phase = MovementPhase::Running;
+        journal.begin("main", &finished).unwrap();
+        finished.receipt.phase = MovementPhase::Verified;
+        journal
+            .save_with_batch(&finished, Boundary::Terminal, None, None, None)
+            .unwrap();
+        first.get_or_insert_with(|| finished.receipt.id.clone());
+    }
+    assert!(
+        journal
+            .read("main", first.as_ref().unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(journal.recovery("main", &record.receipt.id).is_ok());
+    // History lists the unconfirmed write first, ahead of newer receipts.
+    let listed = journal.history("main", record.mode).unwrap();
+    assert_eq!(listed.len(), 30);
+    assert_eq!(listed[0].receipt.id, record.receipt.id);
+    assert_eq!(listed[1].receipt.id, finished.receipt.id);
+    assert_eq!(
+        journal
+            .read("main", &record.receipt.id)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .phase,
+        MovementPhase::OutcomeUnknown
+    );
 }
 
 #[test]
@@ -435,7 +489,11 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');
          CREATE TABLE recovery_incoming(code TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL);
          INSERT INTO recovery_incoming VALUES ('ACME','Preserved'),('OTHER','Proposed'),('THIRD','New');
-         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);"
+         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
+         CREATE TABLE cascade_source(id INTEGER NOT NULL PRIMARY KEY, code TEXT NOT NULL, note TEXT NOT NULL);
+         INSERT INTO cascade_source VALUES (1,'B','new');
+         CREATE TABLE generated_source(id INTEGER NOT NULL PRIMARY KEY, a INTEGER NOT NULL, note TEXT NOT NULL);
+         INSERT INTO generated_source VALUES (1,5,'new');"
     ).unwrap();
     Connection::open(&to).unwrap().execute_batch(
         "CREATE TABLE contacts(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, picture BLOB);
@@ -451,7 +509,18 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
            label TEXT NOT NULL, notes TEXT NOT NULL, UNIQUE(region,code));
          INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');
          CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
-         INSERT INTO recovery_archive VALUES ('acme','Preserved'),('OTHER','Earlier');"
+         INSERT INTO recovery_archive VALUES ('acme','Preserved'),('OTHER','Earlier');
+         CREATE TABLE cascade_parent(id INTEGER NOT NULL PRIMARY KEY, code TEXT NOT NULL UNIQUE, note TEXT NOT NULL);
+         CREATE TABLE cascade_child(id INTEGER NOT NULL PRIMARY KEY, parent_code TEXT REFERENCES cascade_parent(code) ON UPDATE CASCADE);
+         CREATE TABLE cleared_child(id INTEGER NOT NULL PRIMARY KEY, parent_code TEXT REFERENCES cascade_parent(code) ON UPDATE SET NULL);
+         INSERT INTO cascade_parent VALUES (1,'A','old');
+         INSERT INTO cascade_child VALUES (10,'A');
+         INSERT INTO cleared_child VALUES (20,'A');
+         CREATE TABLE generated_parent(id INTEGER NOT NULL PRIMARY KEY, a INTEGER NOT NULL,
+           b INTEGER GENERATED ALWAYS AS (a*2) STORED UNIQUE, note TEXT);
+         CREATE TABLE generated_child(id INTEGER NOT NULL PRIMARY KEY, b2 INTEGER REFERENCES generated_parent(b) ON UPDATE CASCADE);
+         INSERT INTO generated_parent(id,a,note) VALUES (1,1,'old');
+         INSERT INTO generated_child VALUES (10,2);"
     ).unwrap();
 
     let shared = Shared::default();
@@ -618,6 +687,79 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
         )
         .unwrap();
     assert_eq!(retained, (91, "Updated".into(), "Preserved".into()));
+
+    // Updating a referenced column would rewrite unreviewed child tables through
+    // ON UPDATE CASCADE and SET NULL. Update only without that column is allowed.
+    for mode in ["upsert", "update_only"] {
+        let cascading = batch_review(
+            json!([
+                {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+                 "action":"copy","mappings":null,"writeMode":mode}
+            ]),
+            None,
+        );
+        let issues = cascading["tables"][0]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 2, "{cascading}");
+        for (issue, child, action) in [
+            (&issues[0], "cascade_child", "CASCADE"),
+            (&issues[1], "cleared_child", "SET NULL"),
+        ] {
+            let issue = issue.as_str().unwrap();
+            assert!(
+                issue.starts_with("Updating \"code\" could change rows in other tables")
+                    && issue.contains(&format!("{child:?} (ON UPDATE {action})"))
+                    && issue.contains("leave \"code\" out of the mapping and choose Update only"),
+                "{issue}"
+            );
+        }
+    }
+    // A referenced generated column changes with its base columns, so every
+    // assigned column can cascade through it, even one the expression skips.
+    for (mode, mapped) in [("upsert", "a"), ("update_only", "note")] {
+        let generated = batch_review(
+            json!([
+                {"source":{"schema":"main","name":"generated_source"},"destination":{"schema":"main","name":"generated_parent"},
+                 "action":"copy","writeMode":mode,
+                 "mappings":[{"source":"id","destination":"id"},{"source":mapped,"destination":mapped}]}
+            ]),
+            None,
+        );
+        let issues = generated["tables"][0]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{generated}");
+        let issue = issues[0].as_str().unwrap();
+        assert!(
+            issue.starts_with(&format!(
+                "Updating {mapped:?} could change the generated column \"b\""
+            )) && issue.contains("\"generated_child\" (ON UPDATE CASCADE)"),
+            "{issue}"
+        );
+    }
+    let appended = batch_review(
+        json!([
+            {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+             "action":"copy","mappings":null,"writeMode":"insert_missing"}
+        ]),
+        None,
+    );
+    assert_eq!(appended["issues"], json!([]), "{appended}");
+    let narrowed = begin(&batch_review(
+        json!([
+            {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+             "action":"copy","writeMode":"update_only",
+             "mappings":[{"source":"id","destination":"id"},{"source":"note","destination":"note"}]}
+        ]),
+        None,
+    ));
+    assert_eq!(narrowed["phase"], "verified", "{narrowed:?}");
+    assert_eq!(narrowed["tables"][0]["rowsUpdated"], "1");
+    let children: (String, String, Option<String>) = fresh
+        .query_row(
+            "SELECT p.code||':'||p.note, c.parent_code, n.parent_code FROM cascade_parent p, cascade_child c, cleared_child n",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(children, ("A:new".into(), "A".into(), Some("A".into())));
 
     let reusable = batch_review(
         json!([
@@ -1039,4 +1181,113 @@ fn movement_spool_validates_chunked_text_and_shares_the_snapshot_budget() {
     assert_eq!(spool.bytes().unwrap(), 17);
     assert!(spool.reserve_inline(1).is_err());
     assert!(spool.limit_reached());
+}
+
+#[test]
+fn postgres_start_time_identities_are_reported_as_legacy() {
+    use super::adapter::{legacy_postgres_identity, same_object_issue, same_physical_identity};
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    let old = "4f".repeat(32);
+    let current = format!("{SYSTEM_IDENTITY}{}", "a1".repeat(32));
+    let start = format!("{START_IDENTITY}{}", "b2".repeat(32));
+    for now in [&current, &start] {
+        assert!(legacy_postgres_identity(
+            MovementEngine::Postgres,
+            &old,
+            now
+        ));
+        assert!(!legacy_postgres_identity(
+            MovementEngine::Postgres,
+            now,
+            now
+        ));
+        assert!(!legacy_postgres_identity(MovementEngine::Mysql, &old, now));
+        assert!(!legacy_postgres_identity(MovementEngine::Postgres, "", now));
+    }
+    assert!(!legacy_postgres_identity(
+        MovementEngine::Postgres,
+        &old,
+        &old
+    ));
+    assert!(!legacy_postgres_identity(
+        MovementEngine::Postgres,
+        &current,
+        &start
+    ));
+    // A role that may not read the system identifier cannot rule out the same table.
+    assert!(same_physical_identity(&current, &start));
+    assert!(same_physical_identity(&start, &current));
+    assert!(!same_physical_identity(&current, &old));
+    assert!(!same_physical_identity(
+        &current,
+        &format!("{SYSTEM_IDENTITY}{old}")
+    ));
+    // Anchoring a created table needs proof, which a mixed identity is not.
+    assert!(super::worker::still_created(&current, &current));
+    assert!(!super::worker::still_created(&current, &start));
+    assert!(!super::worker::still_created(&start, &current));
+    assert!(
+        same_object_issue(&start, &current, "same")
+            .starts_with("DataStratum cannot tell whether the source and destination")
+    );
+    assert_eq!(same_object_issue(&current, &current, "same"), "same");
+}
+
+#[test]
+fn assigning_a_base_column_of_a_referenced_generated_column_is_blocked() {
+    use super::adapter::UpdateReference;
+    use datastratum_core::MovementWriteMode;
+    let mut table = catalog("cluster", "r1", true).table.clone();
+    let column = |name: &str, generated: bool| Column {
+        name: name.into(),
+        native_type: "integer".into(),
+        data_type: DataType::Integer {
+            bits: 32,
+            signed: true,
+        },
+        nullable: true,
+        writable: !generated,
+        updatable: !generated,
+        defaulted: generated,
+        generated,
+    };
+    table
+        .columns
+        .extend([column("a", false), column("note", false), column("b", true)]);
+    table.update_references = vec![UpdateReference {
+        columns: vec!["b".into()],
+        through: "foreign key \"gc_b\" on public.gc (ON UPDATE CASCADE)".into(),
+    }];
+    let keys = ["id".to_owned()];
+    let mapped = ["id".to_owned(), "a".into(), "note".into()];
+    for mode in [MovementWriteMode::Upsert, MovementWriteMode::UpdateOnly] {
+        let issues = table.update_reference_issues(mode, &keys, &mapped);
+        // Every assigned column may feed the generated column.
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.contains("generated column \"b\""))
+        );
+    }
+    assert!(
+        table
+            .update_reference_issues(MovementWriteMode::InsertMissing, &keys, &mapped)
+            .is_empty()
+    );
+    // A plain referenced column blocks only its own assignment.
+    table.columns.last_mut().unwrap().generated = false;
+    assert!(
+        table
+            .update_reference_issues(MovementWriteMode::Upsert, &keys, &mapped)
+            .is_empty()
+    );
+    // A referenced column the table does not list counts as generated.
+    table.update_references[0].columns = vec!["hidden".into()];
+    assert_eq!(
+        table
+            .update_reference_issues(MovementWriteMode::Upsert, &keys, &mapped)
+            .len(),
+        2
+    );
 }

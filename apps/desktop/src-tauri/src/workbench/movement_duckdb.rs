@@ -171,6 +171,7 @@ impl Endpoint {
                     writable: !column.generated,
                     updatable: !column.generated,
                     defaulted: column.default.is_some(),
+                    generated: column.generated,
                 })
                 .collect(),
             primary_key: relation.primary_key.clone(),
@@ -178,6 +179,9 @@ impl Endpoint {
             write_blocker: self.endpoint.write_blocker.clone().or_else(|| {
                 (!relation.supports_text_match()).then(|| "A DuckDB table with a text match key and a declared collation has no verified index equality for movement.".into())
             }),
+            // DuckDB rejects foreign keys with CASCADE, SET NULL or SET DEFAULT.
+            update_references: Vec::new(),
+            source_notice: None,
         }
     }
 

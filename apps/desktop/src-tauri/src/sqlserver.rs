@@ -1,6 +1,6 @@
 //! SQL Server editor sessions opened from a saved catalog or the environment launcher.
 pub(crate) mod grid;
-mod movement;
+pub(crate) mod movement;
 #[cfg(test)]
 mod profile_fixture;
 

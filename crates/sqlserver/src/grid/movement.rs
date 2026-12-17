@@ -10,6 +10,8 @@ use datastratum_core::{
 use std::collections::HashSet;
 use tokio::{sync::mpsc, time::timeout};
 mod blobs;
+mod guards;
+pub use guards::{MovementGuards, MovementUpdateReference};
 
 #[derive(Debug)]
 pub enum MovementCommit {

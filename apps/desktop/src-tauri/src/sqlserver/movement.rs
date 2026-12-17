@@ -1,7 +1,7 @@
 use super::{GONE, SqlServer, grid::same_target, tab};
 use crate::data_movement::adapter::{
     BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, ReadError,
-    ReadLimit, Relational, RowDisposition, Schema, Table,
+    ReadLimit, Relational, RowDisposition, Schema, Table, UpdateReference,
 };
 use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::workbench::movement_rows::MovementRows;
@@ -14,7 +14,7 @@ use datastratum_core::{
 };
 use datastratum_sqlserver::{
     CatalogColumn, Identity, Session,
-    grid::{GridPlan, GridTable, MovementCommit, MovementReadError},
+    grid::{GridPlan, GridTable, MovementCommit, MovementGuards, MovementReadError},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -23,6 +23,55 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use uuid::Uuid;
 
 const STALE: &str = "The SQL Server movement endpoint changed. Review from the current connection.";
+const INSERT_BLOCKER: &str =
+    "This SQL Server table cannot accept reviewed inserts under the current role.";
+pub(crate) const TRIGGERS: &str = "This SQL Server table has triggers, which could change the copied rows or other tables. Copy into a table without triggers.";
+pub(crate) const HIDDEN_TRIGGERS: &str = "This login cannot see whether the SQL Server table has triggers, which could change the copied rows or other tables. Use a login with VIEW DEFINITION on the table, such as its owner.";
+
+/// Triggers block every write mode. Missing insert permission blocks inserts.
+fn write_blocker(guards: &MovementGuards, can_insert: bool) -> Option<String> {
+    if guards.triggers {
+        Some(TRIGGERS.into())
+    } else if !guards.triggers_visible {
+        Some(HIDDEN_TRIGGERS.into())
+    } else {
+        (!can_insert).then(|| INSERT_BLOCKER.into())
+    }
+}
+
+/// Update only needs no insert permission, but triggers still fire.
+fn mode_blocker(blocker: Option<&str>, mode: MovementWriteMode) -> Option<String> {
+    match blocker {
+        Some(INSERT_BLOCKER) if mode == MovementWriteMode::UpdateOnly => None,
+        other => other.map(str::to_owned),
+    }
+}
+
+fn source_notice(guards: &MovementGuards, target: &DiagramObjectRef) -> Option<String> {
+    (!guards.policies_visible).then(|| {
+        format!(
+            "This login cannot see SQL Server security policies, so DataStratum cannot tell whether row-level security hides rows of {}.{} from it. Only a sysadmin or the database owner (dbo) can check this, because a DENY on a schema can hide its policies from other logins.",
+            target.schema, target.name
+        )
+    })
+}
+
+/// A guard query that fails ends the review. It never counts as a pass.
+fn guard_error(target: &DiagramObjectRef, error: datastratum_sqlserver::Error) -> String {
+    format!(
+        "SQL Server could not report the foreign keys, triggers and security policies of {}.{}, so the transfer cannot be reviewed. {}",
+        target.schema,
+        target.name,
+        message(error)
+    )
+}
+
+pub(crate) fn row_filter_refusal(target: &DiagramObjectRef, policy: &str) -> String {
+    format!(
+        "The SQL Server security policy {policy} filters rows of {}.{}, so a transfer cannot prove that it reads or verifies every row. Turn the policy off for the transfer, or use a table without a filter predicate.",
+        target.schema, target.name
+    )
+}
 
 struct Adapter {
     state: SqlServer,
@@ -215,6 +264,7 @@ impl Adapter {
                     writable: !column.generated && !column.identity,
                     updatable: column.updatable,
                     defaulted: column.has_default || column.identity,
+                    generated: column.generated,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -230,12 +280,23 @@ impl Adapter {
                     .ok_or(STALE)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let guards = connection
+            .movement_guards(&native)
+            .await
+            .map_err(|error| guard_error(target, error))?;
+        if let Some(policy) = &guards.row_filter {
+            return Err(row_filter_refusal(target, policy));
+        }
         let (created, modified) = native.movement_version();
         let physical_identity = digest(&(&self.topology, item.id, created))?;
-        let revision = digest(&(modified, &detail, &native_columns))?;
-        let write_blocker = (!detail.can_insert).then(|| {
-            "This SQL Server table cannot accept reviewed inserts under the current role.".into()
-        });
+        // Ordinary tables keep the revision of receipts written before these checks.
+        let revision = if guards.is_plain() {
+            digest(&(modified, &detail, &native_columns))?
+        } else {
+            digest(&(modified, &detail, &native_columns, format!("{guards:?}")))?
+        };
+        let write_blocker = write_blocker(&guards, detail.can_insert);
+        let source_notice = source_notice(&guards, target);
         Ok(Some((
             native,
             Table {
@@ -247,6 +308,22 @@ impl Adapter {
                 primary_key: key,
                 unique_keys: Vec::new(),
                 write_blocker,
+                update_references: guards
+                    .update_references
+                    .iter()
+                    .map(|reference| UpdateReference {
+                        through: format!(
+                            "foreign key {:?} on {}.{} (ON UPDATE {})",
+                            reference.constraint, reference.schema, reference.table, reference.action
+                        ),
+                        columns: reference.columns.clone(),
+                    })
+                    .chain((!guards.unlisted_reference_columns.is_empty()).then(|| UpdateReference {
+                        through: "foreign keys in tables this login may not see. Only a sysadmin or the database owner (dbo) is sure to see them all, because a DENY on a schema hides its tables from other logins".into(),
+                        columns: guards.unlisted_reference_columns.clone(),
+                    }))
+                    .collect(),
+                source_notice,
             },
         )))
     }
@@ -663,10 +740,7 @@ impl Relational for Adapter {
                     .into(),
             );
         }
-        if mode == MovementWriteMode::UpdateOnly {
-            return None;
-        }
-        table.write_blocker.clone()
+        mode_blocker(table.write_blocker.as_deref(), mode)
     }
 
     fn text_key_check_description(&self) -> Option<&'static str> {
@@ -961,5 +1035,68 @@ impl Relational for Adapter {
 
     fn can_apply_schema(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    fn plain() -> MovementGuards {
+        MovementGuards {
+            triggers_visible: true,
+            policies_visible: true,
+            ..MovementGuards::default()
+        }
+    }
+
+    #[test]
+    fn triggers_and_hidden_triggers_block_every_write_mode() {
+        use MovementWriteMode::*;
+        let triggers = MovementGuards {
+            triggers: true,
+            ..plain()
+        };
+        let hidden = MovementGuards {
+            triggers_visible: false,
+            ..plain()
+        };
+        for (guards, expected) in [(triggers, TRIGGERS), (hidden, HIDDEN_TRIGGERS)] {
+            for can_insert in [true, false] {
+                let blocker = write_blocker(&guards, can_insert);
+                for mode in [Append, InsertMissing, Upsert, UpdateOnly] {
+                    assert_eq!(
+                        mode_blocker(blocker.as_deref(), mode).as_deref(),
+                        Some(expected)
+                    );
+                }
+            }
+        }
+        // Missing insert permission blocks only modes that insert.
+        let blocker = write_blocker(&plain(), false);
+        assert_eq!(mode_blocker(blocker.as_deref(), UpdateOnly), None);
+        assert_eq!(
+            mode_blocker(blocker.as_deref(), Upsert).as_deref(),
+            Some(INSERT_BLOCKER)
+        );
+        assert_eq!(write_blocker(&plain(), true), None);
+    }
+
+    #[test]
+    fn hidden_security_policies_are_stated_and_filters_refused() {
+        let target = DiagramObjectRef::new("sales", "orders");
+        assert_eq!(source_notice(&plain(), &target), None);
+        let hidden = MovementGuards {
+            policies_visible: false,
+            ..plain()
+        };
+        assert!(
+            source_notice(&hidden, &target)
+                .unwrap()
+                .contains("row-level security hides rows of sales.orders")
+        );
+        assert!(row_filter_refusal(&target, "[rls].[tenants]").starts_with(
+            "The SQL Server security policy [rls].[tenants] filters rows of sales.orders"
+        ));
     }
 }

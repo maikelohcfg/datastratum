@@ -18,6 +18,16 @@ The live diagram can review table and column renames, added columns and ordered 
 
 Schema migration requires SQL Server `VIEW DEFINITION` on each table whose schema DataStratum reviews. The driver blocks schema migration when SQL Server withholds the definition or reports a feature that cannot be represented exactly.
 
+## Transfer guards
+
+Before a transfer reads or writes a table, the driver reads catalog facts that can make the result incomplete or change other tables. It uses `sys.foreign_keys`, `sys.triggers`, `sys.security_policies`, `sys.security_predicates`, `sys.indexes`, `HAS_PERMS_BY_NAME`, `IS_SRVROLEMEMBER` and `USER_NAME`, which are documented for SQL Server 2017 and later and Azure SQL Database. If one of these queries fails, the review stops with the error. The check is never skipped.
+
+- **Foreign keys.** An Upsert or Update only that assigns a column referenced by a foreign key with ON UPDATE CASCADE, SET NULL or SET DEFAULT is blocked, and the review names the key. SQL Server lists a foreign key only to logins with a permission on its own table, and a DENY on a schema hides it even from a login with `VIEW DEFINITION` on the database. Unless the login is a sysadmin or the database owner (`dbo`), assigning any unique-key column is blocked instead. When a referenced column is computed, such as a persisted computed column in a unique index, assigning any column is blocked, because its base columns change it.
+- **Triggers.** A destination table with a trigger is blocked for every write mode. Without `VIEW DEFINITION` on the table, the login cannot prove that the table has none, so writes are blocked as well. The check counts a database-level grant and any DENY on the table or its schema. Table owners usually have this permission.
+- **Row-level security.** A table that an enabled security policy filters with a FILTER predicate is refused as a source and as a destination, because reads and readback could omit rows. A DENY on a schema can hide its policies, so only a sysadmin or the database owner (`dbo`) is sure to see them all. For other logins the review states that DataStratum could not check for row-level security, and the transfer can continue. A destination that hides written rows still fails its readback.
+
+These guards have unit tests for their statements and replies, but **they have not yet run on a real SQL Server**. The ignored cases in [movement_guards_fixture.rs](tests/conformance/movement_guards_fixture.rs) and `sqlserver_reviews_block_rewriting_foreign_keys_triggers_and_row_filters` in the desktop's `key_match_fixture.rs` cover them. They need a fixture login that can create schemas, users, functions and security policies, such as `sa`.
+
 ## Disposable x64 conformance
 
 On the licensed, supported x64 host, start this checkout’s optional SQL Server service using the instructions in [fixtures/README.md](../../fixtures/README.md). Then run this command from the checkout:

@@ -8,9 +8,11 @@ use crate::{
     workspaces::{Shared, Workspaces, launch_pair, tests::call},
 };
 use datastratum_core::{
-    DuckdbSourceKind, ProfileEngine, ProfileStorage, SqliteFileIntent, WorkbenchContext,
+    DuckdbSourceKind, ProfileEngine, ProfileStorage, ProfileTransport, SqliteFileIntent,
+    WorkbenchContext,
 };
 use datastratum_credentials::SecretValue;
+use datastratum_postgres::PageLimits;
 use datastratum_profiles::SelectedCa;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -154,6 +156,69 @@ impl Desktop {
         )
         .unwrap();
         assert_eq!(closed["state"], "disconnected", "{closed}");
+    }
+
+    /// Connect the PostgreSQL fixture from `PG*` as a saved session profile and
+    /// run `setup` on it before the workbench takes the connection.
+    async fn connect_postgres(&self, workspace: &Value, setup: &[String]) -> Value {
+        let scope = Uuid::parse_str(workspace.as_str().unwrap()).unwrap();
+        let entry = self
+            .app
+            .state::<Workspaces>()
+            .get_for("main", scope)
+            .unwrap();
+        let profiles = self.app.state::<Profiles>();
+        let owner = profiles
+            .run(|registry| {
+                let draft =
+                    registry.open_engine_for("main", None, Some(ProfileEngine::Postgresql))?;
+                let draft_id = id(&draft.draft_id)?;
+                let mut fields = draft.fields;
+                fields.name = "PostgreSQL temporal fixture".into();
+                fields.host = env::var("PGHOST").unwrap();
+                fields.port = env::var("PGPORT").unwrap().parse().unwrap();
+                fields.database = env::var("PGDATABASE").unwrap();
+                fields.username = env::var("PGUSER").unwrap();
+                fields.transport = Some(ProfileTransport::Plain);
+                fields.storage = ProfileStorage::Session;
+                registry.accept_entry(
+                    draft_id,
+                    fields.clone(),
+                    Some(EntryChoice {
+                        secret: SecretValue::new(env::var("PGPASSWORD").unwrap().into_bytes()),
+                        storage: ProfileStorage::Session,
+                    }),
+                )?;
+                let saved = registry.save(draft_id, fields)?;
+                Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+            })
+            .await
+            .unwrap();
+        let material = profiles
+            .run(move |registry| registry.saved_material(owner))
+            .await
+            .unwrap();
+        let fields = material.fields.clone();
+        let mut live = material.connect(None).await.unwrap();
+        for statement in setup {
+            live.session
+                .operation()
+                .unwrap()
+                .run(statement, &[], PageLimits::default(), |_| {
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+        }
+        let WorkbenchContext::Connected { target } = entry
+            .workbench
+            .connect_saved(live, owner, fields, &profiles)
+            .await
+            .unwrap()
+        else {
+            panic!("PostgreSQL fixture did not connect");
+        };
+        json!({"workspaceId":workspace,"sessionId":target.session_id})
     }
 
     async fn connect_sqlserver(
@@ -564,6 +629,207 @@ fn duckdb_and_parquet_move_large_values_with_exact_integer_columns() {
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).unwrap();
     assert_eq!(observed, (2, 2, 1));
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL development fixture as its owner role"]
+fn postgres_temporal_values_copy_into_duckdb_and_verify() {
+    #[cfg(unix)]
+    let files = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    };
+    #[cfg(not(unix))]
+    let files = tempfile::tempdir().unwrap();
+    let duckdb_path = files.path().join("temporal.duckdb");
+    duckdb_sql(
+        &duckdb_path,
+        "CREATE TABLE moments(id BIGINT PRIMARY KEY, stamp TIMESTAMP, instant TIMESTAMPTZ, clock TIME)",
+    );
+    let schema = format!("movement_temporal_{}", Uuid::new_v4().simple());
+    let desktop = Desktop::open();
+    let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
+    let second = desktop.invoke("workspace_open", json!({}));
+    let setup = [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.moments (id BIGINT PRIMARY KEY, stamp TIMESTAMP, instant TIMESTAMPTZ, clock TIME)"
+        ),
+        // Whole seconds, six fraction digits, a non-zero offset and NULLs.
+        format!(
+            "INSERT INTO {schema}.moments VALUES
+            (1,'2024-01-01 12:00:00','2024-01-01 12:00:00+00','12:00:00'),
+            (2,'2026-12-07 09:23:45.123456','2026-12-07 09:23:45.123456+02','23:59:59.999999'),
+            (3,NULL,NULL,NULL)"
+        ),
+    ];
+    let source = block_on(desktop.connect_postgres(&first, &setup));
+    let duck = desktop.admit_duckdb(&second, &duckdb_path, DuckdbSourceKind::Database);
+    let table = json!({
+        "source":{"schema":schema,"name":"moments"},"destination":{"schema":"main","name":"moments"},
+        "action":"copy","writeMode":"insert_missing","matchColumns":["id"],
+    });
+    for (inserted, skipped) in [("3", "0"), ("0", "3")] {
+        let receipt = desktop.copy(&source, &duck, table.clone());
+        assert_eq!(receipt["phase"], "verified", "{receipt}");
+        assert_eq!(receipt["tables"][0]["rowsInserted"], inserted, "{receipt}");
+        assert_eq!(receipt["tables"][0]["rowsSkipped"], skipped, "{receipt}");
+    }
+    desktop.disconnect(&duck);
+    duckdb_sql(
+        &duckdb_path,
+        "SELECT CASE WHEN count(*)=3
+            AND count_if(id=1 AND stamp=TIMESTAMP '2024-01-01 12:00:00'
+                AND epoch_us(instant)=1704110400000000 AND clock=TIME '12:00:00')=1
+            AND count_if(id=2 AND stamp=TIMESTAMP '2026-12-07 09:23:45.123456'
+                AND epoch_us(instant)=1796628225123456 AND clock=TIME '23:59:59.999999')=1
+            AND count_if(id=3 AND stamp IS NULL AND instant IS NULL AND clock IS NULL)=1
+         THEN 1 ELSE error('PostgreSQL temporal values differed in DuckDB') END FROM moments",
+    );
+    block_on(desktop.connect_postgres(
+        &desktop.invoke("workspace_open", json!({})),
+        &[format!("DROP SCHEMA {schema} CASCADE")],
+    ));
+}
+
+#[test]
+#[ignore = "requires a disposable SQL Server TLS fixture; not yet run on a real server"]
+fn sqlserver_reviews_block_rewriting_foreign_keys_triggers_and_row_filters() {
+    assert_eq!(env::var("DS_SQLSERVER_FIXTURE").as_deref(), Ok("1"));
+    let files = tempfile::tempdir().unwrap();
+    let sqlite_path = files.path().join("guards.sqlite3");
+    let edit = Connection::open(&sqlite_path).unwrap();
+    edit.execute_batch(
+        "CREATE TABLE incoming(id INTEGER PRIMARY KEY, code TEXT NOT NULL, note TEXT);
+         INSERT INTO incoming VALUES (1,'renamed','note');
+         CREATE TABLE tenants(id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL);",
+    )
+    .unwrap();
+    let desktop = Desktop::open();
+    let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
+    let second = desktop.invoke("workspace_open", json!({}));
+    let sqlite = desktop.admit(&first, &sqlite_path, "read_write");
+    let (sqlserver, mut observer) = block_on(desktop.connect_sqlserver(&second));
+    let suffix = Uuid::new_v4().simple().to_string();
+    let schema = format!("guards_{suffix}");
+    for statement in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.parent (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL UNIQUE, note NVARCHAR(20))"
+        ),
+        format!("INSERT INTO {schema}.parent VALUES (1,N'code',NULL)"),
+        format!(
+            "CREATE TABLE {schema}.child (id BIGINT PRIMARY KEY, code NVARCHAR(20) CONSTRAINT child_follows REFERENCES {schema}.parent(code) ON UPDATE CASCADE)"
+        ),
+        format!(
+            "CREATE TABLE {schema}.audited (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL, note NVARCHAR(20))"
+        ),
+        format!(
+            "CREATE TABLE {schema}.audit_log (id BIGINT IDENTITY PRIMARY KEY, seen DATETIME2 NOT NULL)"
+        ),
+        format!(
+            "EXEC(N'CREATE TRIGGER {schema}.audited_insert ON {schema}.audited AFTER INSERT AS INSERT INTO {schema}.audit_log(seen) VALUES (SYSUTCDATETIME())')"
+        ),
+        format!("CREATE TABLE {schema}.tenants (id BIGINT PRIMARY KEY, tenant INT NOT NULL)"),
+        format!("INSERT INTO {schema}.tenants VALUES (1,1),(2,2)"),
+        format!(
+            "EXEC(N'CREATE FUNCTION {schema}.own_tenant(@tenant INT) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS allowed WHERE @tenant = 1')"
+        ),
+        format!(
+            "CREATE SECURITY POLICY {schema}.tenant_filter ADD FILTER PREDICATE {schema}.own_tenant(tenant) ON {schema}.tenants WITH (STATE = ON)"
+        ),
+    ] {
+        block_on(sqlserver_sql(&mut observer, &statement));
+    }
+    let review = |source: &Value,
+                  destination: &Value,
+                  from: (&str, &str),
+                  to: (&str, &str),
+                  mode: &str| {
+        desktop.invoke(
+            "data_movement_review",
+            json!({"request":{
+                "mode":"copy","source":source,"destination":destination,"sourceObjects":[],
+                "tables":[{
+                    "source":{"schema":from.0,"name":from.1},"destination":{"schema":to.0,"name":to.1},
+                    "action":"copy","writeMode":mode,"matchColumns":["id"],
+                }],
+            }}),
+        )
+    };
+    for mode in ["upsert", "update_only"] {
+        let issues = review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "parent"),
+            mode,
+        )["issues"]
+            .clone();
+        assert!(
+            issues
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue.as_str().unwrap().contains(&format!(
+                    "through foreign key \"child_follows\" on {schema}.child (ON UPDATE CASCADE)"
+                ))),
+            "{issues}"
+        );
+    }
+    assert_eq!(
+        review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "parent"),
+            "insert_missing"
+        )["issues"],
+        json!([])
+    );
+    for mode in ["append", "insert_missing", "update_only"] {
+        let issues = review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "audited"),
+            mode,
+        )["issues"]
+            .clone();
+        assert!(
+            issues.as_array().unwrap().iter().any(|issue| issue
+                .as_str()
+                .unwrap()
+                .ends_with(crate::sqlserver::movement::TRIGGERS)),
+            "{issues}"
+        );
+    }
+    let refused = review(
+        &sqlserver,
+        &sqlite,
+        (&schema, "tenants"),
+        ("main", "tenants"),
+        "insert_missing",
+    );
+    assert!(
+        refused["issues"].to_string().contains(&format!(
+            "security policy [{schema}].[tenant_filter] filters rows of {schema}.tenants"
+        )),
+        "{refused}"
+    );
+    for statement in [
+        format!("DROP SECURITY POLICY {schema}.tenant_filter"),
+        format!("DROP FUNCTION {schema}.own_tenant"),
+        format!(
+            "DROP TABLE {schema}.child, {schema}.parent, {schema}.audited, {schema}.audit_log, {schema}.tenants"
+        ),
+        format!("DROP SCHEMA {schema}"),
+    ] {
+        block_on(sqlserver_sql(&mut observer, &statement));
+    }
 }
 
 async fn sqlserver_sql(session: &mut datastratum_sqlserver::Session, sql: &str) {

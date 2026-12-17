@@ -138,6 +138,9 @@ impl Movement {
             if let Some(reason) = &relation.write_blocker {
                 return Err(reason.clone());
             }
+            if let Some(reason) = relation.update_blocker(mode, match_columns, columns) {
+                return Err(reason);
+            }
             set_native_limit(db)?;
             let key = bind_key(&row.values, &keys)?;
             let exists = mode != Append

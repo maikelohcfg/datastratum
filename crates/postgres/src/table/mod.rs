@@ -13,7 +13,7 @@ pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
 };
 pub use builder::{BuilderCatalog, BuilderError};
-pub use movement::MovementIdentity;
+pub use movement::{MovementIdentity, START_IDENTITY, SYSTEM_IDENTITY, UpdateReference};
 
 use std::fmt;
 use std::future::ready;
@@ -268,6 +268,11 @@ pub fn quote(identifier: &str) -> String {
 impl Table {
     pub fn database_name(&self) -> &str {
         &self.database_name
+    }
+
+    /// Row-level security is enabled. Its policies can hide rows from this role.
+    pub fn has_row_security(&self) -> bool {
+        self.row_security
     }
 
     pub fn qualified_name(&self) -> String {

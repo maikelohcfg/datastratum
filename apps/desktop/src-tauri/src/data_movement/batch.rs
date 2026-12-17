@@ -117,6 +117,29 @@ impl State {
     }
 
     pub fn check_resume(&self, previous: &Self) -> Result<()> {
+        let legacy = |engine, now: &Option<Identity>, before: &Option<Identity>| {
+            now.as_ref()
+                .zip(before.as_ref())
+                .is_some_and(|(now, before)| {
+                    super::adapter::legacy_postgres_identity(
+                        engine,
+                        &before.physical,
+                        &now.physical,
+                    )
+                })
+        };
+        if self.engines == previous.engines
+            && self
+                .tables
+                .iter()
+                .zip(&previous.tables)
+                .any(|(now, before)| {
+                    legacy(self.engines.0, &now.source, &before.source)
+                        || legacy(self.engines.1, &now.destination, &before.destination)
+                })
+        {
+            return Err("This checkpoint identifies PostgreSQL tables by the server start time, as earlier DataStratum versions did, so it cannot be resumed. Check the destination, then review a new transfer.".into());
+        }
         if self.engines != previous.engines
             || self.tables.len() != previous.tables.len()
             || self
@@ -903,9 +926,20 @@ async fn inspect_pair(
         &mut result.mappings,
         issues,
     );
+    issues.extend(to.update_reference_issues(
+        entry.write_mode,
+        &result.match_columns,
+        &mapping.columns,
+    ));
     state.tables[index]
         .match_columns
         .clone_from(&result.match_columns);
+    if let Some(notice) = &from.source_notice {
+        result.steps.push(MovementStep {
+            description: notice.clone(),
+            statement: None,
+        });
+    }
     if entry.write_mode != MovementWriteMode::Append
         && to.has_text_key(&result.match_columns)
         && let Some(description) = destination.text_key_check_description()

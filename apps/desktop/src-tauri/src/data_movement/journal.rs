@@ -230,7 +230,15 @@ impl Journal {
             params![history.receipt.id, owner, receipt, Boundary::Idle as i64],
         )
         .map_err(|_| ERROR)?;
-        tx.execute("DELETE FROM movement WHERE running=0 AND rowid NOT IN (SELECT rowid FROM movement ORDER BY rowid DESC LIMIT 128)", []).map_err(|_| ERROR)?;
+        // Keep every receipt whose writes may be unconfirmed, with its recovery
+        // evidence, however old. A receipt that cannot be read is kept as well.
+        tx.execute(
+            "DELETE FROM movement WHERE running=0 AND json_valid(receipt)
+               AND json_extract(receipt,'$.receipt.phase') NOT IN ('outcome_unknown','partial')
+               AND rowid NOT IN (SELECT rowid FROM movement ORDER BY rowid DESC LIMIT 128)",
+            [],
+        )
+        .map_err(|_| ERROR)?;
         tx.execute(
             "DELETE FROM movement_event WHERE job NOT IN (SELECT id FROM movement)",
             [],
@@ -375,7 +383,16 @@ impl Journal {
         mode: datastratum_core::MovementMode,
     ) -> Result<Vec<MovementHistory>, String> {
         let db = self.db.lock().map_err(|_| ERROR)?;
-        let mut statement = db.prepare("SELECT receipt FROM movement WHERE owner=?1 OR (?1='main' AND running=0) ORDER BY rowid DESC LIMIT 128").map_err(|_| ERROR)?;
+        // Receipts whose writes may be unconfirmed come first, however old, so
+        // the evidence that pruning keeps stays reachable.
+        let mut statement = db
+            .prepare(
+                "SELECT receipt FROM movement WHERE owner=?1 OR (?1='main' AND running=0)
+                 ORDER BY CASE WHEN json_valid(receipt)
+                   AND json_extract(receipt,'$.receipt.phase') IN ('outcome_unknown','partial')
+                   THEN 0 ELSE 1 END, rowid DESC LIMIT 128",
+            )
+            .map_err(|_| ERROR)?;
         let rows = statement
             .query_map([owner], |row| row.get::<_, String>(0))
             .map_err(|_| ERROR)?;

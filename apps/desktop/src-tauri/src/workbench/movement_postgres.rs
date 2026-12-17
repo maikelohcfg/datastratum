@@ -7,7 +7,7 @@ use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, PAGE_ROWS,
-        ReadError, ReadLimit, Relational, RowDisposition, Schema, Table,
+        ReadError, ReadLimit, Relational, RowDisposition, Schema, Table, UpdateReference,
     },
     workspaces::Workspace,
 };
@@ -177,10 +177,9 @@ fn data_type(column: &datastratum_postgres::table::TableColumn) -> DataType {
 }
 
 async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, String> {
-    let identity = table
-        .movement_identity(session)
-        .await
-        .map_err(|error| error.to_string())?;
+    let identity = table.movement_identity(session).await.map_err(|error| {
+        row_security_refusal(table, error.sqlstate()).unwrap_or_else(|| error.to_string())
+    })?;
     let columns: Vec<_> = table
         .visible_columns()
         .map(|column| {
@@ -197,6 +196,7 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
                     && !column.generated
                     && data_type != DataType::Unsupported,
                 defaulted: column.has_default || column.identity || column.generated,
+                generated: column.generated,
                 data_type,
             }
         })
@@ -230,6 +230,19 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
             .write_blocker
             .map(str::to_owned)
             .or_else(|| unavailable.then(|| INSERT_BLOCKER.into())),
+        update_references: identity
+            .update_references
+            .into_iter()
+            .map(|reference| UpdateReference {
+                through: format!(
+                    "foreign key {:?} on {}.{} (ON UPDATE {})",
+                    reference.constraint, reference.schema, reference.table, reference.action
+                ),
+                columns: reference.columns,
+            })
+            .collect(),
+        // Reads run with row_security off, so a filtering policy fails loudly.
+        source_notice: None,
     })
 }
 
@@ -264,7 +277,32 @@ async fn begin(session: &mut Session, read_only: bool) -> Result<(), String> {
     command(session, "SET LOCAL statement_timeout TO '15s'")
         .await
         .map_err(|error| error.to_string())?;
+    if read_only {
+        // A policy must never hide rows from a copy or its readback. With
+        // row_security off, PostgreSQL raises an error instead of filtering.
+        command(session, "SET LOCAL row_security TO off")
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
+}
+
+/// Explain a read that row-level security refused under `row_security = off`.
+fn row_security_refusal(table: &NativeTable, sqlstate: Option<&str>) -> Option<String> {
+    (sqlstate == Some("42501") && table.has_row_security()).then(|| {
+        format!(
+            "Row-level security on {}.{} would hide rows from this PostgreSQL role, so a transfer cannot read all of the table. Connect with a role that its policies do not apply to, such as the table owner or a role with BYPASSRLS.",
+            table.schema, table.name
+        )
+    })
+}
+
+fn read_error(table: &NativeTable, error: Error) -> String {
+    let sqlstate = match &error {
+        Error::Database { sqlstate, .. } => Some(sqlstate.as_str()),
+        _ => None,
+    };
+    row_security_refusal(table, sqlstate).unwrap_or_else(|| error.to_string())
 }
 
 async fn query(
@@ -539,7 +577,10 @@ impl Relational for PostgresMovement {
             .map(|column| quote(&column.name))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut sql = format!("SELECT {names} FROM ONLY {}", admitted.qualified_name());
+        let mut sql = format!(
+            "DECLARE ds_movement_rows NO SCROLL CURSOR FOR SELECT {names} FROM ONLY {}",
+            admitted.qualified_name()
+        );
         if !table.primary_key.is_empty() {
             let order = table
                 .primary_key
@@ -550,35 +591,51 @@ impl Relational for PostgresMovement {
             sql.push_str(" ORDER BY ");
             sql.push_str(&order);
         }
-        connection
-            .session
-            .operation()
-            .map_err(|error| error.to_string())?
-            .run(
-                &sql,
-                &[],
-                PageLimits::new(PAGE_ROWS, PAGE_BYTES).map_err(|error| error.to_string())?,
-                |event| {
-                    let output = &output;
-                    async move {
-                        if let Event::Page(page) = event {
-                            output
-                                .send(page.rows)
-                                .await
-                                .map_err(|_| Error::ConsumerClosed)?;
-                        }
-                        Ok(())
-                    }
-                },
-            )
+        command(&mut connection.session, &sql)
             .await
-            .map_err(|error| match error {
-                Error::RowTooLarge => ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)),
-                Error::FrameTooLarge => {
-                    ReadError::Limit(ReadLimit::FrameBytes(datastratum_postgres::MAX_FRAME_BYTES))
-                }
-                other => other.to_string().into(),
-            })?;
+            .map_err(|error| read_error(&admitted, error))?;
+        // Each bounded FETCH runs under its own statement timeout, so a table
+        // that takes longer than the timeout to write is still read completely.
+        let fetch = format!("FETCH FORWARD {PAGE_ROWS} FROM ds_movement_rows");
+        loop {
+            let mut fetched = 0;
+            connection
+                .session
+                .operation()
+                .map_err(|error| error.to_string())?
+                .run(
+                    &fetch,
+                    &[],
+                    PageLimits::new(PAGE_ROWS, PAGE_BYTES).map_err(|error| error.to_string())?,
+                    |event| {
+                        let output = &output;
+                        if let Event::Page(page) = &event {
+                            fetched += page.rows.len();
+                        }
+                        async move {
+                            if let Event::Page(page) = event {
+                                output
+                                    .send(page.rows)
+                                    .await
+                                    .map_err(|_| Error::ConsumerClosed)?;
+                            }
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    Error::RowTooLarge => ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)),
+                    Error::FrameTooLarge => ReadError::Limit(ReadLimit::FrameBytes(
+                        datastratum_postgres::MAX_FRAME_BYTES,
+                    )),
+                    other => read_error(&admitted, other).into(),
+                })?;
+            if fetched < PAGE_ROWS {
+                break;
+            }
+            self.check_current().await?;
+        }
         Ok(self.check_current().await?)
     }
 

@@ -5,6 +5,8 @@ mod attention_fixture;
 mod diagram_schema_fixture;
 #[path = "conformance/grid_fixture.rs"]
 mod grid_fixture;
+#[path = "conformance/movement_guards_fixture.rs"]
+mod movement_guards_fixture;
 
 use datastratum_core::Value;
 use datastratum_sqlserver::{Batch, Connect, Kind, Limits, Session, Transaction};

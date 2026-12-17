@@ -1409,9 +1409,15 @@ async fn apply_step(
     }
 }
 
+/// Proof that the created table is still there needs equal identities. A
+/// mixed PostgreSQL identity only says the tables might be the same.
+pub(super) fn still_created(created: &str, current: &str) -> bool {
+    created == current
+}
+
 async fn anchored_table(destination: &dyn Relational, created: &Table) -> Result<Table> {
     let current = super::table(destination, &created.object).await?;
-    if !current.same_physical_object(created) {
+    if !still_created(&created.physical_identity, &current.physical_identity) {
         return Err(End::Failed(
             "A destination table was replaced after the application created it.".into(),
         ));

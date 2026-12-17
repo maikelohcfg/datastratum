@@ -12,6 +12,7 @@ pub(super) const UNAVAILABLE: &str =
     "This receipt has no retained destination check for the uncertain write.";
 pub(super) const CHANGED: &str =
     "The connection or table does not match the destination bound to this receipt.";
+pub(super) const LEGACY_POSTGRES: &str = "This receipt identifies the PostgreSQL table by the server start time, as earlier DataStratum versions did, so it cannot be matched to the destination. Check the destination table directly before making a new write decision.";
 pub(super) const EVIDENCE_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -156,6 +157,13 @@ impl Evidence {
         }
         endpoint.check_current().await?;
         let table = endpoint.inspect(&self.object).await?.ok_or(CHANGED)?;
+        if super::adapter::legacy_postgres_identity(
+            self.engine,
+            &self.physical,
+            &table.physical_identity,
+        ) {
+            return Err(LEGACY_POSTGRES.into());
+        }
         if self.physical != table.physical_identity || self.revision != table.revision {
             return Err(CHANGED.into());
         }
@@ -276,8 +284,11 @@ fn decimal(text: &str) -> String {
 
 fn temporal(text: &str) -> String {
     let text = text.replace(' ', "T");
-    let text = text
-        .strip_suffix("+00:00")
+    // Engines spell a zero offset as Z, +00:00, +00 or -00:00. A suffix only
+    // counts as an offset after a time of day.
+    let text = ["+00:00", "-00:00", "+00", "-00"]
+        .iter()
+        .find_map(|zero| text.strip_suffix(zero).filter(|time| time.contains(':')))
         .map_or_else(|| text.clone(), |utc| format!("{utc}Z"));
     let Some((whole, trailing)) = text.split_once('.') else {
         return text;
@@ -290,5 +301,30 @@ fn temporal(text: &str) -> String {
         format!("{whole}{}", &trailing[suffix..])
     } else {
         format!("{whole}.{fractional}{}", &trailing[suffix..])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::temporal;
+
+    #[test]
+    fn zero_offsets_compare_as_utc() {
+        for spelling in [
+            "2026-03-01 10:15:30.25Z",
+            "2026-03-01T10:15:30.250+00:00",
+            "2026-03-01 10:15:30.25+00",
+            "2026-03-01T10:15:30.2500-00:00",
+            "2026-03-01T10:15:30.25-00",
+        ] {
+            assert_eq!(temporal(spelling), "2026-03-01T10:15:30.25Z", "{spelling}");
+        }
+        assert_eq!(temporal("10:15:30+00"), "10:15:30Z");
+        // Other offsets and plain dates stay as written.
+        assert_eq!(
+            temporal("2026-03-01T10:15:30+01:00"),
+            "2026-03-01T10:15:30+01:00"
+        );
+        assert_eq!(temporal("2026-03-01"), "2026-03-01");
     }
 }

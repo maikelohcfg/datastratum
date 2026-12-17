@@ -1,7 +1,8 @@
 //! Native endpoints supply typed rows and independently observable write evidence.
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementColumnInfo, MovementEndpoint,
-    MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode, Row, Value,
+    MovementEngine, MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode,
+    Row, Value,
 };
 use tokio::sync::mpsc;
 
@@ -155,6 +156,9 @@ pub(crate) struct Column {
     pub writable: bool,
     pub updatable: bool,
     pub defaulted: bool,
+    /// Computed by the server from other columns, such as a stored generated
+    /// column, a computed column or a SQL Server period column.
+    pub generated: bool,
 }
 
 impl Column {
@@ -185,11 +189,72 @@ pub(crate) struct Table {
     /// Additional ordered unique keys whose columns are all non-null.
     pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<String>,
+    /// Foreign keys whose ON UPDATE action changes rows in other tables when
+    /// these columns change. Engines include this evidence in `revision`.
+    pub update_references: Vec<UpdateReference>,
+    /// What a review should state about reading this table as a source when
+    /// the engine cannot prove that the read returns every row.
+    pub source_notice: Option<String>,
+}
+
+/// An inbound foreign key, or keys the account cannot list, that can rewrite
+/// other tables when an Upsert or Update-only transfer assigns `columns`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateReference {
+    pub columns: Vec<String>,
+    /// Plain description, e.g. `foreign key "a_fk" on public.child (ON UPDATE CASCADE)`.
+    pub through: String,
 }
 
 impl Table {
     pub fn same_physical_object(&self, other: &Self) -> bool {
         same_physical_identity(&self.physical_identity, &other.physical_identity)
+    }
+
+    /// Upsert and Update-only assign every mapped column outside the match key.
+    /// Block an assignment that an inbound foreign key would carry into other tables.
+    pub fn update_reference_issues(
+        &self,
+        mode: MovementWriteMode,
+        match_columns: &[String],
+        mapped: &[String],
+    ) -> Vec<String> {
+        if !matches!(
+            mode,
+            MovementWriteMode::Upsert | MovementWriteMode::UpdateOnly
+        ) {
+            return Vec::new();
+        }
+        // A referenced column that the server computes, or that this table
+        // does not list, can change when any assigned column changes.
+        let derived = |name: &String| {
+            self.columns
+                .iter()
+                .find(|column| &column.name == name)
+                .is_none_or(|column| column.generated)
+        };
+        let mut issues = Vec::new();
+        for column in mapped.iter().filter(|name| !match_columns.contains(name)) {
+            for reference in &self.update_references {
+                if reference.columns.contains(column) {
+                    issues.push(format!(
+                        "Updating {} could change rows in other tables through {}. To update existing rows, leave {} out of the mapping and choose Update only. To add new rows, choose Insert missing or Append.",
+                        display_identifier(column),
+                        reference.through,
+                        display_identifier(column),
+                    ));
+                } else if let Some(generated) = reference.columns.iter().find(|name| derived(name))
+                {
+                    issues.push(format!(
+                        "Updating {} could change the generated column {} and so rows in other tables through {}. To add new rows, choose Insert missing or Append.",
+                        display_identifier(column),
+                        display_identifier(generated),
+                        reference.through,
+                    ));
+                }
+            }
+        }
+        issues
     }
 
     pub fn has_text_key(&self, match_columns: &[String]) -> bool {
@@ -203,8 +268,36 @@ impl Table {
     }
 }
 
+/// PostgreSQL identities saved before they used the system identifier name
+/// the server start time without a marker, so they never match after the upgrade.
+pub(crate) fn legacy_postgres_identity(engine: MovementEngine, saved: &str, current: &str) -> bool {
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    let marked = |identity: &str| {
+        identity.starts_with(SYSTEM_IDENTITY) || identity.starts_with(START_IDENTITY)
+    };
+    engine == MovementEngine::Postgres && !saved.is_empty() && !marked(saved) && marked(current)
+}
+
+/// One PostgreSQL role can read the server's system identifier and the other
+/// cannot, so their identities cannot show whether the tables differ.
+pub(crate) fn unknown_postgres_identity(left: &str, right: &str) -> bool {
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    (left.starts_with(SYSTEM_IDENTITY) && right.starts_with(START_IDENTITY))
+        || (left.starts_with(START_IDENTITY) && right.starts_with(SYSTEM_IDENTITY))
+}
+
+/// Identities that cannot rule out the same object count as the same object.
 pub(crate) fn same_physical_identity(left: &str, right: &str) -> bool {
-    !left.is_empty() && left == right
+    !left.is_empty() && (left == right || unknown_postgres_identity(left, right))
+}
+
+/// The review message for a source and destination that may be one object.
+pub(crate) fn same_object_issue(left: &str, right: &str, same: &str) -> String {
+    if unknown_postgres_identity(left, right) {
+        "DataStratum cannot tell whether the source and destination are the same PostgreSQL table, because one of the two roles may not run pg_control_system(). Connect both sides with roles that may run it.".into()
+    } else {
+        same.into()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
