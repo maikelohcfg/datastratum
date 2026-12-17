@@ -1,35 +1,62 @@
-# Choosing a check
+# Scripts
 
-Run commands from the repository root. Start with [the development setup](../CONTRIBUTING.md#run-the-checks) and [the verification guide](../docs/verification/README.md). The guide links to the fixture versions and expected results for each workflow.
+Run every script from the repository root. Most Python scripts take `--help` and describe their inputs in the first lines of the file. Start with [the checks in CONTRIBUTING](../CONTRIBUTING.md#run-the-checks); the scripts below go further and need Docker, a built binary or an installed package.
 
-## Without a database server
+Use only the project fixtures. Some checks change tables, replace files or stop a server to observe recovery. Read [the fixture guide](../fixtures/README.md) first and keep fixture credentials and generated files out of issues and commits. The [verification guide](../docs/verification/README.md) says which check covers which engine and workflow.
 
-| Change | Check | What it exercises |
-| --- | --- | --- |
-| Multiple tables | [SQLite transfer walkthrough](../docs/verification/desktop-usability.md#copy-20-tables-between-two-files) | File selection, duplicate keys, excluded tables, review and independent readback in Linux. |
-| Documentation | `python3 scripts/ci/check-doc-links.py` | Local Markdown links, images and headings. It does not contact external sites. |
-| Contribution rules | `bash scripts/ci/test-contributor-checks.sh` | Disposable Git histories, sign-offs and redaction. Use the Gitleaks version in [Contributor checks](../.github/workflows/contributor-checks.yml). |
-| Start screen or navigation | `pnpm desktop:build` followed by `pnpm desktop:test shell multi-connection` | The [Chromium runner](../apps/desktop/scripts/workbench-browser.mjs) drives a built renderer with a simulated desktop bridge. `pnpm desktop:test --list` lists the other groups. |
-| Native first use and transfers | [Sample shop](../docs/verification/desktop-usability.md#native-linux-walkthrough) and [20-table copy](../docs/verification/desktop-usability.md#copy-20-tables-between-two-files) | Run the Linux app with temporary SQLite files and independently check the saved rows. Use a private display because both tests use the keyboard and clipboard. |
-| Frontend dependencies | `pnpm licenses list --prod --json \| node scripts/check-frontend-licenses.mjs` | Runtime license policy. The [dependency job](../.github/workflows/checks.yml) also checks the Rust bundle. |
+## Checks without a database server
 
-Use `pnpm tauri dev` for the app. The [launcher](tauri.mjs) stages the CLI and MCP binaries for the target. The [DuckDB helper](prepare_duckdb.py) prepares the native runtime. The [desktop guide](../apps/desktop/README.md) describes the prerequisites.
-
-## With disposable data
-
-Read [the fixture guide](../fixtures/README.md) before running a server check. Use only the project fixtures. Some checks change tables, replace test files or stop a server to observe recovery. Keep fixture credentials and generated files out of issues and commits.
-
-| What you need to verify | Where to start |
+| Script | Purpose |
 | --- | --- |
-| Start and seed the local services | [Fixture manager](fixtures/manage.py). `down` stops this checkout’s services and retains their data. `reset` deletes fixture volumes and requires explicit confirmation. |
-| Connect to a server or switch databases | [Server Explorer](check-server-explorer.py) and [multiple connections](check-multi-connection-desktop.py). The latter observes sessions on both PostgreSQL targets and MySQL while a SQLite file is open. |
-| Test transport and server identity | [PostgreSQL TLS](check-postgres-tls.py) and [SSH routing](check-ssh-engines.py). See [engine-specific steps](../docs/verification/ssh-all-engines.md). |
-| Check a driver or the desktop | Compare the [MySQL and MariaDB native checks](check-mysql-table-native.py) with the [desktop checks](check-mysql-table-desktop.py). For another engine, use its row in the [verification guide](../docs/verification/README.md). |
-| Move data | [PostgreSQL and MySQL-family transfers](check-network-data-movement.py) and the separate [Insert missing benchmark](fixtures/benchmark-data-movement.py). Use the fixture and binary named in each script. |
-| Check a packaged window | [Linux UI harnesses](../infrastructure/linux-smoke) and the platform steps in [Native desktop](../.github/workflows/native.yml). The macOS UI sources in this directory need a Mac and a desktop session. |
+| [`ci/check-doc-links.py`](ci/check-doc-links.py) | Checks local Markdown links, images and headings. It does not contact external sites. |
+| [`ci/test-contributor-checks.sh`](ci/test-contributor-checks.sh) | Runs the sign-off and secret-scan checks against disposable Git histories. Use the Gitleaks version pinned in the [contributor checks workflow](../.github/workflows/contributor-checks.yml). |
+| [`ci/test-release-scripts.sh`](ci/test-release-scripts.sh) | Tests the release and version scripts against disposable inputs. |
+| `pnpm desktop:build`, then `pnpm desktop:test <group>` | Drives the built renderer in Chromium with a simulated desktop bridge. `pnpm desktop:test --list` lists the groups. |
 
-## Release checks
+The [sample shop walkthrough and 20-table copy](../docs/verification/desktop-usability.md#native-linux-walkthrough) run the real Linux app with temporary SQLite files.
 
-Start with [the release instructions](../RELEASING.md) and [qualification record](../docs/verification/release-candidate.md). The [candidate builder](release/candidate.py) targets an Apple Silicon build host. The [notice checker](release/notices.py) inspects a package and the [qualification runner](release/qualify.py) records a specific exercise. Inspecting an archive, launching its contents and installing it on a target operating system cover different behaviors.
+## Build and development helpers
 
-For a new check, link it from the relevant workflow, document its inputs and cleanup, and report the operating system, engine version, command and result. Keep output examples synthetic.
+| Script | Purpose | Used by |
+| --- | --- | --- |
+| [`tauri.mjs`](tauri.mjs) | Runs the Tauri CLI after staging the CLI and MCP companion binaries for the target. | `pnpm tauri` |
+| [`prepare_duckdb.py`](prepare_duckdb.py) | Prepares the checksum-pinned DuckDB C library for compiling and packaging. | Desktop builds |
+| [`generate-brand-icons.mjs`](generate-brand-icons.mjs) | Regenerates the app icons from the logo. See [brand](../docs/brand.md). | Manual |
+| [`check-frontend-licenses.mjs`](check-frontend-licenses.mjs) | Checks the licenses of runtime frontend packages. | CI dependencies job |
+| [`package-evidence.py`](package-evidence.py) | Writes the SHA-256 and SPDX inventory of an installer. | CI and [RELEASING.md](../RELEASING.md) |
+
+## Fixtures and shared helpers
+
+[`fixtures/manage.py`](fixtures/manage.py) starts, seeds, verifies and removes the Docker Compose fixtures. `down` stops this checkout's services and keeps their data; `reset` deletes the fixture volumes and asks for confirmation. CI uses it for every database job. The other files in [`fixtures/`](fixtures) start private engine containers with their own certificates for individual checks. [`postgres_desktop_fixture.py`](postgres_desktop_fixture.py) does the same for PostgreSQL and is imported by many tests. [`fixtures/benchmark-data-movement.py`](fixtures/benchmark-data-movement.py) measures large transfers.
+
+## Driver and desktop command checks
+
+These start private servers and run ignored Rust tests or the CLI against them. They need Docker but no installed package.
+
+| Pattern | What it covers |
+| --- | --- |
+| [`check-postgres-tls.py`](check-postgres-tls.py) | PostgreSQL TLS, SSH routes, saved profiles and backups. CI runs it in the native Linux job. |
+| `check-<engine>-…-native.py` | Engine drivers on every pinned server version: MySQL and MariaDB, MongoDB, Redis and Valkey. Example: `python3 scripts/check-key-browser-native.py --engine valkey`. |
+| `check-<engine>-…-desktop.py` | The same workflows through the desktop's Rust commands. |
+| [`check-server-explorer.py`](check-server-explorer.py), [`check-multi-connection-desktop.py`](check-multi-connection-desktop.py) | Server profiles, database switching and several open connections. |
+| [`check-ssh-engines.py`](check-ssh-engines.py) | SSH routes for every engine that supports them. |
+| [`check-network-data-movement.py`](check-network-data-movement.py) | Transfers between PostgreSQL and the MySQL family. |
+| [`check-mongo-browse.py`](check-mongo-browse.py) | MongoDB browsing through the CLI and desktop commands. |
+| [`postgres-versions.py`](postgres-versions.py) | The SQL editor and CLI on PostgreSQL 15 to 18. |
+| [`check-ai-catalog.py`](check-ai-catalog.py), `ai_*.py`, `mcp_*.py`, [`index_proposal_authority.py`](index_proposal_authority.py) | Assistant context, MCP grants, restricted SQL and reviewed proposals. |
+
+## Packaged app checks
+
+These drive an installed or extracted package and confirm the result with an independent database read.
+
+- Linux: `*_acceptance.py`, `debian_*.py` and `linux_*.py` run the Debian package in a container with Xvfb and AT-SPI, using the harnesses in [`infrastructure/linux-smoke`](../infrastructure/linux-smoke/README.md).
+- macOS: `mac_*.py` and `macos_*.py` drive a mounted DMG with the Objective-C accessibility drivers `macos-*.m`, compiled on demand by [`macos-sql-ui.sh`](macos-sql-ui.sh) or by the Python script. They need a logged-in desktop session. [`local_database_package.py`](local_database_package.py) picks `macos-<engine>-<workflow>-ui.m` by name, so keep that naming.
+- Windows: [`inspect-windows-package.py`](inspect-windows-package.py) extracts an NSIS installer and checks its contents on any host with 7-Zip. The native Windows job in CI installs and launches it.
+
+## Release
+
+[`release/`](release) builds candidates, checks notices and licenses, and records platform qualification. [`release/qualify.py`](release/qualify.py) maps each release check to one of the scripts above. Start with [RELEASING.md](../RELEASING.md).
+
+## Adding a check
+
+Link a new check from the workflow, guide or record that uses it. Document its inputs and cleanup, keep output examples synthetic, and report the operating system, engine version, command and result when you share evidence.

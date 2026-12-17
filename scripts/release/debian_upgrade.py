@@ -73,7 +73,7 @@ def main(original, candidate, output, rehearse):
                     (candidate, "/input/candidate.deb"),
                     (
                         ROOT
-                        / "docs/design/portable-workspace-v1/example/ecommerce-database",
+                        / "examples/workspaces/ecommerce-database",
                         "/input/example",
                     ),
                     (

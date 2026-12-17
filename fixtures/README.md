@@ -77,3 +77,11 @@ python3 scripts/fixtures/manage.py down
 ```
 
 `down` stops this checkout's services and retains named volumes. `reset --confirm delete-fixture-volumes` explicitly deletes this checkout's fixture containers and volumes, including saved edits and downloaded fixture models, and clears its pinned bastion identity. Generated credentials, client keys and local file samples remain under the private fixture directory.
+
+## Test models and inputs
+
+`fixtures/probes/` holds Python models for PostgreSQL and cross-engine workflows. Each `fixture_probe.py` builds its own throwaway databases inside a fixture container, records the expected native result and, where present, compares it with the expected values in `fixture.js` next to it. Integration tests and acceptance scripts load these models with `runpy`. Their names describe the workflow they cover, such as `postgres-backup-restore` or `postgres-mysql-transfer`.
+
+`fixtures/mcp/` holds the exact SQL text that the MCP row proposal and query review checks expect. Change it only together with the code that produces that text.
+
+Example workspaces that tests open live under [`examples/workspaces`](../examples/workspaces).

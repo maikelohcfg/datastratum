@@ -1,4 +1,4 @@
-"""Run POC-02 through the packaged Debian desktop and a disposable TLS PostgreSQL server."""
+"""Run release scenario 2 (million-row table) through the packaged Debian desktop and a disposable TLS PostgreSQL server."""
 from contextlib import contextmanager
 import hashlib
 import json

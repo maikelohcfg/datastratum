@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(package, screenshot):
-    example = ROOT / "docs/design/portable-workspace-v1/example/ecommerce-database"
+    example = ROOT / "examples/workspaces/ecommerce-database"
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="ds-workspace-ui-") as temp, package_executable(package) as binary:
         root = Path(temp)
         folder = root / example.name

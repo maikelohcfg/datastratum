@@ -1,24 +1,42 @@
 # Verification guide
 
-Start with the [first-use and editing checks](desktop-usability.md), [engine versions and capabilities](engine-compatibility.md) and the [earlier desktop QA walkthrough](workbench-qa-2026-12-09.md). Check which platform, fixture and revision each report exercised. For release decisions, consult the [platform qualification record](release-candidate.md) as well.
+These records say what DataStratum 0.1.0 has been tested against, what it does not do yet, and how to repeat the checks. They describe tests run between 25 November and 16 December 2026; each record names its platform and versions. Nothing here claims support for a platform, engine or version that is not listed.
 
-Run the commands below from the repository root after [setting up the checkout](../../CONTRIBUTING.md). Native engine checks use [disposable fixtures](../../fixtures/README.md). Each linked report describes additional setup and how to compare the outcome.
+The detailed logs and receipts of these runs are from before publication and are not in this repository. These pages summarize them, so a listed version shows what was run, not a record you can inspect here. To confirm a version yourself, repeat its check as described below.
 
-| Engine | Workflow to reproduce | Starting command |
-| --- | --- | --- |
-| PostgreSQL | [TLS and SSH](ssh-all-engines.md), [editor versions](postgres-versions.md), [table changes](table-data.md) | `python3 scripts/check-postgres-tls.py --ssh --profiles` |
-| MySQL and MariaDB | [Native table types and edits](mysql-mariadb-table-data.md), [SQL sessions](mysql-mariadb-sql.md) | `python3 scripts/check-mysql-table-native.py` |
-| SQL Server | [Driver and TLS fixture setup](../../crates/sqlserver/README.md#disposable-x64-conformance), [grid and transfers](workbench-data-workflows.md) | After provisioning the x64 Developer fixture, run `python3 crates/sqlserver/tests/fixture.py --desktop`. |
-| SQLite | [File selection](sqlite-local-files.md), [catalog](sqlite-catalog.md), [edits](sqlite-table-data.md) | `cargo test --locked -p datastratum-sqlite` |
-| DuckDB and Parquet | [File and Parquet sources](duckdb-local-sources.md), [SQL](duckdb-sql.md), [analytics](duckdb-analytics.md), [writable-file checks](workbench-data-workflows.md) | `cargo test --locked -p datastratum-duckdb` |
-| MongoDB | [BSON browsing](mongo-collections.md), [document edits](mongodb-document-edit.md), [aggregation](mongodb-aggregation.md) | Build the CLI with `cargo build --locked -p datastratum-cli --features fixtures`, then run `python3 scripts/check-mongo-browse.py`. |
-| Redis and Valkey | [Key traversal](redis-valkey-keys.md), [hashes](redis-valkey-hash-browser.md), [string edits](redis-valkey-string-edit.md) | `python3 scripts/check-key-browser-native.py --engine redis` and `python3 scripts/check-key-browser-native.py --engine valkey` |
-
-## Shared workflows
-
-| Area | Evidence and reproduction |
+| Record | Contents |
 | --- | --- |
-| Workbench | [Multiple connections](multi-connection.md), [query editor](sql-workspace.md), [query builder](query-builder.md), [export](export-jobs.md). Build with `pnpm desktop:build`. Use `pnpm desktop:test --list` to choose a browser scenario. |
-| Schema and data movement | [Live diagrams](desktop-usability.md#workflow-coverage), [PostgreSQL snapshot diagram](postgres-physical-er.md), [migration plans](postgres-migration-plan.md), [cross-engine transfer and benchmark results](workbench-data-workflows.md). Use `python3 scripts/fixtures/benchmark-data-movement.py --help` for runner inputs and follow the fixture setup in the report. |
-| AI and external clients | [Provider coverage and live commands](ai-providers.md), [multi-step review](ai-multi-step-turn.md), [pairing](mcp-pairing-grants.md), [restricted SQL](mcp-restricted-sql.md). Run the provider unit suite with `cargo test --locked -p datastratum-ai-provider`. |
-| Operational and release checks | [Backup and restore](postgres-backup-restore.md), [portable workspaces](portable-workspace.md), [jobs, plugins and CLI](workspace-jobs-plugins-cli.md), [independent scenario reproduction](independent-reproduction.md). Use the commands and platform prerequisites in the relevant report. |
+| [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |
+| [First use, editing and navigation](desktop-usability.md) | The sample shop, Save cell and unfinished-work prompts, keyboard and screen reader checks, and the latest Linux results per engine. |
+| [Known limits](limits.md) | Size bounds, unsupported cases and unverified platforms. |
+| [Platforms and performance](release-candidate.md) | Installers, operating systems, the ten release scenarios and measurements. |
+| [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md), [AI providers](ai-providers.md) | Which assistants, providers and MCP clients were exercised, and how grants and reviews were tested. |
+
+## What CI runs
+
+Every pull request and every push to `main` runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses, runs `pnpm audit` and tests the release scripts with synthetic inputs. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer. The [contributor checks](../../.github/workflows/contributor-checks.yml) scan new commits for secrets with Gitleaks, check DCO sign-offs, local Markdown links and the workflow files with actionlint, and test those checks against disposable commits. A change that touches only Markdown or community files skips the native package builds.
+
+This describes what the workflows are set up to run. A workflow counts as evidence only after a successful run, and the other pages in this folder record only checks that were actually run.
+
+## Repeat a check
+
+Run commands from the repository root after [setting up a checkout](../../CONTRIBUTING.md#set-up-a-checkout). Database checks use [disposable fixtures](../../fixtures/README.md); many scripts start their own private container instead. The [scripts guide](../../scripts/README.md) explains the families of checks.
+
+| Engine or area | Start with | Further checks |
+| --- | --- | --- |
+| PostgreSQL | `python3 scripts/check-postgres-tls.py --ssh --profiles` | `python3 scripts/postgres-versions.py` for 15 to 18. Fixture tests as in [CONTRIBUTING](../../CONTRIBUTING.md#use-the-database-fixtures). Schema, backup and import: `scripts/postgres_*_acceptance.py` with a package. |
+| MySQL and MariaDB | `python3 scripts/check-mysql-table-native.py` | `check-mysql-{profile,catalog,editor}-native.py` and the `check-mysql-*-desktop.py` checks. |
+| SQL Server | [Driver fixture](../../crates/sqlserver/README.md#disposable-x64-conformance) on an x64 Docker host | `python3 crates/sqlserver/tests/fixture.py --desktop` |
+| SQLite | `cargo test --locked -p datastratum-sqlite -- --include-ignored` | `scripts/sqlite_*_acceptance.py` with a package. |
+| DuckDB and Parquet | `cargo test --locked -p datastratum-duckdb -- --include-ignored` | Create the sample files with `uv run --no-project --python 3.13 --with duckdb==1.4.2 python scripts/fixtures/manage.py files --engine duckdb`. |
+| MongoDB | `python3 scripts/check-mongo-browse.py --server 8.0` | `check-mongo-aggregation-native.py`, `check-mongo-edit-native.py`, `check-mongo-edit-desktop.py`. |
+| Redis and Valkey | `python3 scripts/check-key-browser-native.py --engine redis` and `--engine valkey` | `check-key-{hash,profile,string-edit}-native.py` and the `check-key-*-desktop.py` checks. |
+| Several connections and SSH | `python3 scripts/check-multi-connection-desktop.py` | `check-server-explorer.py`, `check-ssh-engines.py`. |
+| Transfers | `python3 scripts/check-network-data-movement.py --help` | `scripts/fixtures/benchmark-data-movement.py` for timing. |
+| Workspaces, jobs and CLI | `cargo test --locked -p datastratum-workspace` | `python3 apps/cli/tests/workspace_workflow.py` with the PostgreSQL fixture. |
+| Sample shop and first use | `pnpm desktop:test shell profiles` | The [native Linux walkthrough](desktop-usability.md#native-linux-walkthrough) drives the real app with a temporary SQLite file. |
+| Workbench screens | `pnpm desktop:build`, then `pnpm desktop:test --list` | Runs the renderer in Chromium against a simulated desktop bridge. |
+| AI and MCP | `cargo test --locked -p datastratum-ai-provider` and `cargo test --locked -p datastratum-mcp-bridge` | `scripts/mcp_*.py` and `scripts/ai_*.py`; see the AI records above. |
+| Packages | `python3 scripts/release/qualify.py --list` | [Platforms and performance](release-candidate.md) |
+
+When you report a result, include the operating system and architecture, the engine version, the command and the outcome. Keep output synthetic: no real hosts, credentials or data.

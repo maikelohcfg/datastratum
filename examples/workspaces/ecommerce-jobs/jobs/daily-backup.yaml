@@ -1,0 +1,23 @@
+version: 1
+id: daily-development-backup
+name: Daily development backup
+schedule:
+  cron: '0 18 * * *'
+  timezone: America/Cancun
+  missedRuns: skip
+  overlap: skip
+onFailure: stop
+steps:
+  - id: snapshot
+    type: schema_snapshot
+    connection: ecommerce-development
+    schema: public
+  - id: backup
+    type: database_backup
+    connection: ecommerce-development
+    format: postgres_custom
+    dependsOn: [snapshot]
+  - id: verify
+    type: backup_verification
+    method: archive_toc
+    dependsOn: [backup]

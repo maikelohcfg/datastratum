@@ -1,6 +1,6 @@
 # Driver development
 
-This guide explains how database engines are implemented in DataStratum today, and how to extend an existing engine or add a new one. It describes the code as it is in the technical preview. Section 3 of the [foundation](foundation.md#3-database-driver-sdk-and-data-contracts) describes a future capability-based driver SDK; that SDK does not exist yet, and the [architecture overview](architecture.md) explains how the code differs from it.
+This guide explains how database engines are implemented in DataStratum today, and how to extend an existing engine or add a new one. It describes the code as it is in the technical preview. A shared, capability-based driver SDK is planned but does not exist yet; the [architecture overview](architecture.md#structure-notes) explains how engines are organized instead.
 
 ## How engines are structured today
 
@@ -142,7 +142,7 @@ Database behavior is tested against real, disposable servers, never only mocks.
 4. **Export contracts.** Derive `serde::Serialize` and `ts_rs::TS` on types that cross into the WebView. Either add them to `crates/core/examples/bindings.rs`, or give the crate its own `examples/bindings.rs` writing `packages/contracts/src/<engine>.ts`, as SQL Server does, and re-export it from `index.ts`. Add the new `--check` command to `.github/workflows/checks.yml` in the same pull request.
 5. **Wire the host.** Add managed state and narrow commands in `apps/desktop/src-tauri/src`, validate ownership and limits in Rust, register the commands in `main.rs`, and add a typed frontend adapter in `apps/desktop/src`. Add CLI commands if the workflow belongs in the CLI.
 6. **Test it live.** Add ignored fixture tests and a CI step that runs them, plus browser tests for new workbench flows.
-7. **Document it.** Add `crates/<engine>/README.md` describing guarantees, limits and how to run the fixture, a row in `docs/verification/engine-compatibility.md`, user instructions in `apps/desktop/README.md` or `apps/cli/README.md`, and an ADR if the engine needs a new shared contract.
+7. **Document it.** Add `crates/<engine>/README.md` describing guarantees, limits and how to run the fixture, a row in `docs/verification/engine-compatibility.md`, user instructions in `docs/guide/` or `apps/cli/README.md`, and an ADR if the engine needs a new shared contract.
 
 Extending an existing engine follows the same steps, starting at the crate: add the behavior, its limits and errors, its fixture tests and its documentation together.
 

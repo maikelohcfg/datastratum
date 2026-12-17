@@ -51,7 +51,7 @@ function changeBridge(sql) {
 }
 export async function verifyMcpChange(browser,origin,watch){
   const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
-  const sqlExample=readFileSync(new URL("../../../docs/design/mcp-postgres-row-proposal-v1/operation.js",import.meta.url),"utf8").match(/\x60([\s\S]*?)\x60/)[1];
+  const sqlExample=readFileSync(new URL("../../../fixtures/mcp/row-proposal.sql",import.meta.url),"utf8").trimEnd();
   const b=name=>p.getByRole("button",{name,exact:true}),h=name=>p.getByRole("heading",{name,exact:true});
   const entry=b("Allow a row change proposal…"),consent=p.getByRole("checkbox",{name:"Allow this client to submit one replacement text value."});
   const calls=cmd=>p.evaluate(cmd=>window.changeTest.calls.filter(c=>c.cmd===cmd),cmd);

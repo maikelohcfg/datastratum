@@ -1,8 +1,6 @@
 # AI integrations verification
 
-The [database set follow-up](mcp-database-sets.md) covers the subsequent multi-database changes, updated test counts and a fresh dependency audit. The results below describe the earlier single-database build.
-
-December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0. These checks cover the local working tree based on `475aeb62`. See the [operator guide](../ai-integrations.md), [design decision](../adr/0024-ai-integrations.md) and [companion reference](../../crates/mcp-bridge/README.md).
+December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0. See the [operator guide](../ai-integrations.md), [design decision](../adr/0024-ai-integrations.md) and [companion reference](../../crates/mcp-bridge/README.md).
 
 ## Client coverage
 

@@ -60,7 +60,7 @@ def run(package, screenshot, comparison=False, row_read=False, query_plan=False,
             if query_plan:
                 mounts.extend([
                     (ROOT / "infrastructure/linux-smoke/mcp-query-ui.py", "/input/mcp-query-ui.py"),
-                    (ROOT / "docs/design/mcp-postgres-query-review-v1/query.sql", "/input/query.sql"),
+                    (ROOT / "fixtures/mcp/query-review.sql", "/input/query.sql"),
                 ])
             for file in [
                 "mcp-clients-ui.py",

@@ -15,7 +15,7 @@ from postgres_snapshot_acceptance import sql
 
 
 def main():
-    design = runpy.run_path(str(ROOT / "docs/design/postgres-backup-restore-v1/fixture_probe.py"))
+    design = runpy.run_path(str(ROOT / "fixtures/probes/postgres-backup-restore/fixture_probe.py"))
     with tempfile.TemporaryDirectory(prefix="ds-backup-ipc-") as temp:
         root = Path(temp).resolve()
         with database_fixture(root, False) as (db, _):

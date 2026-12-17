@@ -115,7 +115,7 @@ def exercise(binary):
                     r["'=heading"] == "'@fixture label" for r in rows
                 )
                 assert sorted(r["amount"] for r in rows) == ["1.0000", "35.0700"]
-            workspace = ROOT / "docs/design/workspace-schedules-v1/example"
+            workspace = ROOT / "examples/workspaces/ecommerce-jobs"
             (shared_query,) = (workspace / "queries").glob("*.sql")
             monthly = call("query", "--file", shared_query)
             assert len(monthly["rows"]) == 1

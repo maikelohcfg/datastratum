@@ -15,7 +15,7 @@ export function multiHost() {
     ["prod", { ...profile("prod", "Orders prod", "orders"), fields: { ...profile("prod", "Orders prod", "orders").fields, environment: "production" } }],
     ["credential", { ...profile("credential", "Credential required", "protected"), credentialAttached: false }]] : []);
   if (window.hostTransferMariaDb) {
-    const connection = profile("quality", "Quality-local", "");
+    const connection = profile("quality", "Shop-local", "");
     connection.fields.mysql = { engine: "mariadb" };
     saved.set(connection.id, connection);
   }

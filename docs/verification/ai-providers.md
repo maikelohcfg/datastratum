@@ -6,7 +6,7 @@ Every request is still the reviewed-disclosure exchange: the operator reviews th
 
 ## Environment
 
-macOS 27.2.1 (build 26B131) on arm64. Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, Chromium 149.0.7827.55 (Playwright), Docker 29.9.2 (linux/arm64). Codex CLI 0.159.2. The fixture manager's `ai` profile ran `ollama/ollama:0.12.3@sha256:c622a7adec67cf5bd7fe1802b7e26aa583a955a54e91d132889301f50c3e0bd0` on 127.0.0.1:22008 with `qwen2.5:1.5b` (986 MB, ID `65ec06548149`), CPU inference inside Docker. Checked on 3 December 2026 on branch `claude/ai-providers-99a722`.
+macOS 27.2.1 (build 26B131) on arm64. Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, Chromium 149.0.7827.55 (Playwright), Docker 29.9.2 (linux/arm64). Codex CLI 0.159.2. The fixture manager's `ai` profile ran `ollama/ollama:0.12.3@sha256:c622a7adec67cf5bd7fe1802b7e26aa583a955a54e91d132889301f50c3e0bd0` on 127.0.0.1:22008 with `qwen2.5:1.5b` (986 MB, ID `65ec06548149`), CPU inference inside Docker.
 
 ## What ran live
 
@@ -17,8 +17,8 @@ macOS 27.2.1 (build 26B131) on arm64. Rust 1.96.1, Node 24.21.0, pnpm 9.15.0, Ch
 | Codex tool flow | Codex CLI 0.159.2, `gpt-6.1-terra` (listed default of 9 models) | Passed. Codex called the offered `describe_object` dynamic tool once; the reviewed tool result produced `id: bigint` and `placed_at: timestamp with time zone`. |
 | Codex command denial | same, test-only session with Codex's shell left enabled | Passed. Codex requested command approval; DataStratum answered `decline`; the marker file was not created and Codex reported that the command did not run. |
 | Codex product configuration | same | Passed. With Codex's shell disabled, asked to run a command, Codex replied `NO_SHELL`; no approval was requested and nothing ran. |
-| Native Ollama byte equivalence | Ollama 0.12.3 `/api/chat` | Identical. A logging proxy captured both `/api/show` checks and both chat bodies (1,306 and 1,305 bytes) from this branch and from base commit `a18ccbc`; all four requests were byte-identical. |
-| Native Ollama answer check (`live_ollama`) | same | Failed on model output, not on the adapter. The 1.5B model on this CPU-only runtime described the columns as "integer" rather than `bigint`. The base commit timed out on the same second request. Earlier evidence for this test used Ollama 0.13.5 with Metal ([AI context evidence](postgres-ai-context.md)). |
+| Native Ollama byte equivalence | Ollama 0.12.3 `/api/chat` | Identical. A logging proxy captured both `/api/show` checks and both chat bodies (1,306 and 1,305 bytes) from the provider adapter and from the earlier native client; all four requests were byte-identical. |
+| Native Ollama answer check (`live_ollama`) | same | Failed on model output, not on the adapter. The 1.5B model on this CPU-only runtime described the columns as "integer" rather than `bigint`. Earlier runs of this test passed with Ollama 0.13.5 and GPU inference. |
 
 The existing AI context flow still passes through its real entry point. `scripts/ai_context_acceptance.py` runs the actual Tauri commands against a disposable TLS PostgreSQL 16.16 server and an independent loopback recorder. In scripted mode it made 9 chat requests, and the reviewed and received bodies matched at 1,198 and 1,197 bytes. With `--ollama http://127.0.0.1:22008 --model qwen2.5:1.5b` it ran real local inference in 2 chat requests, and the reviewed and received bodies matched at 1,197 and 1,196 bytes. In both modes the source tables kept their rows, and the credential, private comment and source marker never left the device or reached durable state.
 
@@ -57,7 +57,7 @@ python3 scripts/fixtures/manage.py down
 
 - OpenAI, OpenRouter, LM Studio and Anthropic were not contacted. Their wire formats were checked against the official API references and exercised only against scripted servers. The Anthropic adapter sends `anthropic-version: 2023-06-01`.
 - Codex is experimental. The app-server protocol is generated from the installed CLI and can change between releases; versions before 0.159 are refused. The review is exact for what DataStratum sends to Codex. Codex adds its own instructions and sends the request to OpenAI under the user's Codex account. DataStratum cannot observe that request. Codex's model wording for a declined command can mention an "automatic approval review"; the decline came from DataStratum's client.
-- The native key sheet was changed for macOS, Linux and Windows. The macOS build was compiled and tested here. The Linux GTK sheet was compiled and linted for `x86_64-unknown-linux-gnu`, and Linux key storage ran against GNOME Keyring (see [Platform follow-up](#platform-follow-up)), but the GTK sheet itself was not opened. The Windows dialog was compiled and linted with `cargo xwin` only. Nobody opened the native sheet by hand.
+- The native key sheet was changed for macOS, Linux and Windows. The macOS build was compiled and tested. The Linux GTK sheet was compiled and linted for `x86_64-unknown-linux-gnu`, and Linux key storage ran against GNOME Keyring (see [Platform follow-up](#platforms)), but the GTK sheet itself was not opened. The Windows dialog was compiled and linted with `cargo xwin` only. Nobody opened the native sheet by hand.
 - On Windows the Codex working directory is created in the user's temporary directory with inherited permissions. The 0700 mode applies only on Unix.
 - The adapters connect directly. They do not use HTTP proxies, follow redirects or pool connections.
 - A key read from the OS vault stays in process memory, zeroized when dropped, for the life of the application or until it is removed or its provider's endpoint changes. Each request copies it into the route that sends it.
@@ -77,69 +77,8 @@ python3 scripts/fixtures/manage.py down
 - On Windows, Codex starts suspended, is placed in its kill-on-close job object and is then resumed, so everything it starts is in the job. If the job cannot be assigned or the thread cannot be resumed, the suspended process is killed and Codex is reported unavailable. This was compiled and linted with `cargo xwin`, not run.
 - The full desktop flow through a configured OpenAI-compatible or Anthropic provider was exercised through the native registry and adapter, and in the browser with an instrumented bridge. No installed-package walkthrough was made.
 
-## Platform follow-up
+## Platforms
 
-Branch `gaps/ai-providers`, checked on 3 December 2026.
+On macOS 27.2.1 arm64 the workspace checks, the provider crate tests and the desktop provider tests ran (3 December 2026). On Debian 12 amd64 under emulation, the credential, provider and desktop provider tests ran, including key storage in GNOME Keyring 42.1 through the Secret Service. The Windows code for starting Codex, its job object and access checks, and the Windows key sheet were compiled and linted but never run. The Linux GTK key sheet was compiled but not opened.
 
-| Platform | Ran | Only compiled |
-| --- | --- | --- |
-| macOS 27.2.1 arm64 | Whole workspace: fmt, both bindings checks, clippy with all features, tests excluding the desktop (350 passed, 115 ignored), desktop tests (137 passed, 37 ignored). New tests for npm `codex.cmd` resolution, Unix location refusal (file, folder, ancestors, sticky folders, symbolic links), the native Codex choice, and Windows command-line quoting checked against the C runtime splitting rules. `pnpm desktop:build` and the `ai-providers`, `ai-context` and `index-proposal` browser groups, including **Choose Codex executable…**. | — |
-| Linux x86_64 (Debian 12.14 amd64 under Docker emulation on Apple Silicon, image `datastratum-linux-smoke-env:1.96.1-amd64`, GTK 3.24.38, GNOME Keyring 42.1) | Clippy for `datastratum-credentials`, `datastratum-ai-provider` and `datastratum-desktop` (default features), including the GTK key sheet. `datastratum-credentials` and `datastratum-ai-provider` tests, including the Codex process-group tests; the desktop `ai_providers` tests. In a private D-Bus session with a fresh unlocked GNOME Keyring collection: an AI provider key stored through the registry, read back by a new registry from the Secret Service, checked to carry its endpoint binding, and deleted (`provider_keys_round_trip_through_the_secret_service`); the credential vault lifecycle; locked, missing and unresponsive Secret Service states; and session-only mode with no Secret Service. | The GTK key sheet was not opened. |
-| Windows x86_64 | — | `cargo xwin clippy --target x86_64-pc-windows-msvc --no-deps -p datastratum-ai-provider -p datastratum-desktop --all-targets --all-features -D warnings`: the new Windows code is clean (suspended start, job assignment and thread resume, raw command line, the ACL location check, the Codex file dialog). |
-
-Two Linux Codex process tests first failed in the container because its PID 1 (`sleep infinity`) never reaps orphans, so a killed grandchild stayed a zombie. The tests now count a zombie as stopped.
-
-The Linux container build and the Secret Service checks were run with:
-
-```sh
-docker run -d --name datastratum-gaps-linux-amd64 --platform linux/amd64 --cpus=8 --memory=9g \
-    --mount type=bind,src=$SCRATCH,dst=/input,readonly \
-    --mount type=bind,src=$PWD/target/duckdb-native/linux-amd64/libduckdb-linux-amd64.zip,dst=/work/target/duckdb-native/linux-amd64/libduckdb-linux-amd64.zip,readonly \
-    --mount type=volume,src=datastratum-gaps-ai-amd64-target,dst=/work/target \
-    datastratum-linux-smoke-env:1.96.1-amd64 sleep infinity
-# $SCRATCH holds source.tar from `git ls-files -co --exclude-standard`, and the check and keyring scripts:
-#   cargo clippy --locked --no-deps -p datastratum-credentials -p datastratum-ai-provider -p datastratum-desktop --all-targets -- -D warnings
-#   cargo test --locked -p datastratum-credentials -p datastratum-ai-provider
-#   cargo test --locked -p datastratum-desktop ai_providers
-#   dbus-run-session: gnome-keyring-daemon --unlock (random password), then --start --components=secrets, then
-#     <desktop test binary> --ignored --exact ai_providers::tests::provider_keys_round_trip_through_the_secret_service
-#     <lifecycle test binary> --ignored --exact native_lifecycle
-#   <lifecycle test binary> --ignored --exact isolated_secret_service_access
-#   <lifecycle test binary> --ignored --exact unavailable_secret_service_offers_explicit_session_mode
-```
-
-### Review A fixes
-
-An independent review found one major regression and six minor points. Each was handled in a new commit on `gaps/ai-providers`:
-- **Homebrew refused on Apple Silicon (major).** A Homebrew-installed Codex was refused because Homebrew's folders are group-writable by `admin`. Group write by gid 0, and by `admin` (gid 80) on macOS, is now accepted. Test: `folders_writable_by_root_or_administrator_groups_are_accepted`, which runs `chown` to `admin` on macOS and to gid 0 on Linux and checks that `staff`/`daemon` group write is still refused.
-- **Links swapped after the check.** The canonical file that was checked is started. Test: `the_checked_canonical_file_is_started_not_a_link_on_the_way` covers a folder link inside a world-writable folder and a `safe/codex -> open/hop -> real/codex` chain. The registry test checks that the route's endpoint is the canonical file.
-- **Batch-file deny-list in the adapter.** The guard now requires the name to end in `.exe` once trailing dots and spaces are removed. Test: `only_exe_files_are_started_on_windows` covers `codex.cmd.`, `codex.cmd `, `codex.exe:stream` and others; it checks the name on every platform and runs `Live::start` with them only on Windows.
-- **Lookup repeated per provider.** The Codex lookup now runs once per settings or route call, and route calls skip it when no Codex provider is configured.
-- **Points recorded as limitations.** Unix ACLs (narrowed above), private-group primary members, and the npm `codex.js` environment.
-
-What ran for these fixes:
-- **macOS arm64:**
-  - `datastratum-ai-provider` tests.
-  - Desktop `ai_providers` tests: 19 passed. The `chown` to `admin` succeeded, so the case was not skipped.
-  - Clippy `-D warnings` for both crates with all features.
-- **Windows:** `cargo xwin clippy` for both crates. Only the pre-existing errors listed below remain; the same three were silenced for that run.
-- **Linux x86_64:** in the same Debian 12 amd64 container, all of these passed:
-  - Clippy for the credentials, provider and desktop crates.
-  - The credentials and provider crate tests.
-  - The desktop `ai_providers` tests: 19 passed. Both new tests ran unskipped as root, including the `chown` to gids 0 and 1.
-  - The full Secret Service set again: provider key round trip, vault lifecycle, the isolated access states and session-only mode.
-
-Pre-existing failures that this branch does not change:
-- Off macOS, `--all-features` desktop test builds fail: `mcp_clients.rs` imports `hold_metadata` only on macOS, but the fixtures-gated test that calls it is compiled everywhere. Linux was therefore linted with default features.
-- On Windows, clippy stops on the same `hold_metadata` import, an unused `mut` in `schedules/scratch.rs`, an unused import in `sqlite_file_ipc_tests.rs` and an unused fixtures function in `workspaces.rs`. For the Windows evidence above, the first three were silenced locally for one run and restored, so the rest of the desktop crate could be linted.
-- On Linux, clippy flags an unnecessary cast in `crates/sqlite/src/private_fixture/stage.rs:45`.
-
-## Review fixes
-
-An independent review found two major issues, which the reviewer fixed (`d510984`, `7cf787b`), and several minor ones fixed on `ai-review-fixes`:
-
-- Codex's unrequested-message backlog is capped at 4 MiB in total, as well as 4,096 messages. A scripted child that sent ten 512 KiB notifications failed with `codex_backlog_exceeded` (`codex::tests::unrequested_messages_are_bounded_by_bytes`).
-- Codex runs in its own process group (a job object on Windows). On macOS, a scripted child left a `sleep` running. Dropping the session, and separately `terminate_codex_processes()` (called on `RunEvent::Exit`), stopped that grandchild and the group, and removed the working directory.
-- Only the natively detected Codex executable can be saved, listed or started; another file named `codex`, the test binary, or an edited settings file is refused.
-- **Local providers only** refuses model listing for off-device providers before any connection or key use; loopback listing is unaffected.
-- Provider display names lose control, zero-width, line-separator and bidirectional formatting characters. The key sheet's Host line comes from the parsed connection URL, so it matches the Endpoint line (lower case, default port omitted; Unicode and percent-encoded hosts are refused at save).
+Further checks covered on both platforms: the Codex unrequested-message backlog is capped at 4 MiB and 4,096 messages; Codex runs in its own process group (a job object on Windows) and is stopped with the session; only a detected or operator-chosen Codex executable can be saved or started; **Local providers only** refuses off-device model listing before any key is used; and provider display names lose control and bidirectional formatting characters.

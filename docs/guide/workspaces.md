@@ -1,0 +1,17 @@
+# Workspaces, jobs and plugins
+
+A portable workspace is a folder of saved queries, connection references and job definitions that you can keep in Git.
+
+## Open a portable workspace
+
+Choose **File → Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
+
+To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../examples/workspaces/ecommerce-database/datastratum.yaml)
+
+## Run and inspect a workspace schedule
+
+Open a portable workspace and choose **Jobs and schedules** beside the workspace name. Inspect a job's schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../examples/workspaces/ecommerce-jobs/datastratum.yaml) · [CLI usage](../../apps/cli/README.md)
+
+## Export a query page with a local formatter
+
+Build or obtain a `.dsplugin` for your operating system and CPU. Open **Tools → Export formatters**, select the package and inspect its publisher, permissions and executable fingerprint. Trust it only if you are willing to run its native code under your local account. From a completed PostgreSQL query result, select the formatter, review the retained page and choose an unused output path. The formatter receives the selected page. For larger jobs, the built-in exports write CSV or JSON from a query result, and CSV, JSON or Parquet from a PostgreSQL table's **Export…**. [Formatter SDK and independent Go example](../plugin-development/README.md)

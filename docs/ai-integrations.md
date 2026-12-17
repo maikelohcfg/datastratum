@@ -2,7 +2,7 @@
 
 Use **Tools → AI integrations** to let an assistant work with a database you choose. The assistant starts a local MCP companion. DataStratum holds the database connection and asks you what to share. You can verify the connection before giving the assistant any database access.
 
-**Start with Explore and one table.** The assistant can explain the visible structure without reading rows. Shared information may be retained by the assistant or sent to its provider. Use the [built-in assistant](../apps/desktop/README.md#configure-ai-providers) separately if you want to choose a provider inside DataStratum.
+**Start with Explore and one table.** The assistant can explain the visible structure without reading rows. Shared information may be retained by the assistant or sent to its provider. Use the [built-in assistant](guide/assistant.md#configure-ai-providers) separately if you want to choose a provider inside DataStratum.
 
 ## Connect once, then approve each conversation when it needs access
 
@@ -78,7 +78,7 @@ The selected object list limits metadata, relationships, navigation and object-s
 
 **Check the database role before granting SQL.** An ordinary MySQL or MariaDB reader can query other databases allowed by its privileges. PostgreSQL reads stay in the selected database and can span schemas. For a privileged login, DataStratum restricts SQL to SELECT on ordinary application tables in the reviewed database. Those tables can still contain sensitive data. Views, system objects and arbitrary functions are excluded. Use a dedicated read-only login whose table privileges match what you intend to share.
 
-In **Review database access**, check **Read-only SQL**, **SQL results** and **Access duration**. **Permission details** lists individual operations. If the inspected administrator login is appropriate, **Grant access as** followed by its role name approves that scope. **Use schema only** prepares a narrower review. Production SQL requires a separate opt-in. SQLite uses a read-only handle to the selected file. The initial SQL limits are 50 rows, 16 KiB and 10 seconds per statement. [SQL limits and role guidance](../apps/desktop/README.md#let-a-paired-client-run-its-own-read-only-sql)
+In **Review database access**, check **Read-only SQL**, **SQL results** and **Access duration**. **Permission details** lists individual operations. If the inspected administrator login is appropriate, **Grant access as** followed by its role name approves that scope. **Use schema only** prepares a narrower review. Production SQL requires a separate opt-in. SQLite uses a read-only handle to the selected file. The initial SQL limits are 50 rows, 16 KiB and 10 seconds per statement. [SQL limits and role guidance](guide/mcp-clients.md#let-a-paired-client-run-its-own-read-only-sql)
 
 ### Choose an access duration
 

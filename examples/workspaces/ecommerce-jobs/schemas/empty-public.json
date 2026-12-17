@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "fingerprint": "20fd97aac35271bd1a138ed24603f5ead11a5b077d613aade29ab2760444c133",
+  "content": {
+    "formatVersion": 1,
+    "schema": "public",
+    "coverage": "captured_scope",
+    "tables": []
+  }
+}

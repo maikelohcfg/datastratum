@@ -4,4 +4,4 @@ DataStratum builds a bounded, structured context in Rust. A provider connection 
 
 A proposal records its caller, target and native operation. The trusted desktop displays the exact SQL, identity and preconditions, records a one-time decision, and rechecks authority before execution. Uncertain writes remain unresolved until native reinspection determines the outcome. Provider credentials and database passwords stay in their native stores.
 
-[Provider implementation](../../crates/ai-provider/src/lib.rs) · [Disclosure evidence](../verification/postgres-ai-context.md) · [Proposed index evidence](../verification/postgres-ai-index-review.md) · [External data change evidence](../verification/mcp-postgres-row-proposal.md)
+[Provider implementation](../../crates/ai-provider/src/lib.rs)

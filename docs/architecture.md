@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes how DataStratum is built today, in the 0.1.x technical preview: which code owns what, where the trust boundaries are, and how a request travels from the interface to a database. It describes the code on the `main` branch. The [foundation](foundation.md#2-architecture-and-technology) describes the target architecture; [where the code differs](#where-the-code-differs-from-the-target-structure) lists the gaps. Decisions behind this design are recorded in the [architecture decision records](adr/README.md).
+This document describes how DataStratum is built today, in the 0.1.x technical preview: which code owns what, where the trust boundaries are, and how a request travels from the interface to a database. It describes the code on the `main` branch. [Structure notes](#structure-notes) list where the code is simpler than the eventual design. Decisions behind this design are recorded in the [architecture decision records](adr/README.md).
 
 ## Overview
 
@@ -154,9 +154,9 @@ Adding `-- --check` compares the output with the committed files and fails if th
 
 The activity journal (`activity.sqlite`) records operation metadata: connection, revision, session, actor (desktop or CLI), action and state, with timestamps and affected-row counts. It stores no SQL text and no values. Query history is opt-in per connection revision, keeps parameterized templates with literals removed, and expires after 1, 7 or 30 days. Private SQL drafts store exact text only when the user chooses to keep a draft. AI receipts record a digest of the endpoint and model, not the request or response.
 
-## Where the code differs from the target structure
+## Structure notes
 
-Section 2.4 of the foundation describes a target monorepo layout and says it is not a requirement to create the crates up front. The current code differs as follows:
+Crates are extracted when a responsibility has at least two real uses, not created up front. As a result:
 
 - **No driver SDK crate.** There is no `driver-sdk` crate and no shared `DatabaseDriver`/`DatabaseSession` trait. Each engine crate exposes its own API, and the host and CLI call it directly. A generic `CapabilityStatus` type exists in `crates/core` but is not yet used by the engines.
 - **Engines are top-level crates.** Engines live in `crates/<engine>` rather than `crates/drivers/`. MySQL and MariaDB share `crates/mysql`, Redis and Valkey share `crates/keyvalue`, and SQL Server is `crates/sqlserver` rather than `mssql`.
@@ -168,5 +168,5 @@ Section 2.4 of the foundation describes a target monorepo layout and says it is 
 - **No frontend packages yet.** The UI, editor, grid and chart code is in `apps/desktop/src`; `packages/contracts` is the only package.
 - **Tests sit with their code.** There is no top-level `tests/` tree. Each crate has its own tests, live database tests are marked `#[ignore]`, and the desktop, native and release checks are scripts under `scripts/` and `infrastructure/`. There is no shared cross-engine conformance harness.
 - **Dependency direction is kept by the crate graph**, not by a dedicated architecture test in CI.
-- **Documentation** lives in `docs/` as single files (`architecture.md`, `driver-development.md`) and the `adr`, `design`, `plugin-development`, `security` and `verification` folders; there is no `rfc` or `user-guide` folder. The user guides are `apps/desktop/README.md` and `apps/cli/README.md`.
+- **Documentation** lives in `docs/` as single files (`architecture.md`, `driver-development.md`) and the `adr`, `guide`, `plugin-development`, `security` and `verification` folders, with [design guidelines](design-guidelines.md) for the interface. The user guides are `docs/getting-started.md`, the desktop guide in `docs/guide/` and `apps/cli/README.md`; `apps/desktop/README.md` covers building the desktop.
 - **Examples and infrastructure.** The plugin example is `examples/markdown-export`. Docker Compose is `compose.yaml` at the root, with fixtures under `fixtures/` and `scripts/fixtures/`; `infrastructure/` holds the Linux package smoke tests.

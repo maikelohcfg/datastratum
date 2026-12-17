@@ -32,10 +32,10 @@ function accessHost() {
   };
   const expiry = minutes => typeof minutes === "number" ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
   const validDuration = minutes => [15, 60, 480, "session"].includes(minutes) || minutes === "persistent" && client.clientKeyFingerprint;
-  const archive = { namespace: "archive_quality", name: "inventory", kind: "table" };
-  const joined = { namespace: "archive_quality", name: "inventory_totals", kind: "view" };
-  const dottedNamespace = { namespace: "archive_quality.part", name: "inventory", kind: "table" };
-  const dottedName = { namespace: "archive_quality", name: "part.inventory", kind: "table" };
+  const archive = { namespace: "shop_archive", name: "inventory", kind: "table" };
+  const joined = { namespace: "shop_archive", name: "inventory_totals", kind: "view" };
+  const dottedNamespace = { namespace: "shop_archive.part", name: "inventory", kind: "table" };
+  const dottedName = { namespace: "shop_archive", name: "part.inventory", kind: "table" };
   const dottedView = { ...dottedName, kind: "view" };
   function current(scope, workspace) {
     const target = window.host.spaces.get(workspace)?.current.target;
@@ -83,7 +83,7 @@ function accessHost() {
     }
     if (command === "mcp_access_objects") {
       const scope = current(scopes.get(args.scopeId), workspace);
-      if (scope.database !== "archive_quality") throw "The earlier database is no longer selected.";
+      if (scope.database !== "shop_archive") throw "The earlier database is no longer selected.";
       return args.after === null ? { objects: [archive], next: "inventory" }
         : { objects: [joined, dottedNamespace, dottedName, dottedView], next: null };
     }
@@ -241,7 +241,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     const database = picker.getByRole("combobox", { name: /^Database/ });
     assert.equal(await database.isDisabled(), true);
     assert.equal((await calls("mcp_access_inspect")).length, 0);
-    await connection.selectOption({ label: "Quality-local · MariaDB" });
+    await connection.selectOption({ label: "Shop-local · MariaDB" });
     await page.waitForFunction(() => typeof window.host.releaseSavedConnection === "function");
     await page.evaluate(() => window.host.releaseSavedConnection());
     await database.locator("option[value=quality]").waitFor({ state: "attached" });
@@ -250,26 +250,26 @@ export async function verifyAiAccess(browser, origin, watch) {
     await database.selectOption("quality");
     await page.waitForFunction(() => typeof window.accessFixture.releaseEarlierReview === "function");
     await button("Enter database name…", wizard).click();
-    await wizard.getByLabel("Database name", { exact: true }).fill("archive_quality");
+    await wizard.getByLabel("Database name", { exact: true }).fill("shop_archive");
     await button("Use database", wizard).click();
-    const choice = wizard.getByRole("checkbox", { name: /^archive_quality\.inventory(?!_)/ });
+    const choice = wizard.getByRole("checkbox", { name: /^shop_archive\.inventory(?!_)/ });
     await choice.waitFor();
     await page.evaluate(() => window.accessFixture.releaseEarlierReview());
     await button("More objects", wizard).click();
-    await wizard.getByRole("checkbox", { name: /^archive_quality\.inventory_totals/ }).waitFor();
-    const dottedNamespace = wizard.getByRole("checkbox", { name: /^"archive_quality\.part"\.inventory\s*table$/ });
-    const dottedName = wizard.getByRole("checkbox", { name: /^archive_quality\."part\.inventory"\s*table$/ });
-    const dottedView = wizard.getByRole("checkbox", { name: /^archive_quality\."part\.inventory"\s*view$/ });
+    await wizard.getByRole("checkbox", { name: /^shop_archive\.inventory_totals/ }).waitFor();
+    const dottedNamespace = wizard.getByRole("checkbox", { name: /^"shop_archive\.part"\.inventory\s*table$/ });
+    const dottedName = wizard.getByRole("checkbox", { name: /^shop_archive\."part\.inventory"\s*table$/ });
+    const dottedView = wizard.getByRole("checkbox", { name: /^shop_archive\."part\.inventory"\s*view$/ });
     await dottedNamespace.waitFor();
     await dottedName.waitFor();
-    assert.equal(await database.inputValue(), "archive_quality");
-    assert.equal(await connection.locator("option", { hasText: "Quality-local · MariaDB" }).count(), 1);
+    assert.equal(await database.inputValue(), "shop_archive");
+    assert.equal(await connection.locator("option", { hasText: "Shop-local · MariaDB" }).count(), 1);
     const inspect = await calls("mcp_access_inspect");
-    const child = await page.evaluate(() => [...window.host.spaces].find(([, item]) => item.current.target?.database === "archive_quality")?.[0]);
+    const child = await page.evaluate(() => [...window.host.spaces].find(([, item]) => item.current.target?.database === "shop_archive")?.[0]);
     assert.equal(inspect.length, 2);
     assert.equal(inspect[1].workspace, child);
     assert.equal(inspect[1].args.workspaceId, child);
-    assert.match(inspect[1].args.sessionId, /-archive_quality-/);
+    assert.match(inspect[1].args.sessionId, /-shop_archive-/);
     const configure = wizard.getByRole("region", { name: "Configure database access", exact: true });
     assert.equal(await configure.getByRole("heading", { name: "Approved execution", exact: true }).count(), 0);
     assert.equal(await button("Review staging change", configure).count(), 0);
@@ -286,7 +286,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     assert.equal((await calls("mcp_access_review")).at(-1).args.options.objects, null);
     await button("Use schema only", review).click();
     await button("Grant access", review).waitFor();
-    await review.getByText(/All eligible objects in archive_quality/).waitFor();
+    await review.getByText(/All eligible objects in shop_archive/).waitFor();
     const broadSchemaReview = (await calls("mcp_access_review")).at(-1).args.options;
     assert.deepEqual(broadSchemaReview.capabilities, ["schema"]);
     assert.equal(broadSchemaReview.objects, null);
@@ -308,11 +308,11 @@ export async function verifyAiAccess(browser, origin, watch) {
     assert.equal(await duration.getByRole("option", { name: "No time limit for this session", exact: true }).count(), 1);
     await button("Review access", wizard).click();
     await review.getByText("2 selected objects", { exact: true }).click();
-    await review.getByText("archive_quality.inventory", { exact: true }).waitFor();
-    assert.equal(await review.getByText("archive_quality.inventory_totals", { exact: true }).count(), 0);
-    const selectedDotted = review.getByRole("listitem").filter({hasText:'archive_quality."part.inventory"'});
+    await review.getByText("shop_archive.inventory", { exact: true }).waitFor();
+    assert.equal(await review.getByText("shop_archive.inventory_totals", { exact: true }).count(), 0);
+    const selectedDotted = review.getByRole("listitem").filter({hasText:'shop_archive."part.inventory"'});
     await selectedDotted.getByText("view", {exact:true}).waitFor();
-    assert.equal(await review.getByText('"archive_quality.part".inventory', {exact:true}).count(), 0);
+    assert.equal(await review.getByText('"shop_archive.part".inventory', {exact:true}).count(), 0);
     assert.equal(await review.getByRole("checkbox").count(), 0);
     await button("Edit access", review).click();
     await preset("Develop").check();
@@ -350,12 +350,12 @@ export async function verifyAiAccess(browser, origin, watch) {
     assert.equal((await calls("mcp_access_grant")).length, 0);
     await button("Use schema only", review).click();
     await review.getByText("2 selected objects", { exact: true }).click();
-    await review.getByText("archive_quality.inventory", { exact: true }).waitFor();
-    await review.getByText('archive_quality."part.inventory"', { exact: true }).waitFor();
+    await review.getByText("shop_archive.inventory", { exact: true }).waitFor();
+    await review.getByText('shop_archive."part.inventory"', { exact: true }).waitFor();
     const selectedSchemaReview = (await calls("mcp_access_review")).at(-1).args.options;
     const selectedObjects = [
-      { namespace: "archive_quality", name: "inventory", kind: "table" },
-      { namespace: "archive_quality", name: "part.inventory", kind: "view" },
+      { namespace: "shop_archive", name: "inventory", kind: "table" },
+      { namespace: "shop_archive", name: "part.inventory", kind: "view" },
     ];
     assert.deepEqual(selectedSchemaReview.capabilities, ["schema"]);
     assert.deepEqual(selectedSchemaReview.objects, selectedObjects);
@@ -376,9 +376,9 @@ export async function verifyAiAccess(browser, origin, watch) {
     await receipt.getByText(/Schema and statistics/).waitFor();
     await receipt.getByText("MariaDB", { exact: true }).waitFor();
     await receipt.getByText("2 selected objects", { exact: true }).click();
-    await receipt.getByText("archive_quality.inventory", { exact: true }).waitFor();
-    await receipt.getByText('archive_quality."part.inventory"', { exact: true }).waitFor();
-    assert.equal(await receipt.getByText("archive_quality.inventory_totals", { exact: true }).count(), 0);
+    await receipt.getByText("shop_archive.inventory", { exact: true }).waitFor();
+    await receipt.getByText('shop_archive."part.inventory"', { exact: true }).waitFor();
+    assert.equal(await receipt.getByText("shop_archive.inventory_totals", { exact: true }).count(), 0);
     assert.equal(await receipt.getByText("SQL reach and release", { exact: true }).count(), 0);
     await receipt.getByText("Permitted operations", { exact: true }).click();
     await receipt.getByText("describe_object", { exact: true }).waitFor();
@@ -424,8 +424,8 @@ export async function verifyAiAccess(browser, origin, watch) {
 
     async function reviewReplacement(minutes = "session") {
       await button("Change permissions…").click();
-      await connection.selectOption({ label: "Quality-local · MariaDB" });
-      await database.selectOption("archive_quality");
+      await connection.selectOption({ label: "Shop-local · MariaDB" });
+      await database.selectOption("shop_archive");
       await decision("Run read-only SQL").selectOption("ask");
       await wizard.getByRole("radio", { name: "Review each result before release" }).check();
       await duration.selectOption(minutes);
@@ -484,11 +484,11 @@ export async function verifyAiAccess(browser, origin, watch) {
     assert.equal(replaced.options.automaticRelease, true);
     assert.equal(replaced.options.minutes, "session");
     assert.equal(replaced.expiresAt, null);
-    assert.equal(replaced.scope.database, "archive_quality");
+    assert.equal(replaced.scope.database, "shop_archive");
     assert.deepEqual((await calls("mcp_access_grant")).at(-1), { command: "mcp_access_grant", workspace: child,
       args: { clientId: "fixture-assistant", reviewId: `review-${approvedReviews.length}`, consent: true, acknowledgeWrite: true } });
     await button("Back to client", receipt).click();
-    const managed = page.locator(".ai-grant").filter({ has: page.getByRole("heading", { name: "Quality-local / archive_quality", exact: true }) });
+    const managed = page.locator(".ai-grant").filter({ has: page.getByRole("heading", { name: "Shop-local / shop_archive", exact: true }) });
     await managed.getByText(/No time limit for this session/).waitFor();
     await managed.getByText(/Active permissions.*Read-only SQL/).waitFor();
     await managed.getByText("Scope and operations", { exact: true }).click();
@@ -569,7 +569,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await restore.waitFor({ state: "hidden" });
     await button("Revoke remembered access…", rememberedSection).click();
     const forget = page.getByRole("dialog", { name: "Revoke remembered access?", exact: true });
-    await forget.getByText("Quality-local / archive_quality", { exact: true }).waitFor();
+    await forget.getByText("Shop-local / shop_archive", { exact: true }).waitFor();
     await button("Revoke remembered access", forget).click();
     await page.getByRole("status").getByText("Remembered access revoked.").waitFor();
     await rememberedSection.waitFor({ state: "hidden" });

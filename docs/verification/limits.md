@@ -1,0 +1,66 @@
+# Known limits
+
+These are the limits of DataStratum 0.1.0 as built from the current source. Most are deliberate bounds that keep memory and disclosure finite; DataStratum reports when it reaches one instead of truncating silently. Values are from the code and the checks recorded in this folder.
+
+## Release and platforms
+
+- No published release. Installers you build are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. There is no automatic update.
+- Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
+- Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
+- Performance targets are not met where measured. Idle memory was measured only on Apple Silicon and on Debian under emulation. On Apple Silicon the process group's resident memory was 244 MB, above the 150 MB target, although its physical footprint was 117 MB. On Debian it was about 500 MB, which emulation inflates. Windows and Intel macOS memory were not measured. The Intel macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
+- Accessibility checks are preliminary. Keyboard routes were checked in Chromium in light, dark and forced colors, and Orca 48.1 was used on Linux for the sample shop keyboard route, the close prompt and a transfer review. macOS VoiceOver and Windows screen readers were not tried, and nobody who relies on assistive technology has tested the app. See [keyboard and screen reader checks](desktop-usability.md#keyboard-and-screen-reader-checks).
+
+## Connections and sessions
+
+- At most 32 open connections in one window.
+- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, MySQL, MariaDB and MongoDB reach the server through a local forward that holds at most 32 concurrent channels per database session; the other engines open one channel per session. SQL Server routes have only been tested at the driver level, not through the desktop. MongoDB replica sets and Redis Cluster do not work through a route.
+- Saved network profiles use verified TLS by default, but every engine also offers **Plain text**, which sends database traffic unencrypted. Redis and Valkey support standalone servers only.
+- Closing a connection whose server has stopped answering was exercised on PostgreSQL only.
+- Jobs run only while the desktop is open. The CLI runs a job only when you start it.
+
+## Query editors and results
+
+- PostgreSQL editor: 512 KiB of SQL and 128 statements per run. Estimated plans with more than 256 nodes or 32 levels are refused.
+- MySQL and MariaDB editor: 1 MiB per statement, 256 columns and 16 result sets per run, a two-minute bound per run.
+- SQLite editor: 512 KiB of SQL and 128 statements, 10,000 rows and 256 columns per statement, 64 KiB per displayed value.
+- DuckDB editor: 128 KiB of SQL and 10,000 rows per result.
+- Table Data pages hold up to 1,000 rows; MySQL and MariaDB show up to 384 fields per row. A PostgreSQL cell edit is limited to 256 KiB.
+- **Save cell** saves one value at a time; several cell edits cannot be collected and applied together. On SQL Server, a save is rolled back if the row changed since it was displayed, but the desktop does not show the current values next to yours as it does on PostgreSQL, MySQL, MariaDB and SQLite; refresh the page and edit again.
+- Paging is exact on tables with a primary key or unique key, except that a row whose sort value changes between pages can appear twice or be skipped. Tables without such a key, and MongoDB collections sorted by a field you choose, page on a best-effort basis: concurrent changes can repeat or skip rows.
+- Query history keeps templates of up to 16 KiB with literal values removed, for 1, 7 or 30 days. A private SQL draft holds up to 512 KiB; anyone using your device account can read it.
+
+## Engine-specific editing
+
+- PostgreSQL table designer: new tables of up to 64 columns of common native types, constant defaults or `now()`, `CURRENT_DATE` and `gen_random_uuid()` where the type fits, a primary key and single-column UNIQUE constraints; on existing tables, one nullable column with an optional UNIQUE constraint. It does not alter or drop columns, and does not create foreign keys, CHECK constraints, secondary indexes, partitions or generated columns.
+- PostgreSQL migration planner: columns, indexes, constant defaults and CHECK constraints. It does not plan primary or foreign keys, UNIQUE or EXCLUDE constraints, expression, partial or INCLUDE indexes, type changes or `CONCURRENTLY`. Removals need a separate confirmation.
+- PostgreSQL schema snapshots cover ordinary, non-partitioned tables: up to 500 tables and 8 MiB per capture.
+- MongoDB: documents over 256 KiB are not shown in the browser, and a page holds up to 100 documents. Aggregation builds a match, group and sort pipeline.
+- Redis and Valkey: string edits replace an existing key's value up to 4,096 bytes. Scans read 256 keys per page; key names over 4 KiB are refused.
+
+## Data exchange
+
+- PostgreSQL import holds the reviewed file in memory: at most 32 MiB, 100,000 rows and 64 columns.
+- PostgreSQL backups and restores need `pg_dump` and `pg_restore` with the same major version as the server, from a release that supports `--restrict-key`: 15.14, 16.10, 17.6, any 18, or later. Archives are limited to 1 GiB.
+- Backups leave out ownership, grants, tablespace placement, publications and subscriptions. A restore creates the objects as the restoring login.
+- A backup and a restore each decode the archive to SQL for checking, limited to 64 MiB of SQL. Most databases reach this before the 1 GiB archive limit. `pg_dump` and `pg_restore` must each finish within 15 minutes.
+- Verification after a backup or restore compares definitions, row counts and a sample of up to 128 rows per table. A changed value in a row outside the sample is not detected.
+- After `pg_dump` finishes, a backup records this verification manifest. The backup fails if the database has more than 256 ordinary tables, the manifest has more than 16,000 entries or 4 MiB (each sampled column value is one entry), or a sampled row exceeds 8 KiB. For example, 13 tables of 10 columns with 128 or more rows each already exceed the entry limit.
+- Restore accepts only ordinary schema and data statements. Archives that refresh populated materialized views or contain large objects cannot be restored.
+- Exported files are private to your user account: mode 0600 on macOS and Linux, a private access list on Windows. Replacing an existing file gives it these permissions too, and drops the old file's extended attributes and tags.
+- Spreadsheet CSV has no byte order mark, so Excel may misread non-ASCII text unless you import the file as UTF-8. Excel also shows at most 15 significant digits; the file itself keeps the exact values.
+- The PostgreSQL–MySQL comparison works only for a PostgreSQL `public.customers` table and a MySQL `customers` table with one fixed seven-field mapping.
+- A transfer copies at most 64 tables, and a source snapshot is limited to 2 GiB.
+- DuckDB analytics joins one Parquet file with one DuckDB table; copies into DuckDB are limited to 100,000 rows.
+
+## AI and MCP
+
+- Only local Ollama and the Codex CLI ran against real services. OpenAI-compatible and Anthropic endpoints ran against scripted local servers.
+- Read-only SQL for external clients is available on PostgreSQL, MySQL, MariaDB and SQLite files. Each statement returns at most 200 rows and 64 KiB by default (up to 256 KiB if the grant allows) and runs for at most 30 seconds; the statement text is limited to 16 KiB.
+- The client's statements run as the saved login. On PostgreSQL that login can cancel or terminate its own other sessions, including your editor sessions on the same connection; a read-only transaction does not prevent this. The grant review warns about it. Save a separate low-privilege login for each grant to avoid it.
+- On PostgreSQL, statements that name functions such as `pg_terminate_backend` or `dblink` are refused, but the check matches names in the statement text only. A function the login can already call that runs dynamic SQL, or an extension, can still reach them.
+- On MySQL and MariaDB, a read-only transaction still allows `GET_LOCK()`, temporary tables and locking reads such as `SELECT … FOR UPDATE`. They end when the session is discarded or the time limit is reached.
+- A client can still learn something from how long a statement takes and whether it fails, even when you hold its result for review.
+- A drafted query over 4,096 bytes is withheld. A drafted SELECT can still call a function that changes data; nothing runs until you run it.
+- On Windows, restarting the app ends saved MCP grants.
+
+The [verification guide](README.md) explains how these limits were checked and how to repeat the checks.

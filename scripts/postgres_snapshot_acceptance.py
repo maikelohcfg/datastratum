@@ -17,7 +17,7 @@ import time
 from mac_mongo_acceptance import package_executable
 from postgres_desktop_fixture import ROOT, database_fixture, tls
 
-DESIGN = ROOT / "docs/design/postgres-schema-snapshot-v1"
+DESIGN = ROOT / "fixtures/probes/postgres-schema-snapshot"
 GTK = ROOT / "infrastructure/linux-smoke"
 spec = importlib.util.spec_from_file_location(
     "schema_fixture", DESIGN / "fixture_probe.py"

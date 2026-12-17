@@ -37,7 +37,7 @@ Use synthetic data only. Redact passwords, keys, tokens, connection strings, hos
 
 - We aim to acknowledge a report within seven days.
 - We will confirm whether we can reproduce the problem, discuss its severity with you, and keep you informed while a fix is prepared.
-- Security fixes are reviewed by someone other than their author and get a targeted regression test before they are merged.
+- Security fixes get a targeted regression test before they are merged. They are also reviewed by someone other than their author when a second reviewer is available; the project has one maintainer today.
 - We will publish a GitHub security advisory once a fix is available, and credit you there unless you ask us not to.
 - Please give us a reasonable chance to fix the problem before disclosing it publicly. We will agree a disclosure date with you, normally no later than 90 days after the report.
 
