@@ -14,6 +14,13 @@ Starting Codex, or a new conversation in another assistant, does nothing in Data
 
 The first call that needs access creates one request in DataStratum. Calling `request_access`, or any DataStratum tool except `get_session_context`, does this. The request appears quietly in **AI integrations**, with no code and no window. The assistant's call does not wait for you: it returns `authorization_required` at once, and the assistant is told to ask you to approve it in DataStratum. One conversation has at most one request waiting at a time.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/ai-request-dark.png">
+  <img src="../images/ai-request-light.png" width="1280" alt="The sample shop's orders table with a notice at the bottom of the window: Codex is requesting access to DataStratum, with Review request and Dismiss buttons.">
+</picture>
+
+*A waiting request from Codex, rendered from the built frontend in a browser with sample data.*
+
 ### Review request and the code window
 
 Choose **Review request** on the request you expect. Only then does DataStratum create a six-digit code. The code goes to the companion of that one conversation, which opens a small **DataStratum pairing** window on your screen. On macOS and Linux the window stays above other windows and does not take the keyboard from DataStratum. Type the code into DataStratum. Never send the code to the assistant or paste it into chat.
@@ -43,6 +50,13 @@ The code window also closes by itself when you confirm or reject, when the code 
 ### Pairing is not database access
 
 A paired conversation starts with no database permissions. It can call `get_session_context`, which returns an empty list until you grant access. You choose databases separately, as described below. Each paired conversation is a separate client with its own access.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/ai-integrations-dark.png">
+  <img src="../images/ai-integrations-light.png" width="1280" alt="AI integrations with Codex connected: one active session, Sample shop / main shared with Schema permission for this session, and the pairing and access events under Recent activity.">
+</picture>
+
+*Codex paired with the sample shop's schema shared for this session, rendered from the built frontend in a browser with sample data.*
 
 ### Remembered access
 

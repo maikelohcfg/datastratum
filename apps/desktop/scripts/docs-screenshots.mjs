@@ -195,14 +195,34 @@ export async function main() {
   }
 }
 
-// AI integrations before any assistant has paired: nothing is shared and no request is waiting.
+// The assistant side of the host, in one of three states set by the scene:
+// nothing paired; Codex waiting for review; or Codex paired with the sample
+// shop's schema shared for this session. Only the host's own states appear.
 export function assistantHost() {
   const upstream = window.__TAURI_INTERNALS__.invoke;
-  const view = { pending: [], clients: [], activity: [], message: "", configuration: "{}" };
+  const mode = window.docsAssistants ?? "none";
+  const id = "7c1e52a9-4d0b-4f3e-9a61-2b8d0c5e9f13", key = "5f0c9e1d".repeat(8);
+  const scope = { id: "scope-1", clientId: id, workspaceId: "sample", sessionId: "sample-session", connectionName: "Sample shop",
+    connectionId: "sample-session", connectionRevision: 0, database: "main", engine: "sqlite", environment: "local",
+    role: "read-only main file", capabilities: ["schema", "navigate"], warnings: [], productionEnabled: false };
+  const grant = { id: "3a7d09c4-1b2e-4c5f-8e6a-9d0f1b2c3d4e", clientId: id, scope, expiresAt: null, sqlGrantId: null,
+    options: { capabilities: ["schema"], objects: null, minutes: "session", caps: { maxRows: 50, maxBytes: 16384, timeoutSeconds: 10 }, automaticRelease: false },
+    operations: ["list_objects", "describe_object", "search_schema", "list_relationships"] };
+  const at = minute => `2026-12-16T15:${minute}:00Z · Client ${id.slice(0, 8)} · `;
+  const shared = mode === "shared";
+  const clients = shared ? [{ id, label: "Codex", keyFingerprint: key, clientKeyFingerprint: null, connected: true, status: "paired", grant: null }] : [];
+  const pending = mode === "request" ? [{ id, label: "Codex", keyFingerprint: key, clientKeyFingerprint: null, remainingSeconds: 540,
+    attemptsLeft: 3, codes: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:Codex", sequence: 1, dismissed: false }] : [];
+  const activity = shared ? [at("02") + "Pairing requested", at("02") + "Pairing code shown", at("03") + "Pairing confirmed",
+    at("05") + "Reviewed database access issued · Grant " + grant.id.slice(0, 8) + " · Profile sample-s r0"]
+    : mode === "request" ? [at("02") + "Pairing requested"] : [];
+  const summary = { clientId: id, clientLabel: "Codex", paused: false, queryCount: 0, sessionAllowances: [], verificationKey: key,
+    contextRequests: 1, catalog: null, access: [grant], sets: [], sql: [], pendingSql: 0, requests: [] };
   window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}, options) => {
-    if (cmd === "mcp_inbox") return { paired: 0, pending: 0, pairing: [], pairingEnded: [], clients: [] };
+    if (cmd === "mcp_inbox") return { paired: clients.length, pending: pending.length, pairing: structuredClone(pending), pairingEnded: [],
+      clients: shared ? [structuredClone(summary)] : [] };
     if (cmd === "mcp_preferences_list") return [];
-    if (cmd === "mcp_clients_state") return structuredClone(view);
+    if (cmd === "mcp_clients_state") return structuredClone({ pending, clients, persistent: [], activity, message: "", configuration: "{}", changeReceipts: [] });
     return upstream(cmd, args, options);
   };
 }
@@ -238,20 +258,26 @@ const scenes = {
   async "sample-shop-diagram"(page, button) {
     await button("Database diagram").click();
     await page.getByText("4 tables · 3 foreign keys").waitFor();
-  },  async "ai-integrations"(page, button) {
+  },
+  async "ai-integrations"(page, button) {
     await button("AI integrations").click();
-    await page.getByRole("heading", { name: "AI integrations", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Database grants · 1" }).waitFor();
+  },
+  async "ai-request"(page) {
+    await page.getByText("Codex is requesting access to DataStratum.").first().waitFor();
   },
 };
+// The assistant state each scene starts from.
+const assistants = { "ai-integrations": "shared", "ai-request": "request" };
 
 async function pictures(browser, origin, out, scheme) {
   for (const [name, scene] of Object.entries(scenes)) {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
     page.setDefaultTimeout(8000);
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
     page.on("request", request => { if (!request.url().startsWith(origin + "/")) problems.push("External request " + request.url()); });
-    await page.addInitScript({ content: `window.hostBlankFixture = true; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
+    await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
     await page.goto(origin);
     const button = label => page.getByRole("button", { name: label, exact: true });
     await button("Try a sample database").click();
