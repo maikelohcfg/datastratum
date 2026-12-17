@@ -511,8 +511,9 @@ async function exercise(browser,origin,watch,family,capture) {
     await cell("notes",2,"Empty string").dblclick();
     const text=page.getByRole("textbox",{name:"Edit notes",exact:true});
     await text.fill("cancelled");await text.press("Escape");assert.equal(await count("stage"),0);
-    await cell("notes",2,"Empty string").press("F2");await page.getByRole("checkbox",{name:"SQL NULL"}).check();
-    await button("Stage").click();await page.getByRole("gridcell",{name:/notes, row 2, Empty string, staged NULL/}).waitFor();
+    // Tab from the SQL NULL checkbox stages and moves on, like Tab in the value field.
+    await cell("notes",2,"Empty string").press("F2");const nullBox=page.getByRole("checkbox",{name:"SQL NULL"});
+    await nullBox.check();await nullBox.press("Tab");await page.getByRole("gridcell",{name:/notes, row 2, Empty string, staged NULL/}).waitFor();
     assert.equal(await count("apply"),0);await button("Discard").click();
     await page.getByText("No staged changes.",{exact:true}).waitFor();
     await cell("exact_value",1,original).press("Enter");await dialog("Inspect value").getByText(original,{exact:true}).waitFor();await button("Done").click();

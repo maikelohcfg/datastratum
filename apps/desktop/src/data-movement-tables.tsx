@@ -313,7 +313,7 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
               }}>
                 <option value="" disabled>Choose an action</option>
                 <option value="copy">Map to existing {kind}</option>
-                {kind !== "keyspace" && (!repair || action === "create") && <option value="create" disabled={repair}>Create missing {kind}</option>}
+                {kind !== "keyspace" && (!repair || action === "create") && <option value="create">Create missing {kind}</option>}
                 <option value="skip">Skip this {kind}</option>
               </select></label>
               {action === "copy" && <label>Existing destination {kind}<select value={destination ? objectKey(destination) : ""} disabled={disabled}
@@ -324,7 +324,7 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
                   <option value={objectKey(destination)} disabled>{objectName(destination)} (no longer available)</option>}
                 {candidates.map(table => <option key={objectKey(table)} value={objectKey(table)}>{objectName(table)}</option>)}
               </select></label>}
-              {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || repair || !namespace}
+              {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || !namespace}
                 onChange={event => update({ createName: event.currentTarget.value })}/></label>}
               {action === "copy" && <WriteModeSelect name={`Write mode for this ${kind}`} value={options.writeMode ?? ""}
                 kind={kind} defaultMode={repair ? undefined : defaultMode} disabled={disabled} choose={mode => update({ writeMode: mode })}/>}

@@ -289,8 +289,8 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
     {problem && <p className="live-diagram-notice" role="alert">{problem}</p>}
     {layout.unavailable && <p className="live-diagram-notice" role="status">Layout moves are kept in this diagram because local storage is unavailable.</p>}
     {(live || serverSearch) && <div className="live-diagram-toolbar">
-      {kind !== "file" && <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
-        search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>}
+      <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
+        search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>
       <div className="live-diagram-views" role="group" aria-label="Diagram view">
         <button className="live-diagram-button" aria-pressed={view === "diagram"} onClick={() => setView("diagram")}>Diagram</button>
         <button className="live-diagram-button" aria-pressed={view === "catalog"} onClick={() => setView("catalog")}>Catalog list</button>
