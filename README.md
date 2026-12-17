@@ -1,6 +1,6 @@
 # <img src="apps/desktop/src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> DataStratum
 
-DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer, connects directly to the databases you choose, and shows you every change before it is applied.
+DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer and connects directly to the databases you choose. Inserts, deletes, imports, migrations and transfers are shown for review before anything is written.
 
 > **Technical preview · 0.1.0.** There is no published release yet. You build it from source, and the installers are not signed. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
 
@@ -16,7 +16,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 - **One window for nine engines.** Connect to PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, DuckDB, MongoDB, Redis and Valkey, with several connections open at once.
 - **Query.** Write SQL in tabs, run a statement, a selection or the whole tab, and read results with their native types. PostgreSQL adds parameters, estimated plans, history and a query builder.
-- **Browse and edit.** Filter, sort and follow foreign keys in a table. Changes are staged and shown as SQL with its parameters. Nothing is written until you apply them.
+- **Browse and edit.** Filter, sort and follow foreign keys in a table. **Save cell** writes one edited value at once. Inserts, deletes and changes to several rows are shown as SQL with their parameters and written only when you apply them.
 - **Move data.** Export to CSV, JSON or Parquet. Transfer tables between engines after reviewing what will be written and how matching rows are handled.
 - **Schema work for PostgreSQL.** Capture snapshots, compare schemas, review an ordered migration plan, apply it and verify the result. Back up and restore with `pg_dump` and `pg_restore`. Draw a diagram of the tables.
 - **Local analytics.** Query DuckDB files and Parquet files, join them and draw basic charts.
@@ -44,7 +44,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 - **No account, server or telemetry.** Connections go straight from your computer to your databases. Fresh installs on Ubuntu and Fedora made no network connections at startup.
 - **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
 - **Connections are verified.** TLS checks the server certificate and hostname by default. SSH routes use your SSH agent and a bastion host key you confirm.
-- **You review every change.** Edits, imports, migrations and transfers show what will run and where. Nothing is written until you confirm.
+- **Larger changes are reviewed first.** Inserts, deletes, imports, migrations and transfers show what will run and where, and nothing is written until you confirm. A single cell edit is written when you choose **Save cell**. On a server connection marked **Production**, the cell edit is shown for review first. SQLite and DuckDB files have no such label, so a cell edit in a file opened for writing is always written at once. MongoDB and Redis or Valkey edits are always staged and reviewed.
 - **Unclear outcomes are reported.** If a connection drops during a commit, DataStratum says the result is unknown and lets you check with a fresh read. It never retries a write on its own.
 - **Files open read-only.** SQLite and DuckDB files need an explicit choice before anything is written. Parquet files are never written.
 - **AI sees only what you allow.** You review each request to a model before it is sent. An MCP client sees only the database you choose, for as long as you choose, and you can revoke its access at any time.
@@ -53,7 +53,7 @@ The [architecture](docs/architecture.md) and [threat model](docs/security/threat
 
 ## Install and first launch
 
-There are no downloads yet. [Build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
+Releases will be published on the **Releases** page of the project's GitHub repository, with a checksum for each file. There are no downloads yet. [Build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
 
 | System | Install | First launch |
 | --- | --- | --- |
@@ -70,10 +70,10 @@ The sample shop is a small temporary SQLite database with fictional customers an
 
 1. Start DataStratum and choose **Try a sample database → View orders**.
 2. Choose **Filter rows → Add filter**, pick **status**, enter `Shipped` and choose **Apply filter**. Orders 101 and 103 remain.
-3. Double-click **Shipped** on order 101, enter `Pending` and choose **Stage**. Choose **Review changes** to see the exact change, then **Back to data → Discard**.
+3. Double-click **Shipped** on order 101, enter `Pending` and choose **Save cell**. The sample is not a production connection, so the value is written at once and order 101 leaves the filtered list. Remove the filter to see it with its new status.
 4. In Explorer, open **Database diagram** under **Sample shop** to see how orders, customers and products are linked.
 
-<!-- Screenshot: the review of the staged change to order 101. Suggested file: docs/images/sample-review.png -->
+<!-- Screenshot: the most convincing view from the getting-started guide after the merge, for example the database diagram. Suggested file: docs/images/sample-diagram.png -->
 
 Disconnecting the sample shop discards it. [Getting started](docs/getting-started.md) continues with a query and with your own data.
 
