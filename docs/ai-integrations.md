@@ -14,6 +14,8 @@ Use **Tools → AI integrations** to let an assistant work with a database you c
 
 Closing the code window, dismissing the notice and rejecting the request are different. Closing the window or dismissing the notice keeps the request: review it later from **Manage**. Only **Reject** ends it. The window also closes by itself when you confirm or reject, when the code or request expires, after three wrong codes or five codes, or when DataStratum or the assistant quits. An unreviewed request ends after 10 minutes.
 
+An app that supports MCP sign-in over HTTP, such as the Codex CLI, can also sign in once. You type a code from its browser page and trust it for one session, for 24 hours or until you revoke it. It then connects without a code, and each session still starts without database access. Assistant sign-in is off until you turn it on under **Trusted assistants**, and it is not available on Windows yet. [Trust an assistant that signs in](guide/mcp-clients.md#trust-an-assistant-that-signs-in)
+
 Several requests from the same kind of assistant are shown together. Approve or reject each one: every conversation is a separate process with its own access. A rejected conversation cannot ask again, and another conversation with the same assistant name cannot ask for one minute. At most 16 requests wait at once, and each conversation can start at most three requests.
 
 | App | Manual setup if needed |
@@ -84,7 +86,7 @@ In **Review database access**, check **Read-only SQL**, **SQL results** and **Ac
 
 Choose **15 minutes**, **1 hour**, **8 hours** or **No time limit for this session**. The last choice lasts until you revoke access or the assistant or database disconnects. Use it to work through the day with a client such as Codex. Statement limits still apply. The assistant can run queries without prompts when you choose **Allow** for read-only SQL and **Share automatically** for results.
 
-For a saved server database or set, **Until revoked** appears when the paired client proves its identity with a signing key. SQLite file shares and standalone SQL grants offer session-scoped durations only. The separate PostgreSQL table, comparison and one-use workflows keep their own expiry choices.
+For a saved server database or set, **Until revoked** appears when the paired client proves its identity with a signing key. An assistant you trust after sign-in has no such key, so its database access always ends with its session. SQLite file shares and standalone SQL grants offer session-scoped durations only. The separate PostgreSQL table, comparison and one-use workflows keep their own expiry choices.
 
 Remembered access can resume after restart only for the original verified assistant registration and matching open database connection, login and privileges. Open the original saved connection yourself. DataStratum never reopens it or retrieves credentials automatically for restoration. In a new window, use **Manage → Remembered access → Restore access** if needed. A new pairing, key or changed target needs a fresh review.
 
@@ -128,7 +130,9 @@ The AI button shows activity and the number of waiting decisions. For an **Ask f
 
 Under **Manage**, **Allowed for this session** shows temporary tool approvals and the databases they cover. **Pause assistant access** clears those approvals, stops new work and withdraws pending results. Resume restores access that is still valid. Expiry keeps running while paused. Check **Recent activity** for decisions. You can pause an assistant with access remembered until revoked even while it is disconnected. Pausing cannot retract results already delivered or undo a query already run.
 
-After restoring DataStratum's data from a backup, review AI integrations under **Manage**. A backup can hold assistant approvals and grants that you revoked after it was taken, and the assistant still has its own key. On macOS the approval store, which also holds Recent activity, is excluded from Time Machine, so a Time Machine restore makes assistants pair again; other backup tools may still copy it.
+Use **Trusted assistants** to end one session of an assistant that signed in, or to revoke its trust and end all its sessions.
+
+After restoring DataStratum's data from a backup, review **Trusted assistants**, and AI integrations under **Manage**. A backup can hold assistant approvals and grants that you revoked after it was taken, and the assistant still has its own key. On macOS the approval store, which also holds Recent activity, is excluded from Time Machine, so a Time Machine restore makes assistants pair again; other backup tools may still copy it.
 
 Recent activity keeps each journal entry for 30 days, within 4 MiB for the activity journal and 4 MiB for the SQL journal. A burst of requests, or repeated session context and discovery, cannot remove an assistant's earlier disclosures sooner: those keep small windows of their own and are still counted in each grant's summary. When older entries leave, the list says how many. Each grant keeps a summary of its disclosures, rows and bytes, with the first and last time, for as long as the grant or its remembered approval exists.
 
@@ -155,6 +159,7 @@ Use **Revoke database access…** for an independent share or **Revoke client ac
 | `authorization_required` | The conversation is not approved yet. Review its request in DataStratum, then ask the assistant to call `get_session_context`. |
 | Verification still waiting | Run the test prompt after opening verification, in the same paired session. With multiple sessions on a registration, keep only the intended session connected for the check. |
 | No databases or an old handle | Check the grant, session and expiry. Ask the assistant to refresh its session context after access changes. |
+| A trusted assistant asks to sign in again | Its trust ended or covered one session. Check **Trusted assistants**, then run its login command again. |
 | Remembered access stays offline | Reconnect the original signing client, open the matching saved database with the original login, and check whether access is paused. Use **Restore access** from the window holding the connection. |
 | A database is already shared | Check existing grants on this connection. Choose **Change permissions** to review a replacement. For a whole-server policy, resolve overlapping user database grants first. |
 | A new database is missing | Check the set mode and exclusions. Refresh a future set and read any notice. Ask the assistant to follow every `nextAfter` page. |

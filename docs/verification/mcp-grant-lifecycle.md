@@ -95,6 +95,33 @@ Not run:
 - The fixture database suites that pair through `mcp_integration.rs`, `mcp_sql_integration.rs`, `mcp_reconnect_integration.rs`, `mcp_comparison_integration.rs` and `mcp_row_integration.rs`. They compile with the fixtures feature, but no database fixture was started.
 - An exhausted file-descriptor table, which was not provoked.
 
+## Trusted assistants
+
+December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · Rust 1.96.1 · Chromium 149.0.7827.55.
+
+[ADR-027](../adr/0027-trusted-assistants.md) describes the design and its security review. Trust applies to assistants that sign in over HTTP. The STDIO companion always pairs with a code.
+
+- `python3 scripts/mcp_trust_acceptance.py` used the installed Codex CLI with an isolated `CODEX_HOME` and no model call, the real companion, and the real endpoint, trust store and client registry on the desktop test runtime with a temporary SQLite file. It passed four times in a row:
+  - Codex signed in once with a typed code and 24-hour trust. Two conversations then connected without a code and without a database.
+  - A 15-minute SQL grant to one conversation returned one row after the operator released it. The other conversation could not use that grant.
+  - After the grant expired, the query was refused. The session and its trust stayed.
+  - Ending one session left the other one connected.
+  - A conversation through the companion created a pairing request and no trust.
+  - After Codex and the endpoint restarted, two new conversations connected without a code and without a database.
+  - Revoking trust ended both. A new Codex process could not connect.
+
+  The test moved the grant's clock to its end instead of waiting 15 minutes. It took the code from the sign-in page and passed it to the desktop host directly, so no one typed it in the window.
+- `trust_never_widens_database_access` covers the same rules with a test client. It adds a second app that signs in under the same name: it gets a separate trust, cannot use the first app's grant, and stays connected when the first trust is revoked.
+- `crates/assistant-endpoint/tests/codex/codex_acceptance.py` passed 27 of 27 checks against the endpoint alone, including simultaneous token refreshes from two Codex processes.
+- The browser groups `assistant-sign-in` and `trusted-assistants` covered the screens against a simulated desktop: the explicit choice of duration, a wrong code, denying, ending one session, revoking trust, a revocation that could not be saved, a port in use, and a window of 760 by 500.
+- In the debug app with isolated state, assistant sign-in was off at first. After it was turned on, `codex mcp login` appeared under **Pending requests** and in the notice at the bottom, and the status bar counted it. The review offered three durations with none selected, and **Trust app** stayed disabled. The sign-in nobody approved ended by itself and left no trust. With sign-in on, the real companion still created a pairing request. Turning sign-in off closed the local address and left that request in place.
+
+Not run:
+- Typing the code in the packaged app, and the steps after it in that window.
+- Linux and Windows desktops. Assistant sign-in is not available on Windows.
+- A connection from a second macOS user. Two users were exercised on Linux against the endpoint alone.
+- Waiting 24 hours for trust to end, a power loss during a save, and a restore from Time Machine.
+
 ## Repeat the checks
 
 Use the [fixture instructions](../../fixtures/README.md) and the [contributor checks](../../CONTRIBUTING.md#run-the-checks). The server runner accepts `--test-binary` with the matching DuckDB runtime on the library path to reuse a desktop fixture build.
@@ -106,8 +133,9 @@ python3 scripts/check-server-explorer.py --ai-sets --engine all
 python3 scripts/mcp_sql_acceptance.py
 python3 scripts/mcp_sql_acceptance_mysql.py
 python3 scripts/mcp_codex_acceptance.py --pairing
+python3 scripts/mcp_trust_acceptance.py
 pnpm desktop:build
-pnpm desktop:test shell ai-access ai-database-sets assistant-inbox assistant-engines ai-native-choices mcp-clients mcp-catalog mcp-comparison mcp-query mcp-rows mcp-change mcp-sql
+pnpm desktop:test shell ai-access ai-database-sets assistant-inbox assistant-engines ai-native-choices mcp-clients mcp-catalog mcp-comparison mcp-query mcp-rows mcp-change mcp-sql assistant-sign-in trusted-assistants
 pnpm tauri build --debug --bundles app --ci -- --locked --offline
 app=target/debug/bundle/macos/DataStratum.app/Contents/MacOS/datastratum-desktop
 python3 scripts/macos_mcp_desktop.py "$app" --administrator-codex

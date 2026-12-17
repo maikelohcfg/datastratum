@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import signal
@@ -17,7 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-import queue
 import urllib.error
 import urllib.request
 
@@ -160,6 +160,8 @@ def agent():
                 codex.pop(ask["name"]).close()
             print(json.dumps(reply), flush=True)
     finally:
+        if login and login.proc.poll() is None:
+            login.proc.kill()
         for client in codex.values():
             client.close()
 

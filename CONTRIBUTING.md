@@ -46,7 +46,7 @@ Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLi
 | `crates/application` | Shared application services: editor sessions, table browsing, comparison |
 | `crates/postgres`, `mysql`, `sqlite`, `sqlserver`, `mongodb`, `keyvalue`, `duckdb` | One crate per engine family |
 | `crates/results`, `profiles`, `credentials`, `activity`, `workspace`, `export`, `export-jobs`, `import` | Bounded result pages, saved profiles, credential storage, redacted history, portable workspaces and data exchange |
-| `crates/mcp-bridge`, `plugin-host`, `ai-provider` | External MCP companion, formatter plugin host, optional AI providers |
+| `crates/mcp-bridge`, `assistant-endpoint`, `plugin-host`, `ai-provider` | External MCP companion, optional assistant sign-in over loopback HTTP, formatter plugin host, optional AI providers |
 | `packages/contracts` | TypeScript contracts generated from Rust; do not edit by hand |
 | `fixtures`, `scripts/fixtures`, `compose.yaml` | Disposable database fixtures |
 | [`scripts`](scripts/README.md) | Choose a check, find its prerequisites and see which commands can change data |

@@ -71,6 +71,13 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - A client can still learn something from how long a statement takes and whether it fails, even when you hold its result for review.
 - A drafted query over 4,096 bytes is withheld. A drafted SELECT can still call a function that changes data; nothing runs until you run it.
 - On Windows, restarting the app ends saved MCP grants.
+- Trusting an assistant works only for apps that sign in to DataStratum's local HTTP address. Only the Codex CLI 0.159.2 was tested, on macOS. An assistant that starts the `datastratum-mcp` companion pairs with a code in each conversation.
+- Assistant sign-in is not available on Windows. On Linux its tests ran in a container, not in the desktop app.
+- Database access of a trusted assistant always ends with its session. DataStratum cannot remember it for the next one.
+- If DataStratum cannot read its saved sign-in port, it needs a new one. Assistants that signed in before must be set up and trusted again.
+- DataStratum shows the address and the login command for assistant sign-in. It does not edit the assistant's configuration for it.
+- Sign-ins, revoked trust and reused tokens are not in the saved recent activity. **Trusted assistants** lists recent ends until DataStratum closes. The start of each trusted session is in recent activity.
+- While DataStratum is closed, another account on the same computer can take the sign-in port, receive the assistant's requests and tokens, and answer in DataStratum's place. The tokens do not open DataStratum from that account. Keep assistant sign-in off on shared computers.
 - The Codex adapter was tested with Codex 0.159.2 and switches off a fixed list of Codex abilities. Newer versions are accepted. An ability that a newer Codex adds is not on that list and could be used within a turn before DataStratum sees it.
 
 The [verification guide](README.md) explains how these limits were checked and how to repeat the checks.

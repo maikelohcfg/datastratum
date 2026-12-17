@@ -4,7 +4,7 @@ A paired MCP client such as Codex or Claude Code can see only what you grant it.
 
 ## Pair an external MCP client
 
-Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. You set this up once per app. After that, each conversation that needs DataStratum asks you for approval separately, unless you chose to [remember an assistant](#remembered-access) that proves its own signing key. Codex and Claude Code hold no such key.
+Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. You set this up once per app. After that, each conversation that needs DataStratum asks you for approval separately, with two exceptions: an app you [trust after it signs in](#trust-an-assistant-that-signs-in), and an assistant that proves its own signing key and has [remembered access](#remembered-access). Codex and Claude Code hold no such key.
 
 ### When the assistant starts
 
@@ -62,7 +62,36 @@ A paired conversation starts with no database permissions. It can call `get_sess
 
 An assistant can return without asking only if it proves its own signing key. It also needs an approval you chose to keep **Until revoked** on a saved server connection. Then the next conversation with that key resumes without a new request or code. Its access returns when you open the matching saved connection with the same login and privileges. Only one conversation with that key can be connected at a time.
 
-Stock clients such as Codex hold no signing key. Each new conversation pairs again, and its access lasts at most for that conversation. A copied configuration or a matching assistant name carries no access.
+Stock clients such as Codex hold no signing key. Through the companion, each new conversation pairs again, and its access lasts at most for that conversation. A copied configuration or a matching assistant name carries no access.
+
+### Trust an assistant that signs in
+
+An app that supports MCP sign-in over HTTP can connect without a code after you trust it once. Only the Codex CLI was tested. This is separate from the companion: an app that starts the `datastratum-mcp` companion always pairs with a code, even when it uses the name of an app you trust. Assistant sign-in is not available on Windows yet.
+
+Trust only recognizes the app. It shares no database. Every session of a trusted assistant starts without database access, and you choose access for each session under **Manage**.
+
+1. Open **Tools → AI integrations**. Under **Trusted assistants**, choose **Turn on assistant sign-in**. It is off until you do this. DataStratum then listens on an address on this computer, `http://127.0.0.1:` and a port it keeps. It refuses connections from other user accounts. Keep sign-in off on a computer that other people use at the same time: while DataStratum is closed, another account could take that port and answer the assistant in its place.
+2. Choose **Set up an assistant**. In `config.toml` in your Codex home folder, put the shown entry in place of any existing `datastratum` section. The entry holds only the address, not a secret. Do not commit it to a project.
+3. Run `codex mcp login datastratum` in a terminal. Your browser shows a page with a six-digit code.
+4. In DataStratum, choose **Review sign-in** on the sign-in you just started. Type the code from the browser page, choose how long to trust the app, and choose **Trust app**. Nothing is chosen for you. Never send the code to the assistant.
+
+| Choice | The app connects without a code | It ends when |
+| --- | --- | --- |
+| **This session only** | For one conversation | That conversation ends, stays unused for 30 minutes, or DataStratum closes |
+| **For 24 hours** | For every conversation in that time, also after a restart | 24 hours pass, or you revoke it |
+| **Until I revoke it** | For every conversation, also after a restart | You revoke it |
+
+A sign-in waits five minutes and allows three wrong codes. At most four wait at once. The name on a sign-in is chosen by the app, so approve only one you just started. Signing in again creates a separate trust that needs its own approval, whatever its name.
+
+**Trusted assistants** lists each trust with its open sessions:
+
+- **End session** stops one conversation, its database access and its running work. The other conversations continue. The app can open a new session without a code, and that session starts without database access.
+- **Revoke trust…** ends all sessions of that trust and their database access. The app must sign in again. If DataStratum cannot save the revocation, it says so and keeps trying: leave it open until the trust leaves the list.
+- **Turn off assistant sign-in…** ends every trusted session and closes the address. Trust for 24 hours or until revoked stays saved and works again when you turn sign-in on.
+
+When database access expires, the assistant loses that database and stays trusted. Ending trust cannot recall information the assistant already received. A session with no requests for 30 minutes ends on its own.
+
+Restoring DataStratum's data from a backup can restore trust that you revoked after the backup was taken. Review the list after a restore. On macOS the trust store is excluded from Time Machine. On Linux, leave the `assistant-trust` folder in DataStratum's data folder out of your backups.
 
 ### Pause, Forget and Revoke
 
@@ -77,6 +106,9 @@ Stock clients such as Codex hold no signing key. Each new conversation pairs aga
 - **The code did not match.** Check that you are reading the window of the request you reviewed. A new code keeps the remaining wrong attempts.
 - **The assistant says DataStratum is not accepting a request.** Check recent activity in DataStratum for the reason: a rejection, three requests from that conversation, a recent rejection of that name, or 16 waiting requests. Start a new conversation if this one was rejected or used its requests.
 - **`authorization_required` after you confirmed.** Ask the assistant to call `get_session_context` again in the same conversation. A different conversation needs its own approval.
+- **The sign-in does not appear.** Check that **Trusted assistants** shows **Sign-in on**. A sign-in ends after five minutes: run the login command again.
+- **Sign-in stopped, the port is in use.** Another program holds the address. Stop the assistants that use it before you go on, because they may be talking to that program. Close the other program and choose **Try again**.
+- **A trusted assistant asks to sign in again.** Its trust ended, or it was for one session only. Run the login command again.
 - **Remembered access does not return.** Open the original saved connection with the same login, check that access is not paused, and close other conversations of that assistant.
 
 ### After pairing

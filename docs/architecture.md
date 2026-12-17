@@ -62,6 +62,7 @@ Each engine crate depends on `core` and not on the others at runtime. The [drive
 | `apps/desktop/src-tauri` | The desktop host: Tauri commands, workbench session state, native credential dialogs, SSH tunnels, file pickers, scheduler, AI and MCP hosts | `datastratum-desktop` |
 | `apps/cli` | Headless commands (see [CLI](#cli)) | `datastratum` |
 | `crates/mcp-bridge` | The external MCP companion and its authenticated link to the desktop | `datastratum-mcp` |
+| `crates/assistant-endpoint` | The optional loopback HTTP address where assistants sign in: OAuth, token rotation, peer-owner check and session routing. It has no database access. | none |
 | `crates/plugin-host` | Installation, verification and execution of formatter plugins | none |
 | `crates/ai-provider` | Bounded requests to an Ollama chat endpoint | none |
 
@@ -93,6 +94,10 @@ The frontend calls the host through small per-feature modules (`apps/desktop/src
 `datastratum-mcp serve --transport stdio` is launched by an external MCP client and speaks MCP over STDIO. It holds no database connections of its own: it forwards each tool call to the running desktop over a local link (a Unix socket in an owner-only directory with peer UID checks, or a Windows named pipe with a single-account DACL and process checks), framed at 8 KiB. The desktop and companion authenticate each other with Ed25519 signatures; a new external client is paired by a code shown in a native window, and paired clients can resume. If the desktop is not running, calls fail with `application_not_running`.
 
 Tools such as `list_objects`, `compare_schemas`, `execute_read_query`, `explain_query`, `open_in_editor` and `propose_data_changes` operate only within grants the desktop operator issued, and database changes need a one-time approval in the desktop. The operator chooses a duration, whether to review each operation and how to release SQL results. Remembered access needs a verified client key and a fresh match to an already open connection. Privileged SQL accounts use a limited SELECT grammar and engine-specific table checks. See [ADR-011](adr/0011-external-mcp-pairing.md), [ADR-024](adr/0024-ai-integrations.md) and [ADR-025](adr/0025-assistant-grant-lifetime.md).
+
+### Assistant sign-in
+
+An assistant that supports MCP authorization over HTTP can connect without the companion. This is off until the operator turns it on, and is not available on Windows. The desktop then listens on `127.0.0.1` only, checks that each connection comes from the desktop's own OS user, and runs an OAuth 2.1 authorization server for public clients with PKCE and rotating refresh tokens. The operator approves each sign-in by typing the code from the browser page and chooses how long to trust it. Each HTTP session runs the same MCP server as the companion inside the desktop, as its own client with its own grants. Trust identifies the assistant and opens no database. Token digests and revocations are kept in `assistant-trust/` in the private state directory. See [ADR-027](adr/0027-trusted-assistants.md).
 
 ### Plugin workers
 

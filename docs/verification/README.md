@@ -1,6 +1,6 @@
 # Verification guide
 
-These records say what DataStratum 0.1.0 has been tested against, what it does not do yet, and how to repeat the checks. They describe tests run between 25 November and 16 December 2026; each record names its platform and versions. Nothing here claims support for a platform, engine or version that is not listed.
+These records say what DataStratum 0.1.0 has been tested against, what it does not do yet, and how to repeat the checks. They describe tests run between 25 November and 17 December 2026; each record names its platform and versions. Nothing here claims support for a platform, engine or version that is not listed.
 
 The detailed logs and receipts of these runs are from before publication and are not in this repository. These pages summarize them, so a listed version shows what was run, not a record you can inspect here. To confirm a version yourself, repeat its check as described below.
 
