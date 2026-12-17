@@ -171,7 +171,7 @@ impl Endpoint {
                     writable: !column.generated,
                     updatable: !column.generated,
                     defaulted: column.default.is_some(),
-                    generated: column.generated,
+                    changes_itself: column.generated,
                 })
                 .collect(),
             primary_key: relation.primary_key.clone(),

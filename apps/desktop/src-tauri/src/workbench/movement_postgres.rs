@@ -196,7 +196,7 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
                     && !column.generated
                     && data_type != DataType::Unsupported,
                 defaulted: column.has_default || column.identity || column.generated,
-                generated: column.generated,
+                changes_itself: column.generated,
                 data_type,
             }
         })

@@ -201,6 +201,13 @@ impl Field {
         }
     }
 
+    /// ON UPDATE CURRENT_TIMESTAMP, which MySQL prints as
+    /// `DEFAULT_GENERATED on update CURRENT_TIMESTAMP(6)` and MariaDB as
+    /// `on update current_timestamp(6)`.
+    pub fn updates_itself(&self) -> bool {
+        self.extra.to_ascii_lowercase().contains("on update")
+    }
+
     pub fn automatic(&self) -> bool {
         self.extra
             .split_ascii_whitespace()

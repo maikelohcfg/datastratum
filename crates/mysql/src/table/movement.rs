@@ -32,8 +32,10 @@ pub struct MovementColumn {
     pub writable: bool,
     pub updatable: bool,
     pub defaulted: bool,
-    /// Computed by the server from other columns.
-    pub generated: bool,
+    /// The server sets the value itself when other columns change: a
+    /// generated column, or ON UPDATE CURRENT_TIMESTAMP. Such a column can
+    /// still be writable.
+    pub changes_itself: bool,
     pub text_chars: Option<u64>,
     pub text_bytes: Option<u64>,
     pub supported: bool,
@@ -221,7 +223,7 @@ async fn observed_table(
             defaulted: field.has_default && !implicit_nulls.contains(&field.name)
                 || field.generated
                 || field.automatic(),
-            generated: field.generated,
+            changes_itself: field.generated || field.updates_itself(),
             text_chars: field.text_chars,
             text_bytes: field.text_bytes,
             supported: field.kind != Kind::Unsupported,

@@ -244,7 +244,7 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
                 writable: column.writable && data_type != DataType::Unsupported,
                 updatable: column.updatable && data_type != DataType::Unsupported,
                 defaulted: column.defaulted,
-                generated: column.generated,
+                changes_itself: column.changes_itself,
                 data_type,
             }
         })

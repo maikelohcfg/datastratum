@@ -156,9 +156,10 @@ pub(crate) struct Column {
     pub writable: bool,
     pub updatable: bool,
     pub defaulted: bool,
-    /// Computed by the server from other columns, such as a stored generated
-    /// column, a computed column or a SQL Server period column.
-    pub generated: bool,
+    /// The database sets the value itself when other columns change: a
+    /// generated or computed column, a SQL Server period column, or a MySQL
+    /// ON UPDATE CURRENT_TIMESTAMP column. Such a column can still be writable.
+    pub changes_itself: bool,
 }
 
 impl Column {
@@ -231,7 +232,7 @@ impl Table {
             self.columns
                 .iter()
                 .find(|column| &column.name == name)
-                .is_none_or(|column| column.generated)
+                .is_none_or(|column| column.changes_itself)
         };
         let mut issues = Vec::new();
         for column in mapped.iter().filter(|name| !match_columns.contains(name)) {
@@ -243,12 +244,11 @@ impl Table {
                         reference.through,
                         display_identifier(column),
                     ));
-                } else if let Some(generated) = reference.columns.iter().find(|name| derived(name))
-                {
+                } else if let Some(changing) = reference.columns.iter().find(|name| derived(name)) {
                     issues.push(format!(
-                        "Updating {} could change the generated column {} and so rows in other tables through {}. To add new rows, choose Insert missing or Append.",
+                        "Updating {} could change {}, a column the database updates itself, and so rows in other tables through {}. To add new rows, choose Insert missing or Append.",
                         display_identifier(column),
-                        display_identifier(generated),
+                        display_identifier(changing),
                         reference.through,
                     ));
                 }
