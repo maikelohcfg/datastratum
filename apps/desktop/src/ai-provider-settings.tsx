@@ -21,9 +21,15 @@ type Form = { id: string | null; kind: AiProviderKind; label: string; endpoint: 
 const blank = (kind: AiProviderKind, codexPath: string | null): Form =>
   ({ id: null, kind, label: kindLabels[kind], endpoint: kind === "codex" ? codexPath ?? "" : defaultEndpoints[kind], model: "" });
 
-export function Badges({ local, experimental }: { local: boolean; experimental: boolean }) {
+// The host accepts plain HTTP only for a literal loopback address. Such an endpoint that the host
+// does not count as local is an OpenAI-compatible server that may forward requests elsewhere.
+export const forwards = (local: boolean, endpoint: string) => !local && /^http:\/\//i.test(endpoint);
+export const forwardsText = "Local endpoint. DataStratum cannot see where it forwards requests.";
+
+export function Badges({ local, experimental, endpoint }: { local: boolean; experimental: boolean; endpoint: string }) {
   return <span className="aip-badges">
-    <span className={"aip-badge" + (local ? "" : " remote")}>{local ? "On this device" : "Leaves this device"}</span>
+    <span className={"aip-badge" + (local ? "" : " remote")} title={forwards(local, endpoint) ? forwardsText : undefined}>
+      {local ? "On this device" : forwards(local, endpoint) ? "Local endpoint" : "Leaves this device"}</span>
     {experimental && <span className="aip-badge experimental">Experimental</span>}
   </span>;
 }
@@ -92,13 +98,14 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
     {settings && <label className="ai-check aip-local"><input type="checkbox" checked={settings.localOnly} disabled={!!busy}
       onChange={e => void run("Updating local-only mode", () => setLocalOnly(e.target.checked),
         e.target.checked ? "Providers that leave this device are hidden." : "Remote providers can be selected again.")}/>
-      Local providers only <small>Hide every provider that sends requests off this device, wherever a request is reviewed.</small></label>}
+      Local providers only <small>Hide every provider that may send requests off this device, wherever a request is reviewed. This includes local OpenAI-compatible endpoints, which can forward requests.</small></label>}
     {settings && <ul className="aip-list" aria-label="Configured providers">
       {settings.providers.map(p => <li key={p.id} aria-current={form?.id === p.id ? "true" : undefined}>
-        <div className="aip-row"><strong>{text(p.label)}</strong><Badges local={p.local} experimental={p.experimental}/></div>
+        <div className="aip-row"><strong>{text(p.label)}</strong><Badges local={p.local} experimental={p.experimental} endpoint={p.endpoint}/></div>
         <div className="aip-meta"><span>{kindLabels[p.kind]}</span><code>{text(p.endpoint)}</code><span>{p.model ? <>Model <code>{text(p.model)}</code></> : "No model selected"}</span>
           <span>{keyText[p.key]}</span></div>
         <p className={p.available ? "aip-ok" : "aip-warn"}>{p.available ? "Available for review" : text(p.status)}</p>
+        {p.available && forwards(p.local, p.endpoint) && <p className="aip-warn">{forwardsText}</p>}
         <div className="ai-actions"><button disabled={!!busy} onClick={() => edit(p)} aria-label={"Edit " + p.label}>Edit</button>
           {p.key !== "notRequired" && <button disabled={!!busy} aria-label={(p.key === "stored" || p.key === "session" ? "Replace API key for " : "Enter API key for ") + p.label}
             onClick={() => void run("Waiting for the native key window", () => enterKey(p.id))}>{p.key === "stored" || p.key === "session" ? "Replace API key…" : "Enter API key…"}</button>}
@@ -140,7 +147,9 @@ export default function AiProviderSettingsDialog({ close }: { close: () => void 
           {options.map(m => <option key={m.id} value={m.id}>{text(m.displayName ? m.displayName + " · " + m.id : m.id)}{m.default ? " (default)" : ""}</option>)}</select>
           <button type="button" disabled={!!busy || !current || current.endpoint !== form.endpoint.trim() || current.kind !== form.kind || current.key === "missing" || (settings?.localOnly && !current.local)}
             onClick={() => void loadModels()}>Load models</button></div>
-        <p className="aip-help">{current?.key === "missing" ? "Enter the API key before listing models." : settings?.localOnly && current && !current.local ? "Local providers only is on. Turn it off to list models from a provider that leaves this device." : "The list comes from the provider. Listing sends only the key, never database content."}</p>
+        <p className="aip-help">{current?.key === "missing" ? "Enter the API key before listing models." : settings?.localOnly && current && !current.local ? (forwards(current.local, current.endpoint)
+          ? "Local providers only is on, and DataStratum cannot see where this local endpoint forwards requests. Turn it off to list models."
+          : "Local providers only is on. Turn it off to list models from a provider that leaves this device.") : "The list comes from the provider. Listing sends only the key, never database content."}</p>
         <div className="ai-actions"><button className="ai-primary" disabled={!!busy || !dirty || !form.label.trim() || !form.endpoint.trim()}>{form.id ? "Save provider" : "Add provider"}</button>
           <button type="button" disabled={!!busy} onClick={() => { setForm(null); setModels(null); }}>{form.id && !dirty ? "Done" : "Cancel"}</button></div>
       </form>}

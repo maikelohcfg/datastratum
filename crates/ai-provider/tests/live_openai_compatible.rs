@@ -76,7 +76,7 @@ async fn setup() -> (Recipient, Log) {
         true,
     )
     .unwrap();
-    assert!(target.on_device());
+    assert!(target.loopback() && !target.on_device());
     let models = target.list_models(None).await.unwrap();
     println!(
         "Listed models: {:?}",

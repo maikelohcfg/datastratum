@@ -1,6 +1,6 @@
 import type { TableStagedChange, Value } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
-import { valueLabel } from "./table-values";
+import { safeText, safeTextLabel, valueLabel } from "./table-values";
 
 // Server drivers identify a column by its native number. Local file grids
 // identify it by its position in the captured projection, before UI reordering.
@@ -22,10 +22,10 @@ export function RowChangePreview({ change, columns, display = valueLabel }: {
           <th scope="row"><bdi>{index < 0 ? "Column unavailable" : catalogText(columns[index].name).text}</bdi></th>
           {update && <td className="td-exact">{before
             ? before.kind === "null" ? <em>SQL NULL</em>
-              : "value" in before && before.value === "" ? <em>Empty text</em> : <bdi>{display(before, true)}</bdi>
+              : "value" in before && before.value === "" ? <em>Empty text</em> : <bdi>{safeText(display(before, true))}</bdi>
             : <em>Unavailable</em>}</td>}
           <td className="td-exact">{field.value === null ? <em>SQL NULL</em>
-            : field.value === "" ? <em>Empty text</em> : <bdi>{field.value}</bdi>}</td>
+            : field.value === "" ? <em>Empty text</em> : <bdi>{safeTextLabel(field.value, true)}</bdi>}</td>
         </tr>;
       })}</tbody>
     </table>

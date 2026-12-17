@@ -161,12 +161,14 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
         }
     }
 
-    let window = WebviewWindowBuilder::new(&app, &label, Default::default())
-        .title("DataStratum")
-        .inner_size(1280.0, 800.0)
-        .min_inner_size(760.0, 500.0)
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build();
+    let window = guarded(
+        &app,
+        WebviewWindowBuilder::new(&app, &label, Default::default())
+            .title("DataStratum")
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(760.0, 500.0),
+    )
+    .build();
     match window {
         Ok(_window) => {
             #[cfg(target_os = "macos")]
@@ -185,6 +187,66 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             Err("The new workbench window could not be opened.".into())
         }
     }
+}
+
+/// The app's own pages: the bundled assets (`tauri://localhost`, or `http(s)://tauri.localhost` on
+/// Windows), and the development server only in a development build.
+fn app_page(url: &tauri::Url, dev_server: Option<&tauri::Url>) -> bool {
+    match (url.scheme(), url.host_str(), url.port()) {
+        ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None) => {
+            true
+        }
+        _ => dev_server.is_some_and(|dev| url.origin() == dev.origin()),
+    }
+}
+
+/// Keep a window on the app's own pages, so a page script cannot carry data away by navigating,
+/// and refuse every new window it asks for.
+pub(crate) fn guarded<'a, R: Runtime, M: Manager<R>>(
+    app: &AppHandle<R>,
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let dev_server = if cfg!(dev) {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    };
+    builder
+        .on_navigation(move |url| app_page(url, dev_server.as_ref()))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+}
+
+#[cfg(test)]
+#[test]
+fn windows_stay_on_the_app_pages() {
+    let url = |s: &str| tauri::Url::parse(s).unwrap();
+    for page in [
+        "tauri://localhost/",
+        "tauri://localhost/index.html#ai",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/index.html",
+    ] {
+        assert!(app_page(&url(page), None), "{page}");
+    }
+    for elsewhere in [
+        "https://attacker.example/?d=1",
+        "http://localhost/",
+        "tauri://localhost.attacker.example/",
+        "http://tauri.localhost:8080/",
+        "http://127.0.0.1:1420/",
+        "file:///etc/hosts",
+        "about:blank",
+        "data:text/html,x",
+    ] {
+        assert!(!app_page(&url(elsewhere), None), "{elsewhere}");
+    }
+    // The development server is allowed only when a development build passes its origin.
+    let dev = url("http://127.0.0.1:1420");
+    assert!(app_page(
+        &url("http://127.0.0.1:1420/index.html"),
+        Some(&dev)
+    ));
+    assert!(!app_page(&url("http://127.0.0.1:1421/"), Some(&dev)));
 }
 
 #[tauri::command]

@@ -482,9 +482,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         <option value="plain">Plain text</option>
       </select>
     </label>
-    {fields.transport === "plain" && <p className="section-copy">{fields.sqlserver ? "The database connection can use plain text when the server permits it. If SQL Server requires encryption, its certificate and hostname are verified." : fields.ssh
-      ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted."
-      : "This connection sends database traffic over unencrypted TCP."}</p>}
+    {fields.transport === "plain" && <p className="section-copy">{fields.sqlserver ? "The database connection can use plain text when the server permits it. Others on the network can then read the traffic, and the SQL Server login only obscures the saved password, so they can read it too. If SQL Server requires encryption, its certificate and hostname are verified." : fields.ssh
+      ? "SSH encrypts traffic to the bastion. The database connection from the bastion is unencrypted: others on that network can read it and can obtain the saved password."
+      : "This connection sends database traffic over unencrypted TCP. Others on the network can read it and can obtain the saved password."}</p>}
   </div>;
   const feedback: Note | null = stale ? { title: "Profile revision changed", message: "Another save changed this profile. Reload the saved revision and review its target before continuing.", tone: "warn" }
     : note ?? (credentialTransportChanged ? transportCredentialNote : previousCredential ? usesPassword

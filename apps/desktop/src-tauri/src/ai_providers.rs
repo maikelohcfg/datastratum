@@ -152,6 +152,19 @@ fn valid_label(label: &str) -> bool {
 }
 
 const LISTING_LOCAL_ONLY: &str = "Local providers only is on. Turn it off to list models from a provider that leaves this device.";
+/// A loopback OpenAI-compatible endpoint can forward requests, so DataStratum cannot show that they
+/// stay on this device.
+const FORWARDS: &str = "Local endpoint. DataStratum cannot see where it forwards requests.";
+const FORWARDS_LOCAL_ONLY: &str = "Local providers only is on, and DataStratum cannot see where this local endpoint forwards requests, so nothing is sent to it. Add an Ollama server with the Ollama type, or turn off Local providers only to use it.";
+
+/// Why the local-only setting refuses this target.
+fn local_only_refusal(target: &Target, other: &'static str) -> &'static str {
+    if target.loopback() {
+        FORWARDS_LOCAL_ONLY
+    } else {
+        other
+    }
+}
 const CODEX_NOT_DETECTED: &str = "DataStratum starts only the Codex CLI it finds itself, in a standard installation location or on its PATH, or one you choose with Choose Codex executable. Add the provider with that path.";
 
 /// The canonical file to start, when the endpoint names the Codex executable DataStratum will
@@ -343,14 +356,15 @@ impl AiProviders {
         let local_only = file.local_only;
         let target = Self::target(stored, codex);
         let local = target.as_ref().is_ok_and(Target::on_device);
-        let key = self.key_status(stored, local);
+        // A loopback endpoint may run without a key even when it is not known to stay local.
+        let key = self.key_status(stored, target.as_ref().is_ok_and(Target::loopback));
         let recipient = target
             .clone()
             .ok()
             .filter(|_| !stored.model.is_empty())
             .and_then(|t| Recipient::with_model(t, &stored.model).ok());
-        let status = if let Err(problem) = target {
-            problem
+        let status = if let Err(problem) = &target {
+            *problem
         } else if stored.model.is_empty() {
             "Choose a model."
         } else if recipient.is_none() {
@@ -358,7 +372,9 @@ impl AiProviders {
         } else if key == AiKeyStatus::Missing {
             "Enter an API key."
         } else if local_only && !local {
-            "Hidden by the local-only setting."
+            target.as_ref().map_or("", |t| {
+                local_only_refusal(t, "Hidden by the local-only setting.")
+            })
         } else {
             ""
         };
@@ -636,7 +652,7 @@ impl AiProviders {
         let stored = file.providers.iter().find(|p| p.id == id).ok_or(UNKNOWN)?;
         let target = Target::new(stored.kind, &stored.endpoint, false)
             .map_err(|_| "Correct the provider endpoint before entering a key.")?;
-        if needs_key(stored.kind, target.on_device()).is_none() {
+        if needs_key(stored.kind, target.loopback()).is_none() {
             return Err("This provider does not use a DataStratum API key.".into());
         }
         // The ASCII host the connection uses, matching the Endpoint line.
@@ -646,6 +662,8 @@ impl AiProviders {
             literal(&stored.label),
             if target.on_device() {
                 "This device"
+            } else if target.loopback() {
+                FORWARDS
             } else {
                 "Leaves this device"
             },
@@ -741,9 +759,9 @@ impl AiProviders {
             })?;
             // Listing sends the key (or starts Codex), so it leaves the device like a request.
             if file.local_only && !target.on_device() {
-                return Err(LISTING_LOCAL_ONLY.into());
+                return Err(local_only_refusal(&target, LISTING_LOCAL_ONLY).into());
             }
-            let status = self.key_status(stored, target.on_device());
+            let status = self.key_status(stored, target.loopback());
             if status == AiKeyStatus::Missing {
                 return Err("Enter an API key before listing models.".into());
             }

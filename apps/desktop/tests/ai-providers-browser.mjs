@@ -6,13 +6,16 @@ import { aiContextBridge } from "./ai-context-browser.mjs";
 function providerBridge() {
   const f = window.aiFixture, inner = window.__TAURI_INTERNALS__.invoke;
   const r = window.providerFixture = { calls:[], localOnly:false, codexPath:"/opt/codex/bin/codex", codexRefusal:null, choice:null, providers:[], next:0, keys:new Set(), failModels:false };
-  const local = p => p.kind === "codex" ? false : /^http:\/\/(127\.0\.0\.1|\[::1\])/.test(p.endpoint);
-  const need = p => p.kind === "anthropic" || (p.kind === "openAiCompatible" && !local(p)) ? "required" : p.kind === "ollama" && !local(p) ? "optional" : "none";
+  // As the host: only a loopback Ollama endpoint, whose model is checked before each request,
+  // counts as local. A loopback OpenAI-compatible endpoint may forward requests.
+  const loopback = p => p.kind !== "codex" && /^http:\/\/(127\.0\.0\.1|\[::1\])/.test(p.endpoint);
+  const local = p => p.kind === "ollama" && loopback(p);
+  const need = p => p.kind === "anthropic" || (p.kind === "openAiCompatible" && !loopback(p)) ? "required" : p.kind === "ollama" && !local(p) ? "optional" : "none";
   const entry = p => {
     const req = need(p), has = r.keys.has(p.id), isLocal = local(p);
     const key = has ? "stored" : req === "required" ? "missing" : req === "optional" ? "optional" : "notRequired";
     const status = key === "missing" ? "Enter an API key to use this provider." : !p.model ? "Choose a model." :
-      r.localOnly && !isLocal ? "Hidden by local-only mode." : "Available";
+      r.localOnly && !isLocal ? (loopback(p) ? "Local providers only is on, and DataStratum cannot see where this local endpoint forwards requests, so nothing is sent to it. Add an Ollama server with the Ollama type, or turn off Local providers only to use it." : "Hidden by local-only mode.") : "Available";
     return {...p, local:isLocal, experimental:p.kind === "codex", key, available:status === "Available", status};
   };
   const settings = () => {
@@ -135,6 +138,18 @@ export async function verifyAiProviders(browser, origin, watch) {
     await b("Load models").click(); assert.equal(await dialog.getByLabel("Model").inputValue(), "codex-large");
     await b("Save provider").click(); await codex.getByText("Available for review").waitFor();
 
+    // A loopback OpenAI-compatible endpoint can forward requests: it is never labelled as on this device.
+    const forwardsText = "Local endpoint. DataStratum cannot see where it forwards requests.";
+    await b("Add provider…").click(); await dialog.getByLabel("Provider type").selectOption("openAiCompatible");
+    await dialog.getByLabel("Name").fill("Fixture gateway"); await dialog.getByLabel("Base URL").fill("http://127.0.0.1:4000/v1");
+    await b("Add provider").click(); await dialog.getByRole("heading", {name:"Edit provider"}).waitFor();
+    await b("Load models").click(); await b("Save provider").click();
+    const gateway = item("Fixture gateway");
+    await gateway.getByText("Available for review").waitFor();
+    await gateway.getByText("Local endpoint", {exact:true}).waitFor();
+    await gateway.getByText(forwardsText, {exact:true}).waitFor();
+    assert.equal(await gateway.getByText("On this device").count(), 0);
+
     // Local-only hides every provider that leaves this device.
     await dialog.getByRole("checkbox", {name:/Local providers only/}).check();
     await status().getByText("Providers that leave this device are hidden.").waitFor();
@@ -142,8 +157,14 @@ export async function verifyAiProviders(browser, origin, watch) {
     await codex.getByText("Hidden by local-only mode.").waitFor();
     await b("Edit Fixture OpenAI").click(); assert(await b("Load models").isDisabled());
     await dialog.getByText(/Turn it off to list models/).waitFor(); await b("Done").click();
+    // A saved loopback OpenAI-compatible provider is refused with the reason, not used.
+    await gateway.getByText(/cannot see where this local endpoint forwards requests, so nothing is sent to it/).waitFor();
+    await b("Edit Fixture gateway").click(); assert(await b("Load models").isDisabled());
+    await dialog.getByText(/cannot see where this local endpoint forwards requests\. Turn it off to list models/).waitFor(); await b("Done").click();
     await dialog.getByRole("checkbox", {name:/Local providers only/}).uncheck();
     await item("Fixture OpenAI").getByText("Available for review").waitFor();
+    await gateway.getByText("Available for review").waitFor();
+    await b("Remove provider Fixture gateway").click(); await gateway.waitFor({state:"detached"});
 
     // Removing the key disables the provider.
     await b("Remove API key for Fixture OpenAI").click();

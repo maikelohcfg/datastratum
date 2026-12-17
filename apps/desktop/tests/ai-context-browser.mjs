@@ -9,7 +9,9 @@ export function aiContextBridge() {
   const columns = ["id","customer_id","placed_at","total"].map((name,i) => ({name, nativeType:["bigint","bigint","timestamp with time zone","numeric"][i], nullable:false}));
   const recipients = [
     {id:"local", label:"Local Ollama", endpoint:"http://127.0.0.1:11434/api/chat", model:"fixture-tools", local:true, kind:"ollama", experimental:false},
-    {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false, kind:"ollama", experimental:false}
+    {id:"remote", label:"Team endpoint", endpoint:"https://team.invalid/api/chat", model:"team-tools", local:false, kind:"ollama", experimental:false},
+    // A loopback OpenAI-compatible endpoint may forward requests, so the host does not count it as local.
+    {id:"gateway", label:"Fixture gateway", endpoint:"http://127.0.0.1:4000/v1/chat/completions", model:"gateway-tools", local:false, kind:"openAiCompatible", experimental:false}
   ];
   const f = window.aiFixture = { calls:[], mode:"normal", offline:false, contexts:0, request:0, released:[], source:target, recipients };
   const turns = new Map(), contexts = new Map(), proposals = new Map(), editors = new Map();
@@ -159,10 +161,15 @@ export async function verifyAiContext(browser, origin, watch) {
   try {
     await p.goto(origin);await b("orders").click();await b("Configure one turn").click();await h("Prepare an assistant turn").waitFor();
     assert(await toggle("Local endpoints only").isChecked());assert(await p.getByRole("option",{name:/Team endpoint/}).isDisabled());
+    assert(await p.getByRole("option",{name:/Fixture gateway/}).isDisabled());
     await toggle("Local endpoints only").uncheck({force:true}).catch(() => {});
     const modal = p.getByRole("dialog"); await modal.waitFor();
     assert(await b("Keep local only").evaluate(n=>n===document.activeElement));await p.keyboard.press("Escape");assert(await toggle("Local endpoints only").isChecked());
     await toggle("Local endpoints only").click();await b("Enable remote selection").click();
+    await p.getByLabel("Provider and model").selectOption("gateway");
+    assert.match(await p.getByRole("option",{name:/Fixture gateway/}).innerText(), /· local endpoint, may forward$/);
+    const gatewayBadge = p.locator(".ai-facts").getByText("Local endpoint",{exact:true});
+    await gatewayBadge.waitFor(); assert.equal(await gatewayBadge.getAttribute("title"), "Local endpoint. DataStratum cannot see where it forwards requests.");
     await p.getByLabel("Provider and model").selectOption("remote");await toggle("customer_id").uncheck();await toggle("total").check();
     await p.getByLabel("Prompt",{exact:true}).fill("Explain café and <tag>.");await review();await h("Review first request").waitFor();
     assert.equal(await count("send"),0);await p.getByText(/Inspect complete disclosure/).click();

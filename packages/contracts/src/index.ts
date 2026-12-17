@@ -366,7 +366,9 @@ endpoint: string,
  */
 model: string,
 /**
- * True only when requests stay on this device (a literal loopback address).
+ * True only when requests are known to stay on this device: a literal loopback Ollama
+ * address, whose model is checked to be local before each request. A loopback
+ * OpenAI-compatible endpoint is not, because it can forward requests.
  */
 local: boolean, experimental: boolean, key: AiKeyStatus,
 /**

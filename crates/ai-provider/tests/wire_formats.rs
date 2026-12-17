@@ -223,7 +223,9 @@ async fn openai_stream_reports_usage_and_rate_limits_through_the_generic_interfa
     let (listener, port) = listener().await;
     let recipient = openai(port);
     assert_eq!(recipient.descriptor().kind, ProviderKind::OpenAiCompatible);
-    assert!(recipient.descriptor().on_device);
+    // A loopback OpenAI-compatible endpoint may forward requests: it is not on this device.
+    assert!(recipient.target().loopback());
+    assert!(!recipient.descriptor().on_device);
     let conversation = Conversation {
         system: "Answer briefly.".into(),
         messages: vec![Message::User("Say hello.".into())],

@@ -153,9 +153,17 @@ impl Target {
         self.kind
     }
 
-    /// True when requests stay on this device: a literal loopback HTTP endpoint.
-    pub fn on_device(&self) -> bool {
+    /// True for a literal loopback HTTP endpoint. Such an endpoint can still forward requests.
+    pub fn loopback(&self) -> bool {
         matches!(&self.location, Location::Http(h) if h.loopback.is_some())
+    }
+
+    /// True when requests are known to stay on this device: a literal loopback Ollama endpoint,
+    /// whose model is checked to be installed locally before every request. A loopback
+    /// OpenAI-compatible endpoint can be a gateway or a tunnel that forwards requests, and its API
+    /// cannot answer that check, so it does not count.
+    pub fn on_device(&self) -> bool {
+        self.kind == ProviderKind::Ollama && self.loopback()
     }
 
     pub(crate) fn http(&self) -> Option<&Http> {
@@ -234,7 +242,7 @@ impl Recipient {
         }
         let lower = model.to_ascii_lowercase();
         // A loopback Ollama-family endpoint can forward ":cloud" models upstream.
-        if target.on_device()
+        if target.loopback()
             && matches!(
                 target.kind,
                 ProviderKind::Ollama | ProviderKind::OpenAiCompatible
@@ -251,7 +259,7 @@ impl Recipient {
     }
 
     pub(crate) fn is_loopback(&self) -> bool {
-        self.target.on_device()
+        self.target.loopback()
     }
 
     pub fn on_device(&self) -> bool {

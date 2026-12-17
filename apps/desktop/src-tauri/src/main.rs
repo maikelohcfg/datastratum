@@ -10,6 +10,8 @@ mod ai_providers;
 mod application_menu;
 mod background_jobs;
 mod backup_commands;
+#[cfg(test)]
+mod command_acl_tests;
 mod data_movement;
 mod database_discovery;
 mod draft_commands;
@@ -320,6 +322,21 @@ fn main() {
             connected_smoke: smoke_test && connection.is_some(),
         })
         .setup(move |app| {
+            // The main window is built here rather than from the configuration, so it gets the
+            // same navigation and new-window guards as workbench windows.
+            let main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .ok_or("The main window configuration is missing.")?;
+            workbench_windows::guarded(
+                app.handle(),
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &main)?,
+            )
+            .build()?;
             application_menu::install(app)?;
             let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
                 .map(std::path::PathBuf::from)
