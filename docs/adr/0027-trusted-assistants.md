@@ -195,6 +195,39 @@ Nothing is issued or rotated before its store write succeeds, and no revocation 
     - Deleting files inside the private state directory is outside this protection, like any other change to it by the same OS user.
 - While the app runs and nothing can be written, the family stays disabled in memory and the write is retried every second. The family view reports `removal_pending`. It reports `restart_restores` from the revocation decision until a mark, a revoked marker or the removal has been stored, including while the revocation waits behind a slow save. The `RevocationNotDurable` warning is raised once and stays visible through `restart_restores` until a write succeeds.
 
+## Desktop integration (design A)
+
+Chosen by the architect on December 17, 2026. One tool layer serves both kinds of assistant. Trusted sessions run the bridge's MCP server inside the desktop, against the same broker, grants, reviews, limits, pause and audit as paired STDIO clients. Rejected: spawning the bridge binary for each trusted session with a per-family signing key (design B). It keeps a private key on disk and adds a second path to the same data.
+
+Status on branch `claude/mcp-trust-3a2381`: step 1 is done. Until step 6, the desktop refuses every trusted `initialize` with `broker_unavailable`.
+
+1. **Move** (`0b49507`, no behaviour change): the MCP server (`server.rs`, `server/receipt.rs`, `server/tools.rs`, `server/tools/catalog.rs`) and the pairing window (`window.rs`) move from the `datastratum-mcp` binary into the `datastratum-mcp-bridge` library. The binary calls `server::run` and `window::present`. The 19 STDIO tests in `crates/mcp-bridge/tests/stdio.rs` pass unmodified.
+2. **Desktop link seam** (bridge library):
+   - The server reaches the desktop through a `Link` that yields a connected client socket. `Endpoint` is the STDIO link, connecting to the desktop's private socket.
+   - A trusted link, Unix only, creates a socket pair. It runs the library's existing per-connection `handle` on the desktop end, with the desktop's `Broker`, and returns the other end. The signed handshake runs unchanged over the pair.
+   - `Peer` gains `family: Option<String>`. Only the trusted link sets it; the wire protocol cannot. `handle` takes it as an argument, and `serve` passes `None`.
+3. **In-process MCP session** (bridge library):
+   - A session object runs the same `Bridge` handler over an in-process rmcp transport instead of STDIO. `open(initialize)` returns the initialize response.
+   - `handle(message)` returns the response to a request, matched by JSON-RPC id. It returns nothing for notifications and responses. Server notifications are dropped, because ADR 0027 opens no server-to-client stream.
+   - Dropping the session closes the transport and the link. The desktop's `handle` then sees end of file and retires the session's grants, exactly as when a STDIO client exits. That is how revoking a session or the trust cancels running work.
+   - **Receipts.** The transport's `send` of a response that carries a delivery receipt completes only when the endpoint reports the HTTP response handed to the client connection. Until then, `receipt::Output` does not confirm the one-use grant. If the connection fails first, the grant is not confirmed, as with a failed STDIO flush. This is weaker than an OS pipe flush: the response may still sit in the HTTP server's write buffer when it is confirmed. State it in the threat table.
+4. **Endpoint crate:** `Broker::handle` returns the response together with a delivery signal. The crate wraps the body so the signal fires `true` when hyper has taken the whole body, and `false` if the body is dropped first.
+5. **Broker (`mcp_clients.rs`):**
+   - `opened()` admits a `Peer` with a family as the registry client `trusted:<family>`: status paired, connected, with no grant. Trust alone opens no database. `request_pairing` is refused for such a peer, so no code or window ever exists for a trusted session.
+   - Binding rules 1–4 above:
+     - Remembered approvals of a trusted assistant are keyed by the family ID.
+     - They are forgotten in the same authority step that ends the family: revocation, reuse, expiry or port change. The desktop host calls the registry from `Broker::notify(FamilyEnded)` and before it reports a revocation durable.
+     - Session-only trust never creates a remembered approval.
+     - One live holder: a second session of the same family that would restore a remembered approval waits until the operator confirms which session holds it.
+     - A dropped write is an uncertain outcome.
+   - This replaces the current rule "Use one session for a remembered assistant" in `opened()` for trusted families only. Paired STDIO clients keep it.
+6. **Desktop host** (`assistant_trust/host.rs`): `TrustBroker` keeps one in-process session per endpoint session. `open` and `handle` forward to it, `closed` drops it, and every endpoint event is written to the paired audit (`store.event`).
+7. **Tests:**
+   - The STDIO tests unchanged.
+   - The desktop end-to-end test extended: `tools/list`, `get_session_context` reports no grant, a database tool asks for access through the existing review, the grant works, and revoking the session or the trust retires the grant during a running call.
+   - One test per binding rule.
+   - Codex acceptance against the desktop host with the fixture database.
+
 ## Verification for stage 2
 
 Exercise the installed Codex CLI with an isolated `CODEX_HOME` and a loopback model URL through `codex mcp login --no-browser` and `codex app-server`. Cover registration, each trust level, two threads with separate database grants, two processes refreshing at once, refresh reuse outside the window, revoking one session, revoking trust during a running query, desktop restart, a changed database login, an occupied port, Host and Origin rejection and oversized requests. Prove the peer-owner check on each platform it is enabled for, including a connection from a second OS user. A Linux container with two users can provide that evidence. Record which platforms and clients were not exercised.
