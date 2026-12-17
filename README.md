@@ -43,7 +43,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 - **No account, server or telemetry.** Connections go straight from your computer to your databases. Fresh installs on Ubuntu and Fedora made no network connections at startup.
 - **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
-- **Connections are verified.** TLS checks the server certificate and hostname by default. SSH routes use your SSH agent and a bastion host key you confirm.
+- **Connections are verified by default.** Every saved profile starts with TLS that checks the server certificate and hostname. You can choose **Plain text** for a server without TLS; the connection is then labelled **Unencrypted TCP**. SSH routes use your SSH agent and a bastion host key you confirm.
 - **Larger changes are reviewed first.** Inserts, deletes, imports, migrations and transfers show what will run and where, and nothing is written until you confirm. A single cell edit is written when you choose **Save cell**. On a server connection marked **Production**, the cell edit is shown for review first. SQLite and DuckDB files have no such label, so a cell edit in a file opened for writing is always written at once. MongoDB and Redis or Valkey edits are always staged and reviewed.
 - **Unclear outcomes are reported.** If a connection drops during a commit, DataStratum says the result is unknown and lets you check with a fresh read. It never retries a write on its own.
 - **Files open read-only.** SQLite and DuckDB files need an explicit choice before anything is written. Parquet files are never written.

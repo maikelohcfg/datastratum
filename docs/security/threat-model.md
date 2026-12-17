@@ -5,7 +5,7 @@ DataStratum’s trusted native process owns credential references and database s
 | Boundary | Required control and verification |
 |---|---|
 | WebView to native process | Expose narrowly scoped commands and validate connection, session, resource ownership and limits in Rust. Keep secret entry and resolution native. Test malformed input and cross-session requests. |
-| Client to database | Use native TLS validation and verified SSH host keys. Confine plaintext test transports to explicit loopback fixtures. Check connection failure, clean cancellation, native error codes and uncertain write outcomes. |
+| Client to database | Use native TLS validation and verified SSH host keys by default. Plain text is an explicit per-profile choice by the operator, and the connection form labels it as unencrypted. Check connection failure, clean cancellation, native error codes and uncertain write outcomes. |
 | Profile to credential | Bind credentials to the logical host, port, database, database user, storage choice and optional SSH route. A session override expires with the process. Creating a native item uses a durable reservation and a revision-checked adoption. Check an unconfirmed operation against the reserved item before retrying. |
 | Saved profile to live session | Recheck the saved revision when connecting, reading the current target and paging metadata. If another window changes it, close that session and require the user to reopen a profile. |
 | Database to display | Preserve exact types, page results by row and bytes, show native text as inert content. Test large single cells and wide rows. |

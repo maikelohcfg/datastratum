@@ -7,7 +7,7 @@ A version that passed the SQL editor checks is not automatically qualified for e
 | Engine | Versions exercised | Read and query | Write and change | Engine-specific notes |
 | --- | --- | --- | --- | --- |
 | PostgreSQL | 15.20, 16.16, 17.12, 18.7 (editor and CLI). All other workflows on 16.16 only. | Catalog, SQL editor with parameters, estimated plans, history and drafts, query builder, typed grid with foreign-key navigation, export to CSV, JSON and Parquet. | Reviewed grid edits, append import, table designer (new tables, added columns), schema snapshot, comparison, migration plan, apply and verification, backup and restore with the installed `pg_dump` and `pg_restore`. | The fullest workflow. On 15.20 a numeric literal with separators such as `1_000` is rejected before it is sent. Restore verification excludes rules, policies, routines and non-ordinary relations. |
-| MySQL | 8.0.46, 8.4.13. Grid edits, transfers, SSH and MCP on 8.4.13 only. | Catalog of tables and views, SQL editor with SQL modes, transactions and cancellation, typed grid. | Reviewed grid edits and inserts, transfers to and from PostgreSQL, keyed comparison with PostgreSQL. | Saved profiles require TLS. Foreign keys are replaced by a separate drop and add because MySQL refuses an atomic replacement. |
+| MySQL | 8.0.46, 8.4.13. Grid edits, transfers, SSH and MCP on 8.4.13 only. | Catalog of tables and views, SQL editor with SQL modes, transactions and cancellation, typed grid. | Reviewed grid edits and inserts, transfers to and from PostgreSQL, keyed comparison with PostgreSQL. | Foreign keys are replaced by a separate drop and add because MySQL refuses an atomic replacement. |
 | MariaDB | 10.11.19, 11.4.8. Grid, navigation and transfers also on 11.6.2. | As MySQL, with MariaDB detected and named separately. | As MySQL. | A login that can only `SELECT` sees key columns but no constraint definitions. |
 | SQL Server | 2022 CU20 (16.0.4205.1), Linux x64 container under emulation. 2025 not yet qualified. | SQL editor with `GO` batches, ordered result sets, exact typed values and native errors. Typed grid. | Grid writes and transfers over verified TLS and plain TCP. | Cancelling while rows are streaming usually closes that session, and SQL Server rolls back its open transaction. The session and transaction are kept only when the cancel arrives between results. Saved profiles can use an SSH route; only the driver test of a routed session has run. |
 | SQLite | 3.54.1 (bundled) | Open or create a local file, catalog, SQL editor with per-tab transactions, typed grid. | Reviewed grid edits and inserts, transfers between files. | Existing files open read-only unless you choose write access. Hard-linked files are refused. A `COMMIT` that fails while another reader holds a lock leaves the transaction open for you to decide. |
@@ -21,12 +21,12 @@ A version that passed the SQL editor checks is not automatically qualified for e
 | Capability | PostgreSQL | MySQL / MariaDB | SQL Server | SQLite | DuckDB | MongoDB | Redis / Valkey |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Saved profile with OS credential store | Yes | Yes | Yes | File | File | Yes | Yes |
-| Verified TLS | Yes | Required | Yes | n/a | n/a | Yes | Yes |
+| Verified TLS by default, plain text on request | Yes | Yes | Yes | n/a | n/a | Yes | Yes |
 | SSH route through a pinned bastion | Yes | Yes | Driver test only | n/a | n/a | Single server | Standalone |
 | Transfers between engines | Yes | Yes | Yes | Yes | Yes (Parquet as source only) | Yes | Yes |
 | Read-only SQL for the assistant and MCP clients | Yes | Yes | No (catalog only) | Read-only file session | No | No (collection metadata) | No (keyspace statistics) |
 
-The SSH routes were exercised on macOS arm64 only. AI and MCP results, including which clients and providers were exercised, are in [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md) and [AI providers](ai-providers.md).
+Every saved network profile starts with verified TLS, which checks the certificate and hostname. **Plain text** is a per-profile choice; the connection details then say **Unencrypted TCP**, or **No database TLS** behind a bastion. For SQL Server, plain text still uses encryption when the server requires it, with the certificate and hostname verified. The SSH routes were exercised on macOS arm64 only. AI and MCP results, including which clients and providers were exercised, are in [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md) and [AI providers](ai-providers.md).
 
 ## Reproduce
 

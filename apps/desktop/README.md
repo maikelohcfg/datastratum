@@ -58,7 +58,7 @@ Disconnecting a server ends its database sessions. A PostgreSQL close is confirm
 
 ### Choose encryption and authentication
 
-Saved network profiles default to verified TLS. Select **Plain text** for a server that expects an unencrypted database connection. Test and Connect use the same selection. Configure the SSH route separately when you connect through a bastion.
+Saved network profiles default to verified TLS, which checks the server certificate and hostname. Select **Plain text** for a server that expects an unencrypted database connection; the form then says the connection sends traffic over **Unencrypted TCP**, or that only the SSH leg is encrypted when you use a bastion. For SQL Server, plain text still uses encryption when the server requires it. Test and Connect use the same selection. Configure the SSH route separately when you connect through a bastion.
 
 Select the authentication your server expects. MongoDB, Redis and Valkey support **No authentication**. PostgreSQL, MySQL and MariaDB keep the database username for passwordless connections. SQL Server uses SQL login passwords. Enter required passwords through the native prompt.
 
