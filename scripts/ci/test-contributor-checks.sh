@@ -70,9 +70,12 @@ token() { python3 -c 'from secrets import token_hex; print("ghp_" + token_hex(18
 # make a scan fail.
 git checkout -q --orphan clean
 git rm -rqf .
-git -c commit.gpgsign=false commit --allow-empty -qsm 'Clean base'
+# Like the repository, the base marks images binary.
+printf '*.png binary\n*.ico binary\n' > .gitattributes
+git add .gitattributes
+git -c commit.gpgsign=false commit -qsm 'Clean base'
 clean=$(git rev-parse HEAD)
-for plant in config ignore allow attributes subattributes; do
+for plant in config ignore allow attributes subattributes nul ico; do
     git checkout -q -b "plant-$plant" "$clean"
     case $plant in
         config)
@@ -100,6 +103,17 @@ for plant in config ignore allow attributes subattributes; do
             printf '* -diff\n' > sub/.gitattributes
             echo "github_token = $(token)" > sub/planted.txt
             git add sub/.gitattributes sub/planted.txt ;;
+        nul)
+            # A NUL byte makes git treat the file as binary on its own.
+            python3 -c 'import sys; open("planted.txt", "wb").write(b"\0\n" + sys.argv[1].encode() + b"\n")' \
+                "github_token = $(token)"
+            git add planted.txt ;;
+        ico)
+            # A file type the base itself marks binary. (Gitleaks skips .png
+            # and other image paths by its own default rules; see
+            # docs/release-setup.md.)
+            echo "github_token = $(token)" > planted.ico
+            git add planted.ico ;;
     esac
     git -c commit.gpgsign=false commit -qsm "Plant: $plant"
     if ! gitleaks git --redact=100 --no-banner --log-opts="--full-history -m $clean..HEAD" . > /dev/null 2>&1; then
@@ -108,11 +122,13 @@ for plant in config ignore allow attributes subattributes; do
     fi
     for scan in pr-scan main-scan; do
         # On main, a root .gitleaksignore or .gitattributes that is part of
-        # main's history has been reviewed, so it applies there. A pull
-        # request's own copy never does, and nor does any .gitattributes below
-        # the root.
+        # main's history has been reviewed, so it applies there, and binary
+        # types were scanned in their pull request. A pull request's own copy
+        # never applies, and nor does any .gitattributes below the root.
         expected=found
-        if [[ $scan == main-scan && ( $plant == ignore || $plant == attributes ) ]]; then expected=clean; fi
+        if [[ $scan == main-scan && ( $plant == ignore || $plant == attributes || $plant == ico ) ]]; then
+            expected=clean
+        fi
         result=found
         if BASE=$clean HEAD=$(git rev-parse HEAD) RUNNER_TEMP="$sandbox/runner" bash -e "$sandbox/$scan.sh" > "$sandbox/scan.log" 2>&1; then
             result=clean

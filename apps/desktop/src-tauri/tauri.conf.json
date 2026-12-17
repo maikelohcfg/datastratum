@@ -32,6 +32,7 @@
             "allow-backup-status",
             "allow-backup-stop",
             "allow-backup-verify",
+            "allow-backup-verify-through",
             "allow-mcp-clients-state",
             "allow-mcp-inbox",
             "allow-mcp-client-pause",

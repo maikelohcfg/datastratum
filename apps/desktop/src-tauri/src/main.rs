@@ -442,6 +442,7 @@ fn main() {
             backup_commands::backup_status,
             backup_commands::backup_stop,
             backup_commands::backup_verify,
+            backup_commands::backup_verify_through,
             mcp_clients::mcp_clients_state,
             mcp_clients::mcp_inbox,
             mcp_clients::mcp_client_pause,

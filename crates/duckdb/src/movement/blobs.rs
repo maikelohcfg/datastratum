@@ -1,6 +1,7 @@
 use super::{
     Engine, Kind, Outcome, Relation, Result, Session, StreamError, Write, equal, identifier,
-    native_column, preview::Format,
+    native_column, offsets_stated,
+    preview::{self, Format},
 };
 use datastratum_core::{
     MOVEMENT_BLOB_CHUNK_BYTES, MOVEMENT_BLOB_INLINE_BYTES, MOVEMENT_BLOB_MAX_BYTES,
@@ -269,6 +270,7 @@ fn spool_error(_: std::io::Error) -> super::super::Error {
 fn checked(batch: &BlobBatch) -> Result<Write> {
     let statement = Write::bind(&batch.relation, &batch.columns)?;
     if batch.row.values.len() != batch.columns.len()
+        || !offsets_stated(&statement.columns, &batch.row.values)
         || statement
             .keys
             .iter()
@@ -280,7 +282,7 @@ fn checked(batch: &BlobBatch) -> Result<Write> {
                 || statement
                     .columns
                     .get(i)
-                    .and_then(|column| Format::parse(&column.native_type).ok())
+                    .and_then(|column| Format::movement(&column.native_type).ok())
                     .and_then(blob_kind)
                     != Some(blob.kind)
         })
@@ -293,7 +295,7 @@ fn checked(batch: &BlobBatch) -> Result<Write> {
 fn projection(columns: &[super::super::Column]) -> Result<(String, Vec<Format>, Vec<bool>)> {
     let formats = columns
         .iter()
-        .map(|column| Format::parse(&column.native_type))
+        .map(|column| Format::movement(&column.native_type))
         .collect::<Result<Vec<_>>>()?;
     let binary = formats
         .iter()
@@ -301,13 +303,13 @@ fn projection(columns: &[super::super::Column]) -> Result<(String, Vec<Format>, 
         .collect::<Vec<_>>();
     let sql = columns
         .iter()
-        .zip(&binary)
-        .map(|(column, binary)| {
+        .zip(&formats)
+        .map(|(column, format)| {
             let name = identifier(&column.name);
-            if *binary {
-                name
-            } else {
-                format!("CAST({name} AS VARCHAR)")
+            match format {
+                Format::Blob => name,
+                Format::Instant => preview::utc_text(&name),
+                _ => format!("CAST({name} AS VARCHAR)"),
             }
         })
         .collect::<Vec<_>>()

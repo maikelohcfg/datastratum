@@ -5,6 +5,7 @@ use rusqlite::{
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
@@ -17,6 +18,7 @@ const MISSING: &str = "The export job could not be found.";
 const STOPPED: &str = "The export has already stopped or cancellation was requested.";
 const RECOVER: &str = "The app stopped before the export completed. Check the local files.";
 const UNCONFIRMED: &str = "Publication is unconfirmed. Check the selected destination.";
+const ACKNOWLEDGED: &str = "The database acknowledged the statement.";
 const APPLICATION_ID: i32 = 0x44534558;
 
 #[derive(Clone)]
@@ -40,6 +42,7 @@ pub struct Run {
     store: Store,
     id: Uuid,
     written: Mutex<Option<(u64, u64)>>,
+    acknowledged: AtomicBool,
     _lease: Lease,
 }
 
@@ -330,6 +333,7 @@ impl Store {
                 store: self.clone(),
                 id,
                 written: Mutex::new(None),
+                acknowledged: AtomicBool::new(false),
                 _lease: lease,
             }))
         })
@@ -394,8 +398,10 @@ impl Store {
                     {
                         (
                             Phase::PartialIdentified,
-                            "The destination is unchanged. The temporary file matches this job."
-                                .into(),
+                            format!(
+                                "The destination is unchanged. The temporary file at {} matches this job.",
+                                r.destination.partial_path(id).display()
+                            ),
                         )
                     }
                     Ok(false) => (
@@ -409,7 +415,10 @@ impl Store {
                 match r.destination.identify(id, r.partial.as_ref()) {
                     Ok(true) => (
                         Phase::PartialIdentified,
-                        "The private temporary file matches this job.".into(),
+                        format!(
+                            "The private temporary file at {} matches this job.",
+                            r.destination.partial_path(id).display()
+                        ),
                     ),
                     Ok(false) => (
                         Phase::Cleaned,
@@ -457,6 +466,13 @@ impl Run {
 
     pub fn last_written(&self) -> Option<(u64, u64)> {
         *self.written.lock().expect("export encoder progress")
+    }
+
+    /// The database completed the statement this job runs. Cancellation or a
+    /// file failure after this point cannot undo it, so every later outcome
+    /// says so.
+    pub fn statement_acknowledged(&self) {
+        self.acknowledged.store(true, Ordering::Release);
     }
 
     fn record(&self) -> Result<Record, String> {
@@ -507,6 +523,12 @@ impl Run {
     }
 
     fn record_abort(&self, error: String, read_stopped: bool) -> Result<(), String> {
+        let acknowledged = self.acknowledged.load(Ordering::Acquire);
+        let error = if acknowledged {
+            format!("{ACKNOWLEDGED} {error}")
+        } else {
+            error
+        };
         self.store.edit(self.id, |r| {
             if r.job.phase == Phase::Publishing {
                 r.phase(
@@ -525,6 +547,12 @@ impl Run {
                 }
                 match r.destination.remove(self.id, r.partial.as_ref()) {
                     Ok(()) if !read_stopped => r.phase(Phase::Interrupted, Some(error)),
+                    Ok(()) if cancelled && acknowledged => r.phase(
+                        Phase::Cancelled,
+                        Some(format!(
+                            "{ACKNOWLEDGED} Cancellation arrived after it completed, so its changes were not undone. No output was published."
+                        )),
+                    ),
                     Ok(()) if cancelled => r.phase(
                         Phase::Cancelled,
                         Some("Cancellation confirmed. No output was published.".into()),

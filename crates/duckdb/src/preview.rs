@@ -109,12 +109,22 @@ pub(crate) enum Format {
     Float,
     Text,
     Temporal,
+    /// A TIMESTAMPTZ rendered in UTC. Transfers use it so the text does not
+    /// depend on the host time zone or its historical offsets.
+    Instant,
     Uuid,
     Json,
     Blob,
     Native,
 }
 impl Format {
+    pub(crate) fn movement(ty: &str) -> Result<Self> {
+        if ty == "TIMESTAMP WITH TIME ZONE" {
+            Ok(Self::Instant)
+        } else {
+            Self::parse(ty)
+        }
+    }
     pub(crate) fn parse(ty: &str) -> Result<Self> {
         Ok(match ty {
             "BOOLEAN" => Self::Bool,
@@ -157,7 +167,7 @@ impl Format {
             Self::Decimal => Value::Decimal(value),
             Self::Float => Value::Float(value),
             Self::Text => Value::Text(value),
-            Self::Temporal => Value::Temporal(value),
+            Self::Temporal | Self::Instant => Value::Temporal(value),
             Self::Uuid => Value::Uuid(value),
             Self::Json => Value::Json(value),
             Self::Native => Value::NativeText(value),
@@ -198,7 +208,7 @@ pub(super) fn sample(
         row: BYTES,
         cell: BYTES,
     };
-    capture(engine, from, columns, clipped, limits, false, &[])
+    capture(engine, from, columns, clipped, limits, false, &[], false)
 }
 pub(super) fn query_result(engine: &Engine, query: &str) -> Result<Preview> {
     bounded_query_result(engine, query, QUERY_ROWS, QUERY_BYTES)
@@ -253,6 +263,7 @@ pub(crate) fn bounded_projection_with(
         },
         true,
         bindings,
+        false,
     )
 }
 
@@ -268,7 +279,7 @@ pub(super) fn bounded_grid_projection(
         return bounded_projection_with(engine, query, columns, rows, total, bindings);
     }
 
-    let formats = formats(&columns)?;
+    let formats = formats(&columns, false)?;
     let aliases = (0..columns.len())
         .map(|i| format!("c{i}"))
         .collect::<Vec<_>>();
@@ -324,6 +335,7 @@ pub(super) fn bounded_grid_projection(
     Ok(page)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture(
     engine: &Engine,
     from: &str,
@@ -332,8 +344,9 @@ fn capture(
     limits: Limits,
     positional: bool,
     bindings: &[Value],
+    movement: bool,
 ) -> Result<Preview> {
-    let formats = formats(&columns)?;
+    let formats = formats(&columns, movement)?;
     let query = projection(
         from,
         &columns,
@@ -374,11 +387,25 @@ fn capture(
     Ok(preview)
 }
 
-fn formats(columns: &[Column]) -> Result<Vec<Format>> {
+fn formats(columns: &[Column], movement: bool) -> Result<Vec<Format>> {
     columns
         .iter()
-        .map(|c| Format::parse(&c.native_type))
+        .map(|c| {
+            if movement {
+                Format::movement(&c.native_type)
+            } else {
+                Format::parse(&c.native_type)
+            }
+        })
         .collect()
+}
+
+/// The exact UTC text of a TIMESTAMPTZ column, independent of the session's
+/// time zone. Infinite values keep their native spelling.
+pub(super) fn utc_text(column: &str) -> String {
+    format!(
+        "CASE WHEN system.main.isfinite({column}) THEN CAST(system.main.timezone('UTC', {column}) AS VARCHAR) || 'Z' ELSE CAST({column} AS VARCHAR) END"
+    )
 }
 
 pub(super) fn stream_movement(
@@ -388,7 +415,7 @@ pub(super) fn stream_movement(
     mut send: impl FnMut(Row) -> Result<()>,
     mut on_limit: impl FnMut(super::movement::StreamError),
 ) -> Result<()> {
-    let formats = formats(columns)?;
+    let formats = formats(columns, true)?;
     let sql = projection(
         from,
         columns,
@@ -449,6 +476,7 @@ pub(super) fn movement_lookup(
         },
         true,
         bindings,
+        true,
     )?;
     if result.limited || result.rows.len() > 1 {
         return Err(Kind::Limit.into());
@@ -483,6 +511,11 @@ fn projection(
                 ),
                 format!("2*system.main.octet_length({col})"),
             ),
+            Format::Instant => {
+                let text = utc_text(&col);
+                let len = format!("system.main.strlen({text})");
+                (text, len)
+            }
             _ => (
                 format!("CAST({col} AS VARCHAR)"),
                 format!("system.main.strlen(CAST({col} AS VARCHAR))"),
@@ -565,7 +598,7 @@ pub(super) fn stream_query(
 ) -> std::result::Result<super::editor::StreamOutcome, super::editor::QueryError> {
     use super::editor::{QueryError, StreamEvent, StreamOutcome};
     let columns = query_columns(engine, query).map_err(QueryError::native)?;
-    let formats = formats(&columns).map_err(QueryError::native)?;
+    let formats = formats(&columns, false).map_err(QueryError::native)?;
     let query = projection(
         &format!("({query})"),
         &columns,
