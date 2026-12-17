@@ -8,7 +8,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
 - Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
 - Performance targets are not met where measured. Idle memory was measured only on Apple Silicon and on Debian under emulation. On Apple Silicon the process group's resident memory was 244 MB, above the 150 MB target, although its physical footprint was 117 MB. On Debian it was about 500 MB, which emulation inflates. Windows and Intel macOS memory were not measured. The Intel macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
-- Accessibility has not been checked with a screen reader.
+- Accessibility checks are preliminary. Keyboard routes were checked in Chromium in light, dark and forced colors, and Orca 48.1 was used on Linux for the sample shop keyboard route, the close prompt and a transfer review. macOS VoiceOver and Windows screen readers were not tried, and nobody who relies on assistive technology has tested the app. See [keyboard and screen reader checks](desktop-usability.md#keyboard-and-screen-reader-checks).
 
 ## Connections and sessions
 
@@ -25,6 +25,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - SQLite editor: 512 KiB of SQL and 128 statements, 10,000 rows and 256 columns per statement, 64 KiB per displayed value.
 - DuckDB editor: 128 KiB of SQL and 10,000 rows per result.
 - Table Data pages hold up to 1,000 rows; MySQL and MariaDB show up to 384 fields per row. A PostgreSQL cell edit is limited to 256 KiB.
+- **Save cell** saves one value at a time; several cell edits cannot be collected and applied together. On SQL Server, a save is rolled back if the row changed since it was displayed, but the desktop does not show the current values next to yours as it does on PostgreSQL, MySQL, MariaDB and SQLite; refresh the page and edit again.
 - Paging is exact on tables with a primary key or unique key, except that a row whose sort value changes between pages can appear twice or be skipped. Tables without such a key, and MongoDB collections sorted by a field you choose, page on a best-effort basis: concurrent changes can repeat or skip rows.
 - Query history keeps templates of up to 16 KiB with literal values removed, for 1, 7 or 30 days. A private SQL draft holds up to 512 KiB; anyone using your device account can read it.
 

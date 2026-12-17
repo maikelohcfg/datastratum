@@ -99,6 +99,16 @@ The workspace commands above exclude the desktop host. If you change it, run `ca
 
 CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. If you add, remove or update a Rust dependency, run `python3 scripts/release/licenses.py` (it needs `cargo-about` 0.9.3) and commit the regenerated `licenses/THIRD-PARTY-RUST.txt`; CI fails while it is stale. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
 
+Changes to CI, release or contribution tooling have their own checks:
+
+| If you change | Run |
+| --- | --- |
+| A workflow under `.github/workflows` | `actionlint`, which the contributor checks also run, and `zizmor --offline .github/workflows/` for injection, permission and pinning findings. |
+| The sign-off or secret-scan checks | `bash scripts/ci/test-contributor-checks.sh`, with the Gitleaks version pinned in the [contributor checks workflow](.github/workflows/contributor-checks.yml). |
+| A release or version script | `bash scripts/ci/test-release-scripts.sh`. It uses synthetic inputs and runs on Linux and macOS. |
+
+Mark a binary file type, such as a new image format, in the root `.gitattributes` only. That file needs code owner review. The secret scan reads every diff as text except for the binary types already listed in the root `.gitattributes` of the base branch, so `.gitattributes` files in subfolders and a pull request's own changes to the root file do not hide anything from it.
+
 ## Use the database fixtures
 
 Integration tests run against disposable, project-owned databases under Docker Compose. Every port binds to loopback and each checkout gets its own generated credentials under `fixtures/.local/`, which is ignored by Git.

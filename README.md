@@ -16,7 +16,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 - **One window for nine engines.** Connect to PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, DuckDB, MongoDB, Redis and Valkey, with several connections open at once.
 - **Query.** Write SQL in tabs, run a statement, a selection or the whole tab, and read results with their native types. PostgreSQL adds parameters, estimated plans, history and a query builder.
-- **Browse and edit.** Filter, sort and follow foreign keys in a table. **Save cell** writes one edited value at once. Inserts, deletes and changes to several rows are shown as SQL with their parameters and written only when you apply them.
+- **Browse and edit.** Filter, sort and follow foreign keys in a table. **Save cell** writes one edited value at once. Inserts, deletes and whole-row edits are shown as SQL with their parameters and written only when you apply them.
 - **Move data.** Export to CSV, JSON or Parquet. Transfer tables between engines after reviewing what will be written and how matching rows are handled.
 - **Schema work for PostgreSQL.** Capture snapshots, compare schemas, review an ordered migration plan, apply it and verify the result. Back up and restore with `pg_dump` and `pg_restore`. Draw a diagram of the tables.
 - **Local analytics.** Query DuckDB files and Parquet files, join them and draw basic charts.

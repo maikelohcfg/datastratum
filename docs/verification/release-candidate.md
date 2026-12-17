@@ -53,6 +53,7 @@ Targets on an 8-core, 16 GB, SSD reference machine: about 2 seconds to a usable 
 | Million-order table, Debian (emulated) | Next page 0.4 to 0.9 s, filter 1.2 s, sort 0.6 s, cancel 1.1 to 1.6 s. Exporting 1,000,000 rows (56.6 MB of CSV) took 20.6 s while browsing. Peak memory about 1.1 GB for the whole container. |
 | Million-row export, macOS native | 1,000,000 rows of CSV in 1.3 s; cancellation in under 1 s. |
 | Transfer of 64 tables, Linux x64 | 16,447 rows and 67 MB reviewed in 13.8 s and written in 50.5 s with batched writes. |
+| Accessibility, Linux x64 (11 December) | Orca 48.1 with AT-SPI 2.56.2 announced the sample shop keyboard route in WebKitGTK with a simulated desktop bridge, and the close prompt and a 20-table SQLite transfer review in the Debian payload. Chromium keyboard routes passed in light, dark and forced colors at 760 × 500, with no axe-core violations in the scanned states. VoiceOver and Windows screen readers were not tried. [Details](desktop-usability.md#keyboard-and-screen-reader-checks) |
 
 ## Repeat the checks
 

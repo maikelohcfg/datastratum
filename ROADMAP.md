@@ -34,7 +34,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 - Qualify SQL Server 2022 and 2025 on supported x64 hosts, including the desktop.
 - Stream PostgreSQL imports instead of holding the reviewed file in memory.
 - Measure startup time, idle memory and installer size on reference hardware and reduce the gaps against the targets (about 2 s cold start, 150 MB idle memory, 50 MB installer).
-- Check accessibility with a screen reader.
+- Test accessibility with people who use assistive technology, and with VoiceOver and a Windows screen reader.
 - Exercise closing stalled connections on every engine, not only PostgreSQL.
 
 ## Later (0.3 to 1.0)
