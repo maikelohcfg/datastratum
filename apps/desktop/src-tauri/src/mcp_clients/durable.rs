@@ -252,6 +252,7 @@ pub(super) fn load(
                 binding: None,
                 review: None,
                 reviewing: None,
+                family: None,
             });
         if client.key.as_ref() != Some(&item.key) || clients.len() > MAX_CLIENTS {
             return Err(store::PRIVATE.into());

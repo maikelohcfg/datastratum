@@ -1,4 +1,4 @@
-use datastratum_mcp_bridge::{Challenge, Client, Endpoint, Notice, Pairing};
+use crate::{Challenge, Client, Endpoint, Link, Notice, Pairing};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedInput<R> {
     }
 }
 struct Bridge {
-    endpoint: Endpoint,
+    link: Link,
     state: std::sync::Arc<Mutex<State>>,
     calls: tokio::sync::Semaphore,
     label: std::sync::OnceLock<String>,
@@ -213,8 +213,8 @@ fn authorization(access: &Access, error: bool) -> CallToolResponse {
     result.structured_content = Some(body);
     result.into()
 }
-async fn connect(endpoint: &Endpoint, label: String) -> io::Result<(Client, Pairing)> {
-    Challenge::begin(endpoint, label, None)
+async fn connect(link: &Link, label: String) -> io::Result<(Client, Pairing)> {
+    Challenge::begin_with(link, label, None)
         .await?
         .prove(None)
         .await
@@ -230,7 +230,7 @@ impl Bridge {
                 State::Rejected => return Access::Rejected,
                 State::Challenge(_) => return Access::ProofRequired,
                 State::New | State::Closed => return Access::Closed,
-                State::Idle(label) => match connect(&self.endpoint, label.clone()).await {
+                State::Idle(label) => match connect(&self.link, label.clone()).await {
                     Ok((client, pairing)) => *state = linked(client, pairing),
                     // The desktop refused this peer, for example a second
                     // session of a remembered assistant.
@@ -251,7 +251,8 @@ impl Bridge {
                     return match client.request_pairing().await {
                         Ok(Ok(())) => {
                             *state = State::Pending;
-                            tokio::spawn(watch(self.state.clone(), client, label));
+                            let windows = !self.link.in_process();
+                            tokio::spawn(watch(self.state.clone(), client, label, windows));
                             Access::Pending
                         }
                         Ok(Err(code)) if code == "session_ended" => Access::Unavailable,
@@ -268,13 +269,21 @@ impl Bridge {
 }
 /// Own the desktop link while the request is pending. Show the code only when
 /// the desktop asks, and close the window at once on any outcome or disconnect.
-async fn watch(state: std::sync::Arc<Mutex<State>>, mut client: Client, label: String) {
+/// Inside the desktop no window is ever opened: it would start another process.
+async fn watch(
+    state: std::sync::Arc<Mutex<State>>,
+    mut client: Client,
+    label: String,
+    windows: bool,
+) {
     let mut window = None;
     let outcome = loop {
         match client.notice().await {
             Ok(Notice::Show(code)) => {
                 drop(window.take());
-                window = crate::window::open(code).await.ok();
+                if windows {
+                    window = crate::window::open(code).await.ok();
+                }
             }
             Ok(Notice::Hide) => drop(window.take()),
             other => break other,
@@ -351,7 +360,7 @@ impl ServerHandler for Bridge {
         };
         // A signing client needs a desktop challenge now. Without a running
         // desktop it continues as an ordinary unpaired client.
-        *state = match Challenge::begin(&self.endpoint, label.clone(), Some(offered.key)).await {
+        *state = match Challenge::begin_with(&self.link, label.clone(), Some(offered.key)).await {
             Ok(challenge) => {
                 info.capabilities.experimental = Some(BTreeMap::from([(
                     EXTENSION.into(),
@@ -465,12 +474,16 @@ impl ServerHandler for Bridge {
     }
 }
 mod receipt;
+mod session;
 mod tools;
 
-pub(crate) async fn run(endpoint: Endpoint) -> i32 {
+pub use session::{Reply, Session};
+
+/// Serve one MCP client over STDIO for the life of this process.
+pub async fn run(endpoint: Endpoint) -> i32 {
     let state = std::sync::Arc::new(Mutex::new(State::New));
     let bridge = Bridge {
-        endpoint,
+        link: endpoint.into(),
         state: state.clone(),
         calls: tokio::sync::Semaphore::new(1),
         label: std::sync::OnceLock::new(),

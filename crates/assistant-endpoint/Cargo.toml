@@ -1,0 +1,30 @@
+[package]
+name = "datastratum-assistant-endpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Loopback MCP endpoint with an OAuth authorization server for trusted assistants"
+
+[dependencies]
+async-trait = "0.1"
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+ring = "0.17"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "time", "macros", "sync", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[features]
+# Lets integration tests substitute the peer-owner check to exercise rejections.
+peer-fixture = []

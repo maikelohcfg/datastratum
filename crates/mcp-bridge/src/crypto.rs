@@ -103,7 +103,7 @@ fn verify(key: &str, msg: &str, sig: &str) -> io::Result<()> {
 }
 /// Bidirectional overrides and invisible characters let one label imitate
 /// another in the operator's list.
-fn deceptive(c: char) -> bool {
+pub fn deceptive(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

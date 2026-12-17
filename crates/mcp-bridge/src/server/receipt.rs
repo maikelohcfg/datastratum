@@ -1,7 +1,7 @@
 //! The desktop spends the one-use grant at IPC dispatch. Confirm delivery only
 //! after the SDK has flushed this particular MCP response to the client pipe.
 use super::State;
-use datastratum_mcp_bridge::FlushReceipt;
+use crate::FlushReceipt;
 use rmcp::{
     RoleServer,
     model::{JsonRpcMessage, ServerResult},

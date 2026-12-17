@@ -155,6 +155,95 @@ outcome: string,
  */
 clientId: string | null, };
 
+export type McpAssistantEndpointStatus = "off" | "on" | "unavailable" | "portInUse" | "failed";
+
+export type McpAssistantEndpoint = { status: McpAssistantEndpointStatus,
+/**
+ * The installation's fixed port, once chosen. For diagnostics only.
+ */
+port: number | null,
+/**
+ * `http://127.0.0.1:<port>/mcp` while on.
+ */
+url: string | null,
+/**
+ * Operator text for unavailable, port in use and failed.
+ */
+message: string | null,
+/**
+ * A second line for port in use: an assistant may be talking to an impostor.
+ */
+warning: string | null, };
+
+export type McpAssistantTrust = "sessionOnly" | "day" | "untilRevoked";
+
+export type McpAssistantLogin = { id: string,
+/**
+ * Self-reported by the client at registration.
+ */
+clientName: string, redirectPort: number, remainingSeconds: number, attemptsLeft: number, };
+
+export type McpAssistantApproveResult = { "kind": "approved" } | { "kind": "wrongCode", attemptsLeft: number, } | { "kind": "ended" };
+
+export type McpAssistantSessionView = { id: string,
+/**
+ * Unix seconds.
+ */
+openedAt: number,
+/**
+ * A request is running.
+ */
+busy: boolean, };
+
+export type McpAssistantTrustView = { id: string,
+/**
+ * Self-reported by the client at registration.
+ */
+clientName: string, trust: McpAssistantTrust,
+/**
+ * Unix seconds.
+ */
+createdAt: number,
+/**
+ * Day trust only. Unix seconds.
+ */
+expiresAt: number | null,
+/**
+ * Revoked in memory; nothing it holds works any more.
+ */
+disabled: boolean,
+/**
+ * The saved sign-in is still being removed, retried every second.
+ */
+removalPending: boolean,
+/**
+ * Nothing about the revocation could be saved: restarting now would restore
+ * access. Shown until false.
+ */
+restartRestores: boolean, sessions: Array<McpAssistantSessionView>, };
+
+export type McpAssistantEndReason = "client" | "operator" | "expired" | "idle" | "sessionEnded" | "tokenReuse" | "endpointOff";
+
+export type McpAssistantEnded = { trustId: string,
+/**
+ * None when the whole trust ended.
+ */
+sessionId: string | null, clientName: string, reason: McpAssistantEndReason,
+/**
+ * Unix seconds.
+ */
+at: number, };
+
+export type McpAssistantsState = { endpoint: McpAssistantEndpoint, logins: Array<McpAssistantLogin>, trusts: Array<McpAssistantTrustView>,
+/**
+ * Newest first, at most 16.
+ */
+ended: Array<McpAssistantEnded>,
+/**
+ * The trust store could not be read: no trust is listed or started.
+ */
+storeError: string | null, };
+
 export type McpGrant = { connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<string>, expiresAt: string, reconnect: boolean, };
 
 export type McpComparisonReview = { id: string, reference: SnapshotReceipt, target: SnapshotReceipt, resultJson: string, canPropose: boolean, };
