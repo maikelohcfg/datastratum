@@ -9,6 +9,8 @@ pub(super) struct Alert {
     pub discard: &'static str,
 }
 
+// Windows shows Yes and No, and explains them in the text.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const KEEP: &str = "Keep editing";
 
 type Done = Box<dyn FnOnce(bool) + Send>;
