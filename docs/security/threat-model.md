@@ -8,8 +8,8 @@ Treat database text, exported files, workspaces, plugin packages and provider ou
 
 ## Who is the local attacker
 
-- **Another program running as you.** In scope for MCP pairing, grants and requests: such a program must not get database access without your decision in DataStratum. Out of scope for the credential store: the operating system lets any program of the same user read those items (see below).
-- **Another account on the same computer.** In scope. It must not read your profiles or credentials, or change programs DataStratum starts.
+- **Another program running as you.** In scope for MCP pairing, grants and requests: such a program must not get database access without your decision in DataStratum. Out of scope for the credential store on Linux and Windows: the operating system lets any program of the same user read those items (see below).
+- **Another account on the same computer.** In scope. It must not read your profiles or credentials, or change programs DataStratum starts, except through the known PATH lookup for `ssh` on Windows ([known limits](../verification/limits.md#connections-and-sessions)).
 - **Someone with administrator rights on your computer.** Out of scope.
 
 | Boundary | Required control and verification |

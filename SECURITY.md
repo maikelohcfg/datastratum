@@ -49,4 +49,4 @@ In scope: the code in this repository, including the desktop host and WebView bo
 
 Out of scope: vulnerabilities in the database servers themselves, in third-party dependencies that are already publicly known (report those upstream; we track advisories with `cargo deny` and `pnpm audit`), and attacks by someone with administrator rights on your computer.
 
-A program running under your own account is in scope when it gets past MCP pairing, a grant, a request approval or a one-time approval. It is out of scope for the operating system's credential store, which lets any program of the same user read its items. The [threat model](docs/security/threat-model.md#who-is-the-local-attacker) defines the local attacker and lists the risks that are already known.
+A program running under your own account is in scope when it gets past MCP pairing, a grant, a request approval or a one-time approval. It is out of scope for the credential store on Linux and Windows, which lets any program of the same user read its items. The [threat model](docs/security/threat-model.md#who-is-the-local-attacker) defines the local attacker and lists the risks that are already known.
