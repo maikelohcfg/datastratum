@@ -6,6 +6,14 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Assistants now pair only when they need DataStratum. Starting a conversation in Codex or another MCP client asks you nothing. The assistant's first DataStratum call leaves a request in **AI integrations**. Choose **Review request**, and type the six-digit code that the assistant's own window shows. A request allows three wrong codes in total and at most five codes. A refused assistant gets one neutral answer, and the reason appears only in your recent activity. Pairing alone shares no database. [External MCP clients](docs/guide/mcp-clients.md#pair-an-external-mcp-client)
+
+Read-only SQL from an assistant through an elevated PostgreSQL login now locks every table of a statement before checking them, and refuses qualified names that are not columns. Under an administrator login, or one with server file rights, it reads only tables that no ordinary role controls. [Threat model](docs/security/threat-model.md#restricted-select)
+
+MySQL and MariaDB connections now always use utf8mb4, even when the server forces another client character set at login. Before, a multibyte character set could make a quoted name read as SQL.
+
+PostgreSQL 18: columns whose NOT NULL constraint is not yet validated are treated as nullable, so Table Data no longer skips rows that still hold NULL. CSV and JSON exports of PostgreSQL query results refuse interval, inet, array and similar columns before writing, instead of writing them as values that look like bytea. Exports to FAT and exFAT volumes on macOS are refused before anything is written. A cancelled **Run and export** says when the database had already completed the statement. In a STRICT SQLite table, editing a REAL value in an ANY column to a whole number is no longer rolled back.
+
 One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
 
 **Tools → AI integrations** helps you connect Codex, Claude Code, Claude Desktop, Cursor, VS Code or another local MCP client. Verify the connection, choose a database and grant temporary access. The assistant can discover available tools, explain schema and index metadata, and request that you open a table, diagram or unsent SQL draft. Review incoming requests and query results in the workbench. SQLite joins PostgreSQL, MySQL and MariaDB for restricted read-only SQL. Pairing alone shares no database. [Getting started](docs/ai-integrations.md) · [Verification](docs/verification/ai-integrations.md)
