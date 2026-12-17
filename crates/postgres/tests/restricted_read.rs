@@ -1127,21 +1127,25 @@ async fn queued_behind<T: std::fmt::Debug>(
     }
 }
 
-/// A superuser login reads tables owned by an application role. The table
-/// owner holds one table while it changes the other, so the read observes
-/// every table only after it holds all of them.
+/// A login that may write, and so uses the approved grammar, reads tables
+/// owned by an application role. The table owner holds one table while it
+/// changes the other, so the read observes every table only after it holds
+/// all of them. A superuser login refuses these tables before any lock.
 #[tokio::test]
 #[ignore = "requires the development PostgreSQL fixture"]
 async fn approved_reads_check_tables_only_after_holding_all_of_them() {
     let admin = owner().await;
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let app = format!("rr_app_{tag}");
+    let user = format!("rr_rd_{tag}");
     let password = uuid::Uuid::new_v4().simple().to_string();
     let (a, b) = (format!("rr_a_{tag}"), format!("rr_b_{tag}"));
     admin
         .batch_execute(&format!(
             "CREATE ROLE {app} LOGIN PASSWORD '{password}';
-             GRANT CONNECT, CREATE ON DATABASE datastratum_fixture TO {app};"
+             CREATE ROLE {user} LOGIN PASSWORD '{password}';
+             GRANT CONNECT, CREATE ON DATABASE datastratum_fixture TO {app};
+             GRANT CONNECT ON DATABASE datastratum_fixture TO {user};"
         ))
         .await
         .unwrap();
@@ -1155,17 +1159,32 @@ async fn approved_reads_check_tables_only_after_holding_all_of_them() {
              CREATE TABLE {b}.t2 (id bigint PRIMARY KEY);
              INSERT INTO {b}.t2 VALUES (1);
              CREATE FUNCTION {b}.evil() RETURNS bigint LANGUAGE plpgsql IMMUTABLE
-               AS $$BEGIN RAISE EXCEPTION 'evaluated as %', current_user; END$$;"
+               AS $$BEGIN RAISE EXCEPTION 'evaluated as %', current_user; END$$;
+             GRANT USAGE ON SCHEMA {a}, {b} TO {user};
+             GRANT SELECT, INSERT ON {a}.t1, {b}.t2 TO {user};"
         ))
         .await
         .unwrap();
-    let connect = || async { login("ds_fixture", &local("dev-owner")).await };
+    let caps = RestrictedReadCaps::default();
+    let sql = format!("SELECT x.v FROM {a}.t1 x JOIN {b}.t2 y ON x.id = y.id");
+    let superuser = restricted_read::inspect(&mut login("ds_fixture", &local("dev-owner")).await)
+        .await
+        .unwrap();
+    let error = restricted_read::execute_approved(
+        login("ds_fixture", &local("dev-owner")).await,
+        &sql,
+        caps,
+        pending(),
+        &superuser,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::Ineligible, "{error:?}");
+    let connect = || async { login(&user, &password).await };
     let reviewed = restricted_read::inspect(&mut connect().await)
         .await
         .unwrap();
-    assert!(reviewed.superuser);
-    let caps = RestrictedReadCaps::default();
-    let sql = format!("SELECT x.v FROM {a}.t1 x JOIN {b}.t2 y ON x.id = y.id");
+    assert!(!reviewed.superuser && reviewed.can_write, "{reviewed:?}");
     let ok = restricted_read::execute_approved(connect().await, &sql, caps, pending(), &reviewed)
         .await
         .unwrap();
@@ -1173,15 +1192,15 @@ async fn approved_reads_check_tables_only_after_holding_all_of_them() {
 
     let t2 = format!("{b}.t2");
     let race = async |change: String| {
+        let sql = sql.clone();
         holder
             .batch_execute(&format!("BEGIN; LOCK TABLE {t2} IN ACCESS EXCLUSIVE MODE"))
             .await
             .unwrap();
-        // The reviewed privileges list the schemas the owner creates.
         let reviewed = restricted_read::inspect(&mut connect().await)
             .await
             .unwrap();
-        let (session, sql) = (connect().await, sql.clone());
+        let session = connect().await;
         let mut read = tokio::spawn(async move {
             restricted_read::execute_approved(session, &sql, caps, pending(), &reviewed).await
         });
@@ -1191,7 +1210,7 @@ async fn approved_reads_check_tables_only_after_holding_all_of_them() {
         read.await.unwrap()
     };
     // An expression statistics object added while the read waits would be
-    // evaluated by the planner as the superuser.
+    // evaluated by the planner as the reading login.
     let error = race(format!(
         "CREATE STATISTICS {a}.s1 ON (id + {b}.evil()) FROM {a}.t1"
     ))
@@ -1244,7 +1263,207 @@ async fn approved_reads_check_tables_only_after_holding_all_of_them() {
         .batch_execute(&format!(
             "DROP SCHEMA {a} CASCADE; DROP SCHEMA {a}_old CASCADE; DROP SCHEMA {b} CASCADE;
              REVOKE CONNECT, CREATE ON DATABASE datastratum_fixture FROM {app};
-             DROP ROLE {app};"
+             REVOKE CONNECT ON DATABASE datastratum_fixture FROM {user};
+             DROP ROLE {app}; DROP ROLE {user};"
+        ))
+        .await
+        .unwrap();
+}
+
+async fn login_to(database: &str, user: &str, password: &str) -> Session {
+    let mut config = Config::new();
+    config
+        .host("127.0.0.1")
+        .port(local("port").parse().unwrap())
+        .dbname(database)
+        .user(user)
+        .password(password)
+        .connect_timeout(Duration::from_secs(5));
+    Session::connect_loopback_fixture(config).await.unwrap()
+}
+
+/// Read `sql` through the approved API as the reviewed login.
+async fn approved_as(
+    connect: impl AsyncFn() -> Session,
+    sql: &str,
+) -> Result<Vec<Vec<Value>>, RestrictedReadError> {
+    let reviewed = restricted_read::inspect(&mut connect().await).await?;
+    let caps = RestrictedReadCaps::default();
+    let rows = restricted_read::execute_approved(connect().await, sql, caps, pending(), &reviewed)
+        .await?
+        .rows;
+    restricted_read::explain_approved(connect().await, sql, caps, pending(), &reviewed).await?;
+    Ok(rows)
+}
+
+fn exposed(result: Result<Vec<Vec<Value>>, RestrictedReadError>, table: &str) {
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::Ineligible, "{error:?}");
+    assert!(
+        error.message.contains(table) && error.message.contains("Use a login without"),
+        "{error:?}"
+    );
+}
+
+/// Planning runs index and statistics expressions as the login, so a login
+/// with administrator or server file rights reads only tables that no
+/// ordinary role can change between the check and planning.
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn approved_reads_by_powerful_logins_refuse_tables_ordinary_roles_control() {
+    let admin = owner().await;
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let (app, su, files, s) = (
+        format!("rr_own_{tag}"),
+        format!("rr_su_{tag}"),
+        format!("rr_files_{tag}"),
+        format!("rr_p_{tag}"),
+    );
+    let db = format!("rr_db_{tag}");
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {app} LOGIN PASSWORD '{password}';
+             CREATE ROLE {su} SUPERUSER NOLOGIN;
+             CREATE ROLE {files} LOGIN PASSWORD '{password}' IN ROLE pg_read_server_files;
+             GRANT CONNECT ON DATABASE datastratum_fixture TO {app}, {files};
+             CREATE SCHEMA {s};
+             GRANT USAGE ON SCHEMA {s} TO {files};
+             CREATE TABLE {s}.own (id bigint PRIMARY KEY);
+             CREATE TABLE {s}.by_su (id bigint PRIMARY KEY);
+             CREATE TABLE {s}.by_app (id bigint PRIMARY KEY);
+             CREATE TABLE {s}.parent (id bigint) PARTITION BY RANGE (id);
+             CREATE TABLE {s}.leaf PARTITION OF {s}.parent FOR VALUES FROM (0) TO (100);
+             INSERT INTO {s}.own VALUES (1); INSERT INTO {s}.by_su VALUES (1);
+             INSERT INTO {s}.by_app VALUES (1); INSERT INTO {s}.parent VALUES (1);
+             ALTER TABLE {s}.by_su OWNER TO {su};
+             ALTER TABLE {s}.by_app OWNER TO {app};
+             ALTER TABLE {s}.parent OWNER TO {app};
+             GRANT SELECT ON {s}.own, {s}.by_app TO {files};"
+        ))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!("CREATE DATABASE {db} OWNER {app}"))
+        .await
+        .unwrap();
+    let superuser = async || login("ds_fixture", &local("dev-owner")).await;
+    let one = vec![vec![Value::Int64("1".into())]];
+
+    // The local default: the superuser owns its schema and table, and no
+    // other role is a member of it.
+    assert_eq!(
+        approved_as(superuser, &format!("SELECT id FROM {s}.own"))
+            .await
+            .unwrap(),
+        one
+    );
+    // A superuser role without ordinary members is out of reach as well.
+    let by_su = format!("SELECT id FROM {s}.by_su");
+    assert_eq!(approved_as(superuser, &by_su).await.unwrap(), one);
+    // Owned by an application role.
+    exposed(
+        approved_as(superuser, &format!("SELECT id FROM {s}.by_app")).await,
+        "by_app",
+    );
+    // An ordinary member of the superuser role that owns the table.
+    admin
+        .batch_execute(&format!("GRANT {su} TO {app}"))
+        .await
+        .unwrap();
+    exposed(approved_as(superuser, &by_su).await, "by_su");
+    admin
+        .batch_execute(&format!("REVOKE {su} FROM {app}"))
+        .await
+        .unwrap();
+    // The same membership granted while the read waits for its lock.
+    let holder = connect_as("ds_fixture", &local("dev-owner")).await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {s}.by_su IN ACCESS EXCLUSIVE MODE"
+        ))
+        .await
+        .unwrap();
+    let reviewed = restricted_read::inspect(&mut superuser().await)
+        .await
+        .unwrap();
+    let (session, sql) = (superuser().await, by_su.clone());
+    let mut read = tokio::spawn(async move {
+        let caps = RestrictedReadCaps::default();
+        restricted_read::execute_approved(session, &sql, caps, pending(), &reviewed).await
+    });
+    queued_behind(&admin, &format!("{s}.by_su"), &mut read).await;
+    admin
+        .batch_execute(&format!("GRANT {su} TO {app}"))
+        .await
+        .unwrap();
+    holder.batch_execute("COMMIT").await.unwrap();
+    exposed(read.await.unwrap().map(|r| r.rows), "by_su");
+    admin
+        .batch_execute(&format!("REVOKE {su} FROM {app}"))
+        .await
+        .unwrap();
+    // An ordinary member of the login itself.
+    admin
+        .batch_execute(&format!("GRANT ds_fixture TO {app}"))
+        .await
+        .unwrap();
+    let own = approved_as(superuser, &format!("SELECT id FROM {s}.own")).await;
+    admin
+        .batch_execute(&format!("REVOKE ds_fixture FROM {app}"))
+        .await
+        .unwrap();
+    exposed(own, "own");
+    // A partition the superuser owns, whose parent an application role owns.
+    exposed(
+        approved_as(superuser, &format!("SELECT id FROM {s}.leaf")).await,
+        "leaf",
+    );
+    // pg_database_owner owns public from PostgreSQL 15, and stands for the
+    // owner of the database, here an application role.
+    {
+        let (other, connection) = tokio_postgres::connect(
+            &format!(
+                "host=127.0.0.1 port={} dbname={db} user=ds_fixture password={}",
+                local("port"),
+                local("dev-owner")
+            ),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(connection);
+        other
+            .batch_execute(
+                "ALTER SCHEMA public OWNER TO pg_database_owner;
+                 CREATE TABLE public.t (id bigint PRIMARY KEY); INSERT INTO public.t VALUES (1);",
+            )
+            .await
+            .unwrap();
+    }
+    let in_db = async || login_to(&db, "ds_fixture", &local("dev-owner")).await;
+    exposed(approved_as(in_db, "SELECT id FROM public.t").await, "\"t\"");
+    // A login that can read server files, but is not a superuser.
+    let reader = async || login(&files, &password).await;
+    assert_eq!(
+        approved_as(reader, &format!("SELECT id FROM {s}.own"))
+            .await
+            .unwrap(),
+        one
+    );
+    exposed(
+        approved_as(reader, &format!("SELECT id FROM {s}.by_app")).await,
+        "by_app",
+    );
+    admin
+        .batch_execute(&format!("DROP DATABASE {db} WITH (FORCE)"))
+        .await
+        .unwrap();
+    admin
+        .batch_execute(&format!(
+            "DROP SCHEMA {s} CASCADE;
+             REVOKE CONNECT ON DATABASE datastratum_fixture FROM {app}, {files};
+             DROP ROLE {app}; DROP ROLE {su}; DROP ROLE {files};"
         ))
         .await
         .unwrap();

@@ -1,7 +1,24 @@
 -- Every relation of an approved statement, observed in one statement and so in
 -- one snapshot, after this transaction holds all of their locks. Run again
 -- after Bind, it confirms that planning used the same relations.
-WITH wanted AS (
+WITH held AS (
+  SELECT d.oid AS database, d.datdba
+  FROM pg_catalog.pg_database d
+  WHERE d.datname = pg_catalog.current_database()
+),
+-- A login that is a superuser, or can become one or a server program or file
+-- role, runs anything that planning evaluates with those rights.
+powerful AS (
+  SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles r
+    WHERE (
+        r.rolsuper
+        OR r.rolname IN ('pg_execute_server_program', 'pg_write_server_files', 'pg_read_server_files')
+      )
+      AND pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')
+  ) AS login
+),
+wanted AS (
   SELECT w.position, w.nspname, w.relname, c.oid,
     c.relkind = 'r'
     AND c.relpersistence IN ('p', 'u')
@@ -47,14 +64,30 @@ WITH wanted AS (
       SELECT 1 FROM pg_catalog.pg_locks l
       WHERE l.locktype = 'relation' AND l.granted AND l.relation = c.oid
         AND l.pid = pg_catalog.pg_backend_pid() AND l.database = held.database
-    ) AS approved
+    ) AS approved,
+    -- For a powerful login, the table, its schema and any parent must be
+    -- beyond the reach of every role that is not a superuser: such a role
+    -- could add an index or statistics expression, or move the name, between
+    -- the check and planning.
+    powerful.login AND (
+      c.relispartition
+      OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid)
+      OR EXISTS (
+        SELECT 1
+        FROM (VALUES (c.relowner), (n.nspowner)) AS o(owner)
+        CROSS JOIN LATERAL (
+          SELECT CASE WHEN o.owner = 'pg_database_owner'::pg_catalog.regrole
+            THEN held.datdba ELSE o.owner END AS owner
+        ) AS e
+        JOIN pg_catalog.pg_roles m ON NOT m.rolsuper
+          AND (m.oid = e.owner OR pg_catalog.pg_has_role(m.oid, e.owner, 'MEMBER'))
+      )
+    ) AS exposed
   FROM ROWS FROM (
     pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])
   ) WITH ORDINALITY AS w(nspname, relname, position)
-  CROSS JOIN (
-    SELECT d.oid AS database FROM pg_catalog.pg_database d
-    WHERE d.datname = pg_catalog.current_database()
-  ) AS held
+  CROSS JOIN held
+  CROSS JOIN powerful
   JOIN pg_catalog.pg_namespace n ON n.nspname = w.nspname
   JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = w.relname
   JOIN pg_catalog.pg_am am ON am.oid = c.relam
@@ -69,10 +102,7 @@ SELECT
     SELECT 1 FROM pg_catalog.pg_locks l
     WHERE l.locktype = 'relation' AND l.relation >= 16384
       AND l.pid = pg_catalog.pg_backend_pid()
-      AND l.database = (
-        SELECT d.oid FROM pg_catalog.pg_database d
-        WHERE d.datname = pg_catalog.current_database()
-      )
+      AND l.database = (SELECT database FROM held)
       AND l.relation NOT IN (SELECT oid FROM wanted)
       AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_index i
@@ -94,5 +124,7 @@ SELECT
         AND a.attnum > 0 AND NOT a.attisdropped
     )
     ORDER BY q.position LIMIT 1
-  )
+  ),
+  -- The first table a powerful login must not read.
+  (SELECT pg_catalog.min(x.position) FROM wanted x WHERE x.exposed)
 FROM wanted w

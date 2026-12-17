@@ -482,6 +482,20 @@ impl Approved {
         if oids.len() != relations.len() || !approved || !alone {
             return Err(approved::unsupported());
         }
+        let exposed: Option<i64> = row.get(4);
+        if let Some(r) = exposed.and_then(|i| relations.get(usize::try_from(i - 1).ok()?)) {
+            return Err(RestrictedReadError::new(
+                RestrictedReadErrorKind::Ineligible,
+                format!(
+                    "This login has administrator or server file rights, and a role without them \
+                     can change {}.{}, its schema or a parent table so that reading it would run \
+                     that role's code with those rights. Use a login without administrator or \
+                     server file rights for SQL access.",
+                    approved::Dialect::Postgres.quote(&r.schema),
+                    approved::Dialect::Postgres.quote(&r.name),
+                ),
+            ));
+        }
         let missing: Option<i64> = row.get(3);
         if let Some(column) = missing.and_then(|i| columns.get(usize::try_from(i - 1).ok()?)) {
             return Err(approved::not_a_column(&column.written));
@@ -496,7 +510,7 @@ impl Approved {
             Ok(oids) if oids == self.oids => Ok(()),
             Ok(_)
             | Err(RestrictedReadError {
-                kind: RestrictedReadErrorKind::Unsupported,
+                kind: RestrictedReadErrorKind::Unsupported | RestrictedReadErrorKind::Ineligible,
                 ..
             }) => Err(changed(
                 "The tables of the statement changed while it was planned. The result was withheld.",
