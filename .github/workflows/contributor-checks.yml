@@ -59,6 +59,10 @@ jobs:
       # reads .gitleaksignore from the scanned folder whatever
       # --gitleaks-ignore-path says, so the steps delete the checked-out copy;
       # they run last, on a throwaway checkout.
+      # A .gitattributes that marks files binary or -diff hides their changes
+      # from git log -p, which Gitleaks reads. info/attributes overrides every
+      # in-tree .gitattributes: `* diff` restores all diffs, then the base
+      # commit's own root file (on main, HEAD's) keeps its reviewed binaries.
       - name: Scan the pull request's commits for secrets
         if: github.event_name == 'pull_request'
         env:
@@ -69,6 +73,9 @@ jobs:
           git show "$BASE:.github/gitleaks.toml" > "$config" 2> /dev/null || printf '[extend]\nuseDefault = true\n' > "$config"
           git show "$BASE:.gitleaksignore" > "$ignore" 2> /dev/null || : > "$ignore"
           rm -f .gitleaksignore .gitleaks.toml
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          { printf '* diff\n'; git show "$BASE:.gitattributes" 2> /dev/null || :; } > "$attributes"
           gitleaks git --config "$config" --gitleaks-ignore-path "$ignore" --ignore-gitleaks-allow \
             --redact=100 --no-banner --log-opts="--full-history -m $BASE..$HEAD" .
       - name: Scan the full history for secrets
@@ -78,5 +85,8 @@ jobs:
           git show "HEAD:.github/gitleaks.toml" > "$config" 2> /dev/null || printf '[extend]\nuseDefault = true\n' > "$config"
           git show "HEAD:.gitleaksignore" > "$ignore" 2> /dev/null || : > "$ignore"
           rm -f .gitleaksignore .gitleaks.toml
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          { printf '* diff\n'; git show "HEAD:.gitattributes" 2> /dev/null || :; } > "$attributes"
           gitleaks git --config "$config" --gitleaks-ignore-path "$ignore" --ignore-gitleaks-allow \
             --redact=100 --no-banner --log-opts='HEAD --full-history -m' .

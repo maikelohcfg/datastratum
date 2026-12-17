@@ -72,7 +72,7 @@ git checkout -q --orphan clean
 git rm -rqf .
 git -c commit.gpgsign=false commit --allow-empty -qsm 'Clean base'
 clean=$(git rev-parse HEAD)
-for plant in config ignore allow; do
+for plant in config ignore allow attributes subattributes; do
     git checkout -q -b "plant-$plant" "$clean"
     case $plant in
         config)
@@ -90,6 +90,16 @@ for plant in config ignore allow; do
         allow)
             echo "github_token = $(token) # gitleaks:allow" > planted.txt
             git add planted.txt ;;
+        attributes)
+            # git log -p prints "Binary files differ" instead of the line.
+            printf '* binary\n' > .gitattributes
+            echo "github_token = $(token)" > planted.txt
+            git add .gitattributes planted.txt ;;
+        subattributes)
+            mkdir -p sub
+            printf '* -diff\n' > sub/.gitattributes
+            echo "github_token = $(token)" > sub/planted.txt
+            git add sub/.gitattributes sub/planted.txt ;;
     esac
     git -c commit.gpgsign=false commit -qsm "Plant: $plant"
     if ! gitleaks git --redact=100 --no-banner --log-opts="--full-history -m $clean..HEAD" . > /dev/null 2>&1; then
@@ -97,11 +107,12 @@ for plant in config ignore allow; do
         exit 1
     fi
     for scan in pr-scan main-scan; do
-        # On main, a .gitleaksignore that is part of main's history has been
-        # reviewed and is the place for real exceptions, so it applies there.
-        # A pull request's own copy never does.
+        # On main, a root .gitleaksignore or .gitattributes that is part of
+        # main's history has been reviewed, so it applies there. A pull
+        # request's own copy never does, and nor does any .gitattributes below
+        # the root.
         expected=found
-        if [[ $scan == main-scan && $plant == ignore ]]; then expected=clean; fi
+        if [[ $scan == main-scan && ( $plant == ignore || $plant == attributes ) ]]; then expected=clean; fi
         result=found
         if BASE=$clean HEAD=$(git rev-parse HEAD) RUNNER_TEMP="$sandbox/runner" bash -e "$sandbox/$scan.sh" > "$sandbox/scan.log" 2>&1; then
             result=clean
@@ -112,8 +123,9 @@ for plant in config ignore allow; do
             echo "The workflow's $scan step reported $result with the $plant plant, expected $expected" >&2
             exit 1
         fi
-        # The steps delete the planted files; put them back.
+        # The steps delete the planted files and write info/attributes; undo both.
         git checkout -q -- .
+        rm -f "$(git rev-parse --git-path info/attributes)"
     done
     git checkout -q clean
 done

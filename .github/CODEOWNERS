@@ -8,3 +8,4 @@
 /scripts/ci/ @maikelohcfg
 /RELEASING.md @maikelohcfg
 /.gitleaksignore @maikelohcfg
+/.gitattributes @maikelohcfg
