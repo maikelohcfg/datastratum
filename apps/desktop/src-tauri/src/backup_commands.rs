@@ -500,5 +500,22 @@ pub(crate) async fn backup_verify(
     let _permit = app.inspect()?;
     let id = uuid(&id)?;
     app.status(id)?;
-    worker::verify(&app, &profiles, id).await
+    worker::verify(&app, &profiles, id, None).await
+}
+/// Release a failed or unknown restore whose saved target profile was edited
+/// or deleted. The operator names a current profile that reaches the same
+/// database as the same role; the receipt then follows the normal verification.
+#[tauri::command]
+pub(crate) async fn backup_verify_through(
+    app: State<'_, Backups>,
+    profiles: State<'_, Profiles>,
+    id: String,
+    profile_id: String,
+    revision: u32,
+) -> Result<BackupStatus> {
+    let _permit = app.inspect()?;
+    let id = uuid(&id)?;
+    app.status(id)?;
+    let (_, endpoint, auth, _) = profile(&profiles, uuid(&profile_id)?, Some(revision)).await?;
+    worker::verify(&app, &profiles, id, Some((endpoint, auth))).await
 }

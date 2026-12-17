@@ -262,7 +262,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
   const review = wizard.getByRole("region", { name: "Review database access" });
   const reviewedMembers = review.getByRole("list", { name: "Database permissions" });
   const receipt = wizard.getByRole("region", { name: "Access granted" });
-  const roster = page.getByRole("navigation", { name: "Client registrations" });
+  const roster = page.getByRole("region", { name: "Assistants", exact: true });
   const catalog = picker.getByRole("combobox", { name: "Connection", exact: true });
   const search = selection.getByRole("textbox", { name: "Search databases" });
   const ready = button("Review access", selection);
@@ -700,7 +700,7 @@ async function verifySavedSets(browser, origin, watch) {
     await page.goto(origin);
     await page.waitForFunction(()=>window.databaseSetsFixture?.menu);
     await page.evaluate(()=>window.databaseSetsFixture.menu("mcp"));
-    await button(/Database sets assistant.*Manage/, page.getByRole("navigation",{name:"Client registrations"})).click();
+    await button(/Database sets assistant.*Manage/, page.getByRole("region", { name: "Assistants", exact: true })).click();
     await button("Review saved preferences").click();
     const saved=page.getByRole("region",{name:"Review saved preferences"});
     await saved.getByText("Two exact server preferences",{exact:true}).waitFor();

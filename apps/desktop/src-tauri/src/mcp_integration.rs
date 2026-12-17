@@ -15,6 +15,29 @@ use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_b
 
 const SIBLING_DATABASE: &str = "ds_mcp_reporting";
 
+/// The operator's code for a reviewed request: read from the companion's own
+/// window, or, where this session cannot read window text without
+/// Accessibility, the same shown code from native fixture state.
+pub(crate) fn shown_code(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    request: &Value,
+    shown: Value,
+) -> String {
+    assert_eq!(shown["visible"], true, "The code window was not shown");
+    assert_eq!(shown["active"], false, "The code window took focus");
+    if let Some(code) = shown["code"].as_str() {
+        return code.to_owned();
+    }
+    eprintln!(
+        "Window text is unreadable without Accessibility; using the shown code from native fixture state"
+    );
+    app.state::<McpClients>()
+        .fixture_pairing_code()
+        .filter(|(id, _)| request == id)
+        .expect("shown pairing code")
+        .1
+}
+
 fn tool_result(exchange: &mut impl FnMut(&Value) -> Value, name: &str, args: Value) -> Value {
     let answer = exchange(&json!({"tool":name,"arguments":args}));
     assert_ne!(answer["isError"], true, "{name} returned a tool error");
@@ -195,6 +218,7 @@ fn stock_client_reviewed_grant() {
         .manage(McpClients::with_bridge(directory, binary))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
+            mcp_clients_review,
             mcp_clients_confirm,
             mcp_clients_decline,
             mcp_clients_scope,
@@ -258,18 +282,39 @@ fn stock_client_reviewed_grant() {
         );
         serde_json::from_str::<Value>(&line).unwrap()
     };
-    let challenge = exchange(&serde_json::from_str(config).unwrap());
+    // The assistant asks for access; nothing exists before that and no code
+    // exists until the operator chooses Review request.
+    let asked = exchange(&serde_json::from_str(config).unwrap());
+    let status = |result: &Value| -> Value {
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(status(&asked)["authorization"], "pending");
     let state = desktop("mcp_clients_state", json!({}));
     let pending = state["pending"].as_array().unwrap();
     assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["phase"], "waiting");
     let client = pending[0]["id"].clone();
     let allowed = json!({"object":"public.orders","columns":["id","placed_at"]});
     let denied = |result: Value| {
         assert_eq!(result["isError"], true);
         assert!(result["content"][0]["text"].as_str().unwrap().len() <= 150);
     };
-    denied(exchange(&allowed));
-    let pair = json!({"requestId":client,"code":challenge["code"]});
+    let awaiting = exchange(&allowed);
+    assert_eq!(awaiting["isError"], true);
+    assert_eq!(status(&awaiting)["authorization"], "pending");
+    assert_eq!(
+        desktop("mcp_clients_state", json!({}))["pending"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let reviewed = desktop("mcp_clients_review", json!({"requestId":client}));
+    assert_eq!(reviewed["pending"][0]["phase"], "codeShown");
+    let code = shown_code(&app, &client, exchange(&json!({"op":"code"})));
+    assert!(!reviewed.to_string().contains(&code));
+    assert!(!desktop("mcp_inbox", json!({})).to_string().contains(&code));
+    let pair = json!({"requestId":client,"code":code});
     let paired = desktop("mcp_clients_confirm", pair.clone());
     assert!(paired["pending"].as_array().unwrap().is_empty());
     assert!(test_invoke(&window, "mcp_clients_confirm", pair).is_err());

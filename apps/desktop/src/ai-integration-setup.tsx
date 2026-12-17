@@ -3,6 +3,7 @@ import {invoke} from "./native";
 import type {McpSetupPreview, McpClientsState} from "../../../packages/contracts/src/index";
 import {assistants, bridgeConfig, setupInstructions, type Assistant} from "./ai-integration-setup-config";
 import {text} from "./mcp-grant-review";
+import {clock} from "./ai-pairing-requests";
 
 export function CopyBlock({value, label, primary=false}: {value:string; label:string; primary?:boolean}) {
   const block = useRef<HTMLPreElement>(null);
@@ -78,13 +79,13 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
         <ManualSetup key={app+view.configuration} app={app} configuration={view.configuration} message={view.message}/>
       </section>
       <section className="mcp-card"><header><h2>Pair in DataStratum</h2></header>
-        <div className="mcp-section"><p>After setup, restart your assistant or enable the datastratum server in its MCP settings. A separate local window will show a six-digit code for 90 seconds.</p>
-          <p>Match the request below and enter the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
-          {!view.pending.length && <p className="ai-wait" role="status">Waiting for a pairing request…</p>}
-          {!!view.pending.length && <nav aria-label="Client registrations">{view.pending.map(req=><button key={req.id} className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
-            <bdi>{text(req.label)}</bdi> · {req.keyFingerprint.slice(-6)} · Confirm code · {req.remainingSeconds}s</button>)}</nav>}
+        <div className="mcp-section"><p>After setup, restart your assistant or enable the datastratum server in its MCP settings. Nothing opens until the assistant asks DataStratum for data.</p>
+          <p>Then one request appears in this window. Choose Review request, and a DataStratum window opened by the assistant shows a six-digit code. Type the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
+          {!view.pending.length && <p className="ai-wait" role="status">No pairing request yet. Ask your assistant to use DataStratum.</p>}
+          {!!view.pending.length && <ul className="ai-pending-list" aria-label="Pairing requests">{view.pending.map(req=><li key={req.id}><button className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
+            Review request · <bdi>{text(req.label)}</bdi> · Request {req.sequence} · Ends in {clock(req.remainingSeconds)}</button></li>)}</ul>}
           <details><summary>No code appeared?</summary>
-            <p>Check that the server is enabled and uses the local command above. Restart it in the assistant, then return here for a new code.</p>
+            <p>Check that the server is enabled and uses the local command above. Choose Review request again to ask for the code. If the request expired, ask the assistant to use DataStratum again.</p>
           </details>
         </div>
       </section>
@@ -114,6 +115,16 @@ const previewNotices = new Set([
 function commandNotice(reason: unknown) {
   return typeof reason === "string" ? reason
     : reason && typeof reason === "object" && "message" in reason && typeof reason.message === "string" ? reason.message : "";
+}
+
+// Applying rewrites the file. Say what changes beyond the entry itself.
+// Applying always writes a new file, saved for the current user only.
+const ownerOnly = "It is saved with permissions for your user only; other permissions, access lists and extended attributes on it are not kept. ";
+function reformatting(preview: McpSetupPreview) {
+  const path = preview.path.toLowerCase();
+  if (path.endsWith(".json")) return "Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content. " + ownerOnly;
+  if (path.endsWith(".toml") && preview.remove) return "Applying rewrites this file. A comment written directly above the datastratum section may be removed with it. " + ownerOnly;
+  return "Applying rewrites this file. " + ownerOnly;
 }
 
 function previewFailure(reason: unknown) {
@@ -183,7 +194,7 @@ function LocalSetup({app,showManual}: {app:Assistant;showManual:()=>void}) {
       <strong>{preview.remove ? "Remove" : "Install"} · {assistants[app]}</strong>
       <p><code dir="ltr">{text(preview.path)}</code></p><p>{text(preview.notice)}</p>
       {preview.configuration && <pre dir="ltr" tabIndex={0}>{preview.configuration}</pre>}
-      <p>Save your edits and close other editors for this file before applying.</p>
+      <p>{reformatting(preview)}Save your edits and close other editors for this file before applying.</p>
       <div className="ai-buttons">{preview.canApply && <button className="mcp-primary" onClick={()=>void apply(preview)}>
         {preview.remove ? "Remove configuration" : "Install configuration"}</button>}
         <button onClick={()=>setPreview(null)}>Cancel</button></div>

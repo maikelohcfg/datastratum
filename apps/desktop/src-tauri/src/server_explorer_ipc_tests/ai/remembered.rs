@@ -54,16 +54,16 @@ fn wait_for_close(e: &Explorer, id: &str) {
 fn pair_signed(e: &Explorer) -> (Ed25519KeyPair, Client, String) {
     let key_data = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let signer = Ed25519KeyPair::from_pkcs8(key_data.as_ref()).unwrap();
-    let (client, Pairing::Code(code)) = connect(e, &signer) else {
+    let (mut client, Pairing::Unpaired) = connect(e, &signer) else {
         panic!("Expected first use to pair")
     };
     let ipc = |cmd: &str, args: Value| {
         e.ipc(&e.root, cmd, args)
             .unwrap_or_else(|error| panic!("{cmd} failed: {error}"))
     };
-    let state = ipc("mcp_clients_state", json!({}));
-    let id = state["pending"][0]["id"].as_str().unwrap().to_owned();
+    let (id, code) = review(e, &mut client);
     ipc("mcp_clients_confirm", json!({"requestId":id,"code":code}));
+    approved(&mut client);
     (signer, client, id)
 }
 
@@ -155,7 +155,7 @@ pub(super) fn exercise(e: &Explorer, key: &str, target: &Value, server: &Value, 
     let data = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
     let different = Ed25519KeyPair::from_pkcs8(data.as_ref()).unwrap();
     let (stranger, pairing) = connect(e, &different);
-    assert!(matches!(pairing, Pairing::Code(_)));
+    assert!(matches!(pairing, Pairing::Unpaired));
     drop(stranger);
     let mut client = resume(e, &signer);
     assert!(
@@ -274,5 +274,5 @@ pub(super) fn exercise(e: &Explorer, key: &str, target: &Value, server: &Value, 
     wait_for_close(e, &id);
     server_ipc("mcp_access_forget", json!({"clientId":id,"id":restored_id}));
     assert_eq!(state()["persistent"], json!([]));
-    assert!(matches!(connect(e, &signer).1, Pairing::Code(_)));
+    assert!(matches!(connect(e, &signer).1, Pairing::Unpaired));
 }

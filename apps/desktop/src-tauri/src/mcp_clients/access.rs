@@ -72,6 +72,10 @@ pub(super) struct Access {
 }
 
 impl Access {
+    /// Ids of every share that exists now.
+    pub(super) fn share_ids(&self) -> impl Iterator<Item = &String> {
+        self.shares.keys()
+    }
     pub(super) fn current(&self, session: &str) -> bool {
         self.shares.values().any(|share| share.bridge == session) || self.sets.current(session)
     }

@@ -116,6 +116,18 @@ pub(super) fn catalog() -> Vec<Tool> {
             "Start here. Discover shared connections, their operations and available SQL grants. The first page checks for new targets covered by future access explicitly consented to in DataStratum. Follow nextAfter when returned and begin again after grants change.",
             discovery_page.clone(),
         ),
+        Tool::new(
+            "request_access",
+            "Ask the operator to approve this assistant in DataStratum. Safe to repeat: a pending request is reused and the call never waits for the decision. After the operator approves, call get_session_context.",
+            none.as_object().unwrap().clone(),
+        )
+        .with_annotations(
+            ToolAnnotations::new()
+                .read_only(false)
+                .destructive(false)
+                .idempotent(true)
+                .open_world(false),
+        ),
         read(
             "list_connections",
             "List connection handles this paired session may discover. Use get_connection_capabilities for the permitted operations.",

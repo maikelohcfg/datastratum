@@ -45,6 +45,7 @@ impl Explorer {
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
                 mcp::mcp_clients_state,
+                mcp::mcp_clients_review,
                 mcp::mcp_clients_confirm,
                 mcp::mcp_clients_revoke,
                 mcp::mcp_client_pause,

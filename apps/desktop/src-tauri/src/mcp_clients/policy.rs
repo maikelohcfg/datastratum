@@ -111,7 +111,9 @@ impl Registry {
             })
             .map(|(session, _)| session.clone())
             .collect();
-        if sessions.is_empty() {
+        // A remembered client can be paused or resumed while disconnected, so
+        // the operator can stop "until revoked" access without revoking it.
+        if sessions.is_empty() && !self.remembers(id) {
             return Err(UNPAIRED.into());
         }
         if self.client_paused(id) == paused {

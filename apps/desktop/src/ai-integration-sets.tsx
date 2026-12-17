@@ -62,6 +62,7 @@ export function DatabaseSet({ set, members, busy, action, grantDetails, replace,
       {set.defaults.capabilities.includes("sql") && <>
         <p>{set.defaults.caps.maxRows} rows · {kib(set.defaults.caps.maxBytes)} · {set.defaults.caps.timeoutSeconds} seconds per statement</p>
         <SqlReleasePolicy automatic={set.defaults.automaticRelease}/>
+        {future && set.defaults.automaticRelease && <p>Automatic release applies to the databases you review now. Databases added later start with result review. Review the policy again to release their results automatically.</p>}
       </>}
       {future && (futureNeedsCheck ? <p>Review the notice below before relying on access to newly visible databases.</p>
         : <p>Newly visible user databases can receive these defaults until the set expires. System databases are excluded.</p>)}

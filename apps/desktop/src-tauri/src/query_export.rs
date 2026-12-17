@@ -54,6 +54,8 @@ pub(crate) struct ResultCapture {
     pub columns: Vec<Column>,
     pub rows: u64,
     pub entire_unavailable: Option<String>,
+    /// Refuses every format when known columns cannot be written as text.
+    pub text_unavailable: Option<String>,
     pub read: PageReader,
     pub guard: PublishGuard,
 }
@@ -87,7 +89,12 @@ impl Capture {
 
     fn format(&self, format: ExportFormat) -> Result<(), String> {
         let validated = match self {
-            Self::Result(value) => validate_query_schema(format, &value.columns),
+            Self::Result(value) => {
+                if let Some(reason) = &value.text_unavailable {
+                    return Err(reason.clone());
+                }
+                validate_query_schema(format, &value.columns)
+            }
             Self::Run(_) if format == ExportFormat::Parquet => {
                 Err(datastratum_export::ExportError::ResultParquet)
             }

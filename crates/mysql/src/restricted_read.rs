@@ -23,6 +23,15 @@
 //!   another session's running statement. The explicitly approved elevated
 //!   path uses the positive SELECT grammar instead of this screen.
 //! * The prepared-statement protocol accepts exactly one statement.
+//! * The session's client character set is set to utf8mb4 and confirmed before
+//!   any submitted text is sent. A server can force a multibyte client
+//!   character set such as GBK, Big5 or SJIS on every login
+//!   (`init_connect='SET NAMES gbk'`, `skip-character-set-client-handshake`).
+//!   In those, the last byte of a UTF-8 character and a following backtick or
+//!   quote form one character, so the server would read text that the grammar
+//!   saw as a name or string as SQL. `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES`
+//!   need no check: the approved grammar refuses double quotes and
+//!   backslashes, so both readings of its text agree.
 //! * `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time`
 //!   (MariaDB, every statement) bound execution natively. A client deadline or
 //!   caller cancellation sends `KILL QUERY` on a separate verified connection.
@@ -438,6 +447,7 @@ pub async fn inspect(conn: &mut MysqlConnection) -> Result<RestrictedIdentity> {
     let report = conn.report().clone();
     let reader = &mut conn.conn;
     timeout(Duration::from_secs(10), async {
+        utf8mb4(reader).await?;
         if expected.is_some() {
             reader
                 .query_drop("START TRANSACTION READ ONLY")
@@ -480,6 +490,26 @@ async fn confirm_authority(
     Ok(())
 }
 
+/// Read every later statement as utf8mb4, whatever the server forced at login.
+async fn utf8mb4(conn: &mut Conn) -> Result<()> {
+    conn.query_drop("SET NAMES utf8mb4").await.map_err(native)?;
+    let observed: Option<(String, String, String)> = conn
+        .query_first(
+            "SELECT @@session.character_set_client, @@session.character_set_connection, \
+             @@session.character_set_results",
+        )
+        .await
+        .map_err(native)?;
+    if observed.is_none_or(|(client, connection, results)| {
+        [client, connection, results].iter().any(|c| c != "utf8mb4")
+    }) {
+        return Err(changed(
+            "The server did not keep the utf8mb4 client character set.",
+        ));
+    }
+    Ok(())
+}
+
 fn in_read_only_transaction(conn: &Conn) -> bool {
     conn.last_ok_packet().is_some_and(|ok| {
         ok.status_flags()
@@ -497,6 +527,8 @@ async fn begin(
     target: &CancellationTarget,
     expected: Option<&RestrictedIdentity>,
 ) -> Result<(u32, bool)> {
+    // Before any submitted or generated text reaches the server.
+    utf8mb4(conn).await?;
     let seconds = caps.timeout_seconds;
     let limit = match engine {
         RestrictedEngine::Mariadb => format!("SET SESSION max_statement_time = {seconds}"),

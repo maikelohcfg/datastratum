@@ -34,7 +34,8 @@ ORDER BY schema,name LIMIT $7
 pub(super) const COLUMNS: &str = r#"
 SELECT a.attrelid, a.attname::text,
        CASE WHEN octet_length(t.type_name)<=4096 THEN t.type_name END,
-       NOT(a.attnotnull OR typ.typnotnull), array_position(pk.conkey,a.attnum)
+       NOT((a.attnotnull AND NOT EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated)) OR typ.typnotnull),
+       array_position(pk.conkey,a.attnum)
 FROM pg_attribute a JOIN pg_type typ ON typ.oid=a.atttypid
 LEFT JOIN pg_constraint pk ON pk.conrelid=a.attrelid AND pk.contype='p'
 CROSS JOIN LATERAL (SELECT format_type(a.atttypid,a.atttypmod) AS type_name OFFSET 0) t

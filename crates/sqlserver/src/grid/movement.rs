@@ -69,7 +69,7 @@ fn decimal(value: &str) -> (&str, &str, bool) {
 }
 
 fn temporal(value: &str) -> String {
-    let value = value.replace(' ', "T");
+    let value = utc(&value.replace(' ', "T"));
     let Some(dot) = value.find('.') else {
         return value;
     };
@@ -81,6 +81,23 @@ fn temporal(value: &str) -> String {
         format!("{}{}", &value[..dot], &value[trailing..])
     } else {
         format!("{}.{fraction}{}", &value[..dot], &value[trailing..])
+    }
+}
+
+/// `Z`, `+00:00`, `-00:00` and `+00` all name a zero UTC offset.
+fn utc(value: &str) -> String {
+    let offset = value
+        .find(':')
+        .and_then(|clock| value[clock..].find(['+', '-', 'Z']).map(|at| clock + at));
+    match offset {
+        Some(at)
+            if value[at..] == *"Z"
+                || (value.len() > at + 1
+                    && value[at + 1..].bytes().all(|b| b == b'0' || b == b':')) =>
+        {
+            format!("{}Z", &value[..at])
+        }
+        _ => value.to_owned(),
     }
 }
 
@@ -641,5 +658,45 @@ impl Session {
             Some(1) => MovementCommit::Rejected(error),
             _ => MovementCommit::Unknown(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_utc_offset_spellings_match_a_datetimeoffset_readback() {
+        let read = vec![Value::Temporal("2024-01-01T12:00:00.0000000+00:00".into())];
+        for sent in [
+            "2024-01-01T12:00:00Z",
+            "2024-01-01T12:00:00+00:00",
+            "2024-01-01T12:00:00-00:00",
+            "2024-01-01 12:00:00+00",
+        ] {
+            assert!(
+                matches_cells(&read, &[(0, Value::Temporal(sent.into()))]),
+                "{sent}"
+            );
+        }
+        for sent in ["2024-01-01T12:00:00+01:00", "2024-01-01T12:00:00"] {
+            assert!(
+                !matches_cells(&read, &[(0, Value::Temporal(sent.into()))]),
+                "{sent}"
+            );
+        }
+        let offset = vec![Value::Temporal("0001-01-01T22:30:00.0000009-01:30".into())];
+        assert!(matches_cells(
+            &offset,
+            &[(
+                0,
+                Value::Temporal("0001-01-01T22:30:00.0000009-01:30".into())
+            )]
+        ));
+        let date = vec![Value::Temporal("2024-01-01".into())];
+        assert!(matches_cells(
+            &date,
+            &[(0, Value::Temporal("2024-01-01".into()))]
+        ));
     }
 }

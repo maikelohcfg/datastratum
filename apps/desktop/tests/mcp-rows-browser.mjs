@@ -53,7 +53,7 @@ export async function verifyMcpRows(browser,origin,watch) {
   const preview=b("Preview rows locally"), after=p.getByLabel("Start after id");
   const table=p.getByRole("table",{name:"Exact rows offered to the client"});
   const scope=async()=>{await h("Choose a row window").waitFor();await after.waitFor();};
-  const chooseClient=()=>p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Row fixture/}).click();
+  const chooseClient=()=>p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Row fixture/}).click();
   const calls=cmd=>p.evaluate(cmd=>window.rowFixture.calls.filter(args=>args.cmd===cmd),cmd);
   try {
     await p.addInitScript({content:[aiContextBridge,rowBridge].map(fn=>"("+fn.toString()+")();").join("\n")});

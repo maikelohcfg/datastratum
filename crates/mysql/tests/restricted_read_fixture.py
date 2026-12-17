@@ -1,6 +1,7 @@
 """Run the MySQL 8.4 and MariaDB 11.4 restricted-read refusals against disposable TLS servers.
 
 Ports 23020 (MySQL) and 23021 (MariaDB) are loopback-only and belong to this workstream's block.
+Set DS_RR_PORT_OFFSET to move both, for example when several checkouts run at once.
 """
 import os
 from pathlib import Path
@@ -12,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 import fixtures.mysql_profile as profile  # noqa: E402
 
-PORTS = {"mysql": 23020, "mariadb": 23021}
+OFFSET = int(os.environ.get("DS_RR_PORT_OFFSET", "0"))
+PORTS = {"mysql": 23020 + OFFSET, "mariadb": 23021 + OFFSET}
 _run = profile.run
 
 
@@ -69,7 +71,10 @@ CREATE USER 'ds_rr_approved'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT SUPER, PROCESS, FILE ON *.* TO 'ds_rr_approved'@'%';
 GRANT SELECT, EXECUTE ON {db}.* TO 'ds_rr_approved'@'%';
 CREATE USER 'ds_rr_approved_plain'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
-GRANT SELECT ON {db}.rr_probe TO 'ds_rr_approved_plain'@'%'""")
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_approved_plain'@'%';
+CREATE USER 'ds_rr_gbk'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT FILE ON *.* TO 'ds_rr_gbk'@'%';
+GRANT SELECT ON {db}.* TO 'ds_rr_gbk'@'%'""")
                 fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
                 fixture._admin(f"""DELIMITER //
 CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER
@@ -82,12 +87,18 @@ CREATE PROCEDURE {db}.rr_rows() READS SQL DATA SQL SECURITY DEFINER
   BEGIN START TRANSACTION READ WRITE; SELECT a.COLUMN_NAME FROM information_schema.COLUMNS a LIMIT 300; END//
 DELIMITER """)
                 print(engine, fixture.version, flush=True)
-                subprocess.run(
-                    ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--features", "fixtures", "--test", "restricted_read",
-                     "--", "--ignored", "--nocapture"],
-                    cwd=ROOT, check=True,
-                    env=dict(os.environ, DS_RR_ROOT=tmp, DS_RR_FAMILY=engine, DS_RR_PORT=str(fixture.port)),
-                )
+                command = ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--features", "fixtures",
+                           "--test", "restricted_read", "--", "--ignored", "--nocapture"]
+                env = dict(os.environ, DS_RR_ROOT=tmp, DS_RR_FAMILY=engine, DS_RR_PORT=str(fixture.port))
+                charset = ["a_forced_client_character_set_cannot_reinterpret_submitted_text",
+                           "a_forced_client_character_set_cannot_reinterpret_generated_identifiers"]
+                subprocess.run([*command, *(a for name in charset for a in ("--skip", name))],
+                               cwd=ROOT, check=True, env=env)
+                # A server may force a multibyte client character set on every
+                # login without SUPER or CONNECTION_ADMIN.
+                fixture._admin("SET GLOBAL init_connect = 'SET NAMES gbk'")
+                subprocess.run([*command, "--exact", *charset], cwd=ROOT, check=True, env=env)
+                fixture._admin("SET GLOBAL init_connect = ''")
                 [after] = fixture._admin(f"SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id IN (97, 98, 99)), 0)) FROM {db}.rr_probe")
                 if after != "2:0":
                     raise RuntimeError(f"A refused statement changed the fixture ({after})")

@@ -192,7 +192,7 @@ export function SavedAccessReview({ clientId, clientLabel, canPersist, profile, 
     <div className="ai-access-title"><h1 tabIndex={-1} ref={heading}>{items.length ? "Review database access" : "Saved access preferences"}</h1>
       <button disabled={!!busy} onClick={uncertain ? granted : close}>{uncertain ? "Check active access" : "Back to client"}</button>
     </div>
-    <p><strong>{text(profile.name)}</strong> · Share with <bdi>{text(clientLabel)}</bdi> · Registration <code>{text(clientId.slice(0, 8))}</code></p>
+    <p><strong>{text(profile.name)}</strong> · Share with <bdi>{text(clientLabel)}</bdi> · Session <code>{text(clientId.slice(0, 8))}</code></p>
     {!items.length ? <section className="mcp-card">
       <header><h2>Saved connections</h2><p>Connect to check current access. The assistant receives no access until you confirm the review.</p></header>
       {profile.entries.map((entry, i) => <div key={i} className="mcp-section ai-access-summary">
@@ -202,7 +202,7 @@ export function SavedAccessReview({ clientId, clientLabel, canPersist, profile, 
         {entry.selection && entry.selection.mode !== "selected" && <p>The fresh review will include user databases visible today.</p>}
         <PolicySummary permissions={entry.selection?.defaults.permissions ?? entry.options?.permissions}/>
       </div>)}
-      {unsupportedDuration && <p className="mcp-section" role="alert">Until revoked requires a verified assistant key. Choose database access to grant a session duration.</p>}
+      {unsupportedDuration && <p className="mcp-section" role="alert">Until revoked needs an assistant with its own security key, and this one has none. Choose database access to grant a session duration.</p>}
       {missing && <p role="alert" className="mcp-section">A saved connection is missing or its revision changed.
         {connections?.more ? <button disabled={connections.loading || !!busy} onClick={connections.more}>Load more connections</button> : " Choose database access again."}</p>}
       <div className="mcp-actions"><button className="mcp-primary" disabled={!!busy || missing || unsupportedDuration || connections?.disconnecting}
@@ -211,7 +211,7 @@ export function SavedAccessReview({ clientId, clientLabel, canPersist, profile, 
       {items.map(item => <ReviewedItem key={item.review.id} item={item}/>)}
       <section className="mcp-card">
         <div className="mcp-section">
-          <p>The assistant may send shared results to its provider. Drafts open unsent. Each database uses its reviewed duration. Until revoked access can resume only for the same verified assistant and open connection.</p>
+          <p>The assistant may send shared results to its provider. Drafts open unsent. Each database uses its reviewed duration. Until revoked access can resume only for the same assistant reconnecting with its saved key while the connection is open.</p>
           {hasFuture && <label className="mcp-check"><input type="checkbox" checked={future} disabled={!!busy || uncertain} onChange={e => setFuture(e.target.checked)}/>
             Include newly visible user databases on the connections marked for future access. {items.some(item=>item.kind==="set" && item.review.selection.mode==="future" && item.review.selection.defaults.automaticRelease) && "This includes automatic release of SQL results where shown."}</label>}
           {writable && <p className="mcp-notice">Privileged login · Review the SQL restrictions shown for each role.</p>}
