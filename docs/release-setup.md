@@ -16,7 +16,7 @@ In **Settings**:
 3. **Code security**:
    - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
    - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
-   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over the full history.
+   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over its full history. A pull request cannot exempt its own finding: the scan ignores inline `gitleaks:allow` comments and takes `.github/gitleaks.toml` and `.gitleaksignore` only as the base commit has them, so a real exception must be merged first, after review.
 4. **Rules › Rulesets › New branch ruleset** named `main checks`, enforcement *Active*, target the default branch, with an **empty bypass list**. A bypass skips every rule in its ruleset, so the rules nobody may skip live here. Create it after the first push of `main`, since it blocks force pushes for everyone:
    - *Restrict deletions* and *Block force pushes*.
    - *Require status checks to pass*: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.

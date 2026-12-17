@@ -7,3 +7,4 @@
 /scripts/release/ @maikelohcfg
 /scripts/ci/ @maikelohcfg
 /RELEASING.md @maikelohcfg
+/.gitleaksignore @maikelohcfg

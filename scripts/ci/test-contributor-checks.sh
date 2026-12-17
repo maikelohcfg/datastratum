@@ -58,14 +58,67 @@ if [[ $status != 42 ]]; then
     echo "Expected a synthetic detection, got exit status $status" >&2
     exit 1
 fi
-# A .gitleaks.toml in the tree, which a pull request could add, must not
-# exempt it: the workflow always passes --config, and Gitleaks then ignores it.
-printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = ["fixture.txt"]\n' > .gitleaks.toml
-printf '[extend]\nuseDefault = true\n' > "$sandbox/default-gitleaks.toml"
-status=0
-gitleaks git --config "$sandbox/default-gitleaks.toml" --redact=100 --no-banner --exit-code 42 . || status=$?
-if [[ $status != 42 ]]; then
-    echo "A planted .gitleaks.toml exempted the fixture (exit status $status)" >&2
-    exit 1
-fi
-rm .gitleaks.toml
+# A pull request must not be able to exempt its own secret. Each plant below
+# hides a new secret from a plain scan; the workflow's own scan steps must
+# still find it.
+workflow="$scripts/../../.github/workflows/contributor-checks.yml"
+python3 "$scripts/workflow-step.py" "$workflow" "Scan the pull request's commits for secrets" | tail -n +2 > "$sandbox/pr-scan.sh"
+python3 "$scripts/workflow-step.py" "$workflow" "Scan the full history for secrets" | tail -n +2 > "$sandbox/main-scan.sh"
+mkdir -p "$sandbox/runner"
+token() { python3 -c 'from secrets import token_hex; print("ghp_" + token_hex(18))'; }
+# Start from a history without the fixture above, so that only the plant can
+# make a scan fail.
+git checkout -q --orphan clean
+git rm -rqf .
+git -c commit.gpgsign=false commit --allow-empty -qsm 'Clean base'
+clean=$(git rev-parse HEAD)
+for plant in config ignore allow; do
+    git checkout -q -b "plant-$plant" "$clean"
+    case $plant in
+        config)
+            printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = ["planted.txt"]\n' > .gitleaks.toml
+            echo "github_token = $(token)" > planted.txt
+            git add .gitleaks.toml planted.txt ;;
+        ignore)
+            echo "github_token = $(token)" > planted.txt
+            git add planted.txt
+            git -c commit.gpgsign=false commit -qsm 'Planted secret'
+            secret=$(git rev-parse HEAD)
+            # Every rule that could match the line, so that a plain scan is clean.
+            printf '%s:planted.txt:%s:1\n' "$secret" github-pat "$secret" generic-api-key > .gitleaksignore
+            git add .gitleaksignore ;;
+        allow)
+            echo "github_token = $(token) # gitleaks:allow" > planted.txt
+            git add planted.txt ;;
+    esac
+    git -c commit.gpgsign=false commit -qsm "Plant: $plant"
+    if ! gitleaks git --redact=100 --no-banner --log-opts="--full-history -m $clean..HEAD" . > /dev/null 2>&1; then
+        echo "The $plant plant does not hide the secret from a plain scan, so it tests nothing" >&2
+        exit 1
+    fi
+    for scan in pr-scan main-scan; do
+        # On main, a .gitleaksignore that is part of main's history has been
+        # reviewed and is the place for real exceptions, so it applies there.
+        # A pull request's own copy never does.
+        expected=found
+        if [[ $scan == main-scan && $plant == ignore ]]; then expected=clean; fi
+        result=found
+        if BASE=$clean HEAD=$(git rev-parse HEAD) RUNNER_TEMP="$sandbox/runner" bash -e "$sandbox/$scan.sh" > "$sandbox/scan.log" 2>&1; then
+            result=clean
+        elif ! grep -Fq 'leaks found' "$sandbox/scan.log"; then
+            cat "$sandbox/scan.log" >&2; exit 1
+        fi
+        if [[ $result != "$expected" ]]; then
+            echo "The workflow's $scan step reported $result with the $plant plant, expected $expected" >&2
+            exit 1
+        fi
+        # The steps delete the planted files; put them back.
+        git checkout -q -- .
+    done
+    git checkout -q clean
+done
+# The clean history itself passes both steps.
+for scan in pr-scan main-scan; do
+    BASE=$clean HEAD=$clean RUNNER_TEMP="$sandbox/runner" bash -e "$sandbox/$scan.sh" > "$sandbox/scan.log" 2>&1 ||
+        { echo "The $scan step failed on a clean history" >&2; cat "$sandbox/scan.log" >&2; exit 1; }
+done
