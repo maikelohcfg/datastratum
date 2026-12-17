@@ -61,7 +61,7 @@ impl Default for Limits {
             refresh_grace: Duration::from_secs(30),
             day: Duration::from_secs(24 * 60 * 60),
             sessions_per_family: 16,
-            session_only_idle: Duration::from_secs(60 * 60),
+            session_only_idle: Duration::from_secs(30 * 60),
         }
     }
 }

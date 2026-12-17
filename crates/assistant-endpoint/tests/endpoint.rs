@@ -1203,15 +1203,15 @@ async fn session_only_trust_ends_when_idle() {
     let t = f.login(Trust::SessionOnly).await;
     let sid = f.session(&t.access).await;
     // Requests keep it alive.
-    f.clock.advance(Duration::from_secs(50 * 60));
+    f.clock.advance(Duration::from_secs(25 * 60));
     assert_eq!(f.call(&t.access, &sid, "ping").await.status, 200);
-    f.clock.advance(Duration::from_secs(50 * 60));
+    f.clock.advance(Duration::from_secs(25 * 60));
     f.sweep().await;
     assert_eq!(f.endpoint.families().len(), 1);
     // A refresh is not use.
     let r = f.refresh(&t.client, &t.refresh).await.json();
     let access = r["access_token"].as_str().unwrap().to_owned();
-    f.clock.advance(Duration::from_secs(11 * 60));
+    f.clock.advance(Duration::from_secs(6 * 60));
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
     let closed = f.broker.closed.lock().unwrap().clone();
@@ -1231,7 +1231,7 @@ async fn session_only_trust_ends_when_idle() {
 async fn unused_session_only_trust_ends_when_idle() {
     let f = fixture().await;
     f.login(Trust::SessionOnly).await;
-    f.clock.advance(Duration::from_secs(61 * 60));
+    f.clock.advance(Duration::from_secs(31 * 60));
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
 }

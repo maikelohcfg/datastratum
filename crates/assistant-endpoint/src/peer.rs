@@ -187,4 +187,51 @@ mod tests {
         assert!(!Native.owned_by_current_user(peer, server).unwrap());
         drop((client, rebound));
     }
+
+    /// A client configured for the endpoint port that tried to connect while the endpoint
+    /// was closed keeps a dead socket naming that port. Once the endpoint listens, the
+    /// dead socket must not vouch for a connection from its local port.
+    #[test]
+    fn native_lookup_rejects_a_refused_connect_still_held() {
+        use super::{Native, PeerCheck};
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = closed.local_addr().unwrap();
+        drop(closed);
+        let loopback = libc::sockaddr_in {
+            #[cfg(target_os = "macos")]
+            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: 0,
+            sin_addr: libc::in_addr {
+                s_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        let size = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+        assert!(fd >= 0);
+        // Bind first so the local port is known, then connect to the closed port.
+        let bound = unsafe { libc::bind(fd, (&loopback as *const libc::sockaddr_in).cast(), size) };
+        assert_eq!(bound, 0);
+        let mut local = loopback;
+        let mut len = size;
+        let named = unsafe {
+            libc::getsockname(fd, (&mut local as *mut libc::sockaddr_in).cast(), &mut len)
+        };
+        assert_eq!(named, 0);
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], u16::from_be(local.sin_port)));
+        let mut target = loopback;
+        target.sin_port = server.port().to_be();
+        let connected =
+            unsafe { libc::connect(fd, (&target as *const libc::sockaddr_in).cast(), size) };
+        assert_eq!(connected, -1, "the port was expected to be closed");
+        // The endpoint starts on its port; the dead socket is still held.
+        let Ok(listener) = std::net::TcpListener::bind(server) else {
+            unsafe { libc::close(fd) };
+            return; // Another program took the port meanwhile; nothing to check.
+        };
+        assert!(!Native.owned_by_current_user(peer, server).unwrap());
+        unsafe { libc::close(fd) };
+        drop(listener);
+    }
 }
