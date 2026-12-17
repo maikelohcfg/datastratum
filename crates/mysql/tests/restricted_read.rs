@@ -685,3 +685,65 @@ async fn approved_privileged_reads_use_native_relation_bindings() {
     .unwrap();
     assert_eq!(plain_result.rows, [vec![Value::Text("SHARED".into())]]);
 }
+
+/// Run by the fixture script after `SET GLOBAL init_connect='SET NAMES gbk'`,
+/// which applies to every login without SUPER or CONNECTION_ADMIN.
+#[tokio::test]
+#[ignore = "run crates/mysql/tests/restricted_read_fixture.py"]
+async fn a_forced_client_character_set_cannot_reinterpret_submitted_text() {
+    let fixture = Fixture::load();
+    let caps = RestrictedReadCaps::default();
+    let login = "ds_rr_gbk";
+    let reviewed = restricted_read::inspect(&mut fixture.login(login).await)
+        .await
+        .unwrap();
+    assert!(reviewed.superuser && !reviewed.reads_other_sessions);
+    // In GBK, the last byte of `中` (E4 B8 AD) and the closing backtick form
+    // one character, so the server would read everything up to the next
+    // backtick as an alias and run the call the grammar saw as a name.
+    let escape = "SELECT 1 AS `中`, ` , LOAD_FILE('/etc/passwd') AS f #`";
+    for sql in [escape, "SELECT 1 AS `中`, ` , VERSION() AS f #`"] {
+        let result = restricted_read::execute_approved(
+            fixture.login(login).await,
+            sql,
+            caps,
+            pending(),
+            &reviewed,
+        )
+        .await;
+        let error = result.expect_err(sql);
+        // Read as UTF-8 the backticked text is one unknown column name.
+        assert_eq!(error.native_code, Some(1054), "{sql}: {error:?}");
+        let error = restricted_read::explain_approved(
+            fixture.login(login).await,
+            sql,
+            caps,
+            pending(),
+            &reviewed,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.native_code, Some(1054), "{sql}: {error:?}");
+    }
+    let named = restricted_read::execute_approved(
+        fixture.login(login).await,
+        "SELECT note AS `顧客` FROM rr_probe WHERE note = '顧客' OR id = 2",
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(named.columns[0].name, "顧客");
+    assert_eq!(named.rows, [vec![Value::Null]]);
+    // The ordinary path runs on the same verified character set.
+    let session = fixture
+        .run(
+            "ds_rr_reader",
+            "SELECT @@session.character_set_client, @@session.character_set_connection, @@session.character_set_results",
+        )
+        .await
+        .unwrap();
+    assert_eq!(session.rows, [vec![Value::Text("utf8mb4".into()); 3]]);
+    println!("forced gbk client character set: submitted text read as utf8mb4");
+}

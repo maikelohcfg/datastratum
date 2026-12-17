@@ -29,6 +29,12 @@ Foundation §16.2 allows an AI client to run read SQL only when the engine itsel
 | MongoDB, Redis, Valkey | No SQL. Structured reads only, through their existing typed tools. |
 | SQL Server | Not supported by this service. |
 
+### Restricted SELECT for elevated identities
+
+An explicitly approved elevated identity runs `restrictedSelect` ([ADR-025](0025-assistant-grant-lifetime.md)): a positive SELECT grammar whose relation names are bound and checked natively before the statement is prepared. The server must read the submitted text exactly as the grammar did.
+
+- **Client character set (MySQL/MariaDB).** Every restricted read, ordinary or elevated, runs `SET NAMES utf8mb4` and confirms `character_set_client`, `character_set_connection` and `character_set_results` before any submitted or generated text is sent. Otherwise the result is withheld. A server can force a multibyte client character set such as GBK, Big5 or SJIS on every login without SUPER or CONNECTION_ADMIN with `init_connect='SET NAMES gbk'`, or ignore the driver's choice with `skip-character-set-client-handshake`. In those character sets the last byte of a UTF-8 character and the following backtick or quote form one character. Before this check, MySQL 8.4.13 and MariaDB 11.4.8 ran ``SELECT 1 AS `中`, ` , LOAD_FILE('/etc/passwd') AS f #` `` under a forced GBK client character set: the grammar saw two names, and the server called `LOAD_FILE`. `sql_mode` is not checked: the grammar refuses double quotes and backslashes, so `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` cannot change how its text is read.
+
 ### Defence in depth, not the boundary
 
 These checks refuse statements before they reach the engine. They narrow what a client can try, but the guarantee is still the engine's.

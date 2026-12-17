@@ -14,3 +14,9 @@ DataStratum’s trusted native process owns credential references and database s
 | Supply chain and release | Pin dependencies and CI actions, audit licenses and advisories, and capture checksums for the signed build validated in M7. |
 
 Store only redacted operation metadata in routine diagnostics. Treat SQL, parameter values, database rows and connection URIs as sensitive. The milestone evidence records which controls have been exercised so far.
+
+## Restricted SELECT
+
+Elevated identities run only the positive SELECT grammar described in [ADR-021](../adr/0021-restricted-read-service.md#restricted-select-for-elevated-identities). The server must read the submitted text the same way as the grammar.
+
+- MySQL and MariaDB restricted reads set and confirm the utf8mb4 client character set before any submitted text is sent, because a server can force a multibyte client character set in which a quote or backtick becomes part of a character.
