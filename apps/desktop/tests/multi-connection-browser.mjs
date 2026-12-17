@@ -624,6 +624,8 @@ export async function verifyMultiConnection(browser, origin, watch) {
     const requestClose = payload => sample.evaluate(p => window.host.triggerClose(p), payload);
     const single = { ticket: "first", quit: false, windows: 1 };
     await requestClose(single);
+    // Two questions that arrive before the page renders need only one confirmation, so wait for the first.
+    await sample.waitForFunction(() => window.host.calls.some(c => c.cmd === "workbench_window_acknowledge"));
     await requestClose(single);
     const closeWindow = sample.getByRole("dialog", { name: "Close this window?" });
     assert.equal(await closeWindow.getAttribute("aria-describedby"), await closeWindow.locator("p").getAttribute("id"));
