@@ -279,11 +279,19 @@ impl Grant {
 }
 impl Registry {
     fn open(directory: &Path) -> Result<Self> {
-        let store = Store::open(directory)?;
+        let mut store = Store::open(directory)?;
         let mut clients = HashMap::new();
         for (id, key, grant) in store.load()? {
             if clients.len() >= MAX_CLIENTS || !grant.view.reconnect {
                 return Err(store::PRIVATE.into());
+            }
+            if !datastratum_mcp_bridge::strong_key(&key) {
+                store.end(
+                    &id,
+                    durable::WEAK_KEY,
+                    Some(&store::Audit::grant(&id, &grant)),
+                )?;
+                continue;
             }
             clients.insert(
                 id.clone(),
@@ -309,7 +317,16 @@ impl Registry {
                 },
             );
         }
-        let remembered = durable::load(&store, &mut clients)?;
+        let remembered = durable::load(&mut store, &mut clients)?;
+        let live = clients
+            .values()
+            .filter_map(|client| client.grant.as_ref().map(|grant| grant.id.clone()))
+            .chain(remembered.values().flat_map(|item| {
+                std::iter::once(item.id.clone())
+                    .chain(item.members.iter().map(|member| member.id.clone()))
+            }))
+            .collect();
+        store.prune_summaries(&live)?;
         Ok(Self {
             remembered,
             pending_forget: Default::default(),

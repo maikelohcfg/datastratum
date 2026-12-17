@@ -23,10 +23,7 @@ impl Store {
                 truncated TEXT,
                 outcome TEXT NOT NULL,
                 sqlstate TEXT,
-                native_code INTEGER);
-             CREATE TRIGGER IF NOT EXISTS retain_sql_events AFTER INSERT ON sql_events BEGIN
-                DELETE FROM sql_events WHERE seq <= NEW.seq - 512;
-             END;",
+                native_code INTEGER);",
         )
         .map_err(|_| PRIVATE.into())
     }

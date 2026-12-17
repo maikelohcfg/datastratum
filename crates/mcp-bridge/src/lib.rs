@@ -14,6 +14,7 @@ use wire::*;
 
 pub use assistant::*;
 pub use client::{Challenge, Client};
+pub use crypto::strong_key;
 pub use local::Endpoint;
 
 #[derive(Clone)]
@@ -386,19 +387,36 @@ pub trait Broker: Send + Sync + 'static {
     ) -> Result<(), Denial>;
 }
 
+/// Back off after a failed accept: 10 ms, doubling up to one second.
+fn accept_delay(previous: Duration) -> Duration {
+    (previous * 2).clamp(Duration::from_millis(10), Duration::from_secs(1))
+}
+
 /// Cancelling this future tears down its listener, active sessions and pending work.
 pub async fn serve(endpoint: Endpoint, broker: Arc<impl Broker>) -> io::Result<()> {
     let mut listener = local::Listener::bind(&endpoint)?;
     let key = Arc::new(crypto::key()?);
     let slots = Arc::new(Semaphore::new(32));
     let mut sessions = JoinSet::new();
+    let mut delay = Duration::ZERO;
     loop {
         tokio::select! {
             Some(_) = sessions.join_next() => {},
             next = listener.accept() => {
                 let socket = match next {
+                    Ok(socket) => {
+                        delay = Duration::ZERO;
+                        socket
+                    }
                     Err(e) if e.kind() == io::ErrorKind::PermissionDenied => continue,
-                    other => other?,
+                    Err(e) => {
+                        // One failed connection (for example, out of file
+                        // descriptors) must not end the endpoint for good.
+                        delay = accept_delay(delay);
+                        eprintln!("datastratum-mcp: accepting a connection failed ({:?}); retrying in {} ms", e.kind(), delay.as_millis());
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
                 };
                 if let Ok(slot) = slots.clone().try_acquire_owned() {
                     let broker = broker.clone();
@@ -555,4 +573,20 @@ pub(crate) fn state_digest(path: &std::path::Path) -> io::Result<String> {
         &ring::digest::digest(&ring::digest::SHA256, path.as_os_str().as_encoded_bytes()).as_ref()
             [..16],
     ))
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::*;
+
+    #[test]
+    fn failed_accepts_back_off_and_recover() {
+        let mut delay = Duration::ZERO;
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            delay = accept_delay(delay);
+            seen.push(delay.as_millis());
+        }
+        assert_eq!(seen, [10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1000]);
+    }
 }

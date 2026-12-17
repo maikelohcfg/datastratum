@@ -866,7 +866,12 @@ fn routine_mcp_activity_has_separate_retention_across_upgrades_and_reopen() {
     drop(store);
 
     let store = Store::open(directory.path()).unwrap();
-    let activity = store.activity().unwrap();
+    let activity: Vec<_> = store
+        .activity()
+        .unwrap()
+        .into_iter()
+        .filter(|line| !line.starts_with("Summary · "))
+        .collect();
     assert_eq!(activity.len(), 18);
     assert!(activity[0].contains("Client access revoked"));
     assert!(activity[1].contains("describe_object delivered"));
@@ -875,5 +880,86 @@ fn routine_mcp_activity_has_separate_retention_across_upgrades_and_reopen() {
         db.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
             .unwrap(),
         18
+    );
+}
+
+#[test]
+fn an_assistant_cannot_flush_its_own_disclosures_from_the_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let path = directory.path().join("external-mcp/grants.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let clock = Clock::new();
+    let g = grant(&clock, clock.now().unwrap());
+    let audit = Audit::describe("assistant", &g);
+    store
+        .scoped(&audit, "describe_object delivered", 3)
+        .unwrap();
+    // Hundreds of cheap requests used to rotate the disclosure out.
+    for _ in 0..300 {
+        store.scoped(&audit, "SQL request admitted", 0).unwrap();
+        store.scoped(&audit, "Tool request denied", 0).unwrap();
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM events WHERE outcome='describe_object delivered'"),
+        1
+    );
+    assert_eq!(count("SELECT dropped_events FROM journal_state"), 0);
+    // Rows leave by age; the removal is counted and the summary stays.
+    db.execute(
+        "UPDATE events SET utc=strftime('%Y-%m-%dT%H:%M:%fZ','now','-31 days') WHERE outcome='describe_object delivered'",
+        [],
+    )
+    .unwrap();
+    store.scoped(&audit, "SQL request admitted", 0).unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM events WHERE outcome='describe_object delivered'"),
+        0
+    );
+    assert_eq!(count("SELECT dropped_events FROM journal_state"), 1);
+    let summary = |grant: &str| {
+        db.query_row(
+            "SELECT disclosures, rows_count FROM journal_summary WHERE grant_id=?",
+            [grant],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(summary(&g.id), (1, 0));
+    // A byte cap bounds the journal; what it removes is counted too.
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<16000)
+         INSERT INTO events(client,outcome,columns_count,utc,grant_id,profile_id,revision)
+         SELECT 'assistant','SQL request admitted',0,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'flood'||substr(hex(zeroblob(128)),1,250),'profile',1 FROM n;",
+    )
+    .unwrap();
+    assert!(count("SELECT event_bytes FROM journal_state") <= 4_194_304 + 64 * 512);
+    assert_eq!(
+        count("SELECT event_bytes FROM journal_state"),
+        count("SELECT sum(size) FROM events WHERE routine=0")
+    );
+    assert!(count("SELECT dropped_events FROM journal_state") > 1000);
+    assert_eq!(summary(&g.id), (1, 0));
+    let activity = store.activity().unwrap();
+    assert!(activity[0].starts_with("Retention removed "));
+    assert!(
+        activity
+            .iter()
+            .any(|line| line.starts_with("Summary · Grant ") && line.contains("1 disclosure(s)"))
+    );
+    // Summaries of ended grants leave only after the retention age.
+    db.execute(
+        "UPDATE journal_summary SET last_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now','-31 days') WHERE grant_id=?",
+        [&g.id],
+    )
+    .unwrap();
+    let live = std::collections::HashSet::from([g.id.clone()]);
+    store.prune_summaries(&live).unwrap();
+    assert_eq!(summary(&g.id), (1, 0));
+    store.prune_summaries(&Default::default()).unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM journal_summary WHERE grant_id NOT LIKE 'flood%'"),
+        0
     );
 }

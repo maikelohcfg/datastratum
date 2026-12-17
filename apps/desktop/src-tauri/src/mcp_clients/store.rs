@@ -50,6 +50,89 @@ pub(super) struct Store {
     key_directory: std::path::PathBuf,
     _owner: crate::private_state::Ownership,
 }
+/// Journal rows are kept by age, not by count, so an assistant cannot push its
+/// own disclosures out by making cheap requests. A byte cap bounds the files;
+/// rows it removes are counted, and every grant keeps a summary.
+const RETAIN_DAYS: u32 = 30;
+const RETENTION: &str = r#"
+    DROP TRIGGER IF EXISTS retain_mcp_activity;
+    DROP TRIGGER IF EXISTS retain_sql_events;
+    ALTER TABLE events ADD COLUMN size INTEGER GENERATED ALWAYS AS (
+        64 + length(client) + length(outcome) + coalesce(length(utc),0) + coalesce(length(grant_id),0)
+        + coalesce(length(profile_id),0) + coalesce(length(operation_id),0) + coalesce(length(tool),0)) VIRTUAL;
+    -- Deliveries to the assistant. SQL deliveries record their row count as the count.
+    ALTER TABLE events ADD COLUMN disclosed INTEGER GENERATED ALWAYS AS (
+        outcome IN ('describe_object delivered', 'Catalog disclosure admitted', 'Session context admitted', 'SQL result delivered to STDIO', 'Estimate delivered to STDIO', 'Editor receipt delivered to STDIO', 'Reviewed row page delivered to STDIO', 'Comparison request delivered')) VIRTUAL;
+    ALTER TABLE events ADD COLUMN disclosed_rows INTEGER GENERATED ALWAYS AS (
+        coalesce(rows_count, CASE outcome WHEN 'SQL result delivered to STDIO' THEN columns_count ELSE 0 END)) VIRTUAL;
+    ALTER TABLE sql_events ADD COLUMN size INTEGER GENERATED ALWAYS AS (
+        64 + length(utc) + length(client) + length(grant_id) + length(result_id) + length(profile_id)
+        + length(operation) + length(statement_digest) + length(outcome) + coalesce(length(truncated),0)
+        + coalesce(length(sqlstate),0)) VIRTUAL;
+    CREATE TABLE journal_state(id INTEGER PRIMARY KEY CHECK (id = 1),
+        event_bytes INTEGER NOT NULL, sql_bytes INTEGER NOT NULL,
+        dropped_events INTEGER NOT NULL, dropped_sql INTEGER NOT NULL);
+    INSERT INTO journal_state VALUES (1,
+        (SELECT coalesce(sum(size),0) FROM events WHERE routine=0),
+        (SELECT coalesce(sum(size),0) FROM sql_events), 0, 0);
+    -- One row per grant, kept while the grant or its registration exists.
+    CREATE TABLE journal_summary(grant_id TEXT PRIMARY KEY, client TEXT NOT NULL,
+        disclosures INTEGER NOT NULL, rows_count INTEGER NOT NULL, bytes_count INTEGER NOT NULL,
+        first_utc TEXT NOT NULL, last_utc TEXT NOT NULL);
+    INSERT INTO journal_summary
+        SELECT grant_id, max(client), sum(disclosed), sum(CASE WHEN disclosed THEN disclosed_rows ELSE 0 END),
+            coalesce(sum(CASE WHEN disclosed THEN bytes_count END),0),
+            coalesce(min(utc),'Earlier event'), coalesce(max(utc),'Earlier event')
+        FROM events WHERE grant_id IS NOT NULL GROUP BY grant_id;
+    CREATE TRIGGER summarize_mcp_activity AFTER INSERT ON events WHEN NEW.grant_id IS NOT NULL BEGIN
+        INSERT INTO journal_summary VALUES (NEW.grant_id, NEW.client, NEW.disclosed,
+            CASE WHEN NEW.disclosed THEN NEW.disclosed_rows ELSE 0 END, 0, NEW.utc, NEW.utc)
+        ON CONFLICT(grant_id) DO UPDATE SET disclosures = disclosures + excluded.disclosures,
+            rows_count = rows_count + excluded.rows_count, last_utc = excluded.last_utc;
+    END;
+    -- Row pages record their counts just after the insert.
+    CREATE TRIGGER summarize_mcp_rows AFTER UPDATE OF rows_count, bytes_count ON events
+        WHEN NEW.grant_id IS NOT NULL AND NEW.disclosed BEGIN
+        UPDATE journal_summary SET
+            rows_count = rows_count + NEW.disclosed_rows - OLD.disclosed_rows,
+            bytes_count = bytes_count + coalesce(NEW.bytes_count,0) - coalesce(OLD.bytes_count,0)
+        WHERE grant_id = NEW.grant_id;
+    END;
+    CREATE TRIGGER count_mcp_activity AFTER INSERT ON events WHEN NEW.routine = 0 BEGIN
+        UPDATE journal_state SET event_bytes = event_bytes + NEW.size WHERE id = 1;
+    END;
+    CREATE TRIGGER drop_mcp_activity AFTER DELETE ON events WHEN OLD.routine = 0 BEGIN
+        UPDATE journal_state SET event_bytes = event_bytes - OLD.size,
+            dropped_events = dropped_events + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER count_sql_activity AFTER INSERT ON sql_events BEGIN
+        UPDATE journal_state SET sql_bytes = sql_bytes + NEW.size WHERE id = 1;
+    END;
+    CREATE TRIGGER drop_sql_activity AFTER DELETE ON sql_events BEGIN
+        UPDATE journal_state SET sql_bytes = sql_bytes - OLD.size,
+            dropped_sql = dropped_sql + 1 WHERE id = 1;
+    END;
+    -- Routine attempts keep a small window. Other rows leave only when older
+    -- than 30 days, or oldest first while the journal exceeds 4 MiB.
+    CREATE TRIGGER retain_mcp_activity AFTER INSERT ON events BEGIN
+        DELETE FROM events WHERE NEW.routine = 1 AND seq IN (
+            SELECT seq FROM events WHERE routine = 1 ORDER BY seq DESC LIMIT -1 OFFSET 16);
+        DELETE FROM events WHERE seq IN (
+            SELECT seq FROM (SELECT seq, utc FROM events
+                WHERE routine = 0 AND utc IS NOT NULL ORDER BY seq LIMIT 64)
+            WHERE utc < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days'));
+        DELETE FROM events WHERE (SELECT event_bytes FROM journal_state WHERE id = 1) > 4194304
+            AND seq IN (SELECT seq FROM events WHERE routine = 0 ORDER BY seq LIMIT 64);
+    END;
+    CREATE TRIGGER retain_sql_activity AFTER INSERT ON sql_events BEGIN
+        DELETE FROM sql_events WHERE seq IN (
+            SELECT seq FROM (SELECT seq, utc FROM sql_events ORDER BY seq LIMIT 64)
+            WHERE utc < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days'));
+        DELETE FROM sql_events WHERE (SELECT sql_bytes FROM journal_state WHERE id = 1) > 4194304
+            AND seq IN (SELECT seq FROM sql_events ORDER BY seq LIMIT 64);
+    END;
+"#;
+
 impl Store {
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory.join("external-mcp");
@@ -73,7 +156,7 @@ impl Store {
                 PRAGMA user_version=1; COMMIT;",
                 )
                 .map_err(|_| PRIVATE)?,
-            1..=3 => (),
+            1..=4 => (),
             _ => return Err(PRIVATE.into()),
         }
         if version < 2 {
@@ -116,11 +199,74 @@ impl Store {
         Self::init_sql(&db)?;
         Self::init_preferences(&db)?;
         Self::init_persistent(&db)?;
+        if version < 4 {
+            db.execute_batch(&format!(
+                "BEGIN IMMEDIATE; {RETENTION} PRAGMA user_version=4; COMMIT;"
+            ))
+            .map_err(|_| PRIVATE)?;
+        }
         Ok(Self {
             db,
             _owner: lock,
             key_directory: directory.join("recovery-key"),
         })
+    }
+    /// Recorded totals for every grant, newest activity first, and how many
+    /// journal rows retention removed. A summary outlives the rows it counts.
+    pub fn journal_summary(&self) -> Result<(Vec<String>, i64, i64)> {
+        let (events, sql): (i64, i64) = self
+            .db
+            .query_row(
+                "SELECT dropped_events, dropped_sql FROM journal_state WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| PRIVATE)?;
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT substr(grant_id,1,8),substr(client,1,8),disclosures,rows_count,bytes_count,first_utc,last_utc
+                 FROM journal_summary ORDER BY last_utc DESC LIMIT 16",
+            )
+            .map_err(|_| PRIVATE)?;
+        let lines = stmt
+            .query_map([], |r| {
+                Ok(format!(
+                    "Grant {} · Client {} · {} disclosure(s) · {} row(s) · {} bytes · first {} · last {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|_| PRIVATE)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|_| PRIVATE)?;
+        Ok((lines, events, sql))
+    }
+    /// Remove summaries of grants that ended more than the retention age ago.
+    /// `live` names every grant and registration that still exists.
+    pub fn prune_summaries(&self, live: &std::collections::HashSet<String>) -> Result<()> {
+        let mut stmt = self
+            .db
+            .prepare(&format!(
+                "SELECT grant_id FROM journal_summary WHERE last_utc < strftime('%Y-%m-%dT%H:%M:%fZ','now','-{RETAIN_DAYS} days')"
+            ))
+            .map_err(|_| PRIVATE)?;
+        let stale: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|_| PRIVATE)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|_| PRIVATE)?;
+        for id in stale.iter().filter(|id| !live.contains(*id)) {
+            self.db
+                .execute("DELETE FROM journal_summary WHERE grant_id=?", [id])
+                .map_err(|_| PRIVATE)?;
+        }
+        Ok(())
     }
     pub fn load(&self) -> Result<Vec<(String, String, Grant)>> {
         let mut stmt = self
@@ -208,7 +354,20 @@ impl Store {
         .map_err(|_| PRIVATE)?;
         Ok(())
     }
+    /// Grant summaries and the retention notice first, then the latest rows.
     pub fn activity(&self) -> Result<Vec<String>> {
+        let (summaries, events, sql) = self.journal_summary()?;
+        let mut lines = Vec::new();
+        if events + sql > 0 {
+            lines.push(format!(
+                "Retention removed {events} earlier activity row(s) and {sql} SQL journal row(s), older than {RETAIN_DAYS} days or beyond 4 MiB. Grant summaries keep their totals."
+            ));
+        }
+        lines.extend(summaries.into_iter().map(|s| format!("Summary · {s}")));
+        lines.extend(self.recent_activity()?);
+        Ok(lines)
+    }
+    fn recent_activity(&self) -> Result<Vec<String>> {
         let mut stmt=self.db.prepare("SELECT coalesce(utc,'Earlier event'),substr(client,1,8),outcome,columns_count,substr(grant_id,1,8),substr(operation_id,1,8),substr(profile_id,1,8),revision,rows_count,bytes_count FROM (SELECT * FROM events ORDER BY seq DESC LIMIT 48) ORDER BY seq").map_err(|_|PRIVATE)?;
         stmt.query_map([], |r| {
             let mut line = format!(

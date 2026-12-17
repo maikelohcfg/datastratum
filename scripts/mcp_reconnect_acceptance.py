@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from ai_context_acceptance import seed_ai, source_hash
-from mcp_codex_acceptance import pairing_code
+from mcp_codex_acceptance import shown_code
 from postgres_desktop_fixture import ROOT, database_fixture, tls
 
 
@@ -117,7 +117,7 @@ def client_agent():
                 client = Client(config, root, request["signed"])
                 result = True
             elif op == "code":
-                result = pairing_code(client.proc.pid, root / "read-local-code")
+                result = shown_code(client.proc.pid, root / "read-local-code")
             elif op == "describe":
                 result = client.call(
                     "tools/call",
