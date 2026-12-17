@@ -6,6 +6,18 @@ See [AI integrations](../../docs/ai-integrations.md) for client-specific setup a
 
 ## Start with the current session
 
+## Authorization on demand
+
+`initialize`, `tools/list` and ping never contact the operator, and they succeed when DataStratum is not running. The companion connects to the desktop on the first tool call.
+
+Before the operator approves this process, `get_session_context` returns a successful result with `structuredContent` `{"status":"authorization_required","authorization":…,"desktopReachable":…,"nextStep":…}` and creates no request. `authorization` is `not_requested`, `pending`, `rejected`, `unavailable` (desktop not reachable), `proof_required` (a signing client has not proved its key) or `refused` (a desktop limit, with `reason` `pairing_limit`, `request_limit`, `recently_rejected`, `authorization_rejected` or `unverified_peer`).
+
+Any other tool call, and `request_access` (which takes `{}`), creates the process's single pending request or reuses it, then returns at once. Protected tools return that status as a tool error with `"code":"authorization_required"`. `request_access` succeeds while the request is pending and returns `{"status":"authorized"}` once approved. No call waits for the operator. After approval, the next call on the same process works. A rejected process never asks again.
+
+The request appears in DataStratum without a code. When the operator chooses **Review request**, the desktop creates a six-digit code and asks this exact companion process to show it in its own small window, which does not take keyboard focus. The window closes at once on confirmation, rejection, code or request expiry, three wrong attempts, or when either side disconnects. The code never appears in a tool response, MCP message, log, event or renderer payload.
+
+## Session context
+
 Call `get_session_context` with `{}`. A paired client with no grant receives empty lists and a next step. A successful context read also supplies the receipt used by the desktop's verification screen. Refresh after the operator changes access. Do not cache handles for another session or infer access from a matching name.
 
 - `connections` includes the opaque `connection`, engine, database, role, environment, duration, expiry, permitted `operations`, catalog scope and optional `sqlGrant`. Query limits, disclosure policy, `queryMode` and SQL role are in `sqlGrants`.
@@ -113,10 +125,14 @@ In PostgreSQL Table Data the operator selects one eligible text cell and gives t
 
 A cooperating client advertises `capabilities.experimental["io.datastratum/pairing"] = {"publicKey":"…"}` during initialization. The value is its raw 32-byte Ed25519 public key in lowercase hex. The response supplies `capabilities.experimental["io.datastratum/pairing"].challenge`. Sign the exact UTF-8 bytes of that string, including embedded line breaks. After `notifications/initialized`, send the JSON-RPC request `io.datastratum/prove` with `{"signature":"…"}` containing the 64-byte signature in lowercase hex. The challenge expires after 90 seconds and binds the session, the separately generated bridge key, the desktop key, a fresh nonce, the public client key and the label digest. Keep the client's private key in its own protected storage. A proof alone conveys no grant.
 
-Standard clients omit the extension. The companion authenticates its local OS-account peer and proves possession of a fresh bridge key on each launch. The desktop authorizes the connected session. A native helper receives its six-digit challenge on a private inherited pipe and presents it locally. The helper exits on close, parent exit or the 90-second deadline. The desktop enforces code consumption and grant decisions.
+A signing client connects during `initialize` to receive its challenge, without creating a request. If DataStratum is not running, the extension is omitted from the response and the process continues as a standard client. A verified registered client resumes its remembered access without pairing. An unregistered signing client follows the same on-demand flow as a standard client.
+
+Standard clients omit the extension. The companion authenticates its local OS-account peer and proves possession of a fresh bridge key on its first connection. The desktop authorizes the connected session. A native helper receives the six-digit code on a private inherited pipe only after the operator reviews the request, and presents it locally. The helper exits on close, on any outcome, on parent exit or at the 90-second deadline. The desktop enforces code consumption and grant decisions.
 
 ## Response delivery and cancellation
 
 For metadata and comparisons, the desktop marks disclosure at the synchronous handoff of a complete frame to the authenticated external bridge session. Grant updates and this handoff share the native broker's lock. During catalog work and final revalidation the transport watches for a disconnected peer. An MCP cancellation closes that operation's private connection, retires the session and prevents a subsequent request from receiving an abandoned response. Once handed off, the external session owns the result. Downstream use remains outside the desktop’s visibility.
+
+While a pairing request is pending, the companion only reads from its private connection. The desktop sends it the window instructions and the final outcome there, never inside a reply.
 
 While a connected client is idle, the host checks its pairing or grant every two seconds. Declining, expiring or revoking it releases the listener slot. If the terminal response reaches the bridge, subsequent calls return the host's denial reason.

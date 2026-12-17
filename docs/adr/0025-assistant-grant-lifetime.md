@@ -16,6 +16,14 @@ Numbers on the existing `minutes` field retain their original unit. The only unt
 
 An operator can change duration on an active grant. A new timed interval runs from the save. A database set shares one duration, and its SQL handles follow it. A duration change never upgrades another operation or extends an outstanding result's existing retention deadline. A whole-permission edit uses a fresh native review. The existing access remains until the replacement has passed the identity, revision, overlap and audit checks. Retire its in-flight requests and old handles at publication. Cancellation or a failed edit leaves the original in place.
 
+## Pairing on demand
+
+Added December 16, 2026. Each assistant conversation starts its own companion process. Starting one, listing tools or negotiating capabilities never creates a pairing request, never opens a window and works without a running desktop. The companion connects lazily. `get_session_context` reports `authorization_required` with a next step and creates nothing. A protected call or `request_access` creates the process's single pending request and returns at once. Repeating any call reuses it.
+
+A request carries no code. The code exists only after the operator chooses **Review request**, only in native desktop memory and in that exact companion's window, which it receives over its authenticated connection. While its request is pending the companion sends nothing on that connection, so the desktop can write window instructions and the outcome between replies without a second channel. The window does not take focus and closes on any outcome or disconnect. Closing it or dismissing the notice keeps the request. Only rejection ends it on purpose.
+
+Bounds: 90 seconds and three attempts per shown code, ten minutes for an unreviewed request, 16 pending requests in total, one pending and three in the lifetime of each process. Three wrong attempts end the request. A rejected process cannot ask again, and other processes with the same client label are refused for one minute. Labels are untrusted, so they only narrow or group requests and never grant access. A verified registered signing client still resumes without pairing.
+
 ## Reconnection
 
 Only a paired client proving possession of its own signing key can receive a remembered approval on a saved server connection. The client label, shared companion identity, process name and configuration file do not establish that proof. Stock clients without a signing key and standalone SQL or SQLite grants can use the session choice. The existing specialized one-shot workflows retain their individual approval and time limits.
