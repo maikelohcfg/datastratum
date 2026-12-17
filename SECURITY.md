@@ -15,9 +15,9 @@ DataStratum is a technical preview and is not production-ready. Security fixes a
 
 **Please do not report security vulnerabilities in public issues, pull requests or discussions.**
 
-Open the repository's **Security** tab and choose **Report a vulnerability**. GitHub documents who can see these reports and how to submit one in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
+[Report a vulnerability privately](https://github.com/maikelohcfg/datastratum/security/advisories/new) on this repository's **Security** tab. Only you and the maintainers can see the report. GitHub explains the form in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
 
-If the button is unavailable, you can use **Issues → New issue → Request a maintainer contact** to ask for a private channel. This general request and your username will be public. Omit the reason, technical details and contact information. If even the request must remain confidential, wait for a verified private channel.
+If the link or the button is unavailable, you can use **Issues → New issue → Request a maintainer contact** to ask for a private channel. This general request and your username will be public. Omit the reason, technical details and contact information. If even the request must remain confidential, wait for a verified private channel.
 
 ## What to include
 
@@ -47,4 +47,6 @@ This is a volunteer-maintained preview, so response times are best effort.
 
 In scope: the code in this repository, including the desktop host and WebView boundary, the CLI, the MCP companion and its pairing and grants, the plugin host, credential storage, profile and workspace files, and the bundled fixtures and scripts.
 
-Out of scope: vulnerabilities in the database servers themselves, in third-party dependencies that are already publicly known (report those upstream; we track advisories with `cargo deny` and `pnpm audit`), and attacks that require prior control of your operating-system account. Reports that another local process can bypass a DataStratum control, such as MCP pairing, a grant or a one-time approval, are in scope. The [threat model](docs/security/threat-model.md) describes the trust boundaries the project is designed around.
+Out of scope: vulnerabilities in the database servers themselves, in third-party dependencies that are already publicly known (report those upstream; we track advisories with `cargo deny` and `pnpm audit`), and attacks by someone with administrator rights on your computer.
+
+A program running under your own account is in scope when it gets past MCP pairing, a grant, a request approval or a one-time approval. It is out of scope for the operating system's credential store, which lets any program of the same user read its items. The [threat model](docs/security/threat-model.md#who-is-the-local-attacker) defines the local attacker and lists the risks that are already known.

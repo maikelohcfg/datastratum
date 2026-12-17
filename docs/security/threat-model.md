@@ -10,7 +10,7 @@ Treat database text, exported files, workspaces, plugin packages and provider ou
 
 - **Another program running as you.** In scope for MCP pairing, grants and requests: such a program must not get database access without your decision in DataStratum. Out of scope for the credential store: the operating system lets any program of the same user read those items (see below).
 - **Another account on the same computer.** In scope. It must not read your profiles or credentials, or change programs DataStratum starts.
-- **Someone with administrator rights, or control of your account.** Out of scope.
+- **Someone with administrator rights on your computer.** Out of scope.
 
 | Boundary | Required control and verification |
 |---|---|
