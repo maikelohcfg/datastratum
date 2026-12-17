@@ -112,8 +112,10 @@ fn deceptive(c: char) -> bool {
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2065}'..='\u{2069}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 fn transcript(hello: &Hello, session: &str, host: &str) -> io::Result<String> {
@@ -246,6 +248,9 @@ mod tests {
             "\u{FEFF}Codex",
             "Co\u{00AD}dex",
             "Codex\u{200F}",
+            "Codex\u{2065}",
+            "Codex\u{E0041}\u{E007F}",
+            "Codex\u{FE0F}",
         ] {
             let mut h = hello(&honest);
             h.label = label.into();
