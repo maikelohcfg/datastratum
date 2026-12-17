@@ -77,6 +77,7 @@ fn exercise(feature: Feature) {
             crate::mcp_clients::catalog::mcp_catalog_status,
             crate::mcp_clients::catalog::mcp_catalog_revoke,
             mcp_clients_state,
+            mcp_clients_review,
             mcp_clients_confirm,
             mcp_clients_scope,
             mcp_clients_grant,
@@ -133,8 +134,12 @@ fn exercise(feature: Feature) {
         assert!(output.read_line(&mut line).unwrap() > 0);
         serde_json::from_str::<Value>(&line).unwrap()
     };
-    let code = exchange(serde_json::from_str(config["configuration"].as_str().unwrap()).unwrap());
+    // Asking for access creates the request; only Review request shows a code.
+    let asked = exchange(serde_json::from_str(config["configuration"].as_str().unwrap()).unwrap());
+    assert!(asked.to_string().contains("authorization_required"));
     let client = desktop("mcp_clients_state", json!({}))["pending"][0]["id"].clone();
+    desktop("mcp_clients_review", json!({"requestId":client}));
+    let code = crate::mcp_integration::shown_code(&app, &client, exchange(json!({"op":"code"})));
     let mut tool = |name: &str, args: Value| exchange(json!({"tool":name,"arguments":args}));
     let denied = |r: Value| assert_eq!(r["isError"], true);
     let grants = |r: Value| {
@@ -150,7 +155,7 @@ fn exercise(feature: Feature) {
     denied(tool(discovery, json!({})));
     desktop(
         "mcp_clients_confirm",
-        json!({"requestId":client,"code":code["code"]}),
+        json!({"requestId":client,"code":code}),
     );
     if feature == Feature::Catalog {
         catalog_check(&window, &session, client, &root, tool);

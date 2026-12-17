@@ -56,6 +56,15 @@ impl External {
         assert_eq!(r["isError"], true);
         assert_eq!(r["content"][0]["text"], "permission_denied");
     }
+    /// An unpaired process is told to wait for the operator; it reads nothing.
+    fn awaiting(&mut self) {
+        let r = self.call(json!({"op":"describe","columns":["id"]}));
+        assert_eq!(r["isError"], true);
+        let status: Value =
+            serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(status["status"], "authorization_required");
+        assert_eq!(status["authorization"], "pending");
+    }
     fn describe_id(&mut self) {
         let r = self.call(json!({"op":"describe","columns":["id"]}));
         assert_ne!(r["isError"], true);
@@ -104,6 +113,7 @@ fn cooperating_client() {
         .manage(McpClients::with_bridge(state, bridge))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
+            mcp_clients_review,
             mcp_clients_confirm,
             mcp_clients_decline,
             mcp_clients_scope,
@@ -134,13 +144,21 @@ fn cooperating_client() {
             None,
         ));
         external.open(true);
+        assert!(state()["pending"].as_array().unwrap().is_empty());
+        external.awaiting();
         let s = state();
         let pending = s["pending"].as_array().unwrap();
         assert_eq!(pending.len(), 1);
         assert!(pending[0]["clientKeyFingerprint"].is_string());
         let id = &pending[0]["id"];
-        external.denied(&["id"]);
-        let code = external.call(json!({"op":"code"}));
+        external.awaiting();
+        assert_eq!(state()["pending"].as_array().unwrap().len(), 1);
+        desktop("mcp_clients_review", json!({"requestId":id}));
+        let shown = match external.call(json!({"op":"code"})) {
+            Value::String(code) => json!({"visible":true,"active":false,"code":code}),
+            _ => json!({"visible":true,"active":false}),
+        };
+        let code = crate::mcp_integration::shown_code(&app, id, shown);
         desktop("mcp_clients_confirm", json!({"requestId":id,"code":code}));
         let scope = desktop(
             "mcp_clients_scope",
@@ -160,11 +178,12 @@ fn cooperating_client() {
         if phase == "resume" {
             assert_eq!(starting["clients"].as_array().unwrap().len(), 1);
             external.open(false);
+            assert!(state()["pending"].as_array().unwrap().is_empty());
+            external.awaiting();
             let s = state();
             let pending = &s["pending"][0];
             assert_eq!(pending["label"], "Reconnect fixture");
             assert!(pending["clientKeyFingerprint"].is_null());
-            external.denied(&["id"]);
             desktop("mcp_clients_decline", json!({"requestId":pending["id"]}));
             external.open(true);
             let s = state();
@@ -197,6 +216,8 @@ fn cooperating_client() {
                 Some(owner),
             ));
             external.open(true);
+            assert!(state()["pending"].as_array().unwrap().is_empty());
+            external.awaiting();
             let s = state();
             let pending = s["pending"].as_array().unwrap();
             assert_eq!(pending.len(), 1);
@@ -209,7 +230,8 @@ fn cooperating_client() {
                     .iter()
                     .all(|c| c["status"] != "active")
             );
-            external.denied(&["id"]);
+            external.awaiting();
+            assert_eq!(state()["pending"].as_array().unwrap().len(), 1);
         }
     }
     external.finish();

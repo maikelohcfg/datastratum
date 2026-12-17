@@ -244,6 +244,14 @@ def pairing_code(root_pid, helper):
     return pairing_window(root_pid, helper)[0]
 
 
+def shown_code(root_pid, helper):
+    """The shown code, or None when this session cannot read window text."""
+    window = shown_window(root_pid, helper)
+    if window["active"]:
+        raise RuntimeError("The pairing window took focus")
+    return window["code"]
+
+
 def pairing_agent():
     """Drive three Codex conversations for the on-demand pairing acceptance.
 
@@ -302,18 +310,18 @@ def client_agent():
     client = Codex(root, config)
     try:
         client.start(root)
-        # Starting a conversation asks nothing. Ask deliberately, then wait for
-        # the desktop's Review request to show the code in the bridge window.
-        client.tool("request_access", {})
-        code = pairing_code(client.proc.pid, root / "read-local-code")
-        print(json.dumps({"code": code}), flush=True)
+        # Starting a conversation asks nothing. Ask deliberately; the host test
+        # then chooses Review request and asks for the code in the bridge window.
+        access = client.tool("request_access", {})
+        print(json.dumps(access), flush=True)
         for line in sys.stdin:
             args = json.loads(line)
-            result = (
-                client.tool(args["tool"], args["arguments"])
-                if "tool" in args
-                else client.call(args["object"], args["columns"])
-            )
+            if args.get("op") == "code":
+                result = shown_window(client.proc.pid, root / "read-local-code")
+            elif "tool" in args:
+                result = client.tool(args["tool"], args["arguments"])
+            else:
+                result = client.call(args["object"], args["columns"])
             print(json.dumps(result), flush=True)
     finally:
         client.close()
