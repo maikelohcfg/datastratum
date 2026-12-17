@@ -1,0 +1,279 @@
+//! One MCP session served inside the desktop, for an assistant trusted through the
+//! loopback endpoint (ADR 0027). It runs the same handler as the STDIO server, over an
+//! in-process transport, and reaches the desktop through a trusted `Link`.
+//!
+//! Each response goes to the request that waits for it, matched by JSON-RPC id. The
+//! transport's `send` completes only once the caller reports the response delivered,
+//! so a delivery receipt is confirmed no earlier than for STDIO. Notifications and
+//! requests from the server are dropped: the endpoint opens no server-to-client stream.
+use super::{Bridge, State, receipt};
+use crate::Link;
+use rmcp::{
+    RoleServer, ServiceExt,
+    model::{JsonRpcMessage, RequestId},
+    service::{RxJsonRpcMessage, TxJsonRpcMessage},
+    transport::Transport,
+};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex as Plain},
+};
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+/// A response for the endpoint to send. Report on `delivered` whether it was handed
+/// to the client's connection; dropping it counts as not delivered.
+pub struct Reply {
+    pub body: String,
+    pub delivered: oneshot::Sender<bool>,
+}
+
+type Waiting = Arc<Plain<HashMap<String, oneshot::Sender<Reply>>>>;
+
+fn key(id: &RequestId) -> String {
+    serde_json::to_string(id).unwrap_or_default()
+}
+
+fn error(id: Option<&RequestId>, code: i64, message: &str) -> Reply {
+    let id = id.map_or(serde_json::Value::Null, |i| {
+        serde_json::to_value(i).unwrap_or_default()
+    });
+    let body = serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+        .to_string();
+    Reply {
+        body,
+        delivered: oneshot::channel().0,
+    }
+}
+
+struct InProcess {
+    incoming: mpsc::Receiver<RxJsonRpcMessage<RoleServer>>,
+    waiting: Waiting,
+}
+
+impl Transport<RoleServer> for InProcess {
+    type Error = io::Error;
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleServer>,
+    ) -> impl Future<Output = io::Result<()>> + Send + 'static {
+        let id = match &item {
+            JsonRpcMessage::Response(r) => Some(key(&r.id)),
+            JsonRpcMessage::Error(e) => e.id.as_ref().map(key),
+            _ => None,
+        };
+        let waiter = id.and_then(|id| {
+            self.waiting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id)
+        });
+        let body = serde_json::to_string(&item);
+        async move {
+            let Some(waiter) = waiter else {
+                return Ok(());
+            };
+            let body = body.map_err(io::Error::other)?;
+            let (delivered, ack) = oneshot::channel();
+            if waiter.send(Reply { body, delivered }).is_err() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            match ack.await {
+                Ok(true) => Ok(()),
+                _ => Err(io::ErrorKind::BrokenPipe.into()),
+            }
+        }
+    }
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
+        self.incoming.recv().await
+    }
+    async fn close(&mut self) -> io::Result<()> {
+        self.incoming.close();
+        Ok(())
+    }
+}
+
+/// Removes a request's waiter if its caller stops waiting.
+struct Pending<'a>(&'a Waiting, String);
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
+}
+
+pub struct Session {
+    input: mpsc::Sender<RxJsonRpcMessage<RoleServer>>,
+    waiting: Waiting,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Session {
+    /// Start the handler. It reaches the desktop through `link` on its first tool call.
+    pub fn start(link: Link) -> Self {
+        let (input, incoming) = mpsc::channel(16);
+        let waiting = Waiting::default();
+        let state = Arc::new(Mutex::new(State::New));
+        let bridge = Bridge {
+            link,
+            state: state.clone(),
+            calls: tokio::sync::Semaphore::new(1),
+            label: std::sync::OnceLock::new(),
+        };
+        let transport = receipt::Output {
+            transport: InProcess {
+                incoming,
+                waiting: waiting.clone(),
+            },
+            state,
+        };
+        let task = tokio::spawn(async move {
+            if let Ok(service) = bridge.serve(transport).await {
+                let _ = service.waiting().await;
+            }
+        });
+        Self {
+            input,
+            waiting,
+            task,
+        }
+    }
+
+    /// Pass one JSON-RPC message. A request returns its response; a notification or a
+    /// response returns nothing. Dropping the returned future stops waiting.
+    pub async fn handle(&self, message: &str) -> Option<Reply> {
+        let Ok(parsed) = serde_json::from_str::<RxJsonRpcMessage<RoleServer>>(message) else {
+            return Some(error(None, -32700, "parse_error"));
+        };
+        let JsonRpcMessage::Request(request) = &parsed else {
+            let _ = self.input.send(parsed).await;
+            return None;
+        };
+        let id = request.id.clone();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.contains_key(&key(&id)) {
+                return Some(error(Some(&id), -32600, "duplicate_request_id"));
+            }
+            waiting.insert(key(&id), tx);
+        }
+        let _pending = Pending(&self.waiting, key(&id));
+        if self.input.send(parsed).await.is_err() {
+            return Some(error(Some(&id), -32001, "session_ended"));
+        }
+        Some(
+            rx.await
+                .unwrap_or_else(|_| error(Some(&id), -32001, "session_ended")),
+        )
+    }
+}
+
+impl Drop for Session {
+    /// Ends the handler and its desktop link, as when a STDIO client exits: the
+    /// desktop retires the session's grants and drops its running work.
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::link::tests::Desk;
+
+    async fn ask(session: &Session, message: &str) -> serde_json::Value {
+        let reply = session.handle(message).await.unwrap();
+        let _ = reply.delivered.send(true);
+        serde_json::from_str(&reply.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_session_serves_the_same_tools_and_reaches_the_desktop_only_through_its_family() {
+        let desk = Arc::new(Desk::default());
+        let session = Session::start(Link::trusted(desk.clone(), "family-1".into()).unwrap());
+        let init = ask(
+            &session,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex","version":"1"}}}"#,
+        )
+        .await;
+        assert_eq!(init["id"], 1);
+        assert_eq!(init["result"]["serverInfo"]["name"], "datastratum-mcp");
+        assert!(
+            session
+                .handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .await
+                .is_none()
+        );
+        let tools = ask(
+            &session,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        )
+        .await;
+        assert!(tools["result"]["tools"].as_array().unwrap().len() > 5);
+        // Starting the conversation and listing tools contact nobody.
+        assert!(desk.trusted.lock().unwrap().is_empty());
+        let context = ask(
+            &session,
+            r#"{"jsonrpc":"2.0","id":"c","method":"tools/call","params":{"name":"get_session_context","arguments":{}}}"#,
+        )
+        .await;
+        assert_eq!(context["id"], "c");
+        assert!(context.get("result").is_some(), "{context}");
+        assert_eq!(
+            *desk.trusted.lock().unwrap(),
+            [("Codex".to_owned(), "family-1".to_owned())]
+        );
+        assert_eq!(*desk.opened.lock().unwrap(), 0);
+        // Ending the session closes its desktop link, as when a STDIO client exits.
+        drop(session);
+        for _ in 0..100 {
+            if !desk.closed.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(desk.closed.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn malformed_and_duplicate_requests_are_answered_without_the_handler() {
+        let desk = Arc::new(Desk::default());
+        let session = Session::start(Link::trusted(desk, "family-1".into()).unwrap());
+        let bad = ask(&session, "{").await;
+        assert_eq!(bad["error"]["code"], -32700);
+        assert!(
+            session
+                .handle(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":9}}"#)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_response_is_sent_only_once_delivered() {
+        for delivered in [true, false] {
+            let waiting = Waiting::default();
+            let (_input, incoming) = mpsc::channel(1);
+            let mut transport = InProcess {
+                incoming,
+                waiting: waiting.clone(),
+            };
+            let (tx, rx) = oneshot::channel();
+            waiting.lock().unwrap().insert("5".into(), tx);
+            let message: TxJsonRpcMessage<RoleServer> =
+                serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":5,"result":{}}))
+                    .unwrap();
+            let sent = tokio::spawn(transport.send(message));
+            let reply = rx.await.unwrap();
+            assert!(reply.body.contains("\"id\":5"));
+            // Not sent while the endpoint has not reported the delivery.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(!sent.is_finished());
+            reply.delivered.send(delivered).unwrap();
+            assert_eq!(sent.await.unwrap().is_ok(), delivered);
+        }
+    }
+}

@@ -466,7 +466,10 @@ impl ServerHandler for Bridge {
     }
 }
 mod receipt;
+mod session;
 mod tools;
+
+pub use session::{Reply, Session};
 
 /// Serve one MCP client over STDIO for the life of this process.
 pub async fn run(endpoint: Endpoint) -> i32 {

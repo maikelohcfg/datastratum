@@ -53,17 +53,17 @@ impl Link {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{Challenge, Denial, Describe, Pairing, Peer, Pending};
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Desk {
-        opened: Mutex<usize>,
-        trusted: Mutex<Vec<(String, String)>>,
-        closed: Mutex<Vec<String>>,
-        refuse: bool,
+    pub(crate) struct Desk {
+        pub opened: Mutex<usize>,
+        pub trusted: Mutex<Vec<(String, String)>>,
+        pub closed: Mutex<Vec<String>>,
+        pub refuse: bool,
     }
     #[async_trait::async_trait]
     impl Broker for Desk {
