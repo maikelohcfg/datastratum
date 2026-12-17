@@ -19,6 +19,6 @@ Store only redacted operation metadata in routine diagnostics. Treat SQL, parame
 
 Elevated identities run only the positive SELECT grammar described in [ADR-021](../adr/0021-restricted-read-service.md#restricted-select-for-elevated-identities). The server must read the submitted text the same way as the grammar.
 
-- MySQL and MariaDB restricted reads set and confirm the utf8mb4 client character set before any submitted text is sent, because a server can force a multibyte client character set in which a quote or backtick becomes part of a character.
+- MySQL and MariaDB connections set and confirm the utf8mb4 client character set when they open, and restricted reads again before any submitted text is sent, because a server can force a multibyte client character set in which a quote or backtick becomes part of a character.
 - PostgreSQL locks every table of a statement before checking any, checks them in one snapshot and confirms after planning that the plan used the same unchanged tables. The owner of an approved table can still add an index or statistics expression, or rename a schema, in the round trip between the check and planning. Planning then runs the owner's function as the login before the result is withheld. Grant elevated SQL only over tables whose owners are trusted as much as the login.
 - PostgreSQL accepts a qualified name only for an existing column of a table in the statement, because `t.row_to_json` would call `row_to_json(t)`.

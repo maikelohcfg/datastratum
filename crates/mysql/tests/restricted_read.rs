@@ -747,3 +747,25 @@ async fn a_forced_client_character_set_cannot_reinterpret_submitted_text() {
     assert_eq!(session.rows, [vec![Value::Text("utf8mb4".into()); 3]]);
     println!("forced gbk client character set: submitted text read as utf8mb4");
 }
+
+/// Run with the test above. Every connection, not only restricted reads,
+/// must read generated SQL the way it was quoted.
+#[tokio::test]
+#[ignore = "run crates/mysql/tests/restricted_read_fixture.py"]
+async fn a_forced_client_character_set_cannot_reinterpret_generated_identifiers() {
+    let fixture = Fixture::load();
+    let mut conn = fixture.login("ds_rr_gbk").await;
+    // Table Data quotes the name as `中`` , (…) s #`. In GBK the last byte of
+    // `中` absorbs the first backtick, the second ends the name, and the server
+    // would resolve `mysql.user` from inside the name. This login may read
+    // every table of the database, so only that name is refused (1142).
+    let object = datastratum_mysql::CatalogObject {
+        name: "中` , (SELECT 1 FROM mysql.user) s #".into(),
+        object_type: "BASE TABLE".into(),
+        engine: Some("InnoDB".into()),
+    };
+    let error = conn.table_page(&object, None).await.unwrap_err();
+    // Read as utf8mb4 the whole text is one table name, which does not exist.
+    assert_eq!(error.code, Some(1146), "{error:?}");
+    println!("forced gbk client character set: generated identifier read as one name");
+}

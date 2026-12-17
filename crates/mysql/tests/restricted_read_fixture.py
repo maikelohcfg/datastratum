@@ -74,7 +74,7 @@ CREATE USER 'ds_rr_approved_plain'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT SELECT ON {db}.rr_probe TO 'ds_rr_approved_plain'@'%';
 CREATE USER 'ds_rr_gbk'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT FILE ON *.* TO 'ds_rr_gbk'@'%';
-GRANT SELECT ON {db}.rr_probe TO 'ds_rr_gbk'@'%'""")
+GRANT SELECT ON {db}.* TO 'ds_rr_gbk'@'%'""")
                 fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
                 fixture._admin(f"""DELIMITER //
 CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER
@@ -90,12 +90,14 @@ DELIMITER """)
                 command = ["cargo", "test", "--locked", "-p", "datastratum-mysql", "--features", "fixtures",
                            "--test", "restricted_read", "--", "--ignored", "--nocapture"]
                 env = dict(os.environ, DS_RR_ROOT=tmp, DS_RR_FAMILY=engine, DS_RR_PORT=str(fixture.port))
-                charset = "a_forced_client_character_set_cannot_reinterpret_submitted_text"
-                subprocess.run([*command, "--skip", charset], cwd=ROOT, check=True, env=env)
+                charset = ["a_forced_client_character_set_cannot_reinterpret_submitted_text",
+                           "a_forced_client_character_set_cannot_reinterpret_generated_identifiers"]
+                subprocess.run([*command, *(a for name in charset for a in ("--skip", name))],
+                               cwd=ROOT, check=True, env=env)
                 # A server may force a multibyte client character set on every
                 # login without SUPER or CONNECTION_ADMIN.
                 fixture._admin("SET GLOBAL init_connect = 'SET NAMES gbk'")
-                subprocess.run([*command, "--exact", charset], cwd=ROOT, check=True, env=env)
+                subprocess.run([*command, "--exact", *charset], cwd=ROOT, check=True, env=env)
                 fixture._admin("SET GLOBAL init_connect = ''")
                 [after] = fixture._admin(f"SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(id IN (97, 98, 99)), 0)) FROM {db}.rr_probe")
                 if after != "2:0":

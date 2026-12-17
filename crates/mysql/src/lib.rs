@@ -57,6 +57,7 @@ pub enum Failure {
     Unknown,
     Conflicting,
     DatabaseMismatch,
+    CharacterSet,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -139,6 +140,9 @@ impl fmt::Display for Error {
             Failure::DatabaseMismatch => {
                 "The selected database differs from the requested database."
             }
+            Failure::CharacterSet => {
+                "The server did not keep the utf8mb4 client character set, so SQL text could be read differently than it was written."
+            }
         };
         f.write_str(text)
     }
@@ -206,6 +210,34 @@ fn text(value: Option<&Value>) -> Result<String, Error> {
         return Err(Error::new(Failure::Unavailable));
     }
     Ok(s.to_owned())
+}
+
+/// A server can force a multibyte client character set (`init_connect='SET
+/// NAMES gbk'`, `skip-character-set-client-handshake`) in which the last byte
+/// of a UTF-8 character absorbs a following backtick or quote. Set utf8mb4 and
+/// confirm it, in one round trip, before any generated or submitted SQL.
+async fn utf8mb4(conn: &mut Conn) -> Result<(), Error> {
+    let failure = |e| Error::from_driver(e, Failure::Unavailable);
+    let mut response = conn
+        .query_iter(
+            "SET NAMES utf8mb4; SELECT @@session.character_set_client, \
+             @@session.character_set_connection, @@session.character_set_results",
+        )
+        .await
+        .map_err(failure)?;
+    let mut observed = Vec::new();
+    while !response.is_empty() {
+        observed.extend(
+            response
+                .collect::<(String, String, String)>()
+                .await
+                .map_err(failure)?,
+        );
+    }
+    match observed.as_slice() {
+        [(a, b, c)] if [a, b, c].iter().all(|c| *c == "utf8mb4") => Ok(()),
+        _ => Err(Error::new(Failure::CharacterSet)),
+    }
 }
 
 async fn observe(conn: &mut Conn) -> Result<Report, Error> {
@@ -459,11 +491,14 @@ impl MysqlConnection {
             .await
             .map_err(|_| Error::new(Failure::Connection))?
             .map_err(|e| Error::from_driver(e, Failure::Connection))?;
-        let checked = timeout(IO_TIMEOUT, observe(&mut conn))
-            .await
-            .map_err(|_| Error::new(Failure::Unavailable))
-            .and_then(|observed| observed)
-            .and_then(|report| validate(family, database, report));
+        let checked = timeout(IO_TIMEOUT, async {
+            utf8mb4(&mut conn).await?;
+            observe(&mut conn).await
+        })
+        .await
+        .map_err(|_| Error::new(Failure::Unavailable))
+        .and_then(|observed| observed)
+        .and_then(|report| validate(family, database, report));
         match checked {
             Ok(report) => {
                 let catalog_authority = catalog::observe_authority(&mut conn, &report).await?;
