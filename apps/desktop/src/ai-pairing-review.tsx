@@ -1,5 +1,4 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { McpClient } from "../../../packages/contracts/src/index";
 import { mcpNative } from "./mcp-clients-native";
 import { catalogText } from "./catalog-identifier";
 import { clock, groupKey, outcomeMessage, type PairingOutcomeKind, type PairingRequest } from "./ai-pairing-requests";
@@ -19,9 +18,9 @@ function useCountdown(key: string, seconds: number | null) {
   return seconds === null ? null : Math.max(0, base.current.seconds - (Date.now() - base.current.at) / 1000);
 }
 
-function inferOutcome(remaining: number, id: string, clients: McpClient[], own?: PairingOutcomeKind): PairingOutcomeKind {
+function inferOutcome(remaining: number, id: string, connected: string[], own?: PairingOutcomeKind): PairingOutcomeKind {
   if (own) return own;
-  if (clients.some(c => c.id === id && c.connected)) return "confirmed";
+  if (connected.includes(id)) return "confirmed";
   if (remaining <= 2) return "expired";
   // Say only what is known: the request ended without a decision here.
   return "ended";
@@ -29,10 +28,10 @@ function inferOutcome(remaining: number, id: string, clients: McpClient[], own?:
 
 // Review one or several requests that share a client label. Each request
 // keeps its own code, attempts, time and decision. Close leaves it pending.
-export function PairingReview({ initial, requests, clients, close, refresh }: {
+export function PairingReview({ initial, requests, connected, close, refresh }: {
   initial: string;
   requests: PairingRequest[];
-  clients: McpClient[];
+  connected: string[];
   close: (message?: string) => void;
   refresh: () => void;
 }) {
@@ -87,14 +86,14 @@ export function PairingReview({ initial, requests, clients, close, refresh }: {
     if (!ended.length) return;
     const messages = ended.map(r => {
       known.current.delete(r.id);
-      const kind = inferOutcome(seen.current.get(r.id) ?? r.remainingSeconds, r.id, clients, own.current.get(r.id));
+      const kind = inferOutcome(seen.current.get(r.id) ?? r.remainingSeconds, r.id, connected, own.current.get(r.id));
       return { id: r.id, message: outcomeMessage(kind, text(r.label)) };
     });
     const last = messages.find(m => m.id === selected) ?? messages[messages.length - 1];
     if (!group.length) { current.current.close(last.message); return; }
     setNote(last.message);
     if (!group.some(r => r.id === selected)) { select(group[0].id); setCode(""); setProblem(""); }
-  }, [requests, clients]);
+  }, [requests, connected]);
 
   // A waiting request has no code yet. Ask its own bridge to show a fresh one,
   // once per request; the answer carries no code.

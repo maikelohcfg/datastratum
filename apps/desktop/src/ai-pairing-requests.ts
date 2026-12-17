@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { McpClientsState, McpInbox, McpPending } from "../../../packages/contracts/src/index";
+import type { McpInbox, McpPending } from "../../../packages/contracts/src/index";
 
 // A pairing request exists only after an assistant asks for data. It starts
 // `waiting`; a code exists only after the operator opens its review. The
@@ -63,10 +63,12 @@ export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
 
 // Every window reads its inbox, which lists pending pairing requests. While a
 // review is open, the client state is read too, so an outcome can be told
-// apart: a confirmed request becomes a connected client.
+// apart: a confirmed request becomes a connected client. Each read sets the
+// requests and connected clients from one host snapshot, so a request never
+// looks ended before its client looks connected.
 export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boolean) {
   const [requests, setRequests] = useState<PairingRequest[]>([]);
-  const [clients, setClients] = useState<McpClientsState["clients"]>([]);
+  const [connected, setConnected] = useState<string[]>([]);
   const inflight = useRef<Promise<PairingRequest[] | null> | null>(null), again = useRef(false), active = useRef(true);
 
   // Resolve with the latest confirmed list, or null when the host could not be read.
@@ -82,7 +84,7 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
           if (!active.current) return null;
           latest = ordered(state.pending);
           setRequests(latest);
-          setClients(state.clients);
+          setConnected(state.clients.filter(c => c.connected).map(c => c.id));
         } catch { /* Keep the last confirmed list; the next inbox poll retries. */ }
       } while (again.current && active.current);
       return latest;
@@ -96,10 +98,11 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
     if (!inbox) return;
     const next = ordered(inbox.pairing);
     setRequests(next);
+    setConnected(inbox.clients.map(c => c.clientId));
     pruneHidden(new Set(next.map(r => r.id)));
     if (reviewing) void read();
   }, [inbox, reviewing, read]);
-  return { requests, clients, read };
+  return { requests, connected, read };
 }
 
 // Minutes and seconds, as the review shows its limits.
