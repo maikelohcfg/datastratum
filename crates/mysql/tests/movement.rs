@@ -6,6 +6,11 @@ use std::{env, fs, path::Path};
 use tokio::sync::mpsc;
 
 async fn open() -> MysqlConnection {
+    open_as("ds_profile_reader").await
+}
+
+/// The fixture account, or another account created with the same password.
+async fn open_as(user: &str) -> MysqlConnection {
     let directory = env::var("DS_TABLE_ROOT").unwrap();
     let root = Path::new(&directory);
     let family = if env::var("DS_TABLE_FAMILY").unwrap() == "mysql" {
@@ -20,7 +25,7 @@ async fn open() -> MysqlConnection {
         "127.0.0.1",
         env::var("DS_TABLE_PORT").unwrap().parse().unwrap(),
         "datastratum_fixture",
-        "ds_profile_reader",
+        user,
         password.trim_end().as_bytes(),
         Some(&ca),
     )
@@ -714,4 +719,67 @@ async fn foreign_keys_that_rewrite_other_tables_are_reported() {
     for table in TABLES {
         ddl(&format!("DROP TABLE {table}")).await;
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants, DS_TABLE_LIMITED_USER naming an account with the fixture password and SELECT, INSERT and UPDATE but not TRIGGER on the database, and permission for the fixture account to create triggers"]
+async fn triggers_hidden_from_the_account_block_writes() {
+    const NAME: &str = "fixture_hidden_trigger";
+    ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
+    ddl(&format!("DROP TABLE IF EXISTS {NAME}_audit")).await;
+    ddl(&format!(
+        "CREATE TABLE {NAME} (id INT PRIMARY KEY, note VARCHAR(20)) ENGINE=InnoDB"
+    ))
+    .await;
+    ddl(&format!(
+        "CREATE TABLE {NAME}_audit (id INT PRIMARY KEY) ENGINE=InnoDB"
+    ))
+    .await;
+    let visible = open().await.movement_table(NAME).await.unwrap().unwrap();
+    assert!(visible.write_blocker.is_none());
+    let user = env::var("DS_TABLE_LIMITED_USER").unwrap();
+    let hidden = open_as(&user)
+        .await
+        .movement_table(NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hidden.write_blocker,
+        Some(datastratum_mysql::HIDDEN_TRIGGERS)
+    );
+    ddl(&format!(
+        "CREATE TRIGGER {NAME}_insert AFTER INSERT ON {NAME} FOR EACH ROW INSERT INTO {NAME}_audit VALUES (NEW.id)"
+    ))
+    .await;
+    // The trigger is invisible to this account, and its writes stay blocked.
+    let mut limited = open_as(&user).await;
+    let observed = limited.movement_table(NAME).await.unwrap().unwrap();
+    assert_eq!(
+        observed.write_blocker,
+        Some(datastratum_mysql::HIDDEN_TRIGGERS)
+    );
+    assert!(
+        limited
+            .movement_append(
+                &observed,
+                &["id".to_owned(), "note".into()],
+                &[vec![Value::Int64("1".into()), Value::Text("x".into())]],
+                || async { true },
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        open()
+            .await
+            .movement_table(NAME)
+            .await
+            .unwrap()
+            .unwrap()
+            .write_blocker
+            .is_some_and(|reason| reason.contains("has triggers"))
+    );
+    ddl(&format!("DROP TABLE {NAME}")).await;
+    ddl(&format!("DROP TABLE {NAME}_audit")).await;
 }

@@ -69,6 +69,7 @@ const LISTS_EVERY_TABLE: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.
     FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
               '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g";
 const UPDATE_REFERENCE_ROWS: usize = 1024;
+pub const HIDDEN_TRIGGERS: &str = "This account cannot see whether the table has triggers, which could change the copied rows or other tables. Use an account with the TRIGGER privilege on this table.";
 
 pub enum MovementWrite {
     Committed,
@@ -162,6 +163,7 @@ async fn observed_table(
     let trigger: Option<u8> = conn.exec_first(
         "SELECT EXISTS(SELECT 1 FROM information_schema.TRIGGERS WHERE BINARY EVENT_OBJECT_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ?)", (database, name),
     ).await?;
+    let observes_triggers = observes_triggers(conn, database, name).await?;
     // MariaDB renders implicit NULL defaults as the unquoted string NULL.
     // A literal text default of 'NULL' includes quotes in the same metadata.
     let implicit_nulls: Vec<String> = if family == Some(Family::Mariadb) {
@@ -197,9 +199,15 @@ async fn observed_table(
     let revision = format!(
         "{:x}",
         Sha256::digest(format!(
-            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}:{unique_keys:?}{references}",
+            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}:{unique_keys:?}{references}{}",
             shape.cursor_identity(),
-            shape.fields
+            shape.fields,
+            // Accounts that can see triggers keep the revision of earlier receipts.
+            if observes_triggers {
+                ""
+            } else {
+                ":hidden triggers"
+            },
         ))
     );
     let columns: Vec<_> = shape
@@ -233,6 +241,8 @@ async fn observed_table(
         Some("The table lacks a stable nonnull key or a complete native definition.")
     } else if trigger != Some(0) {
         Some("The table has triggers or trigger metadata could not be checked.")
+    } else if !observes_triggers {
+        Some(HIDDEN_TRIGGERS)
     } else if blocked_required {
         Some(INSERT_BLOCKER)
     } else {
@@ -250,6 +260,20 @@ async fn observed_table(
         shape,
         packet_bytes,
     }))
+}
+
+/// INFORMATION_SCHEMA.TRIGGERS silently hides definitions when the account
+/// lacks TRIGGER. An empty result alone cannot prove the table has none.
+async fn observes_triggers(conn: &mut Conn, database: &str, name: &str) -> Res<bool> {
+    let observed: Option<u8> = conn.exec_first(
+        "SELECT EXISTS(SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' \
+         UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? \
+         UNION ALL SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?) \
+         FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
+                   '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g",
+        (database, database, name),
+    ).await?;
+    Ok(observed == Some(1))
 }
 
 async fn update_references(
@@ -1379,17 +1403,7 @@ async fn migration_definition(conn: &mut Conn, table: &MovementTable) -> Res<Mov
         foreign_keys: vec![],
         issues: vec![],
     };
-    // INFORMATION_SCHEMA.TRIGGERS can silently hide definitions when the
-    // account lacks TRIGGER. An empty result alone cannot prove schema fidelity.
-    let observes_triggers: Option<u8> = conn.exec_first(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' \
-         UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? \
-         UNION ALL SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?) \
-         FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
-                   '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g",
-        (db, db, name),
-    ).await?;
-    if observes_triggers != Some(1) {
+    if !observes_triggers(conn, db, name).await? {
         definition
             .issues
             .push("This account cannot confirm whether the table has native triggers.".into());
