@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, renameSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleOptions, linuxDependencies } from "./linux-package.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const desktop = path.join(root, "apps", "desktop");
@@ -30,7 +31,7 @@ function option(long, short) {
   }
 }
 
-if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help", "-h"].includes(a))) {
+if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help", "-h", "--version", "-V"].includes(a))) {
   const host = /^host: (\S+)$/m.exec(run("rustc", ["-vV"], root, true))[1];
   const target = option("--target", "-t") ?? host;
   const runner = option("--runner", "-r") ?? "cargo";
@@ -49,14 +50,15 @@ if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help"
       ...(cross ? ["--target", triple] : [])], root, true);
     return stdout.trim().split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
   });
+  function executable(artifacts, name) {
+    const exe = artifacts.find(a => a.reason === "compiler-artifact" && a.target.name === name && a.executable)?.executable;
+    if (!exe) throw new Error("Cargo did not report the " + name + " executable.");
+    return exe;
+  }
   const stems = names.map(name => {
     const stem = staging + "/" + name;
     const staged = path.resolve(desktop, "src-tauri", stem + "-" + target + suffix);
-    const executables = built.map(artifacts => {
-      const exe = artifacts.find(a => a.reason === "compiler-artifact" && a.target.name === name && a.executable)?.executable;
-      if (!exe) throw new Error("Cargo did not report the " + name + " executable.");
-      return exe;
-    });
+    const executables = built.map(artifacts => executable(artifacts, name));
     const partial = staged + "." + randomUUID();
     if (executables.length === 1) copyFileSync(executables[0], partial);
     else run("lipo", ["-create", ...executables, "-output", partial]);
@@ -82,7 +84,26 @@ if (["dev", "build", "bundle"].includes(args[0]) && !options.some(a => ["--help"
     renameSync(partial, output);
     bundle.macOS = {frameworks: [library]};
   }
-  args.splice(split === -1 ? args.length : split, 0, "--config", JSON.stringify({bundle}));
+  if (/^(x86_64|aarch64)-unknown-linux-gnu$/.test(target) &&
+      ["build", "bundle"].includes(args[0]) && !options.includes("--no-bundle")) {
+    // Link once, then package those exact binaries. The dependency can differ
+    // between an Ubuntu CI build and a local build in the Debian smoke image.
+    if (args[0] === "build") {
+      const build = ["build", "--no-bundle", ...options.slice(1), "--config", JSON.stringify({bundle})];
+      if (split !== -1) build.push("--", ...cargoArgs);
+      run(process.execPath, [cli, ...build], desktop);
+    }
+    const binDir = path.dirname(executable(built[0], names[0]));
+    const tauri = path.join(desktop, "src-tauri");
+    bundle.linux = linuxDependencies(tauri, [
+      path.join(binDir, "datastratum-desktop"),
+      ...stems.map(stem => path.resolve(tauri, stem + "-" + target)),
+      path.join(root, "target/duckdb-runtime/linux/libduckdb.so"),
+    ]);
+    args.splice(0, args.length, "bundle", ...bundleOptions(options));
+  }
+  const cargo = args.indexOf("--");
+  args.splice(cargo === -1 ? args.length : cargo, 0, "--config", JSON.stringify({bundle}));
 }
 
 run(process.execPath, [cli, ...args], desktop);

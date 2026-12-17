@@ -147,7 +147,7 @@ export function CommandPalette({ commands, dismiss }: { commands: Command[]; dis
           {items.map(command => <li key={command.label}><button onClick={() => run(command)}>
             {command.label}{command.shortcut && <kbd>{command.shortcut}</kbd>}
           </button></li>)}
-          {!items.length && <li className="list-empty" role="status">No matching commands.</li>}
+          {!items.length && <li className="list-empty"><span role="status">No matching commands.</span></li>}
         </ul>
       </div>
     </dialog>

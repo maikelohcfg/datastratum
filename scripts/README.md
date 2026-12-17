@@ -4,6 +4,17 @@ Run every script from the repository root. Most Python scripts take `--help` and
 
 Use only the project fixtures. Some checks change tables, replace files or stop a server to observe recovery. Read [the fixture guide](../fixtures/README.md) first and keep fixture credentials and generated files out of issues and commits. The [verification guide](../docs/verification/README.md) says which check covers which engine and workflow.
 
+## Checks without a database server
+
+| Script | Purpose |
+| --- | --- |
+| [`ci/check-doc-links.py`](ci/check-doc-links.py) | Checks local Markdown links, images and headings. It does not contact external sites. |
+| [`ci/test-contributor-checks.sh`](ci/test-contributor-checks.sh) | Runs the sign-off and secret-scan checks against disposable Git histories. Use the Gitleaks version pinned in the [contributor checks workflow](../.github/workflows/contributor-checks.yml). |
+| [`ci/test-release-scripts.sh`](ci/test-release-scripts.sh) | Tests the release and version scripts against disposable inputs. |
+| `pnpm desktop:build`, then `pnpm desktop:test <group>` | Drives the built renderer in Chromium with a simulated desktop bridge. `pnpm desktop:test --list` lists the groups. |
+
+The [sample shop walkthrough and 20-table copy](../docs/verification/desktop-usability.md#native-linux-walkthrough) run the real Linux app with temporary SQLite files.
+
 ## Build and development helpers
 
 | Script | Purpose | Used by |
@@ -16,7 +27,7 @@ Use only the project fixtures. Some checks change tables, replace files or stop 
 
 ## Fixtures and shared helpers
 
-[`fixtures/manage.py`](fixtures/manage.py) starts, seeds, verifies and removes the Docker Compose fixtures. CI uses it for every database job. The other files in [`fixtures/`](fixtures) start private engine containers with their own certificates for individual checks. [`postgres_desktop_fixture.py`](postgres_desktop_fixture.py) does the same for PostgreSQL and is imported by many tests. [`fixtures/benchmark-data-movement.py`](fixtures/benchmark-data-movement.py) measures large transfers.
+[`fixtures/manage.py`](fixtures/manage.py) starts, seeds, verifies and removes the Docker Compose fixtures. `down` stops this checkout's services and keeps their data; `reset` deletes the fixture volumes and asks for confirmation. CI uses it for every database job. The other files in [`fixtures/`](fixtures) start private engine containers with their own certificates for individual checks. [`postgres_desktop_fixture.py`](postgres_desktop_fixture.py) does the same for PostgreSQL and is imported by many tests. [`fixtures/benchmark-data-movement.py`](fixtures/benchmark-data-movement.py) measures large transfers.
 
 ## Driver and desktop command checks
 

@@ -8,6 +8,31 @@
 .sql-dialog { max-width: min(640px, 92vw); max-height: 85vh; background: var(--dark-paper, white); border: 1px solid var(--line); border-radius: 8px;
   color: var(--ink); padding: 18px; box-shadow: 0 12px 42px #12254535; }
 .sql-dialog::backdrop { background: #16243d50; }
+.close-review { overflow-wrap: anywhere; }
+.close-review p { line-height: 1.55; }
+.close-review footer { flex-wrap: wrap; }
+.close-discard {
+  color: var(--dark-rose-text, #952f3b);
+  border-color: var(--dark-rose-edge, #d8a8b1);
+}
+.close-discard:hover:enabled { background: var(--dark-rose-surface, #fff1f3); }
+.window-work-warning {
+  position: fixed;
+  inset: auto 12px 12px;
+  margin-inline: auto;
+  z-index: 1200;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: fit-content;
+  max-width: calc(100vw - 24px);
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 4px 20px #12254535;
+}
 .sql-dialog header, .sql-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sql-dialog header { font-size: 16px; margin-bottom: 10px; } .sql-dialog footer { margin-top: 14px; justify-content: flex-end; }
 .sql-dialog .inspect-detail, .sql-dialog small { color: var(--sub); font-size: 12px; }

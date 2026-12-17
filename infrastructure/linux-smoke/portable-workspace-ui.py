@@ -97,7 +97,7 @@ class Workspace(snapshot.SnapshotSurface):
 
     def enabled(self, name, enabled):
         return self.wait(("enabled " if enabled else "disabled ") + name, lambda n: n.get_name() == name
-                         and n.get_role_name() == "push button"
+                         and n.get_role_name() in ("button", "push button")
                          and n.get_state_set().contains(ui.Atspi.StateType.ENABLED) == enabled)
 
     def reviewed_digest(self, fingerprint):

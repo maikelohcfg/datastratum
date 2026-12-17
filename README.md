@@ -69,9 +69,9 @@ Use the file name from your build. Each package contains the desktop app, the `d
 The sample shop is a small temporary SQLite database with fictional customers and orders. You need no server and no SQL.
 
 1. Start DataStratum and choose **Try a sample database → View orders**.
-2. Choose **Filter rows → Add filter**, pick **status**, enter `Shipped` and choose **Apply filter**. Orders 101 and 103 remain.
-3. Double-click **Shipped** on order 101, enter `Pending` and choose **Save cell**. The sample is not a production connection, so the value is written at once and order 101 leaves the filtered list. Remove the filter to see it with its new status.
-4. In Explorer, open **Database diagram** under **Sample shop** to see how orders, customers and products are linked.
+2. Choose **Filter rows**. In the first filter, pick **status**, leave the comparison at equals, enter `Shipped` and choose **Apply filter**. Orders 101 and 103 remain.
+3. Double-click **Shipped** on order 101, or focus it and press **F2**, and enter `Pending`. **Escape** cancels without writing. Check the field and row shown in the editor, then choose **Save cell**. The sample saves the value at once, so order 101 leaves the filtered list. Remove the filter to see it with its new status.
+4. In Explorer, open **Database diagram** under **Sample shop** to see how customers, orders, order items and products are linked.
 
 <!-- Screenshot: the most convincing view from the getting-started guide after the merge, for example the database diagram. Suggested file: docs/images/sample-diagram.png -->
 
@@ -99,6 +99,8 @@ After `pnpm install --frozen-lockfile`, run the command for your system from the
 | Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
 | Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
 
+Linux installers also need GNU `readelf` from `binutils`. The build reads the oldest glibc the binaries need and declares it as a package dependency. If your package manager reports that glibc is too old, build on that distribution instead; do not replace the system C library.
+
 [RELEASING.md](RELEASING.md) describes how release installers are built and checked.
 
 ## Known limitations
@@ -111,7 +113,7 @@ After `pnpm install --frozen-lockfile`, run the command for your system from the
 - **AI providers.** Only Ollama and the Codex CLI were tested against the real services. OpenAI-compatible and Anthropic endpoints were tested against local test servers.
 - **Jobs run only while the desktop is open.** The command-line tool runs a job only when you start it.
 - **Performance.** Idle resident memory measured on Apple Silicon and on Debian is above the 150 MB target, and some installers are above 50 MB. Windows and Intel Macs were not measured.
-- **Accessibility.** Only limited keyboard and screen-reader checks have been done.
+- **Accessibility checks are preliminary.** Keyboard routes were checked in Chromium, and Orca was used on Linux for the sample shop and a transfer review. Nobody who relies on assistive technology has tested it yet, and macOS VoiceOver and Windows screen readers were not tried. [Keyboard and screen reader checks](docs/verification/desktop-usability.md#keyboard-and-screen-reader-checks)
 
 [Known limits](docs/verification/limits.md) lists every measured bound. The [roadmap](ROADMAP.md) says what comes next.
 

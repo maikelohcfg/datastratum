@@ -5,6 +5,9 @@ import { createServer } from "vite";
 // Exercise the actual debounced editor controller while varying native reply delivery.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const modules = await createServer({ root, configFile: false, appType: "custom",
+  // This test only loads two modules through SSR. Avoid starting a background
+  // optimization of the entire desktop bundle while the test is shutting down.
+  optimizeDeps: { noDiscovery: true },
   server: { middlewareMode: true, hmr: false, ws: false, watch: null }, logLevel: "error" });
 try {
   const { PrivateDraftSession } = await modules.ssrLoadModule("/src/private-draft-session.ts");

@@ -1,4 +1,5 @@
 import { invoke } from "./native";
+import { catalogText } from "./catalog-identifier";
 import type { SqliteCatalogError, SqliteCatalogObject, SqliteCatalogObjects, SqliteGridCommand, SqliteTableDirection, SqliteTableResolution, SqliteTableSnapshot, Value } from "../../../packages/contracts/src/index";
 import { sqliteClass, sqlValueText } from "./sql-result-grid";
 
@@ -48,6 +49,12 @@ export function integerValue(text:string) {
   const n=BigInt(text);
   return BigInt.asIntN(64,n)===n ? n.toString() : null;
 }
+export function rowIdentity(s: Pick<SqliteTableSnapshot, "keyColumns" | "columns">, row: (Value | null)[], index?: number) {
+  return s.keyColumns.length ? s.keyColumns.map(c => catalogText(s.columns[c].name).text + " = " +
+    (row[c]?.kind === "native_binary" ? "TEXT bytes " : "") + cellText(row[c], true)).join(" · ")
+    : index == null ? "Captured row" : "Row " + (index + 1);
+}
+
 export function cellText(value:Value|null, full=false) {
   return value ? sqlValueText(value,full,value.kind==="bytes" || value.kind==="native_binary") : "Value unavailable";
 }

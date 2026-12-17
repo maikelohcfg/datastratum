@@ -85,9 +85,17 @@ function route(from: Card, to: Card | undefined, edge: DiagramRelationship, lane
     const x = from.x + CARD_WIDTH;
     return `M ${x} ${y1} C ${x + 55} ${y1 + 40}, ${x + 55} ${y2 - 30}, ${x} ${y2 - 3}`;
   }
-  const forward = from.x <= to.x;
+  // For stacked cards, turn through the gutter. A curve from right to left
+  // would put the arrowhead underneath the destination card.
+  if (Math.abs(to.x - from.x) < CARD_WIDTH + 20) {
+    const x1 = from.x + CARD_WIDTH, x2 = to.x + CARD_WIDTH;
+    const gutter = Math.max(x1, x2) + 26 + lane;
+    const bend = Math.sign(y2 - y1) * Math.min(10, Math.abs(y2 - y1) / 3);
+    return `M ${x1} ${y1} H ${gutter - 10} Q ${gutter} ${y1} ${gutter} ${y1 + bend} V ${y2 - bend} Q ${gutter} ${y2} ${gutter - 10} ${y2} H ${x2}`;
+  }
+  const forward = from.x < to.x;
   const x1 = from.x + (forward ? CARD_WIDTH : 0), x2 = to.x + (forward ? 0 : CARD_WIDTH);
-  const mid = from.x === to.x ? x1 + 40 : (x1 + x2) / 2;
+  const mid = (x1 + x2) / 2;
   return `M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`;
 }
 
@@ -195,7 +203,8 @@ export function LiveDiagramGraph({ objects, relationships, selected, selectedEdg
   return <div className="live-diagram-graph">
     <div className="live-diagram-zoom" role="group" aria-label="Diagram zoom">
       <button type="button" aria-label="Zoom out" disabled={scale <= fitScale} onClick={() => setScale(value => Math.max(fitScale, value / 1.25))}>−</button>
-      <button type="button" aria-label="Fit diagram" onClick={() => fit(value => value + 1)}>{Math.round(scale * 100)}%</button>
+      <button type="button" aria-label={`Fit diagram, current zoom ${Math.round(scale * 100)}%`} title="Fit diagram"
+        onClick={() => fit(value => value + 1)}>{Math.round(scale * 100)}%</button>
       <button type="button" aria-label="Zoom in" disabled={scale >= 3} onClick={() => setScale(value => Math.min(3, value * 1.25))}>+</button>
       {!!positions.size && <button type="button" onClick={() => { reset(); fit(value => value + 1); }}>Reset layout</button>}
     </div>

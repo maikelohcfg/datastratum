@@ -10,6 +10,7 @@ type Props = {
   snapshot:MysqlTableSnapshot; position:Position; select:(p:Position)=>void;
   inspect:(p:Position)=>void; edit:(p:Position)=>void; page:(direction:"previous"|"next")=>void;
   canEdit:(p:Position)=>boolean; inlineEditor:(row:number,column:number)=>ReactNode;
+  editing?: Position;
   selection?: GridRowSelection;
   interactions: GridInteractions;
 };
@@ -39,9 +40,14 @@ export function MysqlTableGrid({ snapshot:s, ...controls }: Props) {
   const keys = s.keyColumns ?? (s.keyColumn === null ? [] : [s.keyColumn]);
   const rowName = (row: number) => !keys.length ? "Row " + (row+1) :
     keys.map(key => s.columns[key].name + " = " + dataValue(s.rows[row][key])).join(", ");
-  const label = (row: number, column: number) => (accessibleIdentifier(s.columns[column].name) ?? s.columns[column].name) +
-    ", row " + (row+1) + ", " + dataValue(s.rows[row][column]) + (draftRow(s,row) && s.draft?.column === column ? ", staged " + dataValue(s.draft.proposed) :
-      gridDraft(s,row)?.action === "delete" ? ", staged for deletion" : "");
+  const label = (row: number, column: number) => {
+    const staged = gridDraft(s, row);
+    const pending = staged?.fields.find(field => field.column === column)?.value ??
+      (draftRow(s,row) && s.draft?.column === column ? s.draft.proposed : undefined);
+    return (accessibleIdentifier(s.columns[column].name) ?? s.columns[column].name) +
+      ", row " + (row+1) + ", " + dataValue(s.rows[row][column]) +
+      (staged?.action === "delete" ? ", staged for deletion" : pending ? ", staged " + dataValue(pending) : "");
+  };
   return <TableRowGrid columns={s.columns.map((field,i)=>({name:field.name,declaration:field.nativeType,key:keys.includes(i)}))}
     rowKeys={s.rows.map((row,i)=>mysqlRowKey(s,row) ?? i)} display={display} rowName={rowName} label={label}
     {...controls}/>;

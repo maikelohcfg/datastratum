@@ -5,13 +5,14 @@ These records say what DataStratum 0.1.0 has been tested against, what it does n
 | Record | Contents |
 | --- | --- |
 | [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |
+| [First use, editing and navigation](desktop-usability.md) | The sample shop, Save cell and unfinished-work prompts, keyboard and screen reader checks, and the latest Linux results per engine. |
 | [Known limits](limits.md) | Size bounds, unsupported cases and unverified platforms. |
 | [Platforms and performance](release-candidate.md) | Installers, operating systems, the ten release scenarios and measurements. |
 | [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md), [AI providers](ai-providers.md) | Which assistants, providers and MCP clients were exercised, and how grants and reviews were tested. |
 
 ## What CI runs
 
-Every push and pull request runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses and runs `pnpm audit`. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer.
+Every pull request and every push to `main` runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses, runs `pnpm audit` and tests the release scripts with synthetic inputs. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer. The [contributor checks](../../.github/workflows/contributor-checks.yml) scan new commits for secrets with Gitleaks, check DCO sign-offs, local Markdown links and the workflow files with actionlint, and test those checks against disposable commits. A change that touches only Markdown or community files skips the native package builds.
 
 This describes what the workflows are set up to run. A workflow counts as evidence only after a successful run, and the other pages in this folder record only checks that were actually run.
 
@@ -31,6 +32,7 @@ Run commands from the repository root after [setting up a checkout](../../CONTRI
 | Several connections and SSH | `python3 scripts/check-multi-connection-desktop.py` | `check-server-explorer.py`, `check-ssh-engines.py`. |
 | Transfers | `python3 scripts/check-network-data-movement.py --help` | `scripts/fixtures/benchmark-data-movement.py` for timing. |
 | Workspaces, jobs and CLI | `cargo test --locked -p datastratum-workspace` | `python3 apps/cli/tests/workspace_workflow.py` with the PostgreSQL fixture. |
+| Sample shop and first use | `pnpm desktop:test shell profiles` | The [native Linux walkthrough](desktop-usability.md#native-linux-walkthrough) drives the real app with a temporary SQLite file. |
 | Workbench screens | `pnpm desktop:build`, then `pnpm desktop:test --list` | Runs the renderer in Chromium against a simulated desktop bridge. |
 | AI and MCP | `cargo test --locked -p datastratum-ai-provider` and `cargo test --locked -p datastratum-mcp-bridge` | `scripts/mcp_*.py` and `scripts/ai_*.py`; see the AI records above. |
 | Packages | `python3 scripts/release/qualify.py --list` | [Platforms and performance](release-candidate.md) |

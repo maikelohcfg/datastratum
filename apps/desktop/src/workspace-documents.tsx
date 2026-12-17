@@ -1,4 +1,4 @@
-import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import type { DiagramObjectRef, McpRequestReview, MovementMode, ObjectSummary } from "../../../packages/contracts/src/index";
 import type { AiInboxPresentation } from "./ai-inbox";
@@ -17,7 +17,7 @@ export type ExplorerAction =
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
   | { kind: "sqlserver-object"; id: number; schema: string; name: string; objectKind: string }
   | { kind: "diagram-object"; object: DiagramObjectRef }
-  | { kind: "sqlite-object"; selection: TableSelection }
+  | { kind: "sqlite-object"; sessionId: string; selection: TableSelection }
   | { kind: "transfer-object"; object: ExplorerObject }
   | { kind: "transfer-database"; sessionId: string }
   | { kind: "migrate-database"; sessionId: string }
@@ -33,11 +33,11 @@ export const WorkspacePresentation = createContext<{
   active: boolean;
   activate: () => void;
   target: string;
+  notice: (message: string) => void;
   request: Request | undefined;
   clear: () => void;
   dismiss: () => void;
   explorerOpen: boolean;
-  canOpenConnection: boolean;
   home?: ReactNode;
   browse?: (sessionId: string) => void;
   windowCommands?: Command[];
@@ -46,8 +46,12 @@ export const WorkspacePresentation = createContext<{
   openMovement: (mode: MovementMode, sessionId: string, object?: DiagramObjectRef) => void;
   toggleExplorer: () => void;
   setExplorerObject: (workspace: string, object: ExplorerObject | null) => void;
-  revealExplorerObject: (selection: ScopedExplorerObject) => void;
+  revealExplorerObject: (selection: ScopedExplorerObject, openRows?: boolean) => void;
 } | null>(null);
+
+export function useLocalFileName(name: string) {
+  return useContext(WorkspacePresentation)?.target ?? name;
+}
 
 export function useExplorerAction(handle: (action: ExplorerAction) => boolean) {
   const presentation = useContext(WorkspacePresentation);
@@ -65,7 +69,7 @@ export function useRevealExplorerObject() {
   const presentation = useContext(WorkspacePresentation);
   const workspace = useContext(WorkspaceKey);
   const reveal = presentation?.revealExplorerObject;
-  return workspace && reveal ? (object: ExplorerObject) => reveal({ workspace, object }) : undefined;
+  return workspace && reveal ? (object: ExplorerObject, openRows?: boolean) => reveal({ workspace, object }, openRows) : undefined;
 }
 
 export function useActiveExplorerObject(object: ExplorerObject | null | undefined) {
@@ -121,6 +125,7 @@ type TabProps = {
   className?: string;
   tabIndex?: number;
   "aria-controls"?: string;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   "aria-selected"?: boolean;
   "data-workspace-selection"?: string;
@@ -136,15 +141,69 @@ function documentNodes(nodes: ReactNode): ReactNode[] {
   return Children.toArray(nodes).flatMap(node => isValidElement<TabProps>(node) && node.type === Fragment ? documentNodes(node.props.children) : [node]);
 }
 
-function DocumentSlot({ host, children }: { host: HTMLElement; children: ReactNode }) {
+// Close buttons must be reachable without being children of the ARIA tablist.
+// Two subgrids share the same column widths, even when a title changes or the
+// strip scrolls. Reserve an action slot for tabs without a close button too.
+function documentParts(node: ReactNode) {
+  if (!isValidElement<TabProps>(node) || node.type === "button") return { tab: node, close: null };
+  const children = Children.toArray(node.props.children);
+  const close = children.find(child => isValidElement<TabProps>(child) && child.type === "button" && child.props.role !== "tab");
+  if (!isValidElement<TabProps>(close)) return { tab: node, close: null };
+  const content = children.filter(child => child !== close);
+  const trigger = content.map(child => isValidElement<{ anchor: ReactNode }>(child) && child.type === ExplorerActionMenu
+    ? child.props.anchor : child).find(child => isValidElement<TabProps>(child) && child.props.role === "tab");
+  const id = isValidElement<TabProps>(trigger) ? trigger.props.id : undefined;
+  return {
+    tab: cloneElement(node, {}, content),
+    close: id ? cloneElement(close, { "aria-describedby": id }) : close,
+  };
+}
+
+export function DocumentStrip({ label, children, className = "", host, onKeyDown = navigateTabs }: {
+  label: string; children?: ReactNode; className?: string; host?: Ref<HTMLDivElement>;
+  onKeyDown?: typeof navigateTabs;
+}) {
+  const commands: ReactNode[] = [];
+  const documents = documentNodes(children).flatMap(node => {
+    if (isValidElement<TabProps>(node) && node.type === "button" && node.props.role !== "tab") {
+      commands.push(node);
+      return [];
+    }
+    return [{ ...documentParts(node), key: isValidElement(node) ? node.key : null }];
+  });
+  return <div className={`editor-tabs ${className}`} role={host ? "navigation" : undefined}
+    aria-label={host ? "Open documents" : undefined}>
+    <div className="document-strip" ref={host}
+      style={documents.length ? {gridTemplateColumns: `repeat(${documents.length}, max-content)`} : undefined}>
+      <div role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+        {documents.map(({ tab, key }) => <Fragment key={key}>{tab}</Fragment>)}
+      </div>
+      <div role="group" aria-label="Document actions" className="document-actions">
+        {documents.map(({ close, key }) => <div key={key}>{close}</div>)}
+      </div>
+    </div>
+    {commands}
+  </div>;
+}
+
+export function DocumentSlot({ host, children }: { host: HTMLElement; children: ReactNode }) {
   const [slot] = useState(() => document.createElement("div"));
+  const [actions] = useState(() => document.createElement("div"));
   useLayoutEffect(() => {
+    const [tabs, buttons] = host.children;
+    function size() {
+      host.style.gridTemplateColumns = tabs.childElementCount ? `repeat(${tabs.childElementCount}, max-content)` : "";
+    }
     slot.className = "window-document-group";
     slot.setAttribute("role", "presentation");
-    host.appendChild(slot);
-    return () => slot.remove();
-  }, [host, slot]);
-  return createPortal(<div className="window-document-group" onKeyDown={event => navigateTabs(event, host)}>{children}</div>, slot);
+    tabs.appendChild(slot);
+    buttons.appendChild(actions);
+    size();
+    return () => { slot.remove(); actions.remove(); size(); };
+  }, [host, slot, actions]);
+  const { tab, close } = documentParts(children);
+  return <>{createPortal(<div className="window-document-group" onKeyDown={event => navigateTabs(event, host)}>{tab}</div>, slot)}
+    {createPortal(close, actions)}</>;
 }
 
 export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit = [], explorerObjects }: {
@@ -153,7 +212,7 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
 }) {
   const presentation = useContext(WorkspacePresentation);
   const workspace = useContext(WorkspaceKey);
-  if (!presentation || !workspace) return <div className="editor-tabs" role="tablist" aria-label={label} onKeyDown={onKeyDown}>{children}</div>;
+  if (!presentation || !workspace) return <DocumentStrip label={label} onKeyDown={onKeyDown}>{children}</DocumentStrip>;
   if (!presentation.tabHost) return null;
   const target = catalogText(presentation.target).text;
   function render(node: ReactNode): ReactNode {
@@ -170,8 +229,9 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
     const selected = presentation!.active && !!node.props["aria-selected"];
     const object = id ? explorerObjects?.get(id) : undefined;
     const tabLabel = object?.kind === "keys" ? "Keys" : object?.kind === "key" ? "Hash fields · " + explorerObjectName(object)
-      : object ? explorerObjectName(object) : undefined;
-    const description = [tabLabel ?? node.props.title ?? node.props["aria-label"], target].filter(Boolean).join(" · ");
+      : object ? object.label ?? catalogText(object.name).text : undefined;
+    const scope = object?.schema && object.schema !== object.database ? catalogText(object.schema).text + " · " + target : target;
+    const description = [tabLabel ?? node.props.title ?? node.props["aria-label"], scope].filter(Boolean).join(" · ");
     const tab = cloneElement(node, {
       id: id && tabId(workspace!, id), tabIndex: selected ? 0 : -1, title: description,
       "aria-controls": "workspace-pane-" + workspace, "aria-selected": selected,
@@ -180,7 +240,7 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
       "aria-label": object || node.props["aria-label"] ? description : undefined,
       onClick: event => { presentation!.activate(); node.props.onClick?.(event); },
     }, <><span className="window-document-label">{object ? <><Icon name={object.kind === "collection" ? "collection" : object.kind === "keys" || object.kind === "key" ? "keys" : "table"}/>
-      <bdi>{object.kind === "keys" || object.kind === "key" ? tabLabel : object.label ?? catalogText(object.name).text}</bdi></> : node.props.children}</span><small>{object?.schema && object.schema !== object.database ? catalogText(object.schema).text + " · " : ""}{target}</small></>);
+      <bdi>{tabLabel}</bdi></> : node.props.children}</span>{" "}<small>{scope}</small></>);
     return object ? <ExplorerActionMenu anchor={tab} label={"Actions for " + description} trigger={false} items={[
       { label: "Reveal in Explorer", icon: "side", run: () => presentation!.revealExplorerObject({ workspace: workspace!, object }) },
     ]}/> : tab;

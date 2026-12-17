@@ -10,6 +10,8 @@ use tauri::{
 };
 use uuid::Uuid;
 
+pub(crate) mod changes;
+
 const REFUSED: &str = "Use an open DataStratum workbench window.";
 
 /// A pending setup request for a newly created window whose profile needs attention.
@@ -17,6 +19,7 @@ const REFUSED: &str = "Use an open DataStratum workbench window.";
 pub(crate) struct WorkbenchWindows {
     setup: Mutex<HashMap<String, (Uuid, serde_json::Value)>>,
     exit_host: Mutex<Option<String>>,
+    changes: Mutex<changes::Unfinished>,
 }
 
 impl WorkbenchWindows {
@@ -222,6 +225,11 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
     let windows = app.state::<WorkbenchWindows>();
     windows
+        .changes
+        .lock()
+        .expect("window changes")
+        .forget(label);
+    windows
         .setup
         .lock()
         .expect("new workbench setup")
@@ -274,6 +282,12 @@ pub(crate) fn hold_scheduled_exit<R: Runtime>(app: &AppHandle<R>) -> Option<Stri
 pub(crate) fn decline_scheduled_exit<R: Runtime>(app: &AppHandle<R>, caller: &WindowOwner) {
     if let Some(windows) = app.try_state::<WorkbenchWindows>() {
         windows.release_exit(caller.label());
+        // Keeping the app open cancels any earlier decision to discard work.
+        windows
+            .changes
+            .lock()
+            .expect("window changes")
+            .revoke_approval();
     }
 }
 

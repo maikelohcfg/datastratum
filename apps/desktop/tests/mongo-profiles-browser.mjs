@@ -72,6 +72,21 @@ export async function verifyMongoProfile(page) {
   await page.evaluate(() => { window.cancelPicker = true; });
   await action("Choose CA file…").click();
   await sheet.getByText("1234abcd".repeat(8), { exact: true }).waitFor();
+  // A saved profile can replace a file while the fingerprint is collapsed.
+  // WebKit used to leave the visible value empty in the accessibility tree.
+  await sheet.getByText("Certificate authority details").click();
+  const replacement = "9abc4321".repeat(8);
+  await page.evaluate(value => {
+    window.cancelPicker = false;
+    window.replacementDigest = value;
+  }, replacement);
+  await action("Choose CA file…").click();
+  await sheet.getByText("Certificate authority details").click();
+  const fingerprint = sheet.locator("#ca-fingerprint");
+  assert.equal(await fingerprint.textContent(), replacement);
+  assert.equal(await fingerprint.getAttribute("aria-label"), replacement);
+  assert.equal(await sheet.getByText("1234abcd".repeat(8), { exact: true }).count(), 0);
+  await page.evaluate(() => { delete window.replacementDigest; });
   assert.ok(await sheet.locator(".summary").innerText().then(t => t.includes("admin")));
   for (const [width, height] of [[390,700], [760,500], [1440,900]]) {
     await page.setViewportSize({ width, height });

@@ -1,13 +1,14 @@
 import { ConnectedHome, ProfilesHome } from "./workbench-home";
 import { mergeCommands, useNativeWorkbenchMenu } from "./workbench-navigation";
 import { RailBrand } from "./brand";
+import { useWindowWork } from "./window-work";
 import {DeferredEditor} from "./deferred-editor";
 import "./sql-dialog.css";
-import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {CommandButton,ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { listen } from "@tauri-apps/api/event";
 import type {PortableController} from "./use-portable-workspace";
 import type { ProposalCell } from "./mcp-change-native";
-import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import type { DiagramObjectRef, BuilderEditor, EditorCloseError, EditorSnapshot, ObjectSummary, PrivateDraftSummary, SnapshotReceipt } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
@@ -80,15 +81,22 @@ export function CloseReview({ title, body, action, keep = "Keep editing", dismis
   title: string; body: string; action: string; keep?: string; dismiss: () => void; apply: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const description = useId();
   useLayoutEffect(() => {
     const previous = document.activeElement;
     const panel = ref.current!;
     panel.showModal();
     return () => { panel.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
-  return <dialog ref={ref} className="sql-dialog" aria-label={title} onCancel={e => { e.preventDefault(); dismiss(); }}>
-    <header><strong>{title}</strong></header><p>{body}</p><footer><button className="sql-button" autoFocus onClick={dismiss}>{keep}</button>
-      <button className="sql-button sql-primary" onClick={apply}>{action}</button></footer></dialog>;
+  return <dialog ref={ref} className="sql-dialog close-review" aria-label={title} aria-describedby={description}
+    onCancel={e => { e.preventDefault(); dismiss(); }}>
+    <header><strong>{title}</strong></header>
+    <p id={description}>{body}</p>
+    <footer>
+      <button className="sql-button sql-primary" autoFocus onClick={dismiss}>{keep}</button>
+      <button className="sql-button close-discard" onClick={apply}>{action}</button>
+    </footer>
+  </dialog>;
 }
 const areas = ["Explorer", "SQL", "Activity"] as const;
 type Area = typeof areas[number];
@@ -145,7 +153,7 @@ function SessionStatus({ context, editor, pendingEditor, data, builder, history,
   );
 }
 
-function EmptyWorkspace({ context, openConnection }: { context: SessionContext; openConnection?: () => void }) {
+function EmptyWorkspace({ context }: { context: SessionContext }) {
   const detail = {
     connected: "Select an object in Explorer to inspect its metadata.",
     disconnected: "Database objects appear here when a session is connected.",
@@ -162,7 +170,6 @@ function EmptyWorkspace({ context, openConnection }: { context: SessionContext; 
     <div className="empty-workspace">
       <span className="empty-icon"><Icon name="workspace" /></span>
       <h2>No object open</h2><p>{detail}</p>
-      {openConnection && <button className="sql-button sql-primary" onClick={openConnection}>Create a connection</button>}
     </div>
   );
 }
@@ -303,6 +310,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const [latest, setLatest] = useState<CatalogRead | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const risk = objectTabs.some(t => t.dirty || t.builderDirty) || queryTabs.some(t => !!t.closing || t.status.dirty || t.status.busy || t.status.snapshot.transaction !== "idle");
+  useWindowWork(risk);
   useLayoutEffect(() => { editorRisk.current = risk; return () => { editorRisk.current = false; }; }, [risk, editorRisk]);
   const dock = useRef<HTMLDivElement>(null);
   const { width, height } = usePaneSize(dock);
@@ -882,9 +890,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         <strong className="wordmark">DataStratum</strong><span className="divider" />
         <span className="workspace-name"><Icon name="workspace" />{portable.view && !portable.view.problem ? catalogText(portable.view.name).text : "Local workspace"}</span>
         <div className="header-actions">
-          <button id="open-commands" className="command-button" aria-haspopup="dialog" aria-expanded={paletteOpen}
-            aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setPaletteOpen(true)}>
-            <Icon name="search" /><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+          <CommandButton shortcut={keys.palette} expanded={paletteOpen} open={() => setPaletteOpen(true)}/>
           <div className="panel-toggles" role="group" aria-label="Panel visibility">
             <button id="toggle-side" className="icon-button" aria-label="Toggle side panel" aria-controls="side-panel"
               aria-keyshortcuts={shortcutAria(keys.side)} title={`Toggle side panel${keys.side ? " ("+shortcutText(keys.side)+")" : ""}`} aria-pressed={sideShown} onClick={toggleSide}><Icon name="side" /></button>
@@ -1314,8 +1320,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         dismiss={() => setConfirmBuilder(null)} apply={() => { const doc = objectTabs.find(t => t.key === confirmBuilder); if (doc) closeBuilder(doc, true); }} />}
       {data.confirm && <CloseReview title="Close Data tab?" action="Close Data tab"
         body={objectTabs.find(t => t.key === data.confirm)?.builderOpen
-          ? "Closing releases this Data session and discards its query builder draft and staged changes. SQL tabs you already opened keep their own copy. An unconfirmed commit may already have reached PostgreSQL."
-          : "Closing releases this Data session and discards its staged changes. An unconfirmed commit may already have reached PostgreSQL."}
+          ? "Closing discards unfinished cell edits, staged changes and the query builder draft. Open SQL tabs keep their own copy. An unconfirmed commit may already have reached PostgreSQL."
+          : "Closing discards unfinished cell edits and staged changes. An unconfirmed commit may already have reached PostgreSQL."}
         dismiss={() => data.setConfirm(null)} apply={() => { if (data.confirm) void data.close(data.confirm, true); }} />}
       {confirm && <CloseReview title="Close SQL editor?" action="Close editor"
         body="Closing discards temporary text, unconfirmed edits and stored results. Your last confirmed device copy stays in Private drafts. PostgreSQL rolls back any open transaction when its session ends. A previously uncertain outcome still needs independent verification."

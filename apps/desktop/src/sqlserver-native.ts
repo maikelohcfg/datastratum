@@ -34,7 +34,9 @@ export function problem(e:unknown,defaultText:string){
   const detail=nativeError(e);if(!detail)return typeof e==="string" ? e.slice(0,512) : defaultText;
   const facts=[detail.number!==null && "Number "+detail.number,detail.state!==null && "State "+detail.state,
     detail.severity!==null && "Severity "+detail.severity,detail.line!==null && "Line "+detail.line].filter(Boolean);
-  return [messages[detail.kind],facts.join(" · ")].filter(Boolean).join(" ");
+  const message=detail.kind==="server" && detail.number===701
+    ? "SQL Server could not allocate enough memory for the request." : messages[detail.kind];
+  return [message,facts.join(" · ")].filter(Boolean).join(" ");
 }
 export function transactionName(tx:SqlServerTransaction|null){
   if(!tx)return "Unconfirmed";

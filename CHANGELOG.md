@@ -20,6 +20,24 @@ Table Data opens wider tables with readable headers and a pinned row key where a
 
 Search columns by name or type in **Filter** and **Sort**. Filters offer comparisons and inputs for the selected field. Reorder numbered sort rules and choose how to handle SQL NULLs. **Insert row** puts required fields first and lets you type directly, find a field or check the values you set before review. Editable cells have their own **Save cell** action. [Using Table Data](apps/desktop/README.md#use-table-data)
 
+Try a temporary SQLite sample shop from Home or **Find a command**. Browse orders, edit the sample and explore relationships without credentials. Disconnecting discards the sample and its edits. Home also opens local SQLite, DuckDB and Parquet files. Press Tab to reveal **Skip to workspace**. [Sample shop](docs/adr/0026-sample-shop.md)
+
+Query tabs show the execution target and scope. Export controls distinguish rows already loaded from a new query execution.
+
+Closing a workbench with unfinished queries, edits or plans asks before discarding them. **Keep editing** returns to the current field. Running scheduled jobs have their own close review.
+
+Review dialogs show proposed values before saving, and grid labels include staged changes. If a number or a range in a filter is invalid, focus moves to the field that needs attention.
+
+Transfers keep deliberately skipped tables and write modes when the destination changes. Review stays visible during setup. Jump past long lists to the write mode, an incomplete mapping or the review. The summary shows where data will go and how many tables use each write mode. Production connections are grouped and marked, and files with matching names show more of their paths. Switching sources or opening an earlier receipt asks before discarding a plan. Transfer receipts show both connections when available. You can request a stop while a progress check is running.
+
+Diagram search covers the accessible catalog where supported. Fit and return actions are separate, and structure edits are grouped in the inspector.
+
+Fixed a connection failure with Debian's MariaDB 11.8 package. Unknown server versions now point to the details needed to check the server identity. MySQL and MariaDB show errors and cancellations immediately when the server sends column names without rows. Common errors include a short explanation. Editing SQL clears feedback about earlier formatting.
+
+Explorer checks the affected session after a failed lookup. Retry returns to the search or branch. If the server connection drops, existing database sessions remain visible and can be closed individually. SQL Server memory errors preserve the server number.
+
+Connection setup starts in **Profile name** for a new connection and on **Profile** for a saved one. Inspecting a PostgreSQL session no longer takes keyboard focus back after you move to another tab. Explorer and the document strip have named navigation areas. Choosing a different certificate with the same filename updates the fingerprint available to assistive technology.
+
 Reopening a transfer preserves its mappings and review. Explorer remembers its width, ties **New SQL** to the selected database session and indicates when a SQLite search has more objects to check. The disconnected workbench offers a visible connection action, and the MySQL and MariaDB catalog controls wrap in narrow windows. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
 
 SQL editors and the SQLite catalog preserve keyboard focus when a background read finishes. Running a SQL Server batch while autocomplete is reading the catalog now keeps the editor and transaction available. [SQL Server workbench](apps/desktop/README.md#open-the-sql-server-workbench)

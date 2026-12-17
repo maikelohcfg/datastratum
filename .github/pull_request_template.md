@@ -16,11 +16,13 @@
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings`
 - [ ] `cargo test --locked --workspace --exclude datastratum-desktop`
+- [ ] Desktop host tests (`cargo test --locked -p datastratum-desktop --bin datastratum-desktop`)
 - [ ] `cargo run --locked -p datastratum-core --example bindings -- --check`
 - [ ] `cargo run --locked -p datastratum-sqlserver --example bindings -- --check`
 - [ ] `pnpm desktop:build`
 - [ ] Fixture tests for the affected engines (`python3 scripts/fixtures/manage.py exec ... -- cargo test ... -- --ignored`)
 - [ ] Browser tests for affected workbench flows (`pnpm desktop:test <group>`)
+- [ ] [First-use walkthrough](../docs/getting-started.md) for desktop changes, including keyboard navigation and canceling a change
 
 ## Checklist
 

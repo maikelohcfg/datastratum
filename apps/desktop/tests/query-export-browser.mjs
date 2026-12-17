@@ -50,8 +50,9 @@ export async function verifyQueryExport(browser, origin, watch) {
   await page.getByRole("textbox", { name: "SQL editor query-1.sql" }).focus();
   await page.keyboard.insertText("select 41+1;");
   await button("Run all").click();
-  await button("Export…").click();
-  const saved = page.getByRole("dialog", { name: "Export query result" });
+  await button("Export loaded rows…").click();
+  const saved = page.getByRole("dialog", { name: "Export loaded rows" });
+  await saved.getByText("Rows kept from the original run", { exact: true }).waitFor();
   await saved.getByRole("radio", { name: "Entire result · 2 rows" }).waitFor();
   assert.equal(await saved.getByRole("radio", { name: "Entire result · 2 rows" }).isChecked(), true);
   assert.equal(await saved.getByRole("button", { name: "Start export" }).isDisabled(), true);
@@ -63,7 +64,7 @@ export async function verifyQueryExport(browser, origin, watch) {
   await button("Next result page").click();
   await page.getByText("Page 2 of 2", { exact: true }).waitFor();
   await page.evaluate(() => { window.queryExportLimited = true; });
-  await button("Export…").click();
+  await button("Export loaded rows…").click();
   await saved.getByText("The complete result is outside editor retention.").waitFor();
   assert.equal(await saved.getByRole("radio", { name: "Entire result" }).isDisabled(), true);
   assert.equal(await saved.getByRole("button", { name: "Choose destination…" }).isDisabled(), true);
@@ -95,6 +96,7 @@ export async function verifyQueryExport(browser, origin, watch) {
   await button("Review export").click();
   const run = page.getByRole("dialog", { name: "Run and export" });
   await run.getByText(boundSql, { exact: true }).waitFor();
+  await run.getByText(/Any writes in the SQL will execute/).waitFor();
   assert.equal(await run.getByRole("button", { name: "Run and export", exact: true }).isDisabled(), true);
   assert.equal((await runs()).length, 1);
   await run.getByRole("button", { name: "Choose destination…" }).click();

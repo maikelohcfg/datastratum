@@ -1,3 +1,5 @@
+import { useLocalFileName } from "./workspace-documents";
+import { SqlExecutionTarget } from "./sql-execution-target";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {SqlActionDialog} from "./sql-action-dialog";
 import type { Column, SqliteEditorSnapshot } from "../../../packages/contracts/src/index";
@@ -19,6 +21,7 @@ export default function SqliteSqlWorkspace({initial,initialSql = "",receipt,avai
   initial:SqliteEditorSnapshot;initialSql?:string;receipt:FileReceipt;available:boolean;retired:boolean;
   visible:boolean;name:string;closing:boolean;update:(id:string,state:SqliteQueryState)=>void;newQuery:()=>void;openReceipt:()=>void;checkCurrent:()=>void;
 }) {
+  const fileName = useLocalFileName(receipt.name);
   const id=initial.editorId, dock=useRef<HTMLDivElement>(null);
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height ?? size.height*.51,min,max);
@@ -46,16 +49,16 @@ export default function SqliteSqlWorkspace({initial,initialSql = "",receipt,avai
       && issued===activation.current && !document.querySelector("dialog[open]")));
   }
   return <section role="tabpanel" className="sql-document mysql-query" id={"sqlite-query-"+id} aria-labelledby={tabId} hidden={!visible}>
-    <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
-      <span className={available && !lost?"target-tag":"target-tag inactive"}><span className="connection-dot"/>{receipt.access==="read_only" ? "Read only" : "Read and write"}</span><Icon name="database"/>
-      <strong className="target-connection"><bdi>{receipt.name}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>main</bdi></code></div>
+    <section className="target-bar sql-toolbar" aria-label="Execution target">
+      <SqlExecutionTarget name={fileName} database="main" available={available && !lost}
+        access={receipt.access==="read_only" ? "Read only" : "Read and write"} detail={receipt.path}/>
       <div className="sql-actions">
         <button className="sql-button sql-format" disabled={!formatOK} onClick={()=>void format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{formatting?"Formatting…":"Format SQL"}</button>
         <button className="sql-button" aria-haspopup="dialog" aria-label={"Transaction · "+sqliteTransaction[snapshot.transaction]} disabled={locked}
           onClick={()=>setMenu("tx")}><Icon name="transaction"/><span><span className="sql-transaction-prefix">Transaction · </span>{sqliteTransaction[snapshot.transaction]}</span>⌄</button>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available || closing || run.working || !snapshot.batch?.active || snapshot.batch.cancelRequested || run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
-        <button className="sql-button sql-run-all" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
+        <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
         <QueryExportButton disabled={!canExport} request={()=>{
           const input=exportInput();
           if(!input)return null;

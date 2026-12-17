@@ -86,6 +86,17 @@ export default defineConfig({
       // Vite serves dependency modules with a version query in development.
       const id = moduleId.split("?", 1)[0];
       if (!id.includes("/monaco-editor/esm")) return;
+      // Monaco 0.58 ships a second copy of DOMPurify inside its ESM tree.
+      // Use the patched dependency pinned by pnpm in both dev and production.
+      // Recheck the vendored import before upgrading Monaco.
+      if (id.endsWith("/vs/base/browser/domSanitize.js")) {
+        const embedded = "'./dompurify/dompurify.js'";
+        if (code.split(embedded).length !== 2) this.error("Review Monaco's DOMPurify import for this version.");
+        return code.replace(embedded, "'dompurify'");
+      }
+      if (id.endsWith("/vs/base/browser/dompurify/dompurify.js")) {
+        this.error("Monaco must use the patched DOMPurify dependency.");
+      }
       if (id.endsWith("/viewLines/viewLine.js")) {
         // Match Monaco's gutter and cursor layout on the first paint of every
         // text row, including rows replaced during asynchronous tokenization.

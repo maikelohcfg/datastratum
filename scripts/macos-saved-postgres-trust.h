@@ -3,7 +3,7 @@ static void inspectSourceTrust(NSDictionary *env, NSString *login) {
     NSString *port = env[@"PGPORT"];
     step(@"Opening saved PostgreSQL profile");
     press(mongoControl(@"New connection"));
-    waitName(@"Select a database engine.", nil, NO);
+    waitName(@"Choose the software your server uses or open a file.", nil, NO);
     press(mongoControl(@"PostgreSQL"));
     profileText(@"Profile name", @"profile-name", @"Development");
     profileText(@"Database host", @"db-host", @"localhost");

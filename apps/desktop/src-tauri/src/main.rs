@@ -401,6 +401,8 @@ fn main() {
             workbench_windows::workbench_window_open,
             workbench_windows::workbench_window_start,
             workbench_windows::workbench_window_close,
+            workbench_windows::changes::workbench_window_changes,
+            workbench_windows::changes::workbench_window_decide,
             workbench::snapshots::snapshot_schemas,
             workbench::snapshots::snapshot_start,
             workbench::snapshots::snapshot_status,
@@ -677,6 +679,7 @@ fn main() {
             workbench::sqlite_files::sqlite_file_admit,
             workbench::sqlite_files::sqlite_file_forget,
             workbench::sqlite_files::sqlite_file_disconnect,
+            workbench::sqlite_files::sqlite_sample_open,
             schema_objects,
             schema_columns,
             workbench::catalog::mysql_catalog_complete,
@@ -843,7 +846,19 @@ fn main() {
         .build(context)
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
+            // Review drafts before asking the scheduler to stop accepting work.
+            // Approving the review reissues the normal close, including the job check.
             match &event {
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::CloseRequested { api, .. },
+                    ..
+                } if workbench_windows::changes::hold(app, Some(label)) => api.prevent_close(),
+                tauri::RunEvent::ExitRequested { api, .. }
+                    if workbench_windows::changes::hold(app, None) =>
+                {
+                    api.prevent_exit();
+                }
                 tauri::RunEvent::WindowEvent {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },

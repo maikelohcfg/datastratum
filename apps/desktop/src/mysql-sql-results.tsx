@@ -27,7 +27,10 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
   const selected = steps[step];
   const key = batch?.id ?? "";
   const failed = !!selected && ["failed","outcome_unknown","cancelled"].includes(selected.state);
-  const partial = failed && selected.results.length > 0;
+  // MariaDB and MySQL can return column metadata before failing or cancelling.
+  // Only retained rows justify opening the grid ahead of the diagnostic.
+  const partial = failed && selected.results.some(result => result.rows !== "0");
+  const message = selected?.message;
   const view = tab?.id===key && tab.step===step ? tab.tab : failed && !partial ? "Messages" : "Results";
   const result = resultChoice?.id===key && resultChoice.step===step ? resultChoice.result : 0;
   const summary = selected?.results[result];
@@ -48,7 +51,7 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
         id={output+"-"+label} aria-selected={view===label} tabIndex={view===label ? 0 : -1} aria-controls={output+"-body"}
         onClick={()=>setTab({id:key,step,tab:label})}><Icon name={label==="Results" ? "table" : "message"}/>{label}</button>)}
       <span className="sql-batch-state" role="status" aria-label={summaryLabel}><Icon name={summaryLabel==="Completed"?"check":"activity"}/>{summaryLabel}
-        {summary && <small>{summary.rows} {summary.rows==="1"?"row":"rows"}{retained?" retained":""}</small>}</span>
+        {summary && (!failed || partial) && <small>{summary.rows} {summary.rows==="1"?"row":"rows"}{retained?" retained":""}</small>}</span>
     </div>
     {batch && <div className="sql-steps"><strong>{mode}</strong><div role="tablist" aria-label="Statement results" onKeyDown={navigateTabs}>
       {steps.map((s,i)=><button key={i} role="tab" aria-selected={step===i} tabIndex={step===i ? 0 : -1} aria-controls={output+"-body"}
@@ -63,19 +66,21 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
       <strong>{interrupted.packetTooLarge ? "Result packet too large" : "Outcome unknown"}</strong>
       <span>{interrupted.message ?? "The server acknowledgement is unavailable. Verify the outcome on a fresh session."}</span>
       {sourceActive && <button className="text-action" onClick={newQuery}>Open fresh query</button>}
-    </div> : (summary?.storageUnavailable || summary?.incomplete || partial || (summary?.limited && !capped)) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
+    </div> : (!failed || partial) && (summary?.storageUnavailable || summary?.incomplete || partial || (summary?.limited && !capped)) && <div className="sql-warning" role="status"><Icon name="warning"/><span>
       {summary?.storageUnavailable ? "Temporary result storage unavailable" : summary?.incomplete || partial ? "Result incomplete" : "Result retention ended"}
-      {summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {selected.message}</span></div>}
+      {summary && ` · ${summary.rows} ${summary.rows==="1"?"row":"rows"} retained`}. {message}</span></div>}
     <div className="sql-result-body" role="tabpanel" id={output+"-body"} aria-labelledby={output+"-"+view}>
       {view==="Messages" ? selected ? <dl className="sql-messages"><dt>Statement {step+1}</dt><dd>{title(selected.state)} · {lines(selected.range)}</dd>
-        <dt>Editor session</dt><dd>{id}</dd><dt>Execution scope</dt><dd>{mode}</dd>
-        <dt>Session status</dt><dd>{mysqlSessionStatus(snapshot)}</dd>{code && <><dt>Native diagnostic</dt><dd>{code}</dd></>}
-        {selected.message && selected!==interrupted && <><dt>Message</dt><dd>{selected.message}</dd></>}{selected.affectedRows!==null && <><dt>Rows affected</dt><dd>{selected.affectedRows}</dd></>}
+        {message && selected!==interrupted && <><dt>Message</dt><dd>{message}</dd></>}
+        {code && <><dt>Native diagnostic</dt><dd>{code}</dd></>}
+        {selected.affectedRows!==null && <><dt>Rows affected</dt><dd>{selected.affectedRows}</dd></>}
+        <dt>Execution scope</dt><dd>{mode}</dd><dt>Session status</dt><dd>{mysqlSessionStatus(snapshot)}</dd>
+        <dt>Editor session</dt><dd>{id}</dd>
       </dl> : <div className="sql-empty-output">No statements have been submitted.</div>
       : <>{selected && selected.results.length>1 && <label className="mysql-result-sets">Result set
         <select aria-label="Result set" value={result} onChange={event=>setResult({id:key,step,result:event.target.selectedIndex})}>
           {selected.results.map((_,index)=><option key={index} value={index}>{index+1} of {selected.results.length}</option>)}</select></label>}
-        {batch && selected && summary ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
+        {batch && selected && summary && (!failed || summary.rows !== "0") ? <EditorResultPages key={JSON.stringify([key,step,result])} readPage={readPage} statement={step}
           summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
           footerNotice={capped && <RetainedLimitNotice rows={summary.rows} disabled={!canRunExport}
             runAll={visible && runExport ? ()=>reviewExport(runExport) : undefined}/>}
@@ -83,7 +88,7 @@ export const MysqlSqlResults = memo(function MysqlSqlResults({snapshot,owner,vis
             engine:"mysql",sessionId:owner.source.sessionId,editorId:id,runId:key,statement:step,result,
           } : undefined}/>
           : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
-            {code && <small>{code}</small>}{selected.message && selected!==interrupted && <small>{selected.message}</small>}
+            {code && <small>{code}</small>}{message && selected!==interrupted && <small>{message}</small>}
             {selected.affectedRows!==null && <small>{selected.affectedRows} rows affected</small>}</> :
             <><Icon name="table"/><strong>Run a statement to see its result</strong><small>The SQL draft is unsent.</small></>}</div>}
       </>}

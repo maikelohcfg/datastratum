@@ -54,7 +54,7 @@ export function MysqlTableSheet(p: Props) {
     <button className="mc-button primary" disabled={busy || !draft.reviewId || !!receipt && receipt.reviewId===draft.reviewId} onClick={p.apply}>Save 1 change</button></>}>
     {targetSummary}<h3>{title}</h3>{values}
     <p>Save checks the primary key and original value of this field before updating it.</p>
-    <details><summary>Comparison and bound values</summary><pre>{draft.sql}</pre>
+    <details className="disclosure"><summary>Comparison and bound values</summary><pre>{draft.sql}</pre>
       <ol className="mt-bindings">{draft.bindings.map((binding,i)=><li key={i}>{dataValue(binding,true)}</li>)}</ol></details>{warning}
   </TableDialog>;
   if (!receipt) return null;

@@ -47,6 +47,7 @@ static NSArray *keyRecipe(NSString *directory, NSString *filename) {
 static void exerciseKeyBrowser(NSString *shot) {
     NSString *directory = NSProcessInfo.processInfo.environment[@"DS_PROOF_KEY_DIRECTORY"];
     require([directory.lastPathComponent isEqualToString:@"gui"], @"Use the dedicated key fixture.");
+    press(mongoControl(@"Browse keys"));
     for (NSArray *action in keyRecipe(directory, @"steps.json")) {
         NSString *kind = action.firstObject;
         if ([kind isEqualToString:@"press"] || [kind isEqualToString:@"select"]) {

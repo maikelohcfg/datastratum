@@ -18,7 +18,7 @@ def cell_matches(node, expected):
         return False
     for child in profile_ui.accessible_nodes(node):
         text = child.get_text_iface()
-        if child.get_name() == expected or (text is not None and text.get_text(0, 128).strip() == expected):
+        if child.get_name() == expected or (text is not None and profile_ui.Atspi.Text.get_text(child, 0, 128).strip() == expected):
             return True
     return False
 
@@ -42,7 +42,7 @@ def canonical_document(node):
     if text is None:
         return False
     try:
-        result = json.loads(text.get_text(0, 8192))
+        result = json.loads(profile_ui.Atspi.Text.get_text(node, 0, 8192))
     except ValueError:
         return False
     return (isinstance(result, dict)
@@ -73,16 +73,17 @@ def main():
         ui.process = subprocess.Popen([ui.binary, "--connect-env", "--engine", "mongodb"], stdin=subprocess.DEVNULL)
         ui.application = ui.wait("packaged MongoDB workbench", lambda n: n.get_role_name() == "application"
                                  and n.get_process_id() == ui.process.pid)
+        ui.action("Collection catalog")
         ui.action("Open activity collection")
         ui.wait("exact 64-bit value in its BSON field row", has_int64_row)
         ui.action("Canonical Extended JSON")
         ui.wait("exact Int64, Decimal128 and binary subtype in canonical Extended JSON", canonical_document)
         print("Verified the native field row and parsed canonical Extended JSON for the selected document", flush=True)
-        ui.action("multi_batch collection")
+        ui.action("multi_batch")
         ui.label("Document 1, _id 000000000000000000000001")
         ui.action("Next page")
         ui.label("Document 26, _id 00000000000000000000001a")
-        ui.action("counts_only collection")
+        ui.action("counts_only")
         ui.label("Read permission denied")
         ui.label("Server code 13")
         verify_receipts()

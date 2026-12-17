@@ -14,7 +14,18 @@ static void exerciseHistory(NSString *screenshotPath) {
     press(enabledButton(@"Run all"));
     focus(waitName(@"Value for :sample", @"AXTextArea", NO));
     insertLine(@"ds-history-bound-a775");
-    press(enabledButton(@"Run statement"));
+    press(await(@"Run statement in Parameters", ^id {
+        for (id panel in matches(^BOOL(AXUIElementRef e) {
+            return ![role(e) isEqualToString:@"AXButton"] && named(e, @"Parameters", NO);
+        }, YES)) {
+            id run = within(@[panel], ^BOOL(AXUIElementRef e) {
+                return [role(e) isEqualToString:@"AXButton"] && named(e, @"Run statement", NO)
+                    && [attribute(e, kAXEnabledAttribute) boolValue];
+            }, YES).firstObject;
+            if (run) return run;
+        }
+        return nil;
+    }));
     completed(1);
     waitName(@"74041", @"AXStaticText", NO);
     waitName(@"DS-HISTORY-BOUND-A775", @"AXStaticText", NO);

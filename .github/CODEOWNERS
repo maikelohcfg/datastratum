@@ -1,0 +1,11 @@
+# Every change needs the maintainer's review when branch protection requires
+# code owner review. Add owners per path as the project gains maintainers.
+* @maikelohcfg
+
+# Release, signing and CI changes affect what users download.
+/.github/ @maikelohcfg
+/scripts/release/ @maikelohcfg
+/scripts/ci/ @maikelohcfg
+/RELEASING.md @maikelohcfg
+/.gitleaksignore @maikelohcfg
+/.gitattributes @maikelohcfg

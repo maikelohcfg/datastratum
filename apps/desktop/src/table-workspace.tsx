@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   TableDataInfo,
   TableDataPage,
@@ -197,7 +197,8 @@ function TableDocument({
   }, [active, importRefresh, busy, locked, risk, panel, conflict, controller]);
   const callbacks = useRef({ onRisk, onSessionState });
   callbacks.current = { onRisk, onSessionState };
-  useEffect(() => {
+  // Report risk before paint so window close protection never misses unfinished work.
+  useLayoutEffect(() => {
     callbacks.current.onRisk(risk);
   }, [risk, table.tabId]);
   useEffect(() => {

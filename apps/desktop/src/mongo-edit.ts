@@ -1,4 +1,5 @@
 import { invoke } from "./native";
+import { useWindowWork } from "./window-work";
 import { useEffect, useRef, useState } from "react";
 import type { MongoEditField, MongoEditObservation, MongoEditReceipt, MongoEditReview } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
@@ -59,6 +60,8 @@ export function useMongoEdit(target: Target) {
     }
     return empty;
   });
+  useWindowWork((state.mode === "edit" && state.text !== state.capture?.field.original) ||
+    state.mode === "staging" || (!!state.review && state.receipt?.status !== "applied"));
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [denied, setDenied] = useState<Set<string>>(() => new Set());
   const current = useRef(state), alive = useRef(true);

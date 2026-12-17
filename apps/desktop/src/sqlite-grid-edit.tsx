@@ -4,9 +4,10 @@ import {catalogText} from "./catalog-identifier";
 import {gridValueKind} from "./grid-edit-controls";
 import {GridInsertForm} from "./grid-insert-form";
 import {sqliteEditKind} from "./local-grid-query";
-import {cellText, sameCell} from "./sqlite-table-native";
+import {RowChangePreview} from "./row-change-preview";
+import {cellText, rowIdentity, sameCell} from "./sqlite-table-native";
 import {TableDialog} from "./table-forms";
-import {textLabel} from "./table-values";
+import {actionNames, textLabel} from "./table-values";
 
 export function sqliteSelectionKey(s: SqliteTableSnapshot, row: (Value | null)[]): string | null {
   return s.keyColumns.length && s.keyColumns.every(i => row[i] && row[i]?.kind !== "null")
@@ -32,7 +33,7 @@ export function SqliteInsertDialog({snapshot, busy, problem, close, save, engine
 }
 
 export function SqliteBatchDialog({snapshot:s, fileName, busy, close, apply, verify, discard, engine="SQLite", schema="main"}: {
-  snapshot: Pick<SqliteTableSnapshot,"objectName"|"columns"|"batch"|"batchReview"|"batchReceipt"|"batchVerification">;
+  snapshot: Pick<SqliteTableSnapshot,"objectName"|"columns"|"keyColumns"|"batch"|"batchReview"|"batchReceipt"|"batchVerification">;
   fileName: string; busy: boolean; close: () => void; apply: () => void; engine?: "SQLite" | "DuckDB"; schema?: string;
   verify: () => void; discard: (changeId: string | null) => void;
 }) {
@@ -71,19 +72,26 @@ export function SqliteBatchDialog({snapshot:s, fileName, busy, close, apply, ver
       </details>)}
       <p>The original commit outcome remains unknown.</p></div>}
     {review && !unknown && !conflict && <>
-      <p>One {engine} transaction · one affected row per operation</p>
-      {review.statements.map((statement, index) => <details key={statement.changeId} open={index === 0}>
-        <summary>Change {index + 1} · {s.batch.changes[index]?.action}</summary>
-        {s.batch.changes[index]?.original && <details><summary>Captured row</summary><dl>
-          {s.batch.changes[index].original?.map((value, c) => <div key={c}><dt>{s.columns[c].name}</dt><dd>{cellText(value, true)}</dd></div>)}</dl></details>}
-        <button type="button" className="text-action" disabled={busy} onClick={()=>discard(statement.changeId)}>
-          {s.batch.changes[index]?.action==="delete"?"Undo deletion":"Remove change"}</button>
-        <pre className="td-code" aria-label={"Parameterized " + engine + " statement"}>{statement.sql}</pre>
-        {!!statement.parameters.length && <div className="td-scroll"><table>
-          <thead><tr><th>Parameter</th><th>Storage class</th><th>Value</th></tr></thead><tbody>
-          {statement.parameters.map((binding, i) => <tr key={i}><th scope="row">{i + 1} · {binding.label}</th>
-            <td>{binding.nativeType}</td><td className="td-exact">{textLabel(binding.value, true)}</td></tr>)}</tbody></table></div>}
-      </details>)}
+      <p>{engine} will save these changes together. Check the rows before applying.</p>
+      {review.statements.map((statement, index) => {
+        const item = s.batch.changes.find(entry => entry.id === statement.changeId);
+        return <details key={statement.changeId} open={index === 0} className="td-review-row disclosure">
+          <summary>{item ? actionNames[item.action] + " row" : "Change " + (index + 1)}
+            {item?.original && <> · <bdi>{rowIdentity(s, item.original)}</bdi></>}</summary>
+          {item && <RowChangePreview columns={s.columns} change={item} display={cellText}/>}
+          <button type="button" className="text-action" disabled={busy} onClick={()=>discard(statement.changeId)}>
+            {item?.action==="delete"?"Undo deletion":"Remove change"}</button>
+          {item?.original && <details className="disclosure"><summary>Original row</summary><dl className="mt-pairs">
+            {item.original.map((value, c) => <div key={c}><dt>{catalogText(s.columns[c].name).text}</dt><dd>{cellText(value, true)}</dd></div>)}</dl></details>}
+          <details className="td-statement disclosure"><summary>SQL and parameters</summary>
+            <pre tabIndex={0} className="td-code" aria-label={"Parameterized " + engine + " statement"}>{statement.sql}</pre>
+            {!!statement.parameters.length && <div className="td-scroll"><table>
+              <thead><tr><th>Parameter</th><th>Storage class</th><th>Value</th></tr></thead><tbody>
+              {statement.parameters.map((binding, i) => <tr key={i}><th scope="row">{i + 1} · {binding.label}</th>
+                <td>{binding.nativeType}</td><td className="td-exact">{textLabel(binding.value, true)}</td></tr>)}</tbody></table></div>}
+          </details>
+        </details>;
+      })}
     </>}
   </TableDialog>;
 }

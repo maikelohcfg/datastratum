@@ -24,7 +24,7 @@ class ImportSurface(ui.Surface):
             lambda n: (
                 n.get_name() == name
                 and n.get_role_name()
-                in ("push button", "toggle button", "radio button")
+                in ("button", "push button", "toggle button", "radio button")
                 and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
             ),
         )
@@ -78,7 +78,7 @@ class ImportSurface(ui.Surface):
             raise RuntimeError("GTK refused the selected fixture path")
         self.wait(
             "fixture path",
-            lambda n: n.get_text_iface() is not None and n.get_text(0, 2048) == path,
+            lambda n: n.get_text_iface() is not None and ui.Atspi.Text.get_text(n, 0, 2048) == path,
             dialog,
         )
         self.action("Open", dialog)
@@ -112,7 +112,7 @@ class ImportSurface(ui.Surface):
         footer = self.wait(
             "review action",
             lambda n: (
-                n.get_role_name() == "push button" and n.get_name() == "Review import"
+                n.get_role_name() in ("button", "push button") and n.get_name() == "Review import"
             ),
         )
 

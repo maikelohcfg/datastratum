@@ -66,8 +66,8 @@ export async function verifySqliteCatalog(browser,origin,watch) {
     await page.addInitScript({content:`(${fileHost.toString()})();(${catalogHost.toString()})();`});
     await page.clock.install(); await page.goto(origin);
     await action("New connection").click(); await action("SQLite").click(); await action("Choose file…").click(); await action("Open database").click();
-    await action("Browse objects").waitFor(); assert.equal((await calls()).length,0);
-    await action("Browse objects").click(); await text("159 objects").waitFor();
+    await action("Browse tables").waitFor(); assert.equal((await calls()).length,0);
+    await action("Browse tables").click(); await text("159 objects").waitFor();
     const discovery = await calls();
     assert.deepEqual(discovery.map(({cmd,args})=>[cmd,args.direction]),Array.from({length:7},(_,i)=>["sqlite_catalog_objects",i ? "next" : "first"]));
     assert((await page.getByRole("list",{name:"Tables and views"}).getByRole("listitem").count()) < 50);
@@ -178,7 +178,7 @@ async function verifyExplorerCatalog(browser,origin,watch) {
     await page.goto(origin);
     await button("New connection").click(); await button("SQLite").click(); await button("Choose file…").click(); await button("Open database").click();
     const explorer=page.getByRole("complementary",{name:"Explorer",exact:true});
-    await explorer.getByRole("button",{name:/^fixture\.sqlite3/}).click();
+    await explorer.getByRole("button",{name:/^fixture\.sqlite3/,expanded:true}).waitFor();
     const search = explorer.getByRole("searchbox",{name:"Search Explorer tables and views"});
     await search.waitFor();
     await explorer.getByRole("button",{name:"orders",exact:true}).waitFor();

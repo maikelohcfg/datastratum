@@ -210,6 +210,7 @@ static void mongoResize(CGSize size) {
 
 static void exerciseMongo(NSString *screenshotPath) {
     step(@"Reading the collection catalog with the collection-scoped fixture account");
+    press(mongoControl(@"Collection catalog"));
     mongoControl(@"Open activity collection");
     for (NSString *name in @[@"private_collection_sentinel", @"view_should_stay_hidden"]) {
         require(!lookup([NSString stringWithFormat:@"Open %@ collection", name], nil, NO),

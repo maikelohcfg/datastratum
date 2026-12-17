@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState, type RefObject } from "react";
 import type {
   DiagramObjectRef, MovementColumnMapping, MovementStep, MovementTableRequest, MovementTableReview, MovementWriteMode,
 } from "../../../packages/contracts/src/index";
@@ -6,9 +6,9 @@ import { objectKey, objectName } from "./use-movement-catalog";
 
 export const writeModes = {
   append: ["Append", "Insert every row. A duplicate key stops the table."],
-  insert_missing: ["Insert missing", "Insert rows with new keys and keep matching destination rows."],
-  upsert: ["Upsert", "Insert rows with new keys and update matching destination rows."],
-  update_only: ["Update only", "Update matching destination rows and skip rows with new keys."],
+  insert_missing: ["Insert missing", "Insert new rows and keep existing rows with matching keys."],
+  upsert: ["Upsert", "Insert new rows and update mapped columns in rows with matching keys."],
+  update_only: ["Update only", "Update mapped columns in rows with matching keys and skip new rows."],
 } satisfies Record<MovementWriteMode, [string, string]>;
 
 export type ObjectKind = "table" | "collection" | "keyspace";
@@ -41,6 +41,7 @@ export type TableChoice = {
   writeMode?: MovementWriteMode;
   mappings?: MovementColumnMapping[] | null;
   matchColumns?: string[] | null;
+  remap?: boolean;
 };
 
 export function plannedTable(source: DiagramObjectRef, options: TableChoice, destinationTables: Map<string, DiagramObjectRef>,
@@ -54,6 +55,8 @@ export function plannedTable(source: DiagramObjectRef, options: TableChoice, des
     ? { schema: options.destination?.schema ?? namespace, name: options.createName ?? source.name }
     : options.destination === undefined ? sameName : options.destination;
   if (!action || !destination?.name.trim()) return null;
+  const exists = destinationTables.has(objectKey(destination));
+  if (action === "copy" ? !exists : exists) return null;
   const writeMode = action === "create" ? "append" : options.writeMode ?? defaultMode;
   return { source, action, destination, writeMode,
     mappings: action === "copy" ? options.mappings ?? null : null,
@@ -62,9 +65,23 @@ export function plannedTable(source: DiagramObjectRef, options: TableChoice, des
 
 type Catalog = { objects: DiagramObjectRef[]; loading: boolean; error: string };
 
-export function SourceTables({ catalog, selected, toggle, add, clear, retry, disabled, limit, kind }: {
+// A large transfer can put hundreds of tab stops between setup and review.
+// A shortcut only moves focus. It never requests a review or approves a write.
+function focusControl(target: HTMLElement | null) {
+  if (!target || target.matches(":disabled") || !target.getClientRects().length) return;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "center", inline: "nearest" });
+}
+
+type Jump = { label: string; target: RefObject<HTMLElement | null> };
+function SkipAhead({ label, target }: Jump) {
+  return <button type="button" className="text-action movement-jump" onClick={() => focusControl(target.current)}>{label}</button>;
+}
+
+export function SourceTables({ catalog, selected, toggle, add, clear, retry, disabled, limit, kind, writeModeRef }: {
   catalog: Catalog; selected: DiagramObjectRef[]; toggle: (object: DiagramObjectRef) => void;
   add: (objects: DiagramObjectRef[]) => void; clear: () => void; retry: () => void; disabled: boolean; limit: number; kind: ObjectKind;
+  writeModeRef?: RefObject<HTMLSelectElement | null>;
 }) {
   const pageSize = 80;
   const [query, setQuery] = useState("");
@@ -77,6 +94,7 @@ export function SourceTables({ catalog, selected, toggle, add, clear, retry, dis
   const matches = objects.filter(item => (!schema || item.schema === schema) && objectName(item).toLowerCase().includes(search));
   const unselected = matches.filter(object => !picked.has(objectKey(object)));
   const overLimit = selected.length + unselected.length > limit;
+  const allSelected = matches.length > 0 && !unselected.length;
   const plural = names[kind][1];
   return <section className="xf-panel movement-picker" aria-label={`Source ${plural}`}>
     <header><h3>Source {plural}</h3><span className="movement-summary-count" role="status">{selected.length} selected</span></header>
@@ -88,8 +106,10 @@ export function SourceTables({ catalog, selected, toggle, add, clear, retry, dis
         setSchema(event.currentTarget.value); setShown(pageSize);
       }}><option value="">All schemas</option>{schemas.map(value => <option key={value}>{value}</option>)}</select></label>}
       <div className="movement-picker-actions">
-        <button type="button" className="xf-btn" disabled={disabled || catalog.loading || !!catalog.error || !unselected.length || overLimit}
-          onClick={() => add(unselected)}>Select matching</button>
+        {/* Keep keyboard focus here when selecting the last match. The next Tab can skip the list. */}
+        <button type="button" className="xf-btn" disabled={disabled || catalog.loading || !!catalog.error || !matches.length || overLimit}
+          aria-disabled={allSelected || undefined} onClick={() => { if (!allSelected) add(unselected); }}>Select matching</button>
+        {writeModeRef && !disabled && <SkipAhead label="Go to write mode" target={writeModeRef}/>}
         <button type="button" className="xf-btn" disabled={disabled || !selected.length} onClick={clear}>Clear selection</button>
       </div>
     </div>
@@ -112,11 +132,12 @@ export function SourceTables({ catalog, selected, toggle, add, clear, retry, dis
   </section>;
 }
 
-function WriteModeSelect({ name, value, choose, disabled, defaultMode, kind }: {
+function WriteModeSelect({ name, value, choose, disabled, defaultMode, kind, inputRef }: {
   name: string; value: MovementWriteMode | ""; choose: (mode: MovementWriteMode | undefined) => void;
   disabled: boolean; defaultMode?: MovementWriteMode; kind: ObjectKind;
+  inputRef?: RefObject<HTMLSelectElement | null>;
 }) {
-  return <label>{name}<select value={value} disabled={disabled} onChange={event => {
+  return <label>{name}<select ref={inputRef} aria-label={name} value={value} disabled={disabled} onChange={event => {
     const mode = event.currentTarget.value as MovementWriteMode | "";
     choose(mode || undefined);
   }}>
@@ -185,30 +206,52 @@ export function ReviewedSteps({ steps }: { steps: MovementStep[] }) {
   return <section className="xf-panel movement-steps" aria-label="Reviewed steps">
     <header><h3>Reviewed steps</h3></header>
     <ol>{steps.map((step, index) => <li key={`${index}-${step.description}`}>
-      {step.statement ? <details><summary>{step.description}</summary><pre><code>{step.statement}</code></pre></details> : step.description}
+      {step.statement ? <details className="disclosure"><summary>{step.description}</summary><pre><code>{step.statement}</code></pre></details> : step.description}
     </li>)}</ol>
   </section>;
 }
 
-type TablePair = { source: DiagramObjectRef; selected: MovementTableRequest | null; options: TableChoice; review?: MovementTableReview };
+type TablePair = { source: DiagramObjectRef; selected: MovementTableRequest | null; options: TableChoice; review?: MovementTableReview; problem?: string };
 
-export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind, setupChanges, repair }: {
+export function TablePairs({ pairs, destinationTables, namespace, defaultMode, setDefaultMode, edit, remove, disabled, dirty, kind, setupChanges, repair, writeModeRef, reviewJump }: {
   pairs: TablePair[]; destinationTables: DiagramObjectRef[]; namespace: string;
   defaultMode: MovementWriteMode; setDefaultMode?: (mode: MovementWriteMode) => void;
   edit: (source: DiagramObjectRef, patch: Partial<TableChoice>) => void; remove?: (source: DiagramObjectRef) => void;
   disabled: boolean; dirty: boolean; kind: ObjectKind;
   setupChanges?: Map<string, string[]>;
   repair?: boolean;
+  writeModeRef?: RefObject<HTMLSelectElement | null>;
+  reviewJump?: Jump;
 }) {
   const [expanded, setExpanded] = useState("");
   const [showAll, setShowAll] = useState(false);
   const changed = setupChanges ? pairs.filter(pair => setupChanges.has(objectKey(pair.source))) : [];
   const shown = changed.length && !showAll ? changed : pairs;
+  const firstMissing = shown.find(pair => !pair.selected || pair.problem);
+  const missingControl = useRef<HTMLButtonElement>(null);
   const descriptions = useId();
+  const eligible = pairs.flatMap(pair => pair.selected && !pair.problem ? [pair.selected] : []);
+  const policySummary = (Object.keys(writeModes) as MovementWriteMode[]).flatMap(mode => {
+    const count = eligible.filter(table => table.action === "copy" && table.writeMode === mode).length;
+    return count ? [`${count} ${writeModes[mode][0]}`] : [];
+  });
+  for (const [action, label] of [["create", "to create"], ["skip", "skipped"]] as const) {
+    const count = eligible.filter(table => table.action === action).length;
+    if (count) policySummary.push(`${count} ${label}`);
+  }
+  const missing = pairs.length - eligible.length;
+  if (missing) policySummary.push(`${missing} ${missing === 1 ? "needs" : "need"} a mapping`);
   return <section className="xf-panel movement-pairs" aria-label={`${names[kind][2]} mappings`}>
     <header><h3>{names[kind][2]} mappings</h3></header>
-    {setDefaultMode && <div className="xf-pad movement-default-mode"><WriteModeSelect name="Default write mode" value={defaultMode}
-      choose={mode => mode && setDefaultMode(mode)} disabled={disabled} kind={kind}/></div>}
+    {setDefaultMode && <div className="xf-pad movement-default-mode">
+      <WriteModeSelect inputRef={writeModeRef} name="Default write mode" value={defaultMode} choose={mode => mode && setDefaultMode(mode)} disabled={disabled} kind={kind}/>
+      <p>Applies to existing {names[kind][1]} that use the default. Open a mapping to choose a different policy or skip it.</p>
+      <p className="movement-policy-summary"><span>{policySummary.join(" · ")}</span>
+        {!disabled && firstMissing && pairs.length > 1 && <button type="button" className="text-action"
+          onClick={() => focusControl(missingControl.current)}>Find first incomplete mapping</button>}
+        {!disabled && reviewJump && <SkipAhead {...reviewJump}/>}
+      </p>
+    </div>}
     {changed.length > 0 && <div className="xf-pad movement-picker-status">
       <strong>{changed.length} of {pairs.length} {names[kind][1]} changed since saving</strong>
       {changed.length < pairs.length && <button type="button" className="xf-btn" onClick={() => setShowAll(!showAll)}>
@@ -216,64 +259,76 @@ export function TablePairs({ pairs, destinationTables, namespace, defaultMode, s
       </button>}
     </div>}
     <ol className="movement-pair-list">
-      {shown.map(({ source, selected, options, review }, index) => {
+      {shown.map(({ source, selected, options, review, problem }, index) => {
         const key = objectKey(source);
         const display = objectName(source);
         const action = options.action ?? selected?.action ?? "";
-        const destination = selected?.destination;
-        const effectiveMode = selected?.writeMode ?? options.writeMode ?? defaultMode;
+        const destination = selected?.destination ?? (action === "copy" ? options.destination : undefined);
+        const destinationKey = destination ? objectKey(destination) : "";
+        const candidates = repair ? destinationTables : destinationTables.filter(table => table.schema === namespace || objectKey(table) === destinationKey);
+        const effectiveMode = action === "create" ? "append" : selected?.writeMode ?? options.writeMode ?? defaultMode;
         const isExpanded = repair || expanded === key;
         const update = (patch: Partial<TableChoice>) => edit(source, patch);
         const issue = !!review?.issues.length;
-        const destinationLabel = destination ? objectName(destination) : action === "skip" ? "Skipped" : "Choose destination";
-        const result = review?.table.destination && destination && objectKey(review.table.destination) === objectKey(destination) ? review : undefined;
+        const destinationLabel = action === "skip" ? "—" : destination ? objectName(destination) : "Choose destination";
+        const result = selected && review?.table.destination && destination && objectKey(review.table.destination) === objectKey(destination) ? review : undefined;
         const matchKey = selected?.matchColumns ?? (result?.table.writeMode === effectiveMode ? result?.matchColumns : undefined);
-        const rowStatus = dirty && review ? "Review again" : issue ? "Review needs attention" : review ? "Reviewed" : selected ? "Ready to review" : "Mapping needed";
+        const remap = action !== "skip" && options.remap;
+        const rowStatus = action === "skip" ? "Excluded from transfer" : problem || remap || !selected ? "Mapping needed" : dirty && review ? "Review again"
+          : issue ? "Review needs attention" : review ? "Reviewed" : "Ready to review";
+        const mappingNote = problem ?? (remap ? `Choose a ${kind} in the new destination.` : undefined);
         const descriptionId = `${descriptions}-${index}`;
         return <li key={key}>
           <div className="movement-pair-row">
             {repair ? <div className="movement-pair-toggle"><b>{display}</b><span aria-hidden="true">→</span><span>{destinationLabel}</span>
               <span>{action === "skip" ? "Skipped" : writeModes[effectiveMode][0]}{!!matchKey?.length && <small>Key · {matchKey.join(", ")}</small>}</span></div>
-            : <button type="button" className="movement-pair-toggle" aria-expanded={isExpanded} aria-label={`Mapping for ${display}`}
-              aria-describedby={descriptionId} onClick={() => setExpanded(isExpanded ? "" : key)}>
+            : <div className="movement-pair-toggle" data-expanded={isExpanded}>
               <span id={descriptionId} hidden>
-                Destination {destinationLabel}. {action !== "skip" && `Write mode ${writeModes[effectiveMode][0]}. `}
-                {!!matchKey?.length && `Match key ${matchKey.join(", ")}. `}{rowStatus}. {setupChanges?.get(key)?.join(" ")}
+                {action === "skip" ? "Skipped. " : `Destination ${destinationLabel}. Write mode ${writeModes[effectiveMode][0]}. `}
+                {!!matchKey?.length && `Match key ${matchKey.join(", ")}. `}{rowStatus}. {mappingNote} {setupChanges?.get(key)?.join(" ")}
               </span>
-              <span><b>{display}</b><small>{isExpanded ? "Hide mapping" : "Edit mapping"}</small></span>
-              <span aria-hidden="true">→</span>
-              <span>{destinationLabel}{action === "create" && <small>Create {kind}</small>}</span>
+              <button type="button" ref={source === firstMissing?.source ? missingControl : undefined}
+                className="movement-map-action" aria-expanded={isExpanded} aria-describedby={descriptionId}
+                onClick={() => setExpanded(isExpanded ? "" : key)}>
+                <b>{display}</b>{" "}<small>{isExpanded ? "Hide mapping" : "Edit mapping"}</small>
+              </button>
+              <span aria-hidden="true">{action === "skip" ? "" : "→"}</span>
+              <span>{destinationLabel}{action === "create" && <small>Create {kind}</small>}
+                {action === "copy" && selected && !options.destination && <small>Matched by name</small>}</span>
               <span>{action === "skip" ? "Skipped" : writeModes[effectiveMode][0]}
                 <small className={issue && !dirty ? "xf-warning-text" : undefined}>{rowStatus}</small>
+                {mappingNote && <small className="xf-warning-text">{mappingNote}</small>}
                 {setupChanges?.get(key)?.map(reason => <small key={reason} className="xf-warning-text">{reason}</small>)}
                 {!!matchKey?.length && <small>Key · {matchKey.join(", ")}</small>}</span>
-            </button>}
+            </div>}
             {remove && <button type="button" className="xf-btn" aria-label={`Remove ${display}`} disabled={disabled} onClick={() => remove(source)}>Remove</button>}
           </div>
           {isExpanded && <div className="xf-pad movement-pair-editor">
             <div className="movement-pair-controls">
               <label>Destination action<select value={action} disabled={disabled} onChange={event => {
                 const action = event.currentTarget.value as MovementTableRequest["action"] | "";
-                update({ action: action || undefined, destination: undefined, mappings: null, matchColumns: null });
+                update(action === "create" || options.action === "create"
+                  ? { action: action || undefined, destination: undefined, mappings: null, matchColumns: null, remap: false }
+                  : { action: action || undefined });
               }}>
                 <option value="" disabled>Choose an action</option>
                 <option value="copy">Map to existing {kind}</option>
-                {kind !== "keyspace" && (!repair || action === "create") && <option value="create">Create missing {kind}</option>}
+                {kind !== "keyspace" && (!repair || action === "create") && <option value="create" disabled={repair}>Create missing {kind}</option>}
                 <option value="skip">Skip this {kind}</option>
               </select></label>
               {action === "copy" && <label>Existing destination {kind}<select value={destination ? objectKey(destination) : ""} disabled={disabled}
-                onChange={event => update({ destination: destinationTables.find(table => objectKey(table) === event.currentTarget.value) ?? null,
-                  mappings: null, matchColumns: null })}>
+                onChange={event => update({ action: "copy", destination: candidates.find(table => objectKey(table) === event.currentTarget.value) ?? null,
+                  mappings: null, matchColumns: null, remap: false })}>
                 <option value="">Choose a {kind}</option>
-                {destination && !destinationTables.some(table => objectKey(table) === objectKey(destination)) &&
+                {destination && !candidates.some(table => objectKey(table) === destinationKey) &&
                   <option value={objectKey(destination)} disabled>{objectName(destination)} (no longer available)</option>}
-                {destinationTables.map(table => <option key={objectKey(table)} value={objectKey(table)}>{objectName(table)}</option>)}
+                {candidates.map(table => <option key={objectKey(table)} value={objectKey(table)}>{objectName(table)}</option>)}
               </select></label>}
-              {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || !namespace}
+              {action === "create" && <label>New {kind} name<input value={options.createName ?? source.name} disabled={disabled || repair || !namespace}
                 onChange={event => update({ createName: event.currentTarget.value })}/></label>}
               {action === "copy" && <WriteModeSelect name={`Write mode for this ${kind}`} value={options.writeMode ?? ""}
                 kind={kind} defaultMode={repair ? undefined : defaultMode} disabled={disabled} choose={mode => update({ writeMode: mode })}/>}
-              {action === "create" && <p>Write mode · Append to the newly created {kind}.</p>}
+              {action === "create" && <p>The review checks the new {kind} definition and the name. Data is appended after creation.</p>}
             </div>
             {result && action === "copy" && kind === "table"
               && <ColumnEditor review={result} options={options} update={update} disabled={disabled}/>}

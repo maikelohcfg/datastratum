@@ -39,7 +39,7 @@ class RowSurface(paired.Surface):
             def exact(n):
                 if n.get_text_iface() is None:
                     return None
-                value = n.get_text(0, 8192)
+                value = paired.ui.Atspi.Text.get_text(n, 0, 8192)
                 return value if value.startswith("{") and '"rows"' in value and value.endswith("}") else None
             expected = exact(self.wait("reviewed JSON", exact))
             assert len(json.loads(expected)["rows"]) == 5

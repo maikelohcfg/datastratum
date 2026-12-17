@@ -23,9 +23,9 @@ DataStratum is built by people with different backgrounds, levels of experience 
 
 Report a concern privately. Do not use public issues for conduct reports.
 
-- Use GitHub's private vulnerability reporting on the repository's **Security** tab (**Report a vulnerability**), the same private channel described in [SECURITY.md](SECURITY.md). Start the title with "Conduct:" so the maintainers can tell it apart from a security report. Only the maintainers can see it.
-- If you cannot use that channel, open a public issue that asks for a private contact without describing the concern, and a maintainer will reach out.
-- For abusive content on GitHub itself, you can also use GitHub's **Report content** option.
+- For abusive content on GitHub, use GitHub's [reporting tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam). This route is independent of the project maintainers.
+- For project concerns, contact an uninvolved maintainer privately. If you need a way to reach one, **Issues → New issue → Request a maintainer contact** only asks for a channel. Leave out the reason and any names or contact information. This request and your username will be public. Skip this option if the request itself must remain confidential.
+- If you cannot reach an uninvolved maintainer privately, keep the details private. Use GitHub's reporting tools for conduct on GitHub, including conduct by a maintainer.
 
 Include what happened, where (links help), when, and who was involved. You may report on behalf of someone else. We will keep the reporter's identity confidential unless they agree otherwise. If a maintainer is involved in the concern, say so; they will step aside from handling it whenever another maintainer is available.
 

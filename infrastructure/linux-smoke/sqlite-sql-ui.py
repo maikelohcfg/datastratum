@@ -32,7 +32,7 @@ class SqlWorkspace(sqlite_files.LocalFile):
             name + " enabled=" + str(enabled),
             lambda n: (
                 n.get_name() == name
-                and n.get_role_name() in ("push button", "combo box")
+                and n.get_role_name() in ("button", "push button", "combo box")
                 and n.get_state_set().contains(ui.Atspi.StateType.ENABLED) == enabled
             ),
         )
@@ -114,6 +114,12 @@ class SqlWorkspace(sqlite_files.LocalFile):
                     in ("panel", "grouping", "section", "status bar")
                 ),
             )
+        elif op == "max-page-size":
+            self.wait("focus result page size", lambda n: n.get_role_name() == "combo box"
+                      and n.get_name() == "Rows per page" and n.grab_focus())
+            self.keyboard.keys("End")
+        elif op == "file-details":
+            self.label(args[0], self.file_details())
         elif op == "text":
             self.label(args[0])
         elif op in ("enabled", "disabled"):
@@ -200,6 +206,7 @@ if __name__ == "__main__":
                     "alert",
                     "status bar",
                     "page tab",
+                    "button",
                     "push button",
                     "panel",
                     "combo box",

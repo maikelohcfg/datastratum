@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 ROOT_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "package.json",
                "pnpm-lock.yaml", "pnpm-workspace.yaml", "LICENSE", "NOTICE", "scripts/prepare_duckdb.py", "scripts/tauri.mjs",
-               "crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt",
+               "scripts/linux-package.mjs", "crates/duckdb-native-sys/THIRD-PARTY-NOTICES.txt",
                "licenses/THIRD-PARTY-RUST.txt"}
 DESKTOP_INPUTS = {"package.json", "index.html", "tsconfig.json", "vite.config.ts", "src-tauri/build.rs",
                   "src-tauri/Cargo.toml", "src-tauri/tauri.conf.json", "src-tauri/tauri.linux.conf.json", "scripts/native-smoke.mjs"}

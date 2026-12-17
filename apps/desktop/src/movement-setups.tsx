@@ -24,7 +24,7 @@ function SetupConnection({ title, saved, endpoints, value, choose, disabled }: {
 }) {
   return <label>{title}
     <small>Saved as {routeName(saved)}</small>
-    <select value={value} disabled={disabled || !endpoints.length} onChange={event => choose(event.currentTarget.value)}>
+    <select aria-label={title} value={value} disabled={disabled || !endpoints.length} onChange={event => choose(event.currentTarget.value)}>
       <option value="">{endpoints.length ? "Choose an open connection" : "Open the saved connection or file"}</option>
       {endpoints.map(endpoint => <option key={endpointKey(endpoint)} value={endpointKey(endpoint)}>{routeName(endpoint)}</option>)}
     </select>
@@ -44,6 +44,7 @@ function SetupActions({ setup, endpoints, disabled, load, remove }: {
   const selectedSource = currentConnection(sources, setup.source, source);
   const selectedDestination = currentConnection(destinations, setup.destination, destination);
   return <>
+    <p>Choose the original open connections for this setup. Loading checks the saved mappings before you review the transfer.</p>
     <div className="movement-pair-controls">
       <SetupConnection title="Setup source connection" saved={setup.source} endpoints={sources} disabled={disabled}
         value={selectedSource ? endpointKey(selectedSource) : ""} choose={chooseSource}/>
