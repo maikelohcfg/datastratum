@@ -12,13 +12,14 @@
 #include <sys/proc_info.h>
 #include <sys/socket.h>
 
-static int effective_uid(pid_t pid, uint32_t *uid) {
+// Both the effective and the real user must match, so a set-user-ID program started
+// by another user does not count as ours.
+static int runs_as(pid_t pid, uint32_t uid) {
     struct proc_bsdshortinfo info;
     if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != (int)sizeof info) {
-        return -1;
+        return 0;
     }
-    *uid = info.pbsi_uid;
-    return 0;
+    return info.pbsi_uid == uid && info.pbsi_ruid == uid;
 }
 
 static int holds(pid_t pid, uint16_t peer_port, uint16_t server_port) {
@@ -75,8 +76,7 @@ int ds_assistant_peer_owned(uint32_t uid, uint16_t peer_port, uint16_t server_po
     bytes = proc_listpids(PROC_UID_ONLY, uid, pids, capacity);
     int result = bytes > 0 ? 0 : -1;
     for (int i = 0; bytes > 0 && i < bytes / (int)sizeof(pid_t); i++) {
-        uint32_t owner;
-        if (pids[i] <= 0 || effective_uid(pids[i], &owner) != 0 || owner != uid) {
+        if (pids[i] <= 0 || !runs_as(pids[i], uid)) {
             continue;
         }
         int held = holds(pids[i], peer_port, server_port);

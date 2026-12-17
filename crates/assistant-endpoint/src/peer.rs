@@ -128,4 +128,27 @@ mod tests {
         // The server end has the reversed orientation and never matches.
         assert_eq!(linux_owner(TABLE, "0100007F:1F90", "0100007F:C350"), None);
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn native_lookup_finds_only_the_client_end() {
+        use super::{Native, PeerCheck};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(server).unwrap();
+        let (_accepted, peer) = listener.accept().unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        assert!(Native.owned_by_current_user(peer, server).unwrap());
+        // No socket holds this pair.
+        let unused =
+            std::net::SocketAddr::from(([127, 0, 0, 1], peer.port().wrapping_add(1).max(1)));
+        assert!(!Native.owned_by_current_user(unused, server).unwrap());
+        // Only 127.0.0.1 on both ends is accepted.
+        let other = std::net::SocketAddr::from(([127, 0, 0, 2], peer.port()));
+        assert!(!Native.owned_by_current_user(other, server).unwrap());
+        // Once the client closes, nothing holds that end any more.
+        drop(client);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!Native.owned_by_current_user(peer, server).unwrap());
+    }
 }
