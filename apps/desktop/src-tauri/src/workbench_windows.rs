@@ -259,6 +259,43 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     });
 }
 
+/// Hold an application exit for unfinished work, then for running scheduled
+/// jobs, and ask the matching question. Approving a question exits again
+/// through here.
+pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
+    if changes::hold(app, None) {
+        return true;
+    }
+    if app.state::<crate::schedules::Schedules>().closing_request()
+        && let Some(label) = hold_scheduled_exit(app)
+    {
+        let _ = tauri::Emitter::emit_to(app, label.as_str(), "schedule-close-request", ());
+        return true;
+    }
+    false
+}
+
+/// Route AppKit's own quit requests through `exit_held`. They otherwise end
+/// the app without an exit request.
+#[cfg(target_os = "macos")]
+pub(crate) fn guard_quit(app: &AppHandle) {
+    use std::sync::OnceLock;
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    unsafe extern "C" {
+        fn ds_guard_quit(held: extern "C" fn() -> bool) -> bool;
+    }
+    extern "C" fn held() -> bool {
+        // A failed check keeps the app open; closing windows still works.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            APP.get().is_some_and(exit_held)
+        }))
+        .unwrap_or(true)
+    }
+    if APP.set(app.clone()).is_ok() && !unsafe { ds_guard_quit(held) } {
+        eprintln!("DataStratum could not review quitting from the application menu.");
+    }
+}
+
 /// Keep the app-wide exit request with the workbench that hosts its scheduled-job decision.
 pub(crate) fn hold_scheduled_exit<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     let state = app.state::<WorkbenchWindows>();

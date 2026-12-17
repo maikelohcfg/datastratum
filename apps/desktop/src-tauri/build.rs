@@ -40,6 +40,12 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("datastratum_close_alert");
+        let quit_guard = "src/workbench_windows/quit_guard.m";
+        println!("cargo:rerun-if-changed={quit_guard}");
+        cc::Build::new()
+            .file(quit_guard)
+            .flag("-fobjc-arc")
+            .compile("datastratum_quit_guard");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
