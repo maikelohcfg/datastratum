@@ -352,7 +352,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
       canSave={canSave} busy={working}
       error={error || (inline.version!==s.version ? "The table state changed while this cell was open. Cancel and reopen the cell." : undefined)}
       onSave={()=>saveCell(inline.isNull?null:inline.text)} onCancel={()=>{if(!gate.current)focusCell(inline.point);}}/>}
-    {readable ? <SqliteTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} page={turn}
+    {readable ? <SqliteTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} page={turn} editing={inline?.point}
       canEdit={useBatch && !s.readOnlyReason ? canInline : undefined}
       interactions={{order:columnsOrder, query:gridQuery, revision:s.version, active:shown && !locked && !inline,
         copy:({row,column})=>{

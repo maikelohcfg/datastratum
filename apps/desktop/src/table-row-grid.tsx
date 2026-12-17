@@ -238,7 +238,9 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
             const selected = position.row === row && position.column === column;
             return <td key={column} role="gridcell" aria-colindex={range.index + 2} style={geometry(range)} data-pinned={range.pinned || undefined} className="grid-cell-actions" data-cell={row + "-" + column}
               aria-label={label(row, column)} aria-selected={selected} tabIndex={selected ? 0 : -1}
-              onFocus={event => { if (event.target === event.currentTarget) select({ row, column }); }}
+              onFocus={event => { if (!editing && event.target === event.currentTarget) select({ row, column }); }}
+              // While a cell editor is open, the selection and focus stay with it.
+              onMouseDown={event => { if (editing && !editor && event.button === 0) event.preventDefault(); }}
               onClick={event => {
                 if (editing || event.target instanceof Element && event.target.closest(".mt-inline-editor")) return;
                 if (rowKey != null && (event.shiftKey || event.metaKey || event.ctrlKey)) selection?.toggle(rowKey, event.shiftKey);

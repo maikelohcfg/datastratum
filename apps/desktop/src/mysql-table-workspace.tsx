@@ -397,7 +397,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       busy={busy} error={error || (!available ? "The database session is unavailable." : inline.version!==s.version ? "The table state changed while this cell was open. Cancel and reopen the cell." : undefined)}
       saveLabel={protectedTarget?"Review cell change":undefined}
       onCancel={()=>{if(!gate.current)closeInline();}} onSave={()=>{if(proposed)saveCell(proposed);}}/>}
-    {readable ? <MysqlTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} canEdit={canEdit} inlineEditor={inlineEditor} page={turn}
+    {readable ? <MysqlTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} canEdit={canEdit} inlineEditor={inlineEditor} editing={inline?.point} page={turn}
       interactions={{ order:columnsOrder, query:gridQuery, revision:s.version, active:shown && !readLocked,
         copy:({row,column})=>{
           const field=gridDraft(s,row)?.fields.find(field=>field.column===column);

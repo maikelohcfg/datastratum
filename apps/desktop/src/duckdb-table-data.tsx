@@ -285,7 +285,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       rowName={r=>keyColumns.length ? keyColumns.map(i=>columns[i].name+" = "+display(r,i)).join(" · ") : "Row "+(r+1)}
       display={(r,c,full)=>{const change=captured(r), field=change?.fields.find(f=>f.column===c);
         return field?<><del>{display(r,c,full)}</del><ins>{textLabel(field.value,full)}</ins></>:change?.action==="delete"?<del>{display(r,c,full)}</del>:display(r,c,full);}}
-      position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined}
+      position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined} editing={inline?.point}
       inspect={p=>{if(!inline){setPosition(p);setModal("inspect");}}} edit={edit} page={turn}
       interactions={{order:columnsOrder, query:gridQuery, revision:page.version, active:shown && !pending && !inline,
         copy:({row,column})=>{

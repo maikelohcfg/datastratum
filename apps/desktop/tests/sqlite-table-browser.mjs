@@ -227,6 +227,12 @@ export async function verifySqliteTable(browser,origin,watch){
     assert(await b("Refresh rows").isDisabled());
     await tab("Connection").click();await tab("Table Data").click();
     assert.equal(await value.inputValue(),"9223372036854775806");
+    // The grid keeps its selection while the editor is open, so the edit stays in view.
+    const selected=()=>page.evaluate(()=>[...document.querySelectorAll('[role=gridcell][aria-selected=true]')].map(e=>e.dataset.cell));
+    const before=await selected();
+    await page.locator('[role=gridcell][aria-selected=false]').first().click();
+    assert.deepEqual(await selected(),before);
+    assert.equal(await value.inputValue(),"9223372036854775806");
     // The open editor names its table, column and row key. Paging and filtering wait for it.
     assert.equal(await data.locator("h1").innerText(),"orders");
     await data.getByRole("region",{name:"sequence",exact:true}).getByText("warehouse = north · id = 1",{exact:true}).waitFor();
