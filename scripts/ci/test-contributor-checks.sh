@@ -58,3 +58,14 @@ if [[ $status != 42 ]]; then
     echo "Expected a synthetic detection, got exit status $status" >&2
     exit 1
 fi
+# A .gitleaks.toml in the tree, which a pull request could add, must not
+# exempt it: the workflow always passes --config, and Gitleaks then ignores it.
+printf '[extend]\nuseDefault = true\n[[allowlists]]\npaths = ["fixture.txt"]\n' > .gitleaks.toml
+printf '[extend]\nuseDefault = true\n' > "$sandbox/default-gitleaks.toml"
+status=0
+gitleaks git --config "$sandbox/default-gitleaks.toml" --redact=100 --no-banner --exit-code 42 . || status=$?
+if [[ $status != 42 ]]; then
+    echo "A planted .gitleaks.toml exempted the fixture (exit status $status)" >&2
+    exit 1
+fi
+rm .gitleaks.toml
