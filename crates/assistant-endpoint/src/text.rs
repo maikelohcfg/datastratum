@@ -171,8 +171,8 @@ pub(crate) fn loopback_redirect(uri: &str) -> Option<u16> {
 }
 
 /// Characters that let one name imitate another in the operator's view: the bridge's
-/// list for STDIO labels (`datastratum_mcp_bridge::deceptive`, kept equal or narrower
-/// by a desktop test), plus tag characters and variation selectors.
+/// list for STDIO labels (`datastratum_mcp_bridge::deceptive`). A desktop test fails
+/// when a character refused there is accepted here.
 pub fn deceptive(c: char) -> bool {
     matches!(
         c,
@@ -181,12 +181,10 @@ pub fn deceptive(c: char) -> bool {
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{2069}'
             | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{E0100}'..='\u{E01EF}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -213,6 +211,7 @@ mod tests {
             "Codex\u{E0041}",
             "Codex\u{FE0F}",
             "Codex\u{E0100}",
+            "Codex\u{2065}",
             "Co\u{0007}dex",
             "",
         ] {
