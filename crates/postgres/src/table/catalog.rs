@@ -11,6 +11,8 @@ use crate::Session;
 
 // These static queries run with the system catalog search path. Use actual
 // catalog OIDs and attribute numbers throughout, including composite key order.
+// PostgreSQL 18 sets attnotnull for a NOT VALID NOT NULL constraint, whose
+// column can still hold NULLs. Only a validated constraint excludes them.
 const RELATION: &str = r#"
 SELECT c.oid, n.nspname::text, c.relname::text, c.relkind::text,
        current_user::text, r.oid, d.oid, c.relfilenode,
@@ -32,7 +34,7 @@ WHERE n.nspname::text COLLATE "C"=$1 AND c.relname::text COLLATE "C"=$2
 const COLUMNS: &str = "
 SELECT a.attnum, a.attname::text, t.oid, n.nspname::text, t.typname::text,
        format_type(t.oid,a.atttypmod), a.atttypmod, a.attcollation,
-       NOT (a.attnotnull OR t.typnotnull), a.atthasdef, a.attgenerated::text,
+       NOT ((a.attnotnull AND NOT EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated)) OR t.typnotnull), a.atthasdef, a.attgenerated::text,
        a.attidentity::text, COALESCE(d.oid,0::oid),
        has_column_privilege(a.attrelid,a.attnum,'SELECT'),
        has_column_privilege(a.attrelid,a.attnum,'INSERT'),
@@ -61,6 +63,7 @@ WITH candidate AS (
       LEFT JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=i.indkey[g.pos]
       LEFT JOIN pg_opclass op ON op.oid=i.indclass[g.pos]
       WHERE a.attnum IS NULL OR a.attnum<=0 OR a.attisdropped OR NOT a.attnotnull
+         OR NOT NOT EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated)
          OR NOT has_column_privilege(a.attrelid,a.attnum,'SELECT')
          OR a.atttypid NOT IN (16,17,19,20,21,23,25,26,700,701,1042,1043,1082,1083,1114,1184,1700,2950)
          OR NOT op.opcdefault OR op.opcnamespace<>'pg_catalog'::regnamespace

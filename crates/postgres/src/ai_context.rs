@@ -85,7 +85,8 @@ const MANUAL_ACCESS: &str = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
 
 const COLUMNS: &str = "SELECT c.oid,n.oid,r.oid,a.attnum,a.atttypid,a.atttypmod,a.attname::text,
     CASE WHEN t.oid<16384 OR a.atttypmod<0 THEN pg_catalog.format_type(a.atttypid,a.atttypmod) END,
-    NOT (a.attnotnull OR (t.typtype='d' AND t.typnotnull))
+    NOT ((a.attnotnull AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint nn WHERE nn.conrelid=a.attrelid AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated))
+         OR (t.typtype='d' AND t.typnotnull))
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
     JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
     JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
