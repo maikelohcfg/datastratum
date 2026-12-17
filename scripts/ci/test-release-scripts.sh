@@ -323,7 +323,7 @@ for name in "Decide from the changed files" "Report the package builds"; do
 done
 
 # Scope: the current script, and an older one that only prints its decision
-# (as at 1a1f61b) and must not lead to skipped builds.
+# and must not lead to skipped builds.
 base="$sandbox/base"
 mkdir -p "$base/scripts/ci"
 cp "$changed" "$base/scripts/ci/changed-scope.py"
