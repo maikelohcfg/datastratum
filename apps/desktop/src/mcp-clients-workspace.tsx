@@ -35,7 +35,7 @@ const restoreFailure = "Restore was not confirmed. Verify the assistant is conne
 // Match entire native messages. Unknown driver errors can contain private connection details.
 const restoreHints = new Map<string,string>([
   ["This approval no longer matches the connection, account or assistant. Review access again.", "The connection, account or assistant no longer matches. Review access again."],
-  ["This assistant has no unique verified client key. Choose No time limit for this session.", "Reconnect the original verified assistant or review new session access."],
+  ["This assistant has no security key of its own, so access cannot be remembered for it. Choose No time limit for this session.", "Reconnect the original assistant with its saved key, or review new session access."],
   ["Restore this approval in the original workbench window.", "Choose Restore access in the original workbench window."],
   ["More than one database session matches this approval. Keep one open and try again.", "More than one database session matches. Keep the intended session open, then restore access again."],
   ["Open the original saved connection in its workbench window, then try restoring access again.", "Open the original saved connection and sign in before restoring access."],
@@ -223,7 +223,7 @@ export default function ExternalClientsWorkspace(props:Props) {
         throw new StaleChoice(`${text(a.label)} changed before your click. Nothing was ${paused ? "paused" : "resumed"}. Check its status and try again.`);
       for (const clientId of now.pauseTargets) await invoke<void>("mcp_client_pause",{clientId,paused});
       return mcpNative.state();
-    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. A new pairing request from it still needs your confirmation and starts without database access.`
+    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. New conversations that you pair later are not paused.`
       : `Resumed access for ${text(a.label)}.`));
   }
   function forgetConfirmed(a:Assistant) {
@@ -231,7 +231,15 @@ export default function ExternalClientsWorkspace(props:Props) {
       for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
       for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revoke(c.id);
       return mcpNative.state();
-    },()=>setNotice(`${text(a.label)} was forgotten. Its sessions and grants ended. It must ask and pair again to connect.`));
+    },()=>{
+      setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
+      // The Forget button is gone with the card's access: return focus to the
+      // card's heading, or to the list if the card is gone.
+      requestAnimationFrame(() => {
+        const card = [...document.querySelectorAll<HTMLElement>(".ai-assistant h3")].find(h => h.textContent === text(a.label));
+        (card ?? document.querySelector<HTMLElement>(".ai-assistants > header h2"))?.focus();
+      });
+    });
   }
   const summary = client ? props.inbox?.clients.find(s=>s.clientId===client.id) : undefined;
   const dormant = (view?.persistent ?? []).filter(item=>item.clientId===client?.id && !item.active);
@@ -361,8 +369,8 @@ export default function ExternalClientsWorkspace(props:Props) {
                   {dormant.map(item=><div className="ai-grant" key={item.id}>
                     <h4><bdi>{text(item.connectionName)}</bdi> · {text(item.environment)}</h4>
                     <p>{text(item.engine)} · {item.database ? text(item.database) : item.databases.map(text).join(", ") || "No current databases"}{item.future && " · Includes future databases"}</p>
-                    <p>{item.paused && "Paused · "}Until revoked · Waiting for the verified assistant and the original open connection.</p>
-                    <div className="ai-buttons">{!connected && <small>Reconnect the verified assistant to restore access.</small>}{item.paused && connected && <small>Resume assistant access before restoring.</small>}{connected && <button disabled={busy || item.paused || summary?.paused} onClick={()=>void run(async()=>{
+                    <p>{item.paused && "Paused · "}Until revoked · Waiting for this assistant to reconnect with its saved key while the original connection is open.</p>
+                    <div className="ai-buttons">{!connected && <small>It returns without asking you when this assistant reconnects with its saved key.</small>}{item.paused && connected && <small>Resume assistant access before restoring.</small>}{connected && <button disabled={busy || item.paused || summary?.paused} onClick={()=>void run(async()=>{
                       try { await aiAccessNative.restore(client.id,item.id); } catch (reason) { throw new RestoreFailure(reason); }
                       return mcpNative.state();
                     },()=>setNotice("Restore requested. Check active access for confirmation."))}>Restore access</button>}

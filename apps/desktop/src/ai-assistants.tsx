@@ -112,19 +112,22 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
   const connection = a.paused ? "Paused" : a.sessions.length ? "Connected" : "Offline";
   return <article className="ai-assistant" aria-labelledby={heading}>
     <header>
-      <h3 id={heading}><bdi>{name}</bdi></h3>
+      <h3 id={heading} tabIndex={-1}><bdi>{name}</bdi></h3>
       <span className="ai-access-tag" data-live={connection === "Connected"}>{connection}</span>
     </header>
     <dl className="ai-assistant-facts">
-      <div><dt>Connection</dt><dd>{a.sessions.length ? `Connected · ${a.sessions.length} active ${a.sessions.length === 1 ? "session" : "sessions"}` : "Offline · No active sessions"}</dd></div>
+      {/* The tag says Connected or Offline; this row only counts, so it fits one line either way. */}
+      <div><dt>Active sessions</dt><dd>{a.sessions.length ? a.sessions.length : "None"}</dd></div>
       <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
       <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
-      {/* The same rows whether connected or not, so buttons never move. */}
-      {a.rememberedScopes.length > 0 && <div><dt>Remembered access</dt><dd>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
-        <small>{a.paused ? "Paused. It stays paused when the assistant reconnects."
-          : a.sessions.length ? "Kept until you revoke it." : "Resumes when the assistant reconnects."}</small></dd></div>}
+      {/* The same rows whether connected or not, so cards never move. */}
+      <div><dt>Remembered access</dt><dd>{a.rememberedScopes.length ? <>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
+        {/* One sentence whether connected or offline, so the card keeps its height. */}
+        <small>{a.paused ? <>Paused. It stays paused when <bdi>{name}</bdi> reconnects with its saved key. Resume or Forget to change that.</>
+          : <>Resumes without asking you when <bdi>{name}</bdi> reconnects with its saved key. Pause or Forget to stop that.</>}</small></>
+        : "None"}</dd></div>
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
-      {a.lastActivity && <div><dt>Last activity</dt><dd><time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time></dd></div>}
+      <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time> : "None in this session"}</dd></div>
     </dl>
     <div className="ai-buttons">
       <button type="button" className="mcp-primary" disabled={busy} aria-label={`${a.label} · Manage permissions`} onClick={() => manage(a.primary.id)}>Manage permissions</button>

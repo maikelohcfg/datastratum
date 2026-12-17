@@ -537,14 +537,14 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert.equal(await page.getByText(/trust/i).count(), 0, "no trust section or status until trust exists");
     const codex = page.getByRole("article", { name: "Codex" });
     const fact = async (name, value) => assert.equal(await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: name }) }).locator("dd").innerText(), value);
-    await fact("Connection", "Connected · 1 active session");
+    await fact("Active sessions", "1");
     await fact("Databases", "Warehouse / sales");
     await fact("Permissions", "Schema · Read-only SQL");
     await fact("Result sharing", "Held for your review");
     const claude = page.getByRole("article", { name: "Claude Code" });
-    await claude.getByText("Offline · No active sessions").waitFor();
+    await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     assert.equal(await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Remembered access" }) }).locator("dd").innerText(),
-      "Warehouse / sales\nResumes when the assistant reconnects.", "remembered access is shown, not None");
+      "Warehouse / sales\nResumes without asking you when Claude Code reconnects with its saved key. Pause or Forget to stop that.", "remembered access is shown, not None");
     // Remembered access can be paused while the assistant is offline.
     await claude.getByRole("button", { name: "Pause access" }).click();
     await claude.getByRole("button", { name: "Resume access" }).waitFor();
@@ -555,23 +555,26 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await p.evaluate(() => { window.pairFixture.calls = []; });
     // The review's probe: the pointer rests on Claude Code's Pause access
     // while Claude Code connects. The card stays, so the click pauses it.
+    const rows = await claude.locator(".ai-assistant-facts > div").count();
     const spot = await claude.getByRole("button", { name: "Pause access" }).boundingBox();
 
     await p.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2);
     await fixture(p, () => { Object.assign(window.pairFixture.clients.find(c => c.id === "claude"), { connected: true, status: "paired" }); window.pairFixture.poll(); });
-    await claude.getByText("Connected · 1 active session").waitFor();
+    await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("1", { exact: true }).waitFor();
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
+    assert.equal(await claude.locator(".ai-assistant-facts > div").count(), rows, "a card keeps its rows when the assistant connects");
     const under = await p.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y)?.closest("button");
       return e ? [e.closest(".ai-assistant")?.querySelector("h3")?.textContent, e.textContent] : null; }, [spot.x + spot.width / 2, spot.y + spot.height / 2]);
     assert.deepEqual(under, ["Claude Code", "Pause access"], "the pointer is still on the button it rested on");
     await p.mouse.down(); await p.mouse.up();
     await claude.getByRole("button", { name: "Resume access" }).waitFor();
     assert.deepEqual((await calls(p, "mcp_client_pause")).map(c => [c.clientId, c.paused]), [["claude", true]], "only the card under the pointer");
+    await page.getByRole("status").getByText("Paused access for Claude Code. New conversations that you pair later are not paused.").waitFor();
     await claude.getByRole("button", { name: "Resume access" }).click();
     await claude.getByRole("button", { name: "Pause access" }).waitFor();
     await p.evaluate(() => { window.pairFixture.calls = []; });
     await fixture(p, () => { Object.assign(window.pairFixture.clients.find(c => c.id === "claude"), { connected: false, status: "disconnected" }); window.pairFixture.poll(); });
-    await claude.getByText("Offline · No active sessions").waitFor();
+    await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
     // Recent activity names the assistant, the database and the time.
     const events = page.locator("ol.ai-events > li");
@@ -628,9 +631,11 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert.deepEqual(await calls(p, "mcp_clients_revoke"), []);
     await codex.getByRole("button", { name: "Forget assistant…" }).click();
     await forget.getByRole("button", { name: "Forget assistant" }).click();
-    await page.getByRole("status").getByText("Codex was forgotten. Its sessions and grants ended. It must ask and pair again to connect.").waitFor();
+    await page.getByRole("status").getByText("Codex was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.").waitFor();
+    // Focus returns to the card's heading after Forget.
+    await p.waitForFunction(() => document.activeElement?.tagName === "H3" && document.activeElement.textContent === "Codex");
     assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-now" }]);
-    await codex.getByText("Offline · No active sessions").waitFor();
+    await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     assert.equal(await codex.getByRole("button", { name: "Pause access" }).count(), 0, "with no session and nothing remembered there is nothing to pause");
     await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
 

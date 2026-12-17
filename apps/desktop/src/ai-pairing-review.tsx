@@ -181,6 +181,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
     </fieldset>}
     {note && <p className="ai-pairing-note" role="status">{note}</p>}
     {!request && group.length > 0 && <p className="ai-pairing-note">Choose a request to continue.</p>}
+    {(group.length > 1 || !request && group.length > 0) && <p className="ai-pairing-hint">Choosing a request asks the assistant that sent it to open a DataStratum window with its code.</p>}
     {request && <form onSubmit={event => { event.preventDefault(); void decide("confirm", request.id); }}>
       <p className="ai-pairing-code-status" role="status">{status === "failed"
         ? <>DataStratum could not ask the assistant to show its code. <button type="button" className="text-action" disabled={busy} onClick={() => void showCode(request.id)}>Show the code again</button></>
