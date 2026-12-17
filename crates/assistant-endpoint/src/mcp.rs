@@ -124,7 +124,9 @@ fn after_end(shared: &Shared, reason: Ended) -> Response<Body> {
     match reason {
         Ended::TrustEnded => challenge(shared, true),
         Ended::Shutdown => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-        Ended::Client | Ended::Revoked => error(StatusCode::NOT_FOUND, "session_not_found"),
+        Ended::Client | Ended::Revoked | Ended::Idle => {
+            error(StatusCode::NOT_FOUND, "session_not_found")
+        }
     }
 }
 
@@ -191,11 +193,21 @@ pub(crate) async fn post(shared: &Arc<Shared>, headers: &HeaderMap, body: Bytes)
         _ => return error(StatusCode::BAD_REQUEST, "missing_session"),
     };
     let (info, rx) = {
-        let s = shared.lock();
-        match s.sessions.get(&key) {
-            Some(x) if x.info.family == family => (x.info.clone(), x.ended.subscribe()),
+        let now = shared.clock.elapsed();
+        let mut s = shared.lock();
+        match s.sessions.get_mut(&key) {
+            Some(x) if x.info.family == family => {
+                x.in_flight += 1;
+                x.last_used = now;
+                (x.info.clone(), x.ended.subscribe())
+            }
             _ => return error(StatusCode::NOT_FOUND, "session_not_found"),
         }
+    };
+    let _running = Running {
+        shared: shared.clone(),
+        key: key.clone(),
+        session: info.id.clone(),
     };
     let work = shared.broker.handle(&info, text);
     let result = tokio::select! {
@@ -212,8 +224,33 @@ pub(crate) async fn post(shared: &Arc<Shared>, headers: &HeaderMap, body: Bytes)
     }
 }
 
-/// Only an authenticated `initialize` request opens a session, and so consumes a
-/// session-only family.
+/// Marks a request of a session as finished, however it ends (answered, cancelled or
+/// dropped with its connection). Idleness is measured from the end of the last request.
+struct Running {
+    shared: Arc<Shared>,
+    key: String,
+    session: String,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let now = self.shared.clock.elapsed();
+        let mut s = self.shared.lock();
+        let Some(x) = s.sessions.get_mut(&self.key) else {
+            return;
+        };
+        if x.info.id != self.session {
+            return;
+        }
+        x.in_flight = x.in_flight.saturating_sub(1);
+        x.last_used = now;
+        let family = x.info.family.clone();
+        if let Some(f) = s.families.get_mut(&family) {
+            f.last_used = now;
+        }
+    }
+}
+
 /// Ends a session whose `initialize` did not produce a response carrying its session ID:
 /// the client never learned the key, so nobody could use or end the session. This covers
 /// a connection dropped while the broker opens it (hyper drops the future) and every
@@ -241,10 +278,12 @@ impl Drop for Unanswered {
                     .end_session(&mut s, &self.key, Ended::Client, &mut after);
             }
         }
-        after.run(self.shared.broker.as_ref());
+        after.run(&self.shared);
     }
 }
 
+/// Only an authenticated `initialize` request opens a session, and so consumes a
+/// session-only family.
 async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) -> Response<Body> {
     let key = text::token();
     let (info, rx) = {
@@ -281,9 +320,16 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
             Session {
                 info: info.clone(),
                 ended: tx,
+                last_used: now,
+                in_flight: 1,
             },
         );
         (info, rx)
+    };
+    let _running = Running {
+        shared: shared.clone(),
+        key: key.clone(),
+        session: info.id.clone(),
     };
     let mut guard = Unanswered {
         shared: shared.clone(),
@@ -313,7 +359,7 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
                 let mut s = shared.lock();
                 shared.end_session(&mut s, &key, Ended::Revoked, &mut after);
             }
-            after.run(shared.broker.as_ref());
+            after.run(shared);
             rpc_error(StatusCode::FORBIDDEN, id, -32001, refusal.code())
         }
     }
@@ -350,7 +396,7 @@ pub(crate) fn delete(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
             false
         }
     };
-    after.run(shared.broker.as_ref());
+    after.run(shared);
     if found {
         empty(StatusCode::NO_CONTENT)
     } else {

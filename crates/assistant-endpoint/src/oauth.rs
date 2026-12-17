@@ -7,12 +7,14 @@ use crate::{
         State,
     },
     text,
+    writes::{Op, WriteError},
 };
 use hyper::{
     HeaderMap, Response, StatusCode,
     header::{self, HeaderValue},
 };
 use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
 
 const SCOPE: &str = "mcp";
 /// Superseded refresh tokens remembered per family for replay and reuse detection.
@@ -366,7 +368,11 @@ fn ok(body: String) -> Response<Body> {
     r
 }
 
-pub(crate) fn token(shared: &Shared, headers: &HeaderMap, body: &[u8]) -> Response<Body> {
+pub(crate) async fn token(
+    shared: &Arc<Shared>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response<Body> {
     if !content_type_is(headers, "application/x-www-form-urlencoded") {
         return grant_error("invalid_request");
     }
@@ -377,13 +383,17 @@ pub(crate) fn token(shared: &Shared, headers: &HeaderMap, body: &[u8]) -> Respon
         return error(StatusCode::UNAUTHORIZED, "invalid_client");
     }
     match text::get(&f, "grant_type") {
-        Some("authorization_code") => exchange(shared, &f),
-        Some("refresh_token") => refresh(shared, &f),
+        Some("authorization_code") => exchange(shared, &f).await,
+        Some("refresh_token") => refresh(shared, &f).await,
         _ => grant_error("unsupported_grant_type"),
     }
 }
 
-fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
+fn unavailable() -> Response<Body> {
+    error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+}
+
+async fn exchange(shared: &Arc<Shared>, f: &[(String, String)]) -> Response<Body> {
     let get = |k| text::get(f, k);
     let (Some(code), Some(verifier), Some(client_id), Some(redirect)) = (
         get("code"),
@@ -398,8 +408,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
     }
     let now = shared.clock.elapsed();
     let wall = shared.clock.wall();
-    let mut after = After::default();
-    let response = {
+    let (record, access, refresh) = {
         let mut s = shared.lock();
         // One use, whether or not the rest of the request is valid.
         let Some(c) = s.codes.remove(&text::digest(code)) else {
@@ -418,7 +427,6 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             .get(client_id)
             .map_or_else(|| "Unnamed assistant".to_owned(), |c| c.name.clone());
         let (access, refresh) = (text::token(), text::token());
-        let day = shared.limits.day;
         let record = FamilyRecord {
             id: text::id(),
             client_id: client_id.into(),
@@ -426,7 +434,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             trust: c.trust,
             resource: shared.resource.clone(),
             created: wall,
-            expires: (c.trust == Trust::Day).then(|| wall + day.as_secs()),
+            expires: (c.trust == Trust::Day).then(|| wall + shared.limits.day.as_secs()),
             refresh: text::digest(&refresh),
             superseded: Vec::new(),
             rotated: None,
@@ -436,25 +444,80 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             }],
             revoked: false,
         };
-        let persisted = c.trust != Trust::SessionOnly;
-        if persisted && shared.store.save(&record).is_err() {
-            after.events.push(Event::StoreFailed {
-                family: record.id.clone(),
-            });
-            drop(s);
-            after.run(shared.broker.as_ref());
-            return error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+        (record, access, refresh)
+    };
+    // Nothing is issued before the family is stored. A late write is undone by the slot,
+    // because the family never reaches memory.
+    let persisted = record.trust != Trust::SessionOnly;
+    if persisted
+        && shared
+            .write(&record.id, Op::Save(record.clone()))
+            .await
+            .is_err()
+    {
+        shared.broker.notify(Event::StoreFailed {
+            family: record.id.clone(),
+        });
+        return unavailable();
+    }
+    let mut after = After::default();
+    let response = {
+        let mut s = shared.lock();
+        if s.stopped {
+            None
+        } else {
+            Some(insert(
+                shared,
+                &mut s,
+                record.clone(),
+                &access,
+                &refresh,
+                now,
+                persisted,
+                &mut after,
+            ))
         }
-        index(&mut s, &record);
+    };
+    let Some(response) = response else {
+        if persisted {
+            let _ = shared
+                .write(
+                    &record.id,
+                    Op::Revoke {
+                        family: record.id.clone(),
+                        marker: None,
+                    },
+                )
+                .await;
+        }
+        return unavailable();
+    };
+    after.run(shared);
+    ok(response)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert(
+    shared: &Shared,
+    s: &mut State,
+    record: FamilyRecord,
+    access: &str,
+    refresh: &str,
+    now: Duration,
+    persisted: bool,
+    after: &mut After,
+) -> String {
+    {
+        index(s, &record);
         after.events.push(Event::FamilyCreated {
             family: record.id.clone(),
             trust: record.trust,
         });
-        let body = token_response(shared, &record, &access, &refresh);
+        let body = token_response(shared, &record, access, refresh);
         s.families.insert(
             record.id.clone(),
             Family {
-                deadline: (c.trust == Trust::Day).then_some(now + day),
+                deadline: (record.trust == Trust::Day).then_some(now + shared.limits.day),
                 record,
                 consumed: false,
                 successor: None,
@@ -464,9 +527,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             },
         );
         body
-    };
-    after.run(shared.broker.as_ref());
-    ok(response)
+    }
 }
 
 fn index(s: &mut State, r: &FamilyRecord) {
@@ -476,7 +537,13 @@ fn index(s: &mut State, r: &FamilyRecord) {
     s.refresh.insert(r.refresh.clone(), r.id.clone());
 }
 
-fn refresh(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
+/// What the refresh decided under the lock.
+enum Decision {
+    Answer(Response<Body>),
+    Rotate(Rotation),
+}
+
+async fn refresh(shared: &Arc<Shared>, f: &[(String, String)]) -> Response<Body> {
     let get = |k| text::get(f, k);
     let (Some(presented), Some(client_id)) = (get("refresh_token"), get("client_id")) else {
         return grant_error("invalid_request");
@@ -487,85 +554,137 @@ fn refresh(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
         return grant_error("invalid_scope");
     }
     let digest = text::digest(presented);
+    let Some(id) = shared.lock().refresh.get(&digest).cloned() else {
+        shared.broker.notify(Event::TokenRefresh {
+            family: None,
+            outcome: "unknown",
+        });
+        return grant_error("invalid_grant");
+    };
+    // Refreshes of one family run one at a time. A concurrent refresh from another
+    // process waits here and then finds its token superseded within the window.
+    let held = shared.hold(&id).await;
     let now = shared.clock.elapsed();
     let wall = shared.clock.wall();
     let mut after = After::default();
-    let result = {
+    let decision = {
         let mut s = shared.lock();
-        let Some(id) = s.refresh.get(&digest).cloned() else {
-            drop(s);
-            shared.broker.notify(Event::TokenRefresh {
-                family: None,
-                outcome: "unknown",
+        decide(
+            shared, &mut s, &digest, &id, client_id, wall, now, &mut after,
+        )
+    };
+    after.run(shared);
+    let rotation = match decision {
+        Decision::Answer(r) => return r,
+        Decision::Rotate(r) => r,
+    };
+    let persisted = rotation.persisted;
+    if persisted {
+        if let Err(e) = shared
+            .write_held(held, &id, Op::Save(rotation.next.clone()))
+            .await
+        {
+            if e != WriteError::TimedOut {
+                shared.broker.notify(Event::StoreFailed { family: id });
+            }
+            return unavailable();
+        }
+    } else {
+        drop(held);
+    }
+    // Commit only if the family is still live and unchanged. A revocation meanwhile has
+    // already ended it in memory; its durable write follows ours through the slot.
+    let mut after = After::default();
+    let response = {
+        let mut s = shared.lock();
+        let unchanged = s
+            .families
+            .get(&id)
+            .is_some_and(|f| f.live(wall, now) && f.record.refresh == rotation.before_refresh);
+        if unchanged {
+            after.events.push(Event::TokenRefresh {
+                family: Some(id.clone()),
+                outcome: "rotated",
             });
-            return grant_error("invalid_grant");
-        };
-        let f = s.families.get(&id).expect("indexed family");
-        if f.record.client_id != client_id || f.record.resource != shared.resource {
-            return grant_error("invalid_grant");
-        }
-        if !f.live(wall, now) {
-            let _ = shared.end_family(&mut s, &id, "expired", &mut after);
-            drop(s);
-            after.run(shared.broker.as_ref());
-            return grant_error("invalid_grant");
-        }
-        if f.record.refresh == digest {
-            let r = rotate(shared, &mut s, &id, wall, now, &mut after);
-            if r.is_ok() {
-                after.events.push(Event::TokenRefresh {
-                    family: Some(id.clone()),
-                    outcome: "rotated",
-                });
-            }
-            r
+            Some(commit(shared, &mut s, &id, rotation, now))
         } else {
-            // A superseded token. A client refreshes once per conversation, so several
-            // conversations and processes can rotate in a burst and present a token a few
-            // rotations old. A token replaced less than the window ago receives the latest
-            // successor unchanged; the window runs from that token's own replacement, never
-            // from a later rotation.
-            let recent = f
-                .replaced
-                .iter()
-                .any(|(d, at)| *d == digest && now < *at + shared.limits.refresh_grace);
-            match &f.successor {
-                Some((body, _)) if recent => {
-                    after.events.push(Event::TokenRefresh {
-                        family: Some(id.clone()),
-                        outcome: "replayed",
-                    });
-                    Ok(body.clone())
-                }
-                _ => {
-                    after.events.push(Event::TokenRefresh {
-                        family: Some(id.clone()),
-                        outcome: "reuse",
-                    });
-                    let _ = shared.end_family(&mut s, &id, "refresh_reuse", &mut after);
-                    Err(grant_error("invalid_grant"))
-                }
-            }
+            None
         }
     };
-    after.run(shared.broker.as_ref());
-    match result {
-        Ok(body) => ok(body),
-        Err(r) => r,
+    after.run(shared);
+    match response {
+        Some(body) => ok(body),
+        None => grant_error("invalid_grant"),
     }
 }
 
-fn rotate(
+#[allow(clippy::too_many_arguments)]
+fn decide(
     shared: &Shared,
     s: &mut State,
+    digest: &str,
     id: &str,
+    client_id: &str,
     wall: u64,
-    now: std::time::Duration,
+    now: Duration,
     after: &mut After,
-) -> Result<String, Response<Body>> {
+) -> Decision {
+    let Some(f) = s
+        .families
+        .get(id)
+        .filter(|_| s.refresh.get(digest).is_some_and(|x| x == id))
+    else {
+        return Decision::Answer(grant_error("invalid_grant"));
+    };
+    if f.record.client_id != client_id || f.record.resource != shared.resource {
+        return Decision::Answer(grant_error("invalid_grant"));
+    }
+    if !f.live(wall, now) {
+        shared.end_family(s, id, "expired", after);
+        return Decision::Answer(grant_error("invalid_grant"));
+    }
+    if f.record.refresh == digest {
+        return Decision::Rotate(prepare(shared, f, wall));
+    }
+    // A superseded token. A client refreshes once per conversation, so several
+    // conversations and processes can rotate in a burst and present a token a few
+    // rotations old. A token replaced less than the window ago receives the latest
+    // successor unchanged; the window runs from that token's own replacement, never from
+    // a later rotation.
+    let recent = f
+        .replaced
+        .iter()
+        .any(|(d, at)| d == digest && now < *at + shared.limits.refresh_grace);
+    match &f.successor {
+        Some((body, _)) if recent => {
+            after.events.push(Event::TokenRefresh {
+                family: Some(id.into()),
+                outcome: "replayed",
+            });
+            Decision::Answer(ok(body.clone()))
+        }
+        _ => {
+            after.events.push(Event::TokenRefresh {
+                family: Some(id.into()),
+                outcome: "reuse",
+            });
+            shared.end_family(s, id, "refresh_reuse", after);
+            Decision::Answer(grant_error("invalid_grant"))
+        }
+    }
+}
+
+struct Rotation {
+    before_refresh: String,
+    next: FamilyRecord,
+    access: String,
+    refresh: String,
+    persisted: bool,
+}
+
+fn prepare(shared: &Shared, f: &Family, wall: u64) -> Rotation {
     let (access, refresh) = (text::token(), text::token());
-    let f = s.families.get_mut(id).expect("indexed family");
-    let before = f.record.clone();
+    let before = &f.record;
     let mut next = before.clone();
     next.superseded.push(before.refresh.clone());
     if next.superseded.len() > SUPERSEDED {
@@ -584,25 +703,29 @@ fn rotate(
         digest: text::digest(&access),
         expires: wall + shared.limits.access_ttl.as_secs(),
     });
-    if f.persisted && shared.store.save(&next).is_err() {
-        after.events.push(Event::StoreFailed { family: id.into() });
-        return Err(error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "temporarily_unavailable",
-        ));
+    Rotation {
+        before_refresh: before.refresh.clone(),
+        next,
+        access,
+        refresh,
+        persisted: f.persisted,
     }
-    let body = token_response(shared, &next, &access, &refresh);
-    f.record = next.clone();
+}
+
+fn commit(shared: &Shared, s: &mut State, id: &str, r: Rotation, now: Duration) -> String {
+    let body = token_response(shared, &r.next, &r.access, &r.refresh);
+    let f = s.families.get_mut(id).expect("checked family");
+    f.record = r.next.clone();
     f.successor = Some((body.clone(), now));
-    f.replaced.push((before.refresh, now));
+    f.replaced.push((r.before_refresh, now));
     if f.replaced.len() > SUPERSEDED {
         f.replaced.drain(..f.replaced.len() - SUPERSEDED);
     }
     s.access.retain(|_, v| v != id);
     s.refresh.retain(|_, v| v != id);
-    index(s, &next);
-    for p in &next.superseded {
+    index(s, &r.next);
+    for p in &r.next.superseded {
         s.refresh.insert(p.clone(), id.into());
     }
-    Ok(body)
+    body
 }

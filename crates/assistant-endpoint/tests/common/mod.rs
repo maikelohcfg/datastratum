@@ -448,8 +448,27 @@ impl Fixture {
             )
             .await
     }
+    /// Wait until revoked families are durably removed and gone from the list.
+    pub async fn until_no_families(&self) {
+        for _ in 0..300 {
+            if self.endpoint.families().is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} families remain", self.endpoint.families().len());
+    }
     /// Let the endpoint's one-second sweep run.
     pub async fn sweep(&self) {
         tokio::time::sleep(Duration::from_millis(1300)).await;
     }
+}
+
+/// The SHA-256 hex digest the endpoint stores for a token.
+pub fn text_digest(secret: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, secret.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

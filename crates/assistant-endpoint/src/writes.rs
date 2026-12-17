@@ -1,0 +1,226 @@
+//! Durable writes outside the state lock.
+//!
+//! Each family has a write slot that serializes its saves and removals, so a late save
+//! can never land after the revocation that follows it. A request prepares its record
+//! under the state lock, releases the lock, writes, then commits in memory only if the
+//! family is still live. Every write runs on a blocking thread and is bounded by
+//! `Limits::store_timeout`. A write that fails or exceeds the bound issues nothing. When
+//! a write finishes after its bound, the slot stays held until the store again matches
+//! memory.
+use crate::{
+    Event,
+    state::{FamilyRecord, Shared, Store},
+};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{Mutex as Slot, OwnedMutexGuard};
+
+#[derive(Default)]
+pub(crate) struct Slots(Mutex<HashMap<String, Arc<Slot<()>>>>);
+
+pub(crate) type Held = OwnedMutexGuard<()>;
+
+pub(crate) enum Op {
+    Save(FamilyRecord),
+    /// Save the revoked marker (when there is a record), then remove the family.
+    Revoke {
+        family: String,
+        marker: Option<FamilyRecord>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WriteError {
+    /// The store refused the write. For a revocation, `marked` tells whether the revoked
+    /// record was saved before the removal failed.
+    Failed { marked: bool },
+    /// The write did not finish within the bound. It may still land; the slot then
+    /// rewrites what memory holds.
+    TimedOut,
+}
+
+fn apply(store: &dyn Store, op: &Op) -> Result<(), WriteError> {
+    match op {
+        Op::Save(r) => store
+            .save(r)
+            .map_err(|_| WriteError::Failed { marked: false }),
+        Op::Revoke { family, marker } => {
+            let marked = marker.as_ref().is_some_and(|r| store.save(r).is_ok());
+            store
+                .remove(family)
+                .map_err(|_| WriteError::Failed { marked })
+        }
+    }
+}
+
+impl Slots {
+    fn get(&self, family: &str) -> Arc<Slot<()>> {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.entry(family.to_owned()).or_default().clone()
+    }
+    /// Forget slots of families that no longer exist and that nobody holds.
+    pub fn prune(&self, live: impl Fn(&str) -> bool) {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|id, slot| live(id) || Arc::strong_count(slot) > 1);
+    }
+}
+
+impl Shared {
+    pub(crate) async fn hold(&self, family: &str) -> Held {
+        self.slots.get(family).lock_owned().await
+    }
+
+    /// Write while holding the family's slot. The slot is released when the store
+    /// matches memory again.
+    pub(crate) async fn write_held(
+        self: &Arc<Self>,
+        held: Held,
+        family: &str,
+        op: Op,
+    ) -> Result<(), WriteError> {
+        let store = self.store.clone();
+        let mut task = tokio::task::spawn_blocking(move || apply(store.as_ref(), &op));
+        match tokio::time::timeout(self.limits.store_timeout, &mut task).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(WriteError::Failed { marked: false }),
+            Err(_) => {
+                self.broker.notify(Event::StoreFailed {
+                    family: family.into(),
+                });
+                let me = self.clone();
+                let family = family.to_owned();
+                tokio::spawn(async move {
+                    let _ = task.await;
+                    me.reconcile(&family).await;
+                    drop(held);
+                });
+                Err(WriteError::TimedOut)
+            }
+        }
+    }
+
+    pub(crate) async fn write(self: &Arc<Self>, family: &str, op: Op) -> Result<(), WriteError> {
+        let held = self.hold(family).await;
+        self.write_held(held, family, op).await
+    }
+
+    /// After a late write, make the store match memory: the committed record of a live
+    /// family, or nothing for a family that is revoked or was never committed.
+    async fn reconcile(self: &Arc<Self>, family: &str) {
+        let op = {
+            let s = self.lock();
+            match s.families.get(family) {
+                Some(f) if !f.persisted => return,
+                Some(f) if !f.record.revoked => Op::Save(f.record.clone()),
+                Some(f) => Op::Revoke {
+                    family: family.into(),
+                    marker: Some(f.record.clone()),
+                },
+                None => Op::Revoke {
+                    family: family.into(),
+                    marker: None,
+                },
+            }
+        };
+        let revoking = matches!(op, Op::Revoke { .. });
+        let store = self.store.clone();
+        let result = tokio::task::spawn_blocking(move || apply(store.as_ref(), &op))
+            .await
+            .unwrap_or(Err(WriteError::Failed { marked: false }));
+        if revoking {
+            self.revocation_written(family, result);
+        }
+    }
+
+    /// Make an in-memory revocation durable. Returns once it is written, failed or
+    /// exceeded the bound; a failed one stays queued and is retried by the sweep.
+    pub(crate) async fn persist_revocation(self: &Arc<Self>, family: &str) -> io::Result<()> {
+        let held = self.hold(family).await;
+        let marker = {
+            let s = self.lock();
+            match s.families.get(family) {
+                Some(f) if f.persisted && f.record.revoked => Some(f.record.clone()),
+                // Live again or never stored: nothing to revoke.
+                Some(_) => return Ok(()),
+                // Gone from memory: remove only if a removal is still owed.
+                None if s.unsaved_removals.contains(family) => None,
+                None => return Ok(()),
+            }
+        };
+        let result = self
+            .write_held(
+                held,
+                family,
+                Op::Revoke {
+                    family: family.into(),
+                    marker,
+                },
+            )
+            .await;
+        let failed = result.is_err();
+        if result != Err(WriteError::TimedOut) {
+            self.revocation_written(family, result);
+        }
+        if failed {
+            Err(io::Error::other("revocation_not_saved"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn revocation_written(&self, family: &str, result: Result<(), WriteError>) {
+        let mut events = Vec::new();
+        {
+            let mut s = self.lock();
+            s.revoking.remove(family);
+            match result {
+                Ok(()) => {
+                    s.unsaved_removals.remove(family);
+                    if s.families.get(family).is_none_or(|f| f.record.revoked) {
+                        s.families.remove(family);
+                    }
+                }
+                Err(e) => {
+                    s.unsaved_removals.insert(family.into());
+                    events.push(Event::StoreFailed {
+                        family: family.into(),
+                    });
+                    if matches!(e, WriteError::Failed { marked: false }) {
+                        events.push(Event::RevocationNotDurable {
+                            family: family.into(),
+                        });
+                    }
+                }
+            }
+        }
+        for e in events {
+            self.broker.notify(e);
+        }
+    }
+
+    /// Start durable revocations queued under the lock, unless one is already running.
+    pub(crate) fn spawn_revocations(&self, families: Vec<String>) {
+        if families.is_empty() {
+            return;
+        }
+        let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        for family in families {
+            if !self.lock().revoking.insert(family.clone()) {
+                continue;
+            }
+            let me = me.clone();
+            runtime.spawn(async move {
+                let _ = me.persist_revocation(&family).await;
+                me.lock().revoking.remove(&family);
+            });
+        }
+    }
+}

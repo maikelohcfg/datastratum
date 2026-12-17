@@ -866,7 +866,7 @@ async fn revoking_trust_cancels_in_flight_work_in_every_session() {
     let (g, token, sid) = (f.clone(), t.access.clone(), s1.clone());
     let slow = tokio::spawn(async move { g.call(&token, &sid, "slow").await });
     tokio::time::sleep(Duration::from_millis(300)).await;
-    f.endpoint.revoke_family(&family).unwrap();
+    f.endpoint.revoke_family(&family).await.unwrap();
     let r = tokio::time::timeout(Duration::from_secs(5), slow)
         .await
         .unwrap()
@@ -917,7 +917,7 @@ async fn failed_revocation_write_still_disables_and_retries() {
     let t = f.login(Trust::UntilRevoked).await;
     let family = f.endpoint.families()[0].id.clone();
     f.store.fail_writes(true);
-    assert!(f.endpoint.revoke_family(&family).is_err());
+    assert!(f.endpoint.revoke_family(&family).await.is_err());
     assert_eq!(f.initialize(&t.access).await.status, 401);
     assert_eq!(
         f.refresh(&t.client, &t.refresh).await.json()["error"],
@@ -1056,7 +1056,7 @@ async fn a_burst_of_rotations_replays_the_latest_successor() {
             .json()["error"],
         "invalid_grant"
     );
-    assert!(f.endpoint.families().is_empty());
+    f.until_no_families().await;
 }
 
 #[tokio::test]
@@ -1075,7 +1075,7 @@ async fn an_old_listed_token_after_a_new_rotation_revokes() {
     // The original token, replaced a minute ago, arrives just after that rotation.
     let stolen = f.refresh(&t.client, &t.refresh).await;
     assert_eq!(stolen.json()["error"], "invalid_grant");
-    assert!(f.endpoint.families().is_empty());
+    f.until_no_families().await;
     let events = f.broker.events.lock().unwrap().clone();
     assert!(events.iter().any(|e| matches!(
         e,
@@ -1176,7 +1176,7 @@ async fn a_failed_revocation_removal_does_not_return_after_restart() {
     let t = f.login(Trust::UntilRevoked).await;
     let family = f.endpoint.families()[0].id.clone();
     store.fail_removals(true);
-    assert!(f.endpoint.revoke_family(&family).is_err());
+    assert!(f.endpoint.revoke_family(&family).await.is_err());
     // The record stays, but marked revoked before the removal was attempted.
     assert!(store.records().iter().all(|r| r.revoked));
     f.endpoint.stop().await;
@@ -1215,7 +1215,7 @@ async fn session_only_trust_ends_when_idle() {
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
     let closed = f.broker.closed.lock().unwrap().clone();
-    assert_eq!(closed, vec![(closed[0].0.clone(), Ended::TrustEnded)]);
+    assert_eq!(closed, vec![(closed[0].0.clone(), Ended::Idle)]);
     assert_eq!(f.call(&access, &sid, "ping").await.status, 401);
     assert!(
         f.broker
@@ -1232,6 +1232,155 @@ async fn unused_session_only_trust_ends_when_idle() {
     let f = fixture().await;
     f.login(Trust::SessionOnly).await;
     f.clock.advance(Duration::from_secs(31 * 60));
+    f.sweep().await;
+    assert!(f.endpoint.families().is_empty());
+}
+
+fn slow_store_limits() -> Limits {
+    Limits {
+        store_timeout: Duration::from_millis(200),
+        ..Limits::default()
+    }
+}
+
+async fn until_store(store: &MemoryStore, check: impl Fn(&[FamilyRecord]) -> bool) {
+    for _ in 0..300 {
+        if check(&store.records()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the store never settled: {:?}", store.records().len());
+}
+
+#[tokio::test]
+async fn a_late_rotation_write_is_replaced_by_the_committed_record() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let committed = store.records()[0].clone();
+    store.delay_saves(Duration::from_millis(500));
+    let r = f.refresh(&t.client, &t.refresh).await;
+    assert_eq!(r.status, 503);
+    // The late save lands, then the slot writes back what memory holds.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    store.delay_saves(Duration::ZERO);
+    until_store(&store, |r| r.len() == 1 && r[0] == committed).await;
+    // Nothing was issued, so the client's token is still the current one.
+    let again = f.refresh(&t.client, &t.refresh).await;
+    assert_eq!(again.status, 200);
+    let next = store.records()[0].clone();
+    assert_eq!(
+        next.refresh,
+        text_digest(again.json()["refresh_token"].as_str().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn a_revocation_during_a_late_write_lands_after_it() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    store.delay_saves(Duration::from_millis(500));
+    let refresh = f.refresh(&t.client, &t.refresh);
+    let revoke = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Ends the family in memory at once; the durable write waits for the slot.
+        let revoked = f.endpoint.revoke_family(&family).await;
+        assert_eq!(f.initialize(&t.access).await.status, 401);
+        revoked
+    };
+    let (r, revoked) = tokio::join!(refresh, revoke);
+    assert_eq!(r.status, 503);
+    // Once the revocation is reported durable, the store never again holds a live
+    // record of the family, even for a moment: a crash then would restore it.
+    revoked.unwrap();
+    for _ in 0..70 {
+        assert!(store.records().iter().all(|r| r.revoked));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    store.delay_saves(Duration::ZERO);
+    // The late save of the rotation can never overwrite the revocation.
+    until_store(&store, |r| r.is_empty()).await;
+    f.until_no_families().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(store.records().is_empty());
+    let port = f.http.addr.port();
+    f.endpoint.stop().await;
+    let g = fixture_with(Limits::default(), store.clone(), port).await;
+    assert!(g.endpoint.families().is_empty());
+    assert_eq!(
+        g.refresh(&t.client, &t.refresh).await.json()["error"],
+        "invalid_grant"
+    );
+}
+
+#[tokio::test]
+async fn a_late_sign_in_write_is_removed() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
+    store.delay_saves(Duration::from_millis(500));
+    let client = f.register().await;
+    let auth = f.code_for(&client, Trust::UntilRevoked).await;
+    let r = f.exchange(&client, &auth).await;
+    assert_eq!(r.status, 503);
+    assert!(f.endpoint.families().is_empty());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    store.delay_saves(Duration::ZERO);
+    until_store(&store, |r| r.is_empty()).await;
+}
+
+#[tokio::test]
+async fn every_session_ends_when_idle_but_remembered_trust_remains() {
+    let limits = Limits {
+        access_ttl: Duration::from_secs(4 * 60 * 60),
+        ..Limits::default()
+    };
+    let f = fixture_with(limits, Arc::new(MemoryStore::default()), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let idle = f.session(&t.access).await;
+    let used = f.session(&t.access).await;
+    f.clock.advance(Duration::from_secs(20 * 60));
+    assert_eq!(f.call(&t.access, &used, "ping").await.status, 200);
+    f.clock.advance(Duration::from_secs(11 * 60));
+    f.sweep().await;
+    assert_eq!(f.call(&t.access, &idle, "ping").await.status, 404);
+    assert_eq!(f.call(&t.access, &used, "ping").await.status, 200);
+    let closed = f.broker.closed.lock().unwrap().clone();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].1, Ended::Idle);
+    // Trust is untouched; the client opens a new session.
+    assert_eq!(f.endpoint.families().len(), 1);
+    f.session(&t.access).await;
+}
+
+#[tokio::test]
+async fn nothing_ends_as_idle_while_a_request_runs() {
+    let limits = Limits {
+        access_ttl: Duration::from_secs(4 * 60 * 60),
+        ..Limits::default()
+    };
+    let f = Arc::new(fixture_with(limits, Arc::new(MemoryStore::default()), 0).await);
+    let t = f.login(Trust::SessionOnly).await;
+    let sid = f.session(&t.access).await;
+    let running = {
+        let (f, access, sid) = (f.clone(), t.access.clone(), sid.clone());
+        tokio::spawn(async move { f.call(&access, &sid, "slow").await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.clock.advance(Duration::from_secs(40 * 60));
+    f.sweep().await;
+    assert_eq!(f.endpoint.families().len(), 1);
+    assert_eq!(f.endpoint.sessions().len(), 1);
+    // The request ends (its connection closes); idleness counts from then.
+    running.abort();
+    let _ = running.await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    f.clock.advance(Duration::from_secs(29 * 60));
+    f.sweep().await;
+    assert_eq!(f.endpoint.families().len(), 1);
+    f.clock.advance(Duration::from_secs(2 * 60));
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
 }

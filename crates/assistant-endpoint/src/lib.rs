@@ -10,6 +10,7 @@ mod oauth;
 mod peer;
 mod state;
 mod text;
+mod writes;
 
 pub use peer::{PeerCheck, Unavailable};
 pub use state::{
@@ -40,8 +41,11 @@ pub struct Limits {
     pub refresh_grace: Duration,
     pub day: Duration,
     pub sessions_per_family: usize,
-    /// Session-only trust ends after this long without an MCP request.
-    pub session_only_idle: Duration,
+    /// A session ends after this long without an MCP request and with none running.
+    /// Session-only trust ends the same way.
+    pub idle: Duration,
+    /// Bound on one durable write. A write that fails or exceeds it issues nothing.
+    pub store_timeout: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -61,7 +65,8 @@ impl Default for Limits {
             refresh_grace: Duration::from_secs(30),
             day: Duration::from_secs(24 * 60 * 60),
             sessions_per_family: 16,
-            session_only_idle: Duration::from_secs(30 * 60),
+            idle: Duration::from_secs(30 * 60),
+            store_timeout: Duration::from_secs(2),
         }
     }
 }
@@ -104,6 +109,8 @@ pub enum Ended {
     TrustEnded,
     /// The endpoint stopped.
     Shutdown,
+    /// No request for `Limits::idle` and none running.
+    Idle,
 }
 
 /// A bounded reason code returned to the client, like the companion's denials.
@@ -257,10 +264,11 @@ impl Endpoint {
     pub fn sessions(&self) -> Vec<SessionView> {
         self.shared.sessions()
     }
-    /// End every session of the family immediately, including in-flight work. A failed
-    /// durable removal still disables the family and is retried.
-    pub fn revoke_family(&self, family: &str) -> io::Result<()> {
-        self.shared.revoke_family(family, "operator")
+    /// End every session of the family immediately, including in-flight work, then wait
+    /// until the revocation is durable. An error means it is not yet: the family stays
+    /// disabled and the write is retried.
+    pub async fn revoke_family(&self, family: &str) -> io::Result<()> {
+        self.shared.revoke_family(family, "operator").await
     }
     /// End one session. Other sessions of the assistant continue.
     pub fn revoke_session(&self, session: &str) -> bool {

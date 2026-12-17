@@ -45,7 +45,10 @@ pub(crate) async fn start(
         resource: format!("{origin}/mcp"),
         host,
         origin,
+        slots: Default::default(),
+        me: Default::default(),
     });
+    let _ = shared.me.set(Arc::downgrade(&shared));
     shared.restore().map_err(StartError::Io)?;
     let task = tokio::spawn(serve(listener, shared.clone(), peers));
     Ok(Endpoint {
@@ -206,7 +209,7 @@ async fn route(shared: &Arc<Shared>, req: Request<Incoming>) -> Response<Body> {
             Err(r) => r,
         },
         ("/token", Method::POST) => match body(shared, req).await {
-            Ok((h, b)) => oauth::token(shared, &h, &b),
+            Ok((h, b)) => oauth::token(shared, &h, &b).await,
             Err(r) => r,
         },
         ("/mcp", Method::POST) => match body(shared, req).await {

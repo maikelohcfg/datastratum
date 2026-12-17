@@ -1,10 +1,10 @@
 //! Registrations, pending sign-ins, token families and sessions.
-use crate::{Broker, Ended, Event, Limits, SessionInfo, text};
+use crate::{Broker, Ended, Event, Limits, SessionInfo, text, writes::Slots};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
@@ -85,8 +85,13 @@ pub struct MemoryStore {
     records: Mutex<HashMap<String, FamilyRecord>>,
     fail: std::sync::atomic::AtomicBool,
     fail_removals: std::sync::atomic::AtomicBool,
+    save_delay: Mutex<Duration>,
 }
 impl MemoryStore {
+    /// Make later saves take this long, to exercise the write bound.
+    pub fn delay_saves(&self, delay: Duration) {
+        *self.save_delay.lock().unwrap() = delay;
+    }
     /// Make later writes fail, to exercise failure handling.
     pub fn fail_writes(&self, fail: bool) {
         self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
@@ -112,6 +117,10 @@ impl Store for MemoryStore {
         Ok(self.records())
     }
     fn save(&self, record: &FamilyRecord) -> io::Result<()> {
+        let delay = *self.save_delay.lock().unwrap();
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
         self.check()?;
         self.records
             .lock()
@@ -204,14 +213,19 @@ pub(crate) struct Family {
     /// was replaced. A superseded token is replayed only within the window after its own
     /// replacement. Memory only: after a restart every superseded token is reuse.
     pub replaced: Vec<(String, Duration)>,
-    /// Monotonic time of the last MCP request, or of creation. Ends session-only trust
-    /// after `Limits::session_only_idle`.
+    /// Monotonic time an MCP request of the family last started or finished, or of
+    /// creation. Ends session-only trust after `Limits::idle` with no request running.
     pub last_used: Duration,
     pub persisted: bool,
 }
 pub(crate) struct Session {
     pub info: Arc<SessionInfo>,
     pub ended: watch::Sender<Option<Ended>>,
+    /// Monotonic time a request of this session last started or finished.
+    pub last_used: Duration,
+    /// Requests of this session that are running. A session never ends as idle while
+    /// one runs.
+    pub in_flight: usize,
 }
 
 #[derive(Default)]
@@ -223,7 +237,10 @@ pub(crate) struct State {
     pub access: HashMap<String, String>,
     pub refresh: HashMap<String, String>,
     pub sessions: HashMap<String, Session>,
+    /// Revoked families whose durable removal has not been confirmed.
     pub unsaved_removals: HashSet<String>,
+    /// Families whose durable revocation is being written.
+    pub revoking: HashSet<String>,
     pub stopped: bool,
 }
 
@@ -236,6 +253,9 @@ pub(crate) struct Shared {
     pub host: String,
     pub origin: String,
     pub resource: String,
+    pub slots: Slots,
+    /// This value's own handle, for writes that outlive a request.
+    pub me: OnceLock<Weak<Shared>>,
 }
 
 /// Work to finish after the state lock is released.
@@ -243,9 +263,13 @@ pub(crate) struct Shared {
 pub(crate) struct After {
     pub closed: Vec<(Arc<SessionInfo>, Ended)>,
     pub events: Vec<Event>,
+    /// Revoked families whose durable revocation must be written.
+    pub revocations: Vec<String>,
 }
 impl After {
-    pub fn run(self, broker: &dyn Broker) {
+    pub fn run(self, shared: &Shared) {
+        shared.spawn_revocations(self.revocations);
+        let broker: &dyn Broker = shared.broker.as_ref();
         for (info, reason) in self.closed {
             broker.closed(&info, reason);
             broker.notify(Event::SessionEnded {
@@ -423,26 +447,34 @@ impl Shared {
         out
     }
 
-    pub fn revoke_family(&self, family: &str, reason: &'static str) -> io::Result<()> {
-        let mut after = After::default();
-        let result = {
-            let mut s = self.lock();
-            self.end_family(&mut s, family, reason, &mut after)
-        };
-        after.run(self.broker.as_ref());
-        result
-    }
-
-    /// Disable the family in memory first, then remove its durable record.
-    pub fn end_family(
-        &self,
-        s: &mut State,
+    /// End the family in memory at once, then wait for its durable revocation.
+    pub async fn revoke_family(
+        self: &Arc<Self>,
         family: &str,
         reason: &'static str,
-        after: &mut After,
     ) -> io::Result<()> {
+        let mut after = After::default();
+        {
+            let mut s = self.lock();
+            self.end_family(&mut s, family, reason, &mut after);
+        }
+        let queued = std::mem::take(&mut after.revocations);
+        after.run(self);
+        for id in queued {
+            self.lock().revoking.insert(id.clone());
+            let result = self.persist_revocation(&id).await;
+            self.lock().revoking.remove(&id);
+            result?;
+        }
+        Ok(())
+    }
+
+    /// Disable the family in memory: tokens, sessions and in-flight work end before the
+    /// lock is released. A stored family is then revoked durably through its write slot;
+    /// it stays listed as disabled until that is confirmed.
+    pub fn end_family(&self, s: &mut State, family: &str, reason: &'static str, after: &mut After) {
         let Some(f) = s.families.get_mut(family) else {
-            return Ok(());
+            return;
         };
         let already = f.record.revoked;
         f.record.revoked = true;
@@ -469,39 +501,13 @@ impl Shared {
                 reason,
             });
         }
-        // Make the revocation durable before removing the record, so a removal that fails
-        // cannot bring the family back after a restart: restore drops revoked records.
-        let removed = if persisted {
-            let tombstone = s.families.get(family).map(|f| f.record.clone());
-            let marked = tombstone.map(|r| self.store.save(&r));
-            match self.store.remove(family) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    if !matches!(marked, Some(Ok(()))) {
-                        after.events.push(Event::RevocationNotDurable {
-                            family: family.into(),
-                        });
-                    }
-                    Err(e)
-                }
-            }
+        if persisted {
+            // The revoked marker is saved before the removal, so a removal that fails
+            // cannot bring the family back after a restart: restore drops revoked records.
+            s.unsaved_removals.insert(family.into());
+            after.revocations.push(family.into());
         } else {
-            Ok(())
-        };
-        match removed {
-            Ok(()) => {
-                s.families.remove(family);
-                s.unsaved_removals.remove(family);
-                Ok(())
-            }
-            Err(e) => {
-                // Keep the disabled family visible and retry before further access.
-                s.unsaved_removals.insert(family.into());
-                after.events.push(Event::StoreFailed {
-                    family: family.into(),
-                });
-                Err(e)
-            }
+            s.families.remove(family);
         }
     }
 
@@ -522,7 +528,7 @@ impl Shared {
                 None => false,
             }
         };
-        after.run(self.broker.as_ref());
+        after.run(self);
         found
     }
 
@@ -538,7 +544,12 @@ impl Shared {
             .get(&family)
             .is_some_and(|f| f.record.trust == Trust::SessionOnly)
         {
-            let _ = self.end_family(s, &family, "session_ended", after);
+            let why = if reason == Ended::Idle {
+                "idle"
+            } else {
+                "session_ended"
+            };
+            self.end_family(s, &family, why, after);
         }
     }
 
@@ -557,20 +568,38 @@ impl Shared {
                 .map(|f| f.record.id.clone())
                 .collect();
             for id in expired {
-                let _ = self.end_family(&mut s, &id, "expired", &mut after);
+                self.end_family(&mut s, &id, "expired", &mut after);
             }
+            // A session ends after `idle` without a request, never while one runs. A
+            // session-only family also ends when it has gone unused that long.
+            let idle_sessions: Vec<String> = s
+                .sessions
+                .iter()
+                .filter(|(_, x)| x.in_flight == 0 && now >= x.last_used + limits.idle)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in idle_sessions {
+                self.end_session(&mut s, &key, Ended::Idle, &mut after);
+            }
+            let busy: HashSet<String> = s
+                .sessions
+                .values()
+                .filter(|x| x.in_flight > 0)
+                .map(|x| x.info.family.clone())
+                .collect();
             let idle: Vec<String> = s
                 .families
                 .values()
                 .filter(|f| {
                     !f.record.revoked
                         && f.record.trust == Trust::SessionOnly
-                        && now >= f.last_used + limits.session_only_idle
+                        && !busy.contains(&f.record.id)
+                        && now >= f.last_used + limits.idle
                 })
                 .map(|f| f.record.id.clone())
                 .collect();
             for id in idle {
-                let _ = self.end_family(&mut s, &id, "idle", &mut after);
+                self.end_family(&mut s, &id, "idle", &mut after);
             }
             for f in s.families.values_mut() {
                 if f.successor
@@ -582,14 +611,15 @@ impl Shared {
                 f.replaced
                     .retain(|(_, at)| now < *at + limits.refresh_grace);
             }
-            for id in s.unsaved_removals.clone() {
-                if self.store.remove(&id).is_ok() {
-                    s.unsaved_removals.remove(&id);
-                    if s.families.get(&id).is_some_and(|f| f.record.revoked) {
-                        s.families.remove(&id);
-                    }
-                }
-            }
+            // Retry durable revocations that failed, unless one is being written.
+            let retry: Vec<String> = s
+                .unsaved_removals
+                .iter()
+                .filter(|id| !s.revoking.contains(*id))
+                .cloned()
+                .collect();
+            after.revocations.extend(retry);
+            self.slots.prune(|id| s.families.contains_key(id));
             s.codes.retain(|_, c| now < c.expires);
             let mut ended = Vec::new();
             s.logins.retain(|id, l| {
@@ -614,7 +644,7 @@ impl Shared {
             s.clients
                 .retain(|id, c| used.contains(id) || now < c.last_used + limits.registration_ttl);
         }
-        after.run(self.broker.as_ref());
+        after.run(self);
     }
 
     pub fn shutdown(&self) {
@@ -637,9 +667,9 @@ impl Shared {
                 .map(|f| f.record.id.clone())
                 .collect();
             for id in session_only {
-                let _ = self.end_family(&mut s, &id, "shutdown", &mut after);
+                self.end_family(&mut s, &id, "shutdown", &mut after);
             }
         }
-        after.run(self.broker.as_ref());
+        after.run(self);
     }
 }

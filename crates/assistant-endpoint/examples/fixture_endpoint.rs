@@ -167,7 +167,7 @@ async fn main() {
                     .map(|x| json!({"id":x.id,"family":x.family}))
                     .collect::<Vec<_>>()
             ),
-            "revoke_family" => json!(endpoint.revoke_family(&s("id")).is_ok()),
+            "revoke_family" => json!(endpoint.revoke_family(&s("id")).await.is_ok()),
             "revoke_session" => json!(endpoint.revoke_session(&s("id"))),
             "stop" => break,
             _ => json!(null),
