@@ -102,7 +102,7 @@ jobs:
           node-version: 24.21.0
           package-manager-cache: false
       - name: Install pnpm
-        run: npm install --global pnpm@9.15.0
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: |

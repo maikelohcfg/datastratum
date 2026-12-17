@@ -158,6 +158,8 @@ The workflow can sign with an exportable `.pfx` through the `WINDOWS_CERTIFICATE
 
 ## Checking workflow changes locally
 
+The `contribution` check runs `actionlint` 1.7.12 and `zizmor` 1.33.1 (offline audits, default persona) on every pull request, both pinned by checksum. Run the same before you push:
+
 ```sh
 actionlint                                  # syntax, expressions and shellcheck on run: scripts
 zizmor --offline .github/workflows/         # injection, permissions and pinning audits

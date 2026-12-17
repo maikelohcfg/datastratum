@@ -1,6 +1,7 @@
 name: Contributor checks
 
-# DCO sign-offs, secrets in history, local Markdown links and workflow syntax.
+# DCO sign-offs, secrets in history, local Markdown links, workflow syntax and
+# workflow security (zizmor).
 # Fast, so it runs for every pull request, documentation included.
 on:
   pull_request:
@@ -23,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install checksum-pinned Gitleaks and actionlint
+      - name: Install checksum-pinned Gitleaks, actionlint and zizmor
         run: |
           cd "$RUNNER_TEMP"
           mkdir -p tools
@@ -33,6 +34,11 @@ jobs:
           curl --fail --silent --show-error --location --output actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
           tar xzf actionlint.tar.gz -C tools actionlint
+          # zizmor is published as a wheel that holds one static executable.
+          curl --fail --silent --show-error --location --output zizmor.whl https://files.pythonhosted.org/packages/49/bf/89961bcb9034e7c25af39f6e9d65d37eff9314b49034c2e2bb70ae42d818/zizmor-1.33.1-py3-none-manylinux_2_28_x86_64.whl
+          echo '49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151  zizmor.whl' | sha256sum --check
+          unzip -q -j zizmor.whl zizmor-1.33.1.data/scripts/zizmor -d tools
+          chmod +x tools/zizmor
           echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
       - name: Test contributor checks against disposable commits
         run: bash scripts/ci/test-contributor-checks.sh
@@ -41,6 +47,10 @@ jobs:
       - name: Check workflow syntax and expressions
         # shellcheck on the runner image checks the run: scripts as well.
         run: actionlint -color
+      # Offline audits only: no token, no network. Inline `zizmor: ignore`
+      # comments are reviewed like any other workflow change.
+      - name: Audit workflow security
+        run: zizmor --offline .github/workflows/
       # Dependabot's commits are automated dependency updates, not
       # contributions under the DCO. The pull request author is set by GitHub,
       # so this cannot be claimed by changing a commit's author.
