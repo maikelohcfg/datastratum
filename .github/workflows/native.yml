@@ -40,7 +40,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
-      - name: List the changed files
+      - name: Decide from the changed files
         id: scope
         shell: bash
         env:
@@ -48,24 +48,18 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           # Pushes to main and manual runs always build, so every main commit
-          # has package evidence.
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "package=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # A rename lists its new name under filename and its old name under
-          # previous_filename; both count. An API failure means "build".
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" \
-            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed" || : > "$RUNNER_TEMP/changed"
+          # has package evidence. The script, tested by
+          # scripts/ci/test-release-scripts.sh, also counts the old name of a
+          # renamed file and builds when the listing is missing or unexpected.
           if [ ! -f scripts/ci/changed-scope.py ]; then
             echo "package=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          decision=$(python3 scripts/ci/changed-scope.py < "$RUNNER_TEMP/changed")
-          case "$decision" in
-            package=true | package=false) echo "$decision" >> "$GITHUB_OUTPUT"; echo "$decision" ;;
-            *) echo "::error::Unexpected scope decision: $decision"; exit 1 ;;
-          esac
+          files="$RUNNER_TEMP/changed-files.json"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" > "$files" || rm -f "$files"
+          fi
+          python3 scripts/ci/changed-scope.py decide --event "$GITHUB_EVENT_NAME" --files "$files" --github-output "$GITHUB_OUTPUT"
 
   package:
     name: Package and launch on ${{ matrix.os }}
@@ -239,15 +233,27 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      # The same base-commit script judges the outcome.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
       - name: Report the package builds
+        shell: bash
         env:
           SCOPE: ${{ needs.scope.result }}
           DECISION: ${{ needs.scope.outputs.package }}
           PACKAGE: ${{ needs.package.result }}
         run: |
           echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
-          # Skipped builds pass only for an explicit documentation-only
-          # decision; anything else must have built and succeeded.
-          [ "$SCOPE" = success ] && { [ "$PACKAGE" = success ] || { [ "$PACKAGE" = skipped ] && [ "$DECISION" = false ]; }; }
+          # Skipped builds pass only after an explicit package=false. Without
+          # the script, only successful builds pass.
+          if [ -f scripts/ci/changed-scope.py ]; then
+            python3 scripts/ci/changed-scope.py result --scope "$SCOPE" --decision "$DECISION" --package "$PACKAGE"
+          else
+            [ "$SCOPE" = success ] && [ "$PACKAGE" = success ]
+          fi

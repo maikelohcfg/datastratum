@@ -4,7 +4,8 @@
 # Exercise the release scripts with synthetic inputs: version checks and bumps
 # on a copy of the version files, malformed and hostile versions, release
 # assembly with dummy installers, the MSIX manifest and staging with a stand-in
-# makeappx, and the documentation-only scope check. Runs on Linux and macOS.
+# makeappx, and the documentation-only scope decision and result. Runs on
+# Linux and macOS.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 sandbox=$(mktemp -d)
@@ -186,12 +187,68 @@ rm "$installed/injected.dll" "$installed/duckdb.dll"
 refuse pack --output "$sandbox/store/third.msix"
 
 # --- Documentation-only scope ----------------------------------------------
-scope() { printf '%s\n' "$@" | "$python" "$root/scripts/ci/changed-scope.py"; }
+changed="$root/scripts/ci/changed-scope.py"
+# Each argument is one changed file; "old=>new" is a rename.
+listing() {
+  "$python" - "$@" <<'PY'
+import json, sys
+entries = []
+for arg in sys.argv[1:]:
+    old, _, new = arg.rpartition("=>")
+    entries.append({"filename": new, "previous_filename": old} if old else {"filename": new})
+# Two pages, as gh api --paginate --slurp writes them.
+print(json.dumps([entries[:1], entries[1:]]))
+PY
+}
+scope() { listing "$@" > "$sandbox/files.json"; "$python" "$changed" decide --event pull_request --files "$sandbox/files.json"; }
 test "$(scope README.md docs/guide.md .github/ISSUE_TEMPLATE/bug_report.yml .github/CODEOWNERS)" = package=false || fail "docs-only change"
 test "$(scope README.md apps/desktop/src/main.ts)" = package=true || fail "code change"
 test "$(scope LICENSE)" = package=true || fail "LICENSE ships in the packages"
 test "$(scope docs/design/workspace-schedules-v1/example/workspace.yml)" = package=true || fail "test inputs under docs"
 test "$(scope .github/workflows/native.yml)" = package=true || fail "workflow change"
-test "$(printf '' | "$python" "$root/scripts/ci/changed-scope.py")" = package=true || fail "empty list"
+test "$(scope 'apps/desktop/src/main.ts=>apps/desktop/src/main.md')" = package=true || fail "rename of code to Markdown"
+test "$(scope 'docs/a.md=>docs/b.md')" = package=false || fail "rename within the docs"
+test "$(scope)" = package=true || fail "empty list"
+decide() { "$python" "$changed" decide --event "$1" --files "$sandbox/files.json"; }
+listing README.md > "$sandbox/files.json"
+test "$(decide push)" = package=true || fail "pushes always build"
+test "$(decide workflow_dispatch)" = package=true || fail "manual runs always build"
+for broken in '' 'not json' '{"filename": "README.md"}' '[{"filename": "README.md"}]' '[[{"name": "README.md"}]]' \
+    '[[{"filename": 1}]]' '[[{"filename": "a.md", "previous_filename": 2}]]' '[["README.md"]]'; do
+  printf '%s' "$broken" > "$sandbox/files.json"
+  test "$(decide pull_request)" = package=true || fail "unexpected listing: $broken"
+done
+rm "$sandbox/files.json"
+test "$(decide pull_request)" = package=true || fail "missing listing"
+: > "$sandbox/output"
+listing README.md > "$sandbox/files.json"
+"$python" "$changed" decide --event pull_request --files "$sandbox/files.json" --github-output "$sandbox/output" > /dev/null
+test "$(cat "$sandbox/output")" = package=false || fail "decision not written to the output file"
+# The result passes only for successful builds, or for skipped builds after an
+# explicit package=false.
+judge() { "$python" "$changed" result --scope "$1" --decision "$2" --package "$3" > /dev/null; }
+judge success true success || fail "built and passed"
+judge success false skipped || fail "documentation only"
+judge success false success || fail "built anyway and passed"
+for outcome in 'success|true|skipped' 'success|maybe|skipped' 'success||skipped' 'success|maybe|success' 'success||success' 'success|True|skipped' \
+    'success|false|failure' 'success|false|cancelled' 'success|true|failure' 'success|true|cancelled' \
+    'failure|false|skipped' 'failure|true|success' 'cancelled|false|skipped' 'skipped|false|skipped' '|false|skipped'; do
+  IFS='|' read -r s d p <<< "$outcome"
+  refuse judge "$s" "$d" "$p"
+done
+# Both native.yml steps must keep pipefail, which only an explicit bash shell sets.
+"$python" - "$root/.github/workflows/native.yml" <<'PY' || fail "native.yml scope or result step lost shell: bash"
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+for name in ("Decide from the changed files", "Report the package builds"):
+    start = lines.index(f"      - name: {name}")
+    step = []
+    for line in lines[start + 1:]:
+        if line.startswith("      - ") or line.startswith("  ") and not line.startswith("    "):
+            break
+        step.append(line)
+    if "        shell: bash" not in step:
+        sys.exit(f"{name}: no shell: bash")
+PY
 
 echo "Release script checks passed."
