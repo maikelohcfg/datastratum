@@ -64,10 +64,10 @@ Releases will be published on the **Releases** page of the project's GitHub repo
 
 | System | Install | First launch |
 | --- | --- | --- |
-| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from elsewhere is blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
+| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from the Releases page is blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
 | Ubuntu or Debian x64 | `sudo apt install ./DataStratum_0.1.0_amd64.deb` | No warning. |
 | Fedora x64 | `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` | No warning. |
-| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from elsewhere, SmartScreen shows **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
+| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from the Releases page, SmartScreen shows **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
 
 Use the file name from your build. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
 
