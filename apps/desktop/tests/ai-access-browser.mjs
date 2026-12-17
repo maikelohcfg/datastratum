@@ -232,7 +232,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await page.goto(origin);
     await button("Find a command").click();
     await button("AI integrations", page.getByRole("dialog", { name: "Command palette" })).click();
-    const roster = page.getByRole("navigation", { name: "Client registrations" });
+    const roster = page.getByRole("region", { name: "Assistants", exact: true });
     await button(/Synthetic SQL assistant/, roster).click();
     await button("Choose database access").click();
     const wizard = page.getByRole("region", { name: "Share database access", exact: true });
@@ -830,7 +830,7 @@ export async function verifyAssistantInbox(browser, origin, watch) {
     }
     assert.equal((await nativeCalls("editor_start")).length,0);
     await status.click();
-    const roster = page.getByRole("navigation", { name: "Client registrations" });
+    const roster = page.getByRole("region", { name: "Assistants", exact: true });
     await button(roster, /Fixture assistant.*Manage/).click();
     const allowances = page.getByRole("heading", { name: "Allowed for this session", exact: true }).locator("..");
     const allowed = allowances.getByRole("listitem").filter({ hasText: "Explain a query plan" });
@@ -985,7 +985,7 @@ export async function verifyAiNativeChoices(browser,origin,watch) {
   await page.addInitScript({content:[multiHost,assistantEngineHost,requestHost].map(fn=>`(${fn.toString()})();`).join("")});
   const button=(parent,name)=>parent.getByRole("button",{name,exact:typeof name==="string"});
   const rail=page.getByRole("navigation",{name:"Workbench areas"});
-  const roster=page.getByRole("navigation",{name:"Client registrations"});
+  const roster=page.getByRole("region", { name: "Assistants", exact: true });
   const wizard=page.getByRole("region",{name:"Share database access"});
   const picker=wizard.getByRole("region",{name:"Database to share"});
   const connection=picker.getByRole("combobox",{name:/^Connection/});

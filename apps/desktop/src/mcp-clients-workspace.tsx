@@ -389,9 +389,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             {connected && !activeReview && <PromptLibrary client={client} summary={summary}/>}</aside>
         </div>
       </> :
-      <section className="mcp-card"><header><h2>Registration ended</h2></header>
+      <section className="mcp-card"><header><h2>Session ended</h2></header>
         <div className="mcp-section">
-          <p>Choose an available registration to review its current state.</p>
+          <p>This assistant session is no longer available. Choose an assistant under All assistants to review its access.</p>
           <button onClick={() => choose({type:"setup"})}>Connect assistant</button>
         </div></section>}
     {view && !unavailable && selection.type!=="setup" && <>

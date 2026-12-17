@@ -107,7 +107,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     const b=(name)=>p.getByRole("button",{name,exact:true});
     const h=name=>p.getByRole("heading",{name,exact:true});
     const cb=name=>p.getByRole("checkbox",{name,exact:true});
-    const roster=p.getByRole("navigation",{name:"Client registrations"});
+    const roster=p.getByRole("region", { name: "Assistants", exact: true });
     const entry=b("AI integrations");
     const all=()=>b("← All assistants").click();
     const home=async()=>{if(await b("← All assistants").count())await all();};
@@ -211,7 +211,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     await code.fill("000000"); await dialog.getByRole("button",{name:"Confirm pairing"}).click();
     await dialog.getByText(/2 attempts remain/).waitFor();
     await code.fill("024680");await p.keyboard.press("Enter"); await dialog.waitFor({state:"hidden"});
-    await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It has no database access until you grant it in AI integrations.").waitFor();
+    await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It can use only the database access you approve in AI integrations.").waitFor();
     assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="review").map(c=>c.requestId)),["agentB","agentA"]);
     await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h("Paired").waitFor();
     await assistantStatus.getByText("1 paired assistant", {exact:true}).waitFor();

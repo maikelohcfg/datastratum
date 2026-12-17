@@ -63,7 +63,7 @@ function pruneHidden(live: Set<string>) {
 
 export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
   switch (kind) {
-    case "confirmed": return `${label} is paired. It has no database access until you grant it in AI integrations.`;
+    case "confirmed": return `${label} is paired. It can use only the database access you approve in AI integrations.`;
     case "rejected": return `Request from ${label} rejected. The assistant can ask again later.`;
     case "expired": return `The request from ${label} expired. The assistant can ask again.`;
     case "attempts": return `The request from ${label} ended after too many incorrect codes.`;
