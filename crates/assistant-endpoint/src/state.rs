@@ -84,11 +84,17 @@ pub trait Store: Send + Sync + 'static {
 pub struct MemoryStore {
     records: Mutex<HashMap<String, FamilyRecord>>,
     fail: std::sync::atomic::AtomicBool,
+    fail_removals: std::sync::atomic::AtomicBool,
 }
 impl MemoryStore {
     /// Make later writes fail, to exercise failure handling.
     pub fn fail_writes(&self, fail: bool) {
         self.fail.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Make later removals fail while saves still succeed.
+    pub fn fail_removals(&self, fail: bool) {
+        self.fail_removals
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
     pub fn records(&self) -> Vec<FamilyRecord> {
         self.records.lock().unwrap().values().cloned().collect()
@@ -115,6 +121,9 @@ impl Store for MemoryStore {
     }
     fn remove(&self, family: &str) -> io::Result<()> {
         self.check()?;
+        if self.fail_removals.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::Error::other("store_failed"));
+        }
         self.records.lock().unwrap().remove(family);
         Ok(())
     }
@@ -195,6 +204,9 @@ pub(crate) struct Family {
     /// was replaced. A superseded token is replayed only within the window after its own
     /// replacement. Memory only: after a restart every superseded token is reuse.
     pub replaced: Vec<(String, Duration)>,
+    /// Monotonic time of the last MCP request, or of creation. Ends session-only trust
+    /// after `Limits::session_only_idle`.
+    pub last_used: Duration,
     pub persisted: bool,
 }
 pub(crate) struct Session {
@@ -286,6 +298,7 @@ impl Shared {
                     consumed: false,
                     successor: None,
                     replaced: Vec::new(),
+                    last_used: self.clock.elapsed(),
                     persisted: true,
                 },
             );
@@ -456,8 +469,22 @@ impl Shared {
                 reason,
             });
         }
+        // Make the revocation durable before removing the record, so a removal that fails
+        // cannot bring the family back after a restart: restore drops revoked records.
         let removed = if persisted {
-            self.store.remove(family)
+            let tombstone = s.families.get(family).map(|f| f.record.clone());
+            let marked = tombstone.map(|r| self.store.save(&r));
+            match self.store.remove(family) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    if !matches!(marked, Some(Ok(()))) {
+                        after.events.push(Event::RevocationNotDurable {
+                            family: family.into(),
+                        });
+                    }
+                    Err(e)
+                }
+            }
         } else {
             Ok(())
         };
@@ -531,6 +558,19 @@ impl Shared {
                 .collect();
             for id in expired {
                 let _ = self.end_family(&mut s, &id, "expired", &mut after);
+            }
+            let idle: Vec<String> = s
+                .families
+                .values()
+                .filter(|f| {
+                    !f.record.revoked
+                        && f.record.trust == Trust::SessionOnly
+                        && now >= f.last_used + limits.session_only_idle
+                })
+                .map(|f| f.record.id.clone())
+                .collect();
+            for id in idle {
+                let _ = self.end_family(&mut s, &id, "idle", &mut after);
             }
             for f in s.families.values_mut() {
                 if f.successor

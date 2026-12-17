@@ -53,6 +53,10 @@ pub struct TestBroker {
     pub cancelled: AtomicUsize,
     pub notifications: AtomicUsize,
     pub refuse: std::sync::atomic::AtomicBool,
+    /// `open` waits 30 seconds before answering.
+    pub open_slow: std::sync::atomic::AtomicBool,
+    /// `open` answers with a response over the limit.
+    pub open_big: std::sync::atomic::AtomicBool,
 }
 struct DropFlag<'a>(&'a AtomicUsize, bool);
 impl Drop for DropFlag<'_> {
@@ -70,6 +74,15 @@ impl Broker for TestBroker {
         }
         self.opened.lock().unwrap().push(session.clone());
         let m: Value = serde_json::from_str(initialize).unwrap();
+        if self.open_slow.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        if self.open_big.load(Ordering::SeqCst) {
+            return Ok(
+                json!({"jsonrpc":"2.0","id":m["id"],"result":{"x":"a".repeat(600 * 1024)}})
+                    .to_string(),
+            );
+        }
         Ok(json!({"jsonrpc":"2.0","id":m["id"],"result":{
             "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
             "serverInfo":{"name":"test","version":"0"}}})

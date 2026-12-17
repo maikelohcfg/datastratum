@@ -45,7 +45,12 @@ fn challenge(shared: &Shared, invalid: bool) -> Response<Body> {
 }
 
 /// The family of a live access token presented in the Authorization header.
-fn authenticate(shared: &Shared, headers: &HeaderMap) -> Result<String, Response<Body>> {
+/// `used` marks an MCP request, which keeps session-only trust from ending as idle.
+fn authenticate(
+    shared: &Shared,
+    headers: &HeaderMap,
+    used: bool,
+) -> Result<String, Response<Body>> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(challenge(shared, false));
@@ -61,8 +66,9 @@ fn authenticate(shared: &Shared, headers: &HeaderMap) -> Result<String, Response
     let digest = text::digest(token);
     let wall = shared.clock.wall();
     let now = shared.clock.elapsed();
-    let s = shared.lock();
-    let family = s.access.get(&digest).and_then(|id| s.families.get(id));
+    let mut s = shared.lock();
+    let id = s.access.get(&digest).cloned();
+    let family = id.and_then(|id| s.families.get_mut(&id));
     match family {
         Some(f)
             if f.live(wall, now)
@@ -72,6 +78,9 @@ fn authenticate(shared: &Shared, headers: &HeaderMap) -> Result<String, Response
                     .iter()
                     .any(|a| a.digest == digest && wall < a.expires) =>
         {
+            if used {
+                f.last_used = now;
+            }
             Ok(f.record.id.clone())
         }
         _ => Err(challenge(shared, true)),
@@ -150,7 +159,7 @@ fn deliver(
 }
 
 pub(crate) async fn post(shared: &Arc<Shared>, headers: &HeaderMap, body: Bytes) -> Response<Body> {
-    let family = match authenticate(shared, headers) {
+    let family = match authenticate(shared, headers, true) {
         Ok(f) => f,
         Err(r) => return r,
     };
@@ -205,6 +214,37 @@ pub(crate) async fn post(shared: &Arc<Shared>, headers: &HeaderMap, body: Bytes)
 
 /// Only an authenticated `initialize` request opens a session, and so consumes a
 /// session-only family.
+/// Ends a session whose `initialize` did not produce a response carrying its session ID:
+/// the client never learned the key, so nobody could use or end the session. This covers
+/// a connection dropped while the broker opens it (hyper drops the future) and every
+/// response other than success.
+struct Unanswered {
+    shared: Arc<Shared>,
+    key: String,
+    session: String,
+    armed: bool,
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut after = After::default();
+        {
+            let mut s = self.shared.lock();
+            if s.sessions
+                .get(&self.key)
+                .is_some_and(|x| x.info.id == self.session)
+            {
+                self.shared
+                    .end_session(&mut s, &self.key, Ended::Client, &mut after);
+            }
+        }
+        after.run(self.shared.broker.as_ref());
+    }
+}
+
 async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) -> Response<Body> {
     let key = text::token();
     let (info, rx) = {
@@ -245,6 +285,12 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
         );
         (info, rx)
     };
+    let mut guard = Unanswered {
+        shared: shared.clone(),
+        key: key.clone(),
+        session: info.id.clone(),
+        armed: true,
+    };
     shared.broker.notify(Event::SessionOpened {
         session: info.id.clone(),
         family: family.into(),
@@ -256,7 +302,11 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
         r = work => r,
     };
     match result {
-        Ok(response) => deliver(shared, &key, &info, id, response, Some(&key)),
+        Ok(response) => {
+            let r = deliver(shared, &key, &info, id, response, Some(&key));
+            guard.armed = !r.headers().contains_key(SESSION);
+            r
+        }
         Err(refusal) => {
             let mut after = After::default();
             {
@@ -270,7 +320,7 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
 }
 
 pub(crate) fn get(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
-    if let Err(r) = authenticate(shared, headers) {
+    if let Err(r) = authenticate(shared, headers, false) {
         return r;
     }
     let mut r = error(StatusCode::METHOD_NOT_ALLOWED, "no_stream");
@@ -280,7 +330,7 @@ pub(crate) fn get(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
 }
 
 pub(crate) fn delete(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
-    let family = match authenticate(shared, headers) {
+    let family = match authenticate(shared, headers, false) {
         Ok(f) => f,
         Err(r) => return r,
     };

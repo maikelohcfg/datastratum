@@ -459,6 +459,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
                 consumed: false,
                 successor: None,
                 replaced: Vec::new(),
+                last_used: now,
                 persisted,
             },
         );

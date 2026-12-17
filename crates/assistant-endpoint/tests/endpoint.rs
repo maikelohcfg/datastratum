@@ -4,7 +4,10 @@ mod common;
 use common::*;
 use datastratum_assistant_endpoint::*;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpStream};
 
 #[tokio::test]
@@ -1086,4 +1089,149 @@ async fn an_old_listed_token_after_a_new_rotation_revokes() {
         .refresh(&t.client, r2["refresh_token"].as_str().unwrap())
         .await;
     assert_eq!(live.json()["error"], "invalid_grant");
+}
+
+/// Sends an authenticated `initialize` and closes the connection before the answer.
+async fn abandon_initialize(f: &Fixture, token: &str) {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+        f.http.host(),
+        body.len()
+    );
+    let mut s = TcpStream::connect(f.http.addr).await.unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
+    // Wait until the broker has the session, then go away.
+    for _ in 0..100 {
+        if !f.endpoint.sessions().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        !f.endpoint.sessions().is_empty(),
+        "the initialize never reached the broker"
+    );
+    drop(s);
+}
+
+async fn until_no_sessions(f: &Fixture) {
+    for _ in 0..200 {
+        if f.endpoint.sessions().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{} sessions remain", f.endpoint.sessions().len());
+}
+
+#[tokio::test]
+async fn an_abandoned_initialize_leaves_no_session() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    f.broker.open_slow.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        abandon_initialize(&f, &t.access).await;
+        until_no_sessions(&f).await;
+    }
+    let closed = f.broker.closed.lock().unwrap().clone();
+    assert_eq!(closed.len(), 3);
+    assert!(closed.iter().all(|(_, r)| *r == Ended::Client));
+    // Abandoned opens do not use up the per-family session limit, and trust remains.
+    f.broker.open_slow.store(false, Ordering::SeqCst);
+    assert_eq!(f.endpoint.families().len(), 1);
+    f.session(&t.access).await;
+}
+
+#[tokio::test]
+async fn an_abandoned_initialize_ends_session_only_trust() {
+    let f = fixture().await;
+    let t = f.login(Trust::SessionOnly).await;
+    f.broker.open_slow.store(true, Ordering::SeqCst);
+    abandon_initialize(&f, &t.access).await;
+    until_no_sessions(&f).await;
+    // The one session it allowed has ended, visibly, and so has the trust.
+    assert_eq!(f.broker.closed.lock().unwrap().len(), 1);
+    assert!(f.endpoint.families().is_empty());
+    assert_eq!(f.initialize(&t.access).await.status, 401);
+}
+
+#[tokio::test]
+async fn an_initialize_answer_over_the_limit_leaves_no_session() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    f.broker.open_big.store(true, Ordering::SeqCst);
+    let r = f.initialize(&t.access).await;
+    assert_eq!(r.json()["error"]["message"], "response_too_large");
+    assert!(r.header("mcp-session-id").is_none());
+    assert!(f.endpoint.sessions().is_empty());
+    assert_eq!(f.broker.closed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_revocation_removal_does_not_return_after_restart() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(Limits::default(), store.clone(), 0).await;
+    let port = f.http.addr.port();
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    store.fail_removals(true);
+    assert!(f.endpoint.revoke_family(&family).is_err());
+    // The record stays, but marked revoked before the removal was attempted.
+    assert!(store.records().iter().all(|r| r.revoked));
+    f.endpoint.stop().await;
+    let g = fixture_with(Limits::default(), store.clone(), port).await;
+    assert!(g.endpoint.families().is_empty());
+    assert_eq!(
+        g.refresh(&t.client, &t.refresh).await.json()["error"],
+        "invalid_grant"
+    );
+    assert_eq!(g.initialize(&t.access).await.status, 401);
+    store.fail_removals(false);
+    g.sweep().await;
+    assert!(store.records().is_empty());
+}
+
+#[tokio::test]
+async fn session_only_trust_ends_when_idle() {
+    // Access tokens outlive the idle limit here, so only idleness can end the trust.
+    let limits = Limits {
+        access_ttl: Duration::from_secs(4 * 60 * 60),
+        ..Limits::default()
+    };
+    let f = fixture_with(limits, Arc::new(MemoryStore::default()), 0).await;
+    let t = f.login(Trust::SessionOnly).await;
+    let sid = f.session(&t.access).await;
+    // Requests keep it alive.
+    f.clock.advance(Duration::from_secs(50 * 60));
+    assert_eq!(f.call(&t.access, &sid, "ping").await.status, 200);
+    f.clock.advance(Duration::from_secs(50 * 60));
+    f.sweep().await;
+    assert_eq!(f.endpoint.families().len(), 1);
+    // A refresh is not use.
+    let r = f.refresh(&t.client, &t.refresh).await.json();
+    let access = r["access_token"].as_str().unwrap().to_owned();
+    f.clock.advance(Duration::from_secs(11 * 60));
+    f.sweep().await;
+    assert!(f.endpoint.families().is_empty());
+    let closed = f.broker.closed.lock().unwrap().clone();
+    assert_eq!(closed, vec![(closed[0].0.clone(), Ended::TrustEnded)]);
+    assert_eq!(f.call(&access, &sid, "ping").await.status, 401);
+    assert!(
+        f.broker
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::FamilyEnded { reason: "idle", .. }))
+    );
+}
+
+#[tokio::test]
+async fn unused_session_only_trust_ends_when_idle() {
+    let f = fixture().await;
+    f.login(Trust::SessionOnly).await;
+    f.clock.advance(Duration::from_secs(61 * 60));
+    f.sweep().await;
+    assert!(f.endpoint.families().is_empty());
 }

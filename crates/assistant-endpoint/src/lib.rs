@@ -40,6 +40,8 @@ pub struct Limits {
     pub refresh_grace: Duration,
     pub day: Duration,
     pub sessions_per_family: usize,
+    /// Session-only trust ends after this long without an MCP request.
+    pub session_only_idle: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -59,6 +61,7 @@ impl Default for Limits {
             refresh_grace: Duration::from_secs(30),
             day: Duration::from_secs(24 * 60 * 60),
             sessions_per_family: 16,
+            session_only_idle: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -157,6 +160,11 @@ pub enum Event {
         reason: Ended,
     },
     StoreFailed {
+        family: String,
+    },
+    /// Neither the removal nor the revoked marker of a revoked family could be written:
+    /// the family would come back after a restart until the removal is retried.
+    RevocationNotDurable {
         family: String,
     },
 }
