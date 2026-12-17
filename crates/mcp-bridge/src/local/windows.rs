@@ -148,7 +148,12 @@ impl Listener {
         })
     }
     pub(crate) async fn accept(&mut self) -> io::Result<ServerSocket> {
-        self.next.connect().await?;
+        if let Err(error) = self.next.connect().await {
+            // A client that failed on this instance can leave it unusable.
+            // Never wait on it again: replace it, then report the error.
+            self.next = self.endpoint.instance(false)?;
+            return Err(error);
+        }
         let next = self.endpoint.instance(false)?;
         let socket = std::mem::replace(&mut self.next, next);
         verify(socket.as_raw_handle(), true)?;
