@@ -7,7 +7,7 @@ import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { useAiContext } from "./use-ai-context";
 import { emptyIndexQuery, IndexFields, SavedProposals, validIndexQuery } from "./ai-index-context";
 import { IndexPlan } from "./index-plan";
-import AiProviderSettingsDialog, { Badges } from "./ai-provider-settings";
+import AiProviderSettingsDialog, { Badges, forwards, forwardsText } from "./ai-provider-settings";
 import "./ai-context.css";
 
 const text = (s: string) => catalogText(s).text;
@@ -56,7 +56,7 @@ function Panel({ title, body, children }: { title: string; body?: string; childr
 function Facts({ recipient, object, role, revision }: { recipient?: AiRecipient; object: string; role: string; revision: number }) {
   return <div className="ai-facts">
     <div><small>Recipient</small><strong>{recipient ? text(recipient.label) + " · " + text(recipient.model) : "Select a recipient"}</strong>
-      {recipient && <code>{text(recipient.endpoint)}</code>}{recipient && <Badges local={recipient.local} experimental={recipient.experimental}/>}</div>
+      {recipient && <code>{text(recipient.endpoint)}</code>}{recipient && <Badges local={recipient.local} experimental={recipient.experimental} endpoint={recipient.endpoint}/>}</div>
     <div><small>Selected object</small><strong>{object}</strong><code>{role} · Revision {revision}</code></div>
   </div>;
 }
@@ -199,6 +199,7 @@ export default function AiContextWorkspace({ target, schema, table, active, open
   const route = recipient?.kind === "codex"
     ? "Experimental. This request goes to your installed Codex CLI, which adds its own instructions and sends it to OpenAI under your Codex account. Its retention policy applies. Codex commands and file changes are declined."
     : recipient?.local ? "The recipient is a loopback endpoint on this device."
+    : recipient && forwards(recipient.local, recipient.endpoint) ? forwardsText + " Treat this request as one that can leave this device."
     : "This request sends the displayed content to your remote provider. Its retention policy applies.";
 
   return <div className="ai-scroll"><div className="ai-layout">
@@ -232,7 +233,7 @@ export default function AiContextWorkspace({ target, schema, table, active, open
               <label htmlFor={formId + "-provider"}>Provider and model</label>
               <select id={formId + "-provider"} value={recipient?.id ?? ""} disabled={busy} onChange={e => setRecipientId(e.target.value)}>
                 {!recipient && <option value="">Select a recipient</option>}
-                {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}{r.local ? "" : " · leaves this device"}{r.experimental ? " · experimental" : ""}</option>)}</select>
+                {entry.recipients.map(r => <option key={r.id} value={r.id} disabled={localOnly && !r.local}>{text(r.label)} · {text(r.model)}{r.local ? "" : forwards(r.local, r.endpoint) ? " · local endpoint, may forward" : " · leaves this device"}{r.experimental ? " · experimental" : ""}</option>)}</select>
               <label htmlFor={formId + "-task"}>Assistant task</label><select id={formId + "-task"} value={task} disabled={busy} onChange={e=>changeTask(e.target.value as AiTask)}>
                 <option value="explain">Explain column metadata</option><option value="draft">Draft a query</option><option value="index">Investigate a query for an index</option>
                 <option value="explore">Explore related tables</option></select>

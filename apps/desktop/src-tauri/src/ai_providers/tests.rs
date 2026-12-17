@@ -102,9 +102,11 @@ fn changing_the_endpoint_deletes_the_key_so_it_cannot_be_redirected() {
 }
 
 #[test]
-fn local_only_hides_off_device_providers_and_keeps_loopback_ones() {
+fn local_only_keeps_loopback_ollama_and_refuses_endpoints_that_may_forward() {
     let directory = tempfile::tempdir().unwrap();
     let r = registry(directory.path());
+    // A loopback OpenAI-compatible endpoint can be a gateway or a tunnel: it may run without a key,
+    // but DataStratum cannot see where it forwards requests, so it is not local.
     r.save_draft(draft(
         OpenAiCompatible,
         "http://127.0.0.1:1234/v1",
@@ -114,21 +116,30 @@ fn local_only_hides_off_device_providers_and_keeps_loopback_ones() {
     let codex = fake_codex(directory.path());
     r.save_draft(draft(Codex, codex.to_str().unwrap(), "gpt-fixture"))
         .unwrap();
+    // A loopback Ollama endpoint has its model checked to be local before every request.
+    r.save_draft(draft(Ollama, "http://127.0.0.1:11434", "qwen2.5:1.5b"))
+        .unwrap();
     let settings = r.list().unwrap();
     assert_eq!(settings.providers[0].key, AiKeyStatus::Optional);
-    assert!(settings.providers[0].local && settings.providers[0].available);
+    assert!(!settings.providers[0].local && settings.providers[0].available);
     assert!(settings.providers[1].experimental && !settings.providers[1].local);
     assert_eq!(settings.providers[1].key, AiKeyStatus::NotRequired);
-    assert_eq!(r.usable().1.len(), 2);
+    assert!(settings.providers[2].local && settings.providers[2].available);
+    assert_eq!(r.usable().1.len(), 3);
     let settings = r.set_local_only(true).unwrap();
+    // A saved forwarding endpoint is refused with the reason, never used silently.
+    assert!(!settings.providers[0].available);
+    assert_eq!(settings.providers[0].status, FORWARDS_LOCAL_ONLY);
     assert_eq!(
         settings.providers[1].status,
         "Hidden by the local-only setting."
     );
+    assert!(settings.providers[2].available);
     let (local_only, usable) = r.usable();
     assert!(local_only);
     assert_eq!(usable.len(), 1);
     assert!(usable[0].descriptor.local);
+    assert_eq!(usable[0].descriptor.kind, Ollama);
     // Settings persist across a restart; session keys do not.
     let reopened = registry(directory.path());
     assert!(reopened.list().unwrap().local_only);
@@ -211,7 +222,8 @@ async fn a_configured_provider_route_sends_the_reviewed_bytes_with_its_native_ke
     let (_, mut usable) = r.usable();
     let route = usable.remove(0);
     assert_eq!(route.descriptor.kind, OpenAiCompatible);
-    assert!(route.descriptor.local && !route.descriptor.experimental);
+    // A loopback OpenAI-compatible endpoint may forward requests, so it is not labelled local.
+    assert!(!route.descriptor.local && !route.descriptor.experimental);
     let scope = Scope {
         object: "public.orders".into(),
         columns: vec!["id".into()],

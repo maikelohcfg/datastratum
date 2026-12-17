@@ -43,7 +43,9 @@ pub struct AiProviderEntry {
     pub endpoint: String,
     /// The selected model. Empty until the user picks one.
     pub model: String,
-    /// True only when requests stay on this device (a literal loopback address).
+    /// True only when requests are known to stay on this device: a literal loopback Ollama
+    /// address, whose model is checked to be local before each request. A loopback
+    /// OpenAI-compatible endpoint is not, because it can forward requests.
     pub local: bool,
     pub experimental: bool,
     pub key: AiKeyStatus,
