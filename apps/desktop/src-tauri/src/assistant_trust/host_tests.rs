@@ -966,3 +966,234 @@ fn trust_never_widens_database_access() {
         host.shutdown().await;
     });
 }
+
+/// The installed Codex CLI and the real companion against this host and the real client
+/// registry. The test types the code; the desktop's own window is not involved.
+#[cfg(unix)]
+#[test]
+#[ignore = "Run scripts/mcp_trust_acceptance.py with the Codex CLI installed"]
+fn stock_codex_reconnects_on_trust() {
+    use crate::{
+        editor_commands::test_invoke,
+        mcp_clients::{self as mcp, McpClients, trusted_links},
+        sqlite_file_ipc_tests::{Desktop, request},
+        workbench::Workbench,
+        workspaces::{Scoped, Workspaces},
+    };
+    use datastratum_core::{
+        McpAccessOptions, McpAssistantTrust, RestrictedReadCaps, SqliteFileIntent,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    use tauri::Manager;
+
+    let root = std::path::PathBuf::from(std::env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/mcp_trust_acceptance.py");
+    let mut child = Command::new("python3")
+        .arg(script)
+        .arg("--agent")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut agent = |request: Value| {
+        writeln!(input, "{request}").unwrap();
+        let mut line = String::new();
+        assert!(
+            output.read_line(&mut line).unwrap() > 0,
+            "The agent stopped"
+        );
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    macro_rules! call {
+        ($thread:expr, $tool:expr, $arguments:expr) => {
+            agent(json!({"op":"call","thread":$thread,"tool":$tool,"arguments":$arguments}))
+        };
+        ($thread:expr) => {
+            call!($thread, "get_session_context", json!({}))
+        };
+    }
+
+    let desktop = Desktop::new();
+    let path = root.join("trusted-fixture.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES(73);")
+        .unwrap();
+    let pick = desktop.capture(&path, SqliteFileIntent::Open);
+    let opened = test_invoke(
+        &desktop.main,
+        "sqlite_file_admit",
+        request(&pick, "read_only"),
+    )
+    .unwrap();
+    let database = opened["receipt"]["sessionId"].as_str().unwrap().to_owned();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    desktop.app.manage(McpClients::new(state.clone()));
+    let app = || desktop.app.handle().clone();
+    mcp::start_mcp_host(app());
+    let clients = desktop.app.state::<McpClients>();
+    let workspace = desktop.app.state::<Workspaces>().sole().key();
+    let workbench = || Scoped::<Workbench>::sole(&desktop.app);
+
+    tauri::async_runtime::block_on(async {
+        let start = || async {
+            let host = AssistantTrust::new(state.clone());
+            host.link(trusted_links(app()));
+            host.launch().await;
+            host
+        };
+        let host = start().await;
+        let port = host.set_enabled(true).await.port.unwrap();
+
+        // Sign in once. Two conversations then connect without a code or a database.
+        let shown = agent(json!({"op":"login","port":port}));
+        let login = shown["login"].as_str().unwrap();
+        host.approve(
+            login,
+            shown["code"].as_str().unwrap(),
+            McpAssistantTrust::Day,
+        )
+        .await;
+        assert_eq!(agent(json!({"op":"finish"}))["signedIn"], true);
+        agent(json!({"op":"start","name":"one","home":"trusted"}));
+        for thread in ["a", "b"] {
+            agent(json!({"op":"thread","name":"one","thread":thread}));
+            assert_eq!(call!(thread)["connections"], json!([]));
+        }
+        let trusts = host.state().await.trusts;
+        assert_eq!((trusts.len(), trusts[0].sessions.len()), (1, 2));
+        let trust = trusts[0].id.clone();
+
+        // Grant one database to one conversation. The session that can use it is A or B.
+        let client = clients.listed_clients()[0].clone();
+        let scope = mcp::mcp_access_inspect(
+            app(),
+            workbench(),
+            client.id.clone(),
+            workspace.to_string(),
+            database,
+        )
+        .await
+        .unwrap();
+        let options = McpAccessOptions {
+            permissions: None,
+            capabilities: vec!["schema".into(), "sql".into()],
+            objects: None,
+            minutes: 15.into(),
+            caps: RestrictedReadCaps::default(),
+            automatic_release: false,
+        };
+        let review = mcp::mcp_access_review(
+            app(),
+            workbench(),
+            client.id.clone(),
+            scope.id,
+            options,
+            None,
+        )
+        .await
+        .unwrap();
+        let grant = mcp::mcp_access_grant(app(), workbench(), client.id, review.id, true, false)
+            .await
+            .unwrap();
+        let sql = json!({"grant":grant.sql_grant_id.clone().unwrap(),"sql":"SELECT id FROM items"});
+        let has_access = |context: &Value| context["connections"].as_array().unwrap().len() == 1;
+        let (with, without) = if has_access(&call!("a")) {
+            ("a", "b")
+        } else {
+            ("b", "a")
+        };
+        assert!(has_access(&call!(with)) && !has_access(&call!(without)));
+        let held = call!(with, "execute_read_query", sql.clone());
+        assert_eq!(held["status"], "pending_review", "{held}");
+        let result = held["result"].as_str().unwrap().to_owned();
+        mcp::mcp_sql_release(app(), result.clone()).await.unwrap();
+        let released = call!(with, "get_query_result", json!({"result":result}));
+        assert!(released["rows"].to_string().contains("73"), "{released}");
+        let refused = call!(without, "execute_read_query", sql.clone());
+        assert!(refused["status"].is_null() && refused["rows"].is_null());
+
+        // The grant expires. The conversation stays connected and trusted.
+        clients.expire_access(&grant.id);
+        let refused = call!(with, "execute_read_query", sql);
+        assert!(refused["status"].is_null() && refused["rows"].is_null());
+        assert_eq!(call!(with)["connections"], json!([]));
+        assert_eq!(host.state().await.trusts[0].sessions.len(), 2);
+
+        // End one session. The other one is the same session as before.
+        let ended = client.signed_in.unwrap().session_id;
+        let sessions = host.state().await.trusts[0].sessions.clone();
+        let kept = sessions.iter().find(|s| s.id != ended).unwrap().id.clone();
+        assert!(host.end_session(&ended).await);
+        let left = host.state().await.trusts[0].sessions.clone();
+        assert_eq!((left.len(), &left[0].id), (1, &kept));
+        assert_eq!(call!(without)["connections"], json!([]));
+        assert!(
+            host.state().await.trusts[0]
+                .sessions
+                .iter()
+                .any(|s| s.id == kept)
+        );
+
+        // The same name through the companion earns nothing: it still has to pair.
+        let companion = std::env::current_exe().unwrap();
+        let companion = companion
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("datastratum-mcp");
+        agent(json!({"op":"companion","command":companion,
+            "args":["serve","--transport","stdio","--state-dir",state]}));
+        agent(json!({"op":"start","name":"pairs","home":"paired"}));
+        agent(json!({"op":"thread","name":"pairs","thread":"p"}));
+        let asked = call!("p", "list_connections", json!({}));
+        assert!(asked["connections"].is_null(), "{asked}");
+        let pending = mcp::mcp_clients_state(app().state(), app().state(), app().state())
+            .await
+            .unwrap()
+            .pending;
+        assert_eq!(pending.len(), 1, "{asked}");
+        assert_eq!(host.state().await.trusts.len(), 1);
+        agent(json!({"op":"stop","name":"pairs"}));
+
+        // Codex and the endpoint start again. No new sign-in and no database.
+        agent(json!({"op":"stop","name":"one"}));
+        host.shutdown().await;
+        let host = start().await;
+        assert_eq!(host.state().await.endpoint.port, Some(port));
+        agent(json!({"op":"start","name":"two","home":"trusted"}));
+        for thread in ["c", "d"] {
+            agent(json!({"op":"thread","name":"two","thread":thread}));
+            assert_eq!(call!(thread)["connections"], json!([]));
+        }
+        let after = host.state().await;
+        assert!(after.logins.is_empty());
+        assert_eq!((after.trusts.len(), &after.trusts[0].id), (1, &trust));
+        assert_eq!(after.trusts[0].sessions.len(), 2);
+
+        // Revoking the trust ends both, and Codex cannot come back without signing in.
+        host.revoke_trust(&trust).await.unwrap();
+        assert!(host.state().await.trusts.is_empty());
+        for thread in ["c", "d"] {
+            assert!(call!(thread)["connections"].is_null());
+        }
+        agent(json!({"op":"stop","name":"two"}));
+        agent(json!({"op":"start","name":"three","home":"trusted"}));
+        agent(json!({"op":"thread","name":"three","thread":"e"}));
+        assert!(call!("e")["connections"].is_null());
+        assert!(host.state().await.trusts.is_empty());
+        agent(json!({"op":"stop","name":"three"}));
+        host.shutdown().await;
+    });
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    std::fs::write(root.join("passed"), b"").unwrap();
+}
