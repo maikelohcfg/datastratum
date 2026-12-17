@@ -215,6 +215,122 @@ fn reviewing_again_never_buys_more_guesses() {
     assert_eq!(r.ended_pairs()[0].outcome, "attemptsExhausted");
 }
 #[test]
+fn reviewing_a_valid_code_shows_the_same_code_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let session = peer(1, None).session;
+    r.opened(&c, now, &peer(1, None)).unwrap();
+    r.request_pairing(&c, now, &session).unwrap().unwrap();
+    let id = r.pending_views(&c, now)[0].id.clone();
+    r.review_pair(&c, now, &id).unwrap();
+    let shown = |r: &mut Registry| {
+        std::iter::from_fn(|| r.pairing_notice(&session))
+            .filter_map(|n| match n {
+                Notice::Show(code) => Some(code),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = shown(&mut r);
+    assert_eq!(first.len(), 1);
+    assert!(
+        r.confirm(
+            &id,
+            if first[0] == "000000" {
+                "000001"
+            } else {
+                "000000"
+            }
+        )
+        .is_err()
+    );
+    // The operator closed the window; Review request shows the same code
+    // again, with the same deadline, attempts and code count.
+    let before = r.pending_views(&c, later(now, 30))[0].clone();
+    r.review_pair(&c, later(now, 30), &id).unwrap();
+    // Two quick reviews send the code once.
+    r.review_pair(&c, later(now, 31), &id).unwrap();
+    assert_eq!(shown(&mut r), first);
+    let after = r.pending_views(&c, later(now, 30))[0].clone();
+    assert_eq!(after.attempts_left, 2);
+    assert_eq!(after.attempts_left, before.attempts_left);
+    assert_eq!(after.code_remaining_seconds, before.code_remaining_seconds);
+    assert_eq!(r.pairs[&id].codes, 1);
+    assert!(shown(&mut r).is_empty(), "nothing more until asked again");
+}
+#[test]
+fn ten_wrong_codes_across_requests_pause_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let wrong = |code: &str| if code == "000000" { "000001" } else { "000000" };
+    let mut request = |r: &mut Registry, n: u8| {
+        let p = labelled(n, &format!("Cycle {n}"));
+        r.opened(&c, now, &p).unwrap();
+        r.request_pairing(&c, now, &p.session).unwrap().unwrap();
+        let id = r
+            .pairs
+            .values()
+            .find(|pair| pair.session == p.session)
+            .unwrap()
+            .view
+            .id
+            .clone();
+        r.review_pair(&c, now, &id).unwrap();
+        id
+    };
+    // Three requests use up their three wrong codes each: nine in all.
+    for n in 1..=3 {
+        let id = request(&mut r, n);
+        let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+        for _ in 0..3 {
+            assert!(r.confirm(&id, wrong(&code)).is_err());
+        }
+        assert!(!r.pairs.contains_key(&id));
+    }
+    // A fresh request may guess once more; the tenth wrong code pauses all
+    // pairing, even with the right code, and review shows nothing new.
+    let id = request(&mut r, 4);
+    let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+    assert!(r.confirm(&id, wrong(&code)).is_err());
+    assert_eq!(r.confirm(&id, &code).unwrap_err(), PAIRING_PAUSED);
+    assert_eq!(r.review_pair(&c, now, &id).unwrap_err(), PAIRING_PAUSED);
+    assert_eq!(r.pending_views(&c, now)[0].attempts_left, 2);
+    assert!(
+        r.store
+            .activity()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("Pairing paused after 10 incorrect codes"))
+    );
+    // Once the wrong codes are ten minutes old, pairing resumes.
+    r.prune(&c, now).unwrap();
+    r.prune(&c, later(now, 599)).unwrap();
+    assert_eq!(
+        r.review_pair(&c, later(now, 599), &id).unwrap_err(),
+        PAIRING_PAUSED
+    );
+    let resumed = later(now, 600);
+    r.prune(&c, resumed).unwrap();
+    let p = labelled(5, "Cycle 5");
+    r.opened(&c, resumed, &p).unwrap();
+    r.request_pairing(&c, resumed, &p.session).unwrap().unwrap();
+    let id = r
+        .pairs
+        .values()
+        .find(|pair| pair.session == p.session)
+        .unwrap()
+        .view
+        .id
+        .clone();
+    r.review_pair(&c, resumed, &id).unwrap();
+    let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+    r.confirm(&id, &code).unwrap();
+}
+#[test]
 fn rejection_and_flooding_are_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::open(dir.path()).unwrap();
@@ -1088,4 +1204,69 @@ fn repeated_discovery_cannot_push_out_disclosures_or_hide_live_summaries() {
             .any(|line| line.contains(&g.id[..8]))
     };
     assert!(listed(&std::collections::HashSet::from([g.id.clone()])));
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn the_approval_store_is_excluded_from_backups() {
+    use std::os::unix::ffi::OsStrExt;
+    let directory = tempfile::tempdir().unwrap();
+    Registry::open(directory.path()).unwrap();
+    // Temporary folders are excluded by location anyway, so check the
+    // attribute itself, which Time Machine honours wherever the store is.
+    let store = directory.path().join("external-mcp");
+    let path = std::ffi::CString::new(store.as_os_str().as_bytes()).unwrap();
+    let name = c"com.apple.metadata:com_apple_backup_excludeItem";
+    let mut value = [0u8; 128];
+    // SAFETY: NUL-terminated strings and a buffer of the stated length.
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    assert!(size > 0, "the store carries no backup exclusion");
+    let value = &value[..size as usize];
+    assert!(value.starts_with(b"bplist00"));
+    assert!(value.windows(17).any(|part| part == b"com.apple.backupd"));
+}
+#[test]
+fn an_ended_grant_with_sql_results_stays_listed_after_newer_discovery() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let session_only = grant(&clock, clock.now().unwrap());
+    store
+        .scoped(
+            &Audit::describe("assistant", &session_only),
+            "SQL result delivered to STDIO",
+            5,
+        )
+        .unwrap();
+    // Reconnects give a remembered assistant new grants, each with
+    // discovery; none of them is live and none disclosed rows.
+    for _ in 0..20 {
+        let other = grant(&clock, clock.now().unwrap());
+        store
+            .scoped(
+                &Audit::describe("assistant", &other),
+                "Discovery disclosure admitted",
+                0,
+            )
+            .unwrap();
+    }
+    let summaries: Vec<_> = store
+        .activity()
+        .unwrap()
+        .into_iter()
+        .filter(|line| line.starts_with("Summary · "))
+        .collect();
+    assert_eq!(summaries.len(), 16);
+    assert!(
+        summaries[0].contains(&session_only.id[..8]) && summaries[0].contains("5 row(s)"),
+        "{summaries:?}"
+    );
 }

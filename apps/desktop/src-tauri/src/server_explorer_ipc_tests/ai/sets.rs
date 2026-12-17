@@ -413,7 +413,7 @@ fn paired_database_sets() {
         assert!(
             future["warnings"]
                 .to_string()
-                .contains("release SQL results automatically")
+                .contains("Databases that join later start with review of each result")
         );
     }
     let mut consent = confirm(&other, root, &future);
@@ -500,15 +500,22 @@ fn paired_database_sets() {
         assert_eq!(entry["expiresAt"], expanding["expiresAt"]);
         if future_sql {
             assert_eq!(ctx["sqlGrants"].as_array().unwrap().len(), 1);
-            assert_eq!(ctx["sqlGrants"][0]["automaticRelease"], true);
+            // A database that joins later starts with result review, even
+            // though the reviewed databases release automatically.
+            assert_eq!(ctx["sqlGrants"][0]["automaticRelease"], false);
             assert_eq!(ctx["sqlGrants"][0]["grant"], entry["sqlGrant"]);
             assert_eq!(ctx["sqlGrants"][0]["database"], "explorer_added");
             let grant = entry["sqlGrant"].as_str().unwrap().to_owned();
-            let page = payload(block_on(dynamic.sql(SqlTool::Execute {
+            let held = payload(block_on(dynamic.sql(SqlTool::Execute {
                 grant,
                 sql: "SELECT marker FROM activity".into(),
             })));
-            let result = page["result"].as_str().unwrap().to_owned();
+            assert!(held.get("rows").is_none(), "held for the operator");
+            let result = held["result"].as_str().unwrap().to_owned();
+            ipc("mcp_sql_release", json!({"resultId":result}));
+            let page = payload(block_on(dynamic.sql(SqlTool::Result {
+                result: result.clone(),
+            })));
             assert_eq!(page["database"], "explorer_added");
             assert!(page["rows"].to_string().contains("added"));
             block_on(dynamic.confirm_stdout(FlushReceipt::Sql(result))).unwrap();
