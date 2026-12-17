@@ -20,7 +20,7 @@ use tiberius::{Query, QueryItem};
 use tokio::{sync::watch, time::timeout};
 use value::{Binding, Statement};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
 const MAX_OFFSET: usize = 500_000;
 const MAX_GRID_ROWS: u16 = 1000;

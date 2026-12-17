@@ -23,7 +23,19 @@ use zeroize::Zeroize;
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 const EDITOR_RESPONSE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const PROBE_LIMIT: usize = 1024 * 1024;
+/// The longest statement deadline, used by exports.
+const EXPORT_DEADLINE: Duration = Duration::from_secs(120);
+/// The client's own stall timeout drops the connection without Attention.
+/// Keep it beyond every application deadline, so a deadline or a cancel
+/// sends Attention and settles the session first.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 type Tds = Client<Wire>;
+
+fn client_config() -> Config {
+    let mut config = Config::new();
+    config.command_timeout(Some(COMMAND_TIMEOUT));
+    config
+}
 
 pub struct Connect {
     pub host: String,
@@ -213,7 +225,7 @@ impl Session {
             return Err(Error::new(Kind::Invalid));
         }
         timeout(Duration::from_secs(10), async {
-            let mut config = Config::new();
+            let mut config = client_config();
             config.host(&input.host);
             config.port(input.port);
             config.database(&input.database);
@@ -423,15 +435,15 @@ impl Session {
             ..Error::new(Kind::Closed)
         })?;
         let (wire_limit, deadline) = match mode {
-            ScanMode::Compact => (RESPONSE_LIMIT, 30),
-            ScanMode::Editor => (EDITOR_RESPONSE_LIMIT, 30),
-            ScanMode::Export => (EDITOR_RESPONSE_LIMIT, 120),
+            ScanMode::Compact => (RESPONSE_LIMIT, Duration::from_secs(30)),
+            ScanMode::Editor => (EDITOR_RESPONSE_LIMIT, Duration::from_secs(30)),
+            ScanMode::Export => (EDITOR_RESPONSE_LIMIT, EXPORT_DEADLINE),
         };
         self.budget.reset(wire_limit);
         let mut completed_batches = 0;
         let mut result = tokio::select! {biased;
             ()=cancel_signal(&mut cancel)=>Err(Error::new(Kind::Cancelled)),
-            ()=tokio::time::sleep(Duration::from_secs(deadline))=>Err(Error::new(Kind::TimedOut)),
+            ()=tokio::time::sleep(deadline)=>Err(Error::new(Kind::TimedOut)),
             result=read::scan(&mut client,&self.identity,batches,&self.budget,&mut completed_batches,collection,receive)=>result,
         };
         let mut reusable = result
@@ -539,4 +551,17 @@ async fn observe(client: &mut Tds) -> Result<(Identity, Transaction), Error> {
         return Err(Error::new(Kind::Connection));
     }
     Ok((identity, transaction))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_stall_timeout_outlasts_every_application_deadline() {
+        // The vendored client's default would end an export before its deadline.
+        assert!(Config::new().get_command_timeout() < Some(EXPORT_DEADLINE));
+        let stall = client_config().get_command_timeout().unwrap();
+        assert!(stall > EXPORT_DEADLINE && stall > grid::READ_TIMEOUT);
+    }
 }
