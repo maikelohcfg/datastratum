@@ -194,7 +194,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
             if (field.value !== digits) field.value = digits;
             setComplete(digits.length === 6); }}/></label>
       <p id={limits} className="ai-pairing-limits">
-        {shown && <>{request.attemptsLeft} {request.attemptsLeft === 1 ? "attempt" : "attempts"} left · Code expires in <time>{clock(codeLeft ?? 0)}</time> · </>}
+        {shown && <>{request.attemptsLeft} {request.attemptsLeft === 1 ? "attempt" : "attempts"} left for this request · Code expires in <time>{clock(codeLeft ?? 0)}</time> · </>}
         Request ends in <time>{clock(remaining ?? 0)}</time></p>
       {problem && <p className="mcp-notice" role="alert">{problem}</p>}
       <div className="mcp-actions ai-pairing-actions">
@@ -203,7 +203,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
         <button type="button" ref={closer} disabled={busy} onClick={() => close()}>Close</button>
         <button className="mcp-primary" disabled={busy || !codeUsable || !complete}>Confirm pairing</button>
       </div>
-      <p className="ai-pairing-hint">{shown && codeUsable ? <>Code window closed? <button type="button" className="text-action" disabled={busy} onClick={() => void showCode(request.id)}>Show a new code</button>. </> : null}
+      <p className="ai-pairing-hint">{shown && codeUsable ? <>Code window closed? <button type="button" className="text-action" disabled={busy} onClick={() => void showCode(request.id)}>Show the code again</button>. </> : null}
         Close keeps the request waiting under AI integrations. Reject ends it.</p>
     </form>}
     {!request && <div className="mcp-actions"><button type="button" onClick={() => close()}>Close</button></div>}

@@ -21,7 +21,7 @@ function pairingFixture() {
       const existing = f.pending.find(p => p.id === id);
       if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
       else f.pending.push({ id, label, keyFingerprint: key(f.pending.length + f.clients.length + 1), clientKeyFingerprint: null,
-        remainingSeconds: 300, attemptsLeft: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: f.sequence++, dismissed: false, ...extra });
+        remainingSeconds: 300, attemptsLeft: 3, codes: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: f.sequence++, dismissed: false, ...extra });
       f.save();
     },
     // The host reports how a request ended, unless `outcome` is null.
@@ -55,7 +55,12 @@ function pairingFixture() {
       if (!p) throw "Request ended";
       if (cmd === "mcp_clients_review") {
         if (f.reviewFails) throw "The companion is unavailable.";
-        Object.assign(p, { phase: "codeShown", attemptsLeft: 3, codeRemainingSeconds: 60 });
+        // As the host: three wrong codes per request in total, at most five
+        // codes, and a code still shown is shown again rather than replaced.
+        if (p.phase === "codeShown" && p.codeRemainingSeconds > 0) return state();
+        if (p.codes >= 5) { f.end(p.id, false, "attemptsExhausted"); throw "This request has shown all its codes. Ask the assistant to request access again."; }
+        p.codes++;
+        Object.assign(p, { phase: "codeShown", codeRemainingSeconds: 60 });
       } else if (cmd === "mcp_clients_dismiss") p.dismissed = true;
       else if (cmd === "mcp_clients_reject") f.end(p.id, false, "rejected");
       else if (p.phase !== "codeShown") throw "No code is shown for this request.";
@@ -366,7 +371,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     // A waiting request gets its code only now; focus moves to the code field.
     await review(p).getByText(/A DataStratum window opened by Codex shows a six-digit code/).waitFor();
     await p.waitForFunction(() => document.activeElement?.getAttribute("inputmode") === "numeric");
-    await review(p).getByText(/3 attempts left · Code expires in \d:\d\d · Request ends in \d:\d\d/).waitFor();
+    await review(p).getByText(/3 attempts left for this request · Code expires in \d:\d\d · Request ends in \d:\d\d/).waitFor();
     assert(await review(p).getByRole("button", { name: "Reject request" }).isEnabled());
     assert(await review(p).getByRole("button", { name: "Close", exact: true }).isEnabled());
     await p.keyboard.type("000000");
@@ -399,7 +404,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
     await review(p).getByText(/shows a six-digit code/).waitFor();
     assert.equal((await calls(p, "mcp_clients_review")).filter(c => c.requestId === "r2").length, 1);
-    await review(p).getByRole("button", { name: "Show a new code" }).click();
+    await review(p).getByRole("button", { name: "Show the code again" }).click();
     await p.waitForFunction(() => window.pairFixture.calls.filter(c => c.cmd === "mcp_clients_review" && c.requestId === "r2").length === 2);
     await review(p).getByRole("button", { name: "Close", exact: true }).click();
     await fixture(p, () => { window.pairFixture.end("r2"); window.pairFixture.poll(); });
@@ -408,7 +413,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     // The review closes itself on each outcome with a short message.
     const outcomes = [
       ["rejected", "Request from Codex rejected. The assistant can ask again later."],
-      ["attempts", "The request from Codex ended after too many incorrect codes."],
+      ["attempts", "The request from Codex ended after too many incorrect codes or new codes."],
       ["expired", "The request from Codex expired. The assistant can ask again."],
       ["disconnected", "Codex disconnected before pairing finished."],
       ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
@@ -482,6 +487,12 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     assert.equal(await review(p).getByRole("group", { name: "1 request from Codex" }).getByRole("radio").count(), 1);
     await review(p).getByRole("button", { name: "Close", exact: true }).click();
     assert.equal(await p.evaluate(() => window.pairFixture.pending.length), 1);
+
+    // A request that has shown all its codes ends when asked for another.
+    await fixture(p, () => { const f = window.pairFixture; f.request("c5", "Cursor", { codes: 5 }); f.poll(); });
+    await notice(p, "Cursor").getByRole("button", { name: "Review request" }).click();
+    await notices(p).getByText("The request from Cursor ended after too many incorrect codes or new codes.").waitFor();
+    await review(p).waitFor({ state: "hidden" });
     console.log("Assistant request review passed · keyboard-only review, attempts and time, Escape keeps the request, closes on confirm, reject, expiry and disconnect, no auto-choice after the chosen request ends, no code in the renderer or markup.");
   } finally { await p.close(); }
 }
