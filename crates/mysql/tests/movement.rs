@@ -783,3 +783,124 @@ async fn triggers_hidden_from_the_account_block_writes() {
     ddl(&format!("DROP TABLE {NAME}")).await;
     ddl(&format!("DROP TABLE {NAME}_audit")).await;
 }
+
+const TRIGGERS: Option<&str> =
+    Some("The table has triggers or trigger metadata could not be checked.");
+
+async fn partial_parent(account: &str, table: &str) -> datastratum_mysql::MovementTable {
+    open_as(account)
+        .await
+        .movement_table(table)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Asserts that `account` sees the trigger and the hidden foreign key.
+async fn sees_everything(account: &str) {
+    let table = partial_parent(account, "partial_parent").await;
+    assert_eq!(table.write_blocker, TRIGGERS, "{account}");
+    assert!(table.unlisted_reference_columns.is_empty(), "{account}");
+    assert_eq!(table.update_references.len(), 1, "{account}");
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL 8.4 fixture with partial_revokes=ON and the ds_partial_* accounts and roles of the movement runner"]
+async fn partial_revokes_do_not_prove_trigger_or_foreign_key_visibility() {
+    if env::var("DS_TABLE_FAMILY").unwrap() != "mysql" {
+        return;
+    }
+    // Without a revoke, global grants show the trigger and the key, held
+    // directly, through an active role, or both. Members hold their write
+    // privileges on the database directly, as the table definition needs.
+    for account in [
+        "ds_partial_none",
+        "ds_partial_none_member",
+        "ds_partial_none_mixed",
+    ] {
+        sees_everything(account).await;
+    }
+    // A revoke on the table's schema hides the trigger, held directly or
+    // through the active role. The global TRIGGER grant proves nothing there.
+    for account in ["ds_partial_trigger", "ds_partial_trigger_member"] {
+        assert_eq!(
+            partial_parent(account, "partial_parent")
+                .await
+                .write_blocker,
+            Some(datastratum_mysql::HIDDEN_TRIGGERS),
+            "{account}"
+        );
+    }
+    // A revoke on another schema hides the referencing table there.
+    for account in ["ds_partial_fk", "ds_partial_fk_member"] {
+        let table = partial_parent(account, "partial_parent").await;
+        assert!(table.update_references.is_empty(), "{account}");
+        assert!(
+            table
+                .unlisted_reference_columns
+                .contains(&"code".to_owned()),
+            "{account}"
+        );
+    }
+    // A role's revoke does not restrict the account's own global grant.
+    // MySQL then shows no restriction, and the account sees everything.
+    sees_everything("ds_partial_trigger_mixed").await;
+    sees_everything("ds_partial_fk_mixed").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with the ds_process and ds_role_* accounts of the movement runner"]
+async fn active_roles_and_process_prove_metadata_visibility() {
+    // Global privileges through a role count while the role is active. The
+    // account holds its write privileges on the database directly, because
+    // the table definition is proven complete only from direct grants.
+    sees_everything("ds_role_member").await;
+    let inactive = partial_parent("ds_role_inactive", "partial_parent").await;
+    assert_eq!(
+        inactive.write_blocker,
+        Some(datastratum_mysql::HIDDEN_TRIGGERS)
+    );
+    assert!(inactive.update_references.is_empty());
+    assert!(
+        inactive
+            .unlisted_reference_columns
+            .contains(&"code".to_owned())
+    );
+    // PROCESS reads every InnoDB foreign key, so database grants suffice.
+    let process = partial_parent("ds_process", "partial_parent").await;
+    assert!(process.unlisted_reference_columns.is_empty());
+    let [reference] = process.update_references.as_slice() else {
+        panic!("{:?}", process.update_references);
+    };
+    assert_eq!(
+        (
+            reference.schema.as_str(),
+            reference.table.as_str(),
+            reference.constraint.as_str(),
+            reference.action.as_str(),
+            reference.columns.as_slice()
+        ),
+        (
+            "ds_hidden",
+            "partial_child",
+            "partial_follows",
+            "CASCADE",
+            ["code".to_owned()].as_slice()
+        )
+    );
+    // InnoDB encodes other characters in its dictionary names.
+    let odd = partial_parent("ds_process", "partial-parent$x").await;
+    assert!(odd.unlisted_reference_columns.is_empty());
+    let [reference] = odd.update_references.as_slice() else {
+        panic!("{:?}", odd.update_references);
+    };
+    assert_eq!(
+        (
+            reference.schema.as_str(),
+            reference.table.as_str(),
+            reference.constraint.as_str(),
+            reference.action.as_str()
+        ),
+        ("ds_hidden", "child-x", "odd-follows", "SET NULL")
+    );
+}

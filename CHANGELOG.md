@@ -10,6 +10,7 @@ Transfers now refuse writes that would silently change other tables or miss rows
 - Upsert and Update only stop when a foreign key with ON UPDATE CASCADE, SET NULL or SET DEFAULT references an assigned column. This applies to PostgreSQL, MySQL, MariaDB, SQLite and SQL Server.
 - PostgreSQL and SQL Server refuse source tables that row-level security filters.
 - MySQL, MariaDB and SQL Server block writes when the account cannot see whether the table has triggers.
+- On MySQL and MariaDB, privileges through active roles count, and a MySQL partial revoke stops a global privilege from proving that triggers or foreign keys are visible. An account with PROCESS can prove foreign keys from the InnoDB dictionary, so database-level grants are enough for Upsert and Update only.
 - SQL Server, like the other engines, no longer writes transfers into tables with triggers.
 - PostgreSQL table identity survives server restarts. Large PostgreSQL tables are read in bounded fetches.
 - Receipts with an unknown outcome are never pruned.

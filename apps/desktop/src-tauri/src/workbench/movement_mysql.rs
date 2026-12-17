@@ -275,7 +275,7 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
                 columns: reference.columns.clone(),
             })
             .chain((!native.unlisted_reference_columns.is_empty()).then(|| UpdateReference {
-                through: "foreign keys in tables this account cannot see. An account with a global privilege, such as SELECT on *.*, can list them".into(),
+                through: "foreign keys in tables this account cannot see. An account with PROCESS, or with a global privilege such as SELECT on *.* that no partial revoke restricts, can list them".into(),
                 columns: native.unlisted_reference_columns.clone(),
             }))
             .collect(),

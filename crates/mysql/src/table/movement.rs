@@ -1,4 +1,5 @@
 mod chunks;
+mod grants;
 
 use super::{
     CatalogObject, Family, MovementReadLimit, MysqlConnection, Res, TableError, TableFailure,
@@ -50,6 +51,7 @@ pub struct MovementTable {
     pub unlisted_reference_columns: Vec<String>,
     shape: Shape,
     packet_bytes: usize,
+    family: Option<Family>,
 }
 
 #[derive(Debug)]
@@ -62,12 +64,6 @@ pub struct MovementUpdateReference {
     pub columns: Vec<String>,
 }
 
-/// INFORMATION_SCHEMA lists a foreign key only when the account holds a
-/// privilege on the referencing table. A global table privilege shows them all.
-const LISTS_EVERY_TABLE: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=g.account \
-    AND PRIVILEGE_TYPE IN ('SELECT','INSERT','UPDATE','DELETE','CREATE','DROP','REFERENCES','INDEX','ALTER','CREATE VIEW','SHOW VIEW','TRIGGER')) \
-    FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
-              '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g";
 const UPDATE_REFERENCE_ROWS: usize = 1024;
 pub const HIDDEN_TRIGGERS: &str = "This account cannot see whether the table has triggers, which could change the copied rows or other tables. Use an account with the TRIGGER privilege on this table.";
 
@@ -163,7 +159,8 @@ async fn observed_table(
     let trigger: Option<u8> = conn.exec_first(
         "SELECT EXISTS(SELECT 1 FROM information_schema.TRIGGERS WHERE BINARY EVENT_OBJECT_SCHEMA=BINARY ? AND BINARY EVENT_OBJECT_TABLE=BINARY ?)", (database, name),
     ).await?;
-    let observes_triggers = observes_triggers(conn, database, name).await?;
+    let grants = grants::Grants::load(conn, family).await?;
+    let observes_triggers = observes_triggers(conn, database, name, grants.as_ref()).await?;
     // MariaDB renders implicit NULL defaults as the unquoted string NULL.
     // A literal text default of 'NULL' includes quotes in the same metadata.
     let implicit_nulls: Vec<String> = if family == Some(Family::Mariadb) {
@@ -185,7 +182,7 @@ async fn observed_table(
         Vec::new()
     };
     let (update_references, unlisted_reference_columns) =
-        update_references(conn, database, name).await?;
+        update_references(conn, family, database, name, grants.as_ref()).await?;
     // Tables without update actions keep the revision of earlier receipts.
     let references = if update_references.is_empty() && unlisted_reference_columns.is_empty() {
         String::new()
@@ -259,15 +256,25 @@ async fn observed_table(
         unlisted_reference_columns,
         shape,
         packet_bytes,
+        family,
     }))
 }
 
-/// INFORMATION_SCHEMA.TRIGGERS silently hides definitions when the account
+/// INFORMATION_SCHEMA.TRIGGERS silently hides definitions when the session
 /// lacks TRIGGER. An empty result alone cannot prove the table has none.
-async fn observes_triggers(conn: &mut Conn, database: &str, name: &str) -> Res<bool> {
+/// TRIGGER counts when granted on the table or schema, to the account or an
+/// active role, or globally without a partial revoke on the schema.
+async fn observes_triggers(
+    conn: &mut Conn,
+    database: &str,
+    name: &str,
+    grants: Option<&grants::Grants>,
+) -> Res<bool> {
+    if grants.is_some_and(|grants| grants.sees_triggers(database, name)) {
+        return Ok(true);
+    }
     let observed: Option<u8> = conn.exec_first(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' \
-         UNION ALL SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? \
+        "SELECT EXISTS(SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? \
          UNION ALL SELECT 1 FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE=g.account AND PRIVILEGE_TYPE='TRIGGER' AND BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ?) \
          FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
                    '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g",
@@ -278,8 +285,10 @@ async fn observes_triggers(conn: &mut Conn, database: &str, name: &str) -> Res<b
 
 async fn update_references(
     conn: &mut Conn,
+    family: Option<Family>,
     database: &str,
     name: &str,
+    grants: Option<&grants::Grants>,
 ) -> Res<(Vec<MovementUpdateReference>, Vec<String>)> {
     let rows: Vec<(String, String, String, String, String)> = conn
         .exec(
@@ -319,8 +328,28 @@ async fn update_references(
             }),
         }
     }
-    let lists_every_table: Option<u8> = conn.query_first(LISTS_EVERY_TABLE).await?;
-    let unlisted = if lists_every_table == Some(1) {
+    // PROCESS reads every InnoDB foreign key on the server. Otherwise a
+    // global table privilege lists them, unless a partial revoke on any
+    // schema can hide a referencing table there.
+    let dictionary = if grants.is_some_and(grants::Grants::reads_innodb_dictionary) {
+        grants::innodb_update_references(conn, family, database, name, UPDATE_REFERENCE_ROWS)
+            .await?
+    } else {
+        None
+    };
+    let unlisted = if let Some(found) = dictionary {
+        for reference in found {
+            let listed = references.iter().any(|known| {
+                known.schema.to_lowercase() == reference.schema.to_lowercase()
+                    && known.table.to_lowercase() == reference.table.to_lowercase()
+                    && known.constraint.to_lowercase() == reference.constraint.to_lowercase()
+            });
+            if !listed {
+                references.push(reference);
+            }
+        }
+        Vec::new()
+    } else if grants.is_some_and(grants::Grants::sees_every_table) {
         Vec::new()
     } else {
         // InnoDB requires an index whose leading columns are the referenced columns.
@@ -1403,7 +1432,8 @@ async fn migration_definition(conn: &mut Conn, table: &MovementTable) -> Res<Mov
         foreign_keys: vec![],
         issues: vec![],
     };
-    if !observes_triggers(conn, db, name).await? {
+    let grants = grants::Grants::load(conn, table.family).await?;
+    if !observes_triggers(conn, db, name, grants.as_ref()).await? {
         definition
             .issues
             .push("This account cannot confirm whether the table has native triggers.".into());
