@@ -125,6 +125,18 @@ export async function verifySavedSqlserver(browser,origin,watch){
     assert.deepEqual(await page.evaluate(()=>window.savedSqlServerCalls
       .filter(call=>["profile_connect","workspace_open_database","workspace_close"].includes(call.command))
       .map(call=>call.command)),["profile_connect","workspace_open_database"],"Browsing an existing session never implicitly reopens the server");
+    // Choosing the kept database in a transfer never signs the lost server in again.
+    const signIns=()=>page.evaluate(()=>window.savedSqlServerCalls.filter(call=>
+      ["profile_connect_saved","profile_credential"].includes(call.command)).length);
+    const signedIn=await signIns();
+    await button("Transfer data…").click();
+    const copy=page.getByRole("region",{name:"Transfer data",exact:true});
+    const sourceConnection=copy.getByLabel("Source connection",{exact:true});
+    const reporting=sourceConnection.locator("option",{hasText:"Reporting"});
+    await reporting.waitFor({state:"attached"});
+    await sourceConnection.selectOption({label:await reporting.innerText()});
+    await copy.getByLabel("Source database",{exact:true}).locator("option[value=finance]").waitFor({state:"attached"});
+    assert.equal(await signIns(),signedIn,"Picking a kept session resolves no credential");
     await page.evaluate(()=>{window.loseParent=false;});
     await saved.click();
     await kept.waitFor({state:"detached"});
