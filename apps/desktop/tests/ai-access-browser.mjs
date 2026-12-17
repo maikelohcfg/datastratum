@@ -191,6 +191,7 @@ async function verifyFirstOpenFromSqlite(browser, origin, watch) {
   try {
     await page.goto(origin);
     const receipt = page.getByRole("region", { name: "SQLite connection receipt" });
+    await receipt.getByText("Connection details", { exact: true }).click();
     await receipt.getByText("/fixture/assistant.sqlite", { exact: true }).waitFor();
     await button("Find a command").click();
     await button("AI integrations", page.getByRole("dialog", { name: "Command palette" })).click();
@@ -207,7 +208,8 @@ async function verifyFirstOpenFromSqlite(browser, origin, watch) {
     assert.equal(await integrations.getAttribute("aria-selected"), "true");
     assert.equal(await page.evaluate(() => window.host.calls.filter(call => call.cmd === "workspace_open").length), 1);
     const explorer = page.getByRole("complementary", { name: "Explorer", exact: true });
-    await explorer.getByRole("button", { name: /^assistant\.sqlite\s*Open$/ }).click();
+    // An open file starts expanded so its tables are one step away.
+    assert.equal(await explorer.getByRole("button", { name: /^assistant\.sqlite\s*Open$/ }).getAttribute("aria-expanded"), "true");
     await button("Connection details", explorer).click();
     await receipt.getByText("Read only", { exact: true }).waitFor();
     await integrations.click();
@@ -230,7 +232,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await page.goto(origin);
     await button("Find a command").click();
     await button("AI integrations", page.getByRole("dialog", { name: "Command palette" })).click();
-    const roster = page.getByRole("navigation", { name: "Client registrations" });
+    const roster = page.getByRole("region", { name: "Assistants", exact: true });
     await button(/Synthetic SQL assistant/, roster).click();
     await button("Choose database access").click();
     const wizard = page.getByRole("region", { name: "Share database access", exact: true });
@@ -299,7 +301,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     assert.equal(await dottedName.isChecked(), false);
     const duration = wizard.getByRole("combobox", { name: /^Access duration/ });
     await duration.selectOption("60");
-    await wizard.getByText("Ends at the time limit, on assistant or database disconnect, or on revocation.", { exact: true }).waitFor();
+    await wizard.getByText("Ends at the time limit, on assistant or database disconnect, or on revocation. Until revoked is offered only for an assistant with its own security key, and not for SQLite files.", { exact: true }).waitFor();
     assert.equal(await duration.locator('option[value="persistent"]').count(), 0);
     assert.equal(await duration.getByRole("option", { name: "8 hours", exact: true }).count(), 1);
     assert.equal(await duration.getByRole("option", { name: "No time limit for this session", exact: true }).count(), 1);
@@ -455,7 +457,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await sqlChoice.selectOption({ label: "Allow" });
     await reviewedRelease.selectOption({ label: "Share automatically" });
     await review.getByRole("combobox", { name: "Access duration", exact: true }).selectOption({ label: "No time limit for this session" });
-    await review.getByText("Ends on assistant or database disconnect, or revocation. Approve access again after reconnecting.", { exact: true }).waitFor();
+    await review.getByText("Ends on assistant or database disconnect, or revocation. Approve access again after reconnecting. Until revoked is offered only for an assistant with its own security key, and not for SQLite files.", { exact: true }).waitFor();
     await review.getByText(/bounded SQL results automatically/).waitFor();
     await review.getByText("Administrator login · Restricted SQL", { exact: true }).waitFor();
     assert(await administratorGrant.isEnabled());
@@ -518,7 +520,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await button("Change duration…").click();
     await editDuration.locator('option[value="persistent"]').waitFor({ state: "attached" });
     await editDuration.selectOption("persistent");
-    await page.getByText(/Only this verified assistant can resume with the same database open.*DataStratum never reopens the connection or retrieves credentials automatically/).waitFor();
+    await page.getByText(/Only this assistant, reconnecting with its saved key, can resume with the same database open.*DataStratum never reopens the connection or retrieves credentials automatically/).waitFor();
     await button("Save duration").click();
     await button("Change duration…").waitFor();
     const remembered = (await snapshot())[0];
@@ -534,11 +536,11 @@ export async function verifyAiAccess(browser, origin, watch) {
     });
     const rememberedSection = page.getByRole("heading", { name: "Remembered access", exact: true }).locator("..");
     await page.getByRole("heading", { name: "Bridge disconnected", exact: true }).waitFor();
-    await rememberedSection.getByText(/Until revoked · Waiting for the verified assistant/).waitFor();
+    await rememberedSection.getByText(/Until revoked · Waiting for this assistant to reconnect with its saved key/).waitFor();
     await shot("remembered-access-offline");
     const restore = button("Restore access", rememberedSection);
     assert.equal(await restore.count(), 0);
-    await rememberedSection.getByText("Reconnect the verified assistant to restore access.", { exact: true }).waitFor();
+    await rememberedSection.getByText("It returns without asking you when this assistant reconnects with its saved key.", { exact: true }).waitFor();
     assert.equal((await calls("mcp_access_restore")).length, 0);
     await page.evaluate(() => {
       window.accessFixture.reconnect();
@@ -828,7 +830,7 @@ export async function verifyAssistantInbox(browser, origin, watch) {
     }
     assert.equal((await nativeCalls("editor_start")).length,0);
     await status.click();
-    const roster = page.getByRole("navigation", { name: "Client registrations" });
+    const roster = page.getByRole("region", { name: "Assistants", exact: true });
     await button(roster, /Fixture assistant.*Manage/).click();
     const allowances = page.getByRole("heading", { name: "Allowed for this session", exact: true }).locator("..");
     const allowed = allowances.getByRole("listitem").filter({ hasText: "Explain a query plan" });
@@ -983,7 +985,7 @@ export async function verifyAiNativeChoices(browser,origin,watch) {
   await page.addInitScript({content:[multiHost,assistantEngineHost,requestHost].map(fn=>`(${fn.toString()})();`).join("")});
   const button=(parent,name)=>parent.getByRole("button",{name,exact:typeof name==="string"});
   const rail=page.getByRole("navigation",{name:"Workbench areas"});
-  const roster=page.getByRole("navigation",{name:"Client registrations"});
+  const roster=page.getByRole("region", { name: "Assistants", exact: true });
   const wizard=page.getByRole("region",{name:"Share database access"});
   const picker=wizard.getByRole("region",{name:"Database to share"});
   const connection=picker.getByRole("combobox",{name:/^Connection/});

@@ -39,8 +39,8 @@ export function mysqlNote(result: ProfileCheck, engine: Family, database: string
       + (identity.family ? "The server reported " + engineLabels[identity.family] + "." : message) + " The connection closed.", code, tone: "error", action: "endpoint" };
     case "database_mismatch": return { title: withCode("Selected database does not match"), message: (identity.database === null ? "The server selected no database."
       : "The server selected " + identity.database + " instead of " + database + ".") + " The connection closed.", code, tone: "error", action: "database" };
-    case "unknown": return { title: withCode("Server family unrecognized"), message: "The server reported an unrecognized distribution. The connection closed without choosing a dialect.", code, tone: "warn", action: "identity" };
-    case "conflicting": return { title: withCode("Server identity is inconclusive"), message: "The version and distribution point to different families. The connection closed.", code, tone: "warn", action: "identity" };
+    case "unknown": return { title: withCode("Server family unrecognized"), message: "DataStratum could not confirm whether this server is MySQL or MariaDB and closed the connection. Check the version and distribution in Identity details.", code, tone: "warn", action: "identity" };
+    case "conflicting": return { title: withCode("Server identity is inconclusive"), message: "The server reports both MySQL and MariaDB. DataStratum closed the connection. Check Identity details and confirm the host and port.", code, tone: "warn", action: "identity" };
   }
   if (status === "ok") return { title: "Server identity unavailable", message: "The native check did not confirm the configured family and database.", tone: "warn", action: "endpoint" };
   return { title: withCode("Connection check failed"), message, code, tone: "error", action: "endpoint" };

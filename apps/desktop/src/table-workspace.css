@@ -463,6 +463,35 @@
 .td-scroll {
   overflow: auto;
 }
+.td-change-preview {
+  margin-block: 10px;
+}
+.td-change-preview table {
+  table-layout: fixed;
+  font-size: 12px;
+}
+.td-change-preview td:last-child {
+  background: var(--tint);
+  color: var(--emphasis);
+}
+.td-change-preview em {
+  font-family: var(--sans);
+  color: var(--sub);
+}
+.td-review-row {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.td-review-row > summary {
+  font-weight: 600;
+}
+.td-statement > summary {
+  color: var(--emphasis);
+  margin-top: 10px;
+}
 .td-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

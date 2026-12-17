@@ -1,0 +1,83 @@
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "./native";
+import { CloseReview } from "./workbench";
+import { useUnfinishedWork } from "./window-work";
+
+type Review = { ticket: string; quit: boolean; windows: number };
+
+export function WindowCloseReview() {
+  const pending = useUnfinishedWork();
+  const [ready, setReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [review, setReview] = useState<Review | null>(null);
+  const [issue, setIssue] = useState("");
+  const deciding = useRef(false);
+  const reported = useRef(false);
+
+  useEffect(() => {
+    let label: string;
+    try { label = getCurrentWindow().label; } catch { return; } // Browser preview
+    let live = true;
+    const registration = listen<Review>("workbench-close-review", ({ payload }) => {
+      if (!live || deciding.current) return;
+      setIssue("");
+      setReview(payload);
+      // Confirm the question reached a working page. Without this, a repeated
+      // close or quit asks natively after a few seconds.
+      void invoke("workbench_window_acknowledge", { ticket: payload.ticket }).catch(() => {});
+    }, { target: label }).then(remove => {
+      if (live) setReady(true);
+      return remove;
+    }).catch(() => { if (live) setFailed(true); });
+    return () => { live = false; void registration.then(remove => remove?.()); };
+  }, [attempt]);
+
+  useLayoutEffect(() => {
+    if (!ready || failed || reported.current === pending) return;
+    // The synchronous native handler sees only transitions. No draft content,
+    // connection identifiers or per-keystroke messages cross the bridge.
+    reported.current = pending;
+    void invoke("workbench_window_changes", { pending }).catch(() => {
+      if (reported.current !== pending) return;
+      reported.current = !pending;
+      setFailed(true);
+    });
+  }, [ready, failed, pending]);
+
+  async function decide(discard: boolean) {
+    if (!review || deciding.current) return;
+    deciding.current = true;
+    try {
+      await invoke("workbench_window_decide", { ticket: review.ticket, discard });
+      setReview(null);
+    } catch {
+      setIssue("The window stayed open. Check your work and try closing again.");
+      setReview(null);
+    } finally {
+      deciding.current = false;
+    }
+  }
+
+  if (review) {
+    const scope = review.quit
+      ? (review.windows === 1 ? "one window" : review.windows + " windows")
+      : "this window";
+    return <CloseReview title={review.quit ? "Quit DataStratum?" : "Close this window?"}
+      body={`You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`}
+      action={review.quit ? "Discard and quit" : "Discard and close"}
+      dismiss={() => void decide(false)} apply={() => void decide(true)}/>;
+  }
+  if (failed && (pending || reported.current)) return <div className="window-work-warning" role="alert">
+    Save your work before closing. The window close check is unavailable.
+    <button className="sql-button" onClick={() => {
+      setFailed(false);
+      if (!ready) setAttempt(n => n + 1);
+    }}>Retry</button>
+  </div>;
+  return issue ? <div className="window-work-warning" role="status">{issue}
+    <button className="sql-button" onClick={() => setIssue("")}>Dismiss</button>
+  </div> : null;
+}

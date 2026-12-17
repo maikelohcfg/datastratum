@@ -26,7 +26,9 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
   }
   const identity = (c: Pick<McpClient,"label" | "keyFingerprint" | "clientKeyFingerprint">) =>
     typeof c.label === "string" && typeof c.keyFingerprint === "string" && (c.clientKeyFingerprint === null || typeof c.clientKeyFingerprint === "string");
-  check(view.pending.every(p => identity(p) && Number.isInteger(p.remainingSeconds) && Number.isInteger(p.attemptsLeft)));
+  check(view.pending.every(p => identity(p) && Number.isInteger(p.remainingSeconds) && Number.isInteger(p.attemptsLeft)
+    && (p.phase === "waiting" || p.phase === "codeShown") && (p.codeRemainingSeconds === null || Number.isInteger(p.codeRemainingSeconds))
+    && typeof p.group === "string" && Number.isInteger(p.sequence) && typeof p.dismissed === "boolean"));
   check(view.clients.every(c => identity(c) && typeof c.connected === "boolean" && typeof c.status === "string" && (!c.grant ||
     (Array.isArray(c.grant.columns) && c.grant.columns.length <= 3 && separate(c.grant.columns) && typeof c.grant.expiresAt === "string"))));
   for (const {comparison} of view.clients) {
@@ -68,6 +70,11 @@ export const mcpNative = {
   grantComparison: (clientId: string, reviewId: string, minutes: number, allowProposal: boolean) =>
     state("mcp_comparison_grant",{clientId,reviewId,minutes,allowProposal,consent:true}),
   revokeComparison: (clientId: string, grantId: string) => state("mcp_comparison_revoke",{clientId,grantId}),
+  // Pairing: review asks the request's own bridge to show a fresh code, which
+  // never comes back here. Reject ends the request; dismiss hides its notice.
+  review: (requestId: string) => state("mcp_clients_review", { requestId }),
+  reject: (requestId: string) => state("mcp_clients_reject", { requestId }),
+  dismiss: (requestId: string) => state("mcp_clients_dismiss", { requestId }),
   confirm: (requestId: string, code: string) => state("mcp_clients_confirm", { requestId, code }),
   decline: (requestId: string) => state("mcp_clients_decline", { requestId }),
   revoke: (clientId: string) => state("mcp_clients_revoke", { clientId }),

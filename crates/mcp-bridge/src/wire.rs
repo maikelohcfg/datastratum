@@ -1,6 +1,6 @@
 use super::{
-    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, FlushReceipt, Pairing, QueryTool,
-    RowTool, SqlTool, invalid,
+    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, FlushReceipt, Notice, Pairing,
+    QueryTool, RowTool, SqlTool, invalid,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{future::Future, io, time::Duration};
@@ -72,6 +72,8 @@ pub(crate) enum Request {
     Query(QueryTool),
     Change(ChangeTool),
     Sql(SqlTool),
+    /// Create, or reuse, this unpaired session's single pending pairing request.
+    Pair,
     Denied,
 }
 #[derive(Serialize, Deserialize)]
@@ -88,6 +90,10 @@ pub(crate) enum Reply {
     Query(Box<serde_json::value::RawValue>),
     Change(Box<serde_json::value::RawValue>),
     Sql(Box<serde_json::value::RawValue>),
+    /// The session's pairing request is pending. No code exists yet.
+    PairingPending,
+    /// Sent unsolicited, and only after PairingPending while the bridge sends nothing.
+    Notice(Notice),
 }
 
 pub(crate) fn encode_within(value: &impl Serialize, max: usize) -> io::Result<Vec<u8>> {

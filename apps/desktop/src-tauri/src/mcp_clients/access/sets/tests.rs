@@ -325,3 +325,21 @@ fn retiring_members_keeps_only_future_policies_and_preserves_exclusions() {
         })
         .unwrap();
 }
+
+#[test]
+fn databases_that_join_later_start_with_result_review() {
+    let mut future = selection(McpSetMode::Future);
+    future.defaults.capabilities.push("sql".into());
+    future.defaults.automatic_release = true;
+    let joined = commands::future_member_options(&future.defaults);
+    assert!(!joined.automatic_release);
+    assert_eq!(
+        serde_json::to_value(McpAccessOptions {
+            automatic_release: true,
+            ..joined
+        })
+        .unwrap(),
+        serde_json::to_value(&future.defaults).unwrap(),
+        "Only the release mode differs from the reviewed defaults"
+    );
+}

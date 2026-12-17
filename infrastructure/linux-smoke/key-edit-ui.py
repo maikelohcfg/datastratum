@@ -60,9 +60,7 @@ class Editor(saved.Profile):
         )
         self.action("Save profile")
         self.label("Profile saved")
-        self.action("Connect")
-        self.label("Ready to scan")
-        self.label(self.identity)
+        self.connect_browser()
         self.press("Start scan")
         self.select(KEY_LABEL + ", " + str(len(fixture.KEY)) + " bytes")
         self.shown("value-caption", "5 bytes returned")
@@ -102,7 +100,7 @@ class Editor(saved.Profile):
             lambda n: (
                 (n.get_attributes() or {}).get("id") == "replacement"
                 and n.get_text_iface() is not None
-                and n.get_text(0, 256) == base64.b64encode(proposal).decode()
+                and ui.Atspi.Text.get_text(n, 0, 256) == base64.b64encode(proposal).decode()
             ),
         )
         self.press("Stage change")
@@ -206,7 +204,7 @@ class Editor(saved.Profile):
         group = self.wait("fresh server observation", lambda n: n.get_name() == "Fresh key observation")
         read_bytes = self.wait(
             "observed complete byte sequence",
-            lambda n: n.get_text_iface() and n.get_text(0, 128).strip() == exact_hex(fixture.UNCERTAIN),
+            lambda n: n.get_text_iface() and ui.Atspi.Text.get_text(n, 0, 128).strip() == exact_hex(fixture.UNCERTAIN),
             group,
         )
         footer = self.wait(
@@ -244,7 +242,7 @@ class Editor(saved.Profile):
 
     def journal(self, mode, secret):
         with ui.state_database("profiles.sqlite") as db:
-            (profile,) = db.execute("SELECT id,revision FROM saved_profile").fetchall()
+            (profile,) = db.execute("SELECT id,revision FROM server_profile").fetchall()
         with ui.state_database("activity.sqlite") as db:
             writes = db.execute(
                 "SELECT o.connection_id,o.revision,o.session_id,o.state,e.affected_rows "

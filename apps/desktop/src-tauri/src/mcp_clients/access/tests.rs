@@ -22,17 +22,11 @@ pub(super) fn pair(clients: &McpClients, index: u8) -> (String, String) {
     };
     let client = clients
         .access(|registry, now| {
-            let Pairing::Code(code) = registry.opened(&clients.clock, now, &peer)? else {
-                panic!("expected a pairing code");
-            };
-            let id = registry
-                .pairs
-                .values()
-                .find(|pair| pair.session == peer.session)
-                .unwrap()
-                .view
-                .id
-                .clone();
+            assert!(matches!(
+                registry.opened(&clients.clock, now, &peer)?,
+                Pairing::Unpaired
+            ));
+            let (id, code) = registry.test_code(&clients.clock, now, &peer.session);
             registry.confirm(&id, &code)?;
             Ok(id)
         })

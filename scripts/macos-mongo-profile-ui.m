@@ -102,6 +102,12 @@ static void fillMongoProfile(NSDictionary *env) {
     profilePickCA(env[@"DS_PROOF_CA_SOURCE"], env[@"DS_PROOF_CA_DIGEST"]);
 }
 
+static void openSavedMongoCatalog(NSString *database) {
+    expandExplorerBranch(proofProfile);
+    expandExplorerBranch(database);
+    press(mongoControl(@"Collection catalog"));
+}
+
 static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
     NSDictionary *env = NSProcessInfo.processInfo.environment;
     NSString *source = env[@"DS_PROOF_CA_SOURCE"];
@@ -132,6 +138,7 @@ static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
     }
     step(@"Connecting independently and inspecting original BSON values");
     press(mongoControl(@"Connect"));
+    openSavedMongoCatalog(env[@"DS_MONGO_DATABASE"]);
     mongoOpen(@"activity");
     mongoDocument(1, 1);
     mongoField(@"wide", @"Int64", @"9007199254740993");

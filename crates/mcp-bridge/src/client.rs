@@ -1,6 +1,6 @@
 use crate::{
-    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Pairing,
-    QueryTool, RowTool, SqlTool, crypto, invalid, local::ClientSocket, wire::*,
+    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Notice,
+    Pairing, QueryTool, RowTool, SqlTool, crypto, invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -145,6 +145,38 @@ impl Client {
             _ => Err(invalid()),
         }
     }
+    /// Ask for, or keep, this session's single pending pairing request. It
+    /// returns at once; the decision arrives later through `notice`.
+    pub async fn request_pairing(&mut self) -> io::Result<Result<(), String>> {
+        match self.exchange(Request::Pair).await? {
+            Ok(Reply::PairingPending) => Ok(Ok(())),
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
+    /// Wait for the desktop's next instruction about the pending request. Only
+    /// valid while a request is pending and nothing else is sent.
+    pub async fn notice(&mut self) -> io::Result<Notice> {
+        if self.retired.is_some() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        match recv(&self.socket).await? {
+            Reply::Notice(Notice::Show(code))
+                if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                Ok(Notice::Show(code))
+            }
+            Reply::Notice(Notice::Ended(reason)) if valid_reason(&reason) => {
+                Ok(Notice::Ended(reason))
+            }
+            Reply::Notice(notice @ (Notice::Hide | Notice::Approved)) => Ok(notice),
+            Reply::Retired(code) if valid_reason(&code) => {
+                self.retired = Some(code);
+                Err(io::ErrorKind::ConnectionAborted.into())
+            }
+            _ => Err(invalid()),
+        }
+    }
     pub async fn confirm_row_stdout(&mut self, grant: String) -> io::Result<()> {
         self.confirm_stdout(FlushReceipt::Row(grant)).await
     }
@@ -196,6 +228,7 @@ impl Client {
             | Reply::Query(_)
             | Reply::Change(_)
             | Reply::Sql(_)
+            | Reply::PairingPending
             | Reply::RowRecorded) => Ok(Ok(value)),
             Reply::Denied(code) if valid_reason(&code) => Ok(Err(code)),
             Reply::Retired(code) if valid_reason(&code) => {

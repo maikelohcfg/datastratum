@@ -167,11 +167,16 @@ def exercise(binary, root, runner, screenshot):
                     raise RuntimeError("Receipt lacked one fresh session identifier: " + phase)
                 receipt_ids.update(candidates)
                 size = path.stat().st_size
-                for value in (title, path.name, path_str, mode, SQLITE_VERSION, "File location", "SQLite runtime", "File size at open", "Session"):
+                for value in (title, path.name, path_str, SQLITE_VERSION, "File location", "SQLite runtime", "Session"):
                     if value not in labels:
                         raise RuntimeError(f"Receipt omitted {value!r} in {phase}: {labels}")
-                if not any(re.fullmatch(rf"({size}|{size:,}) bytes", v) for v in labels):
-                    raise RuntimeError(f"Missing exact file size {size} on receipt: {labels}")
+                # WebKitGTK can expose the access paragraph as a single text
+                # node. Check the exact mode and byte count in either tree.
+                sizes = {f"{size} bytes", f"{size:,} bytes"}
+                separate = mode in labels and "File size at open" in labels and sizes.intersection(labels)
+                combined = any(f"{mode} · File size at open {value}" in labels for value in sizes)
+                if not (separate or combined):
+                    raise RuntimeError(f"Missing access mode or exact file size {size} on receipt: {labels}")
                 modes = descriptor_modes(pid, path)
                 if not modes or (mode == "Read only" and set(modes) != {"r"}) or (mode == "Read and write" and "u" not in modes):
                     raise RuntimeError(f"File descriptor access {modes} disagrees with {phase}: {mode}")
@@ -217,7 +222,7 @@ def exercise(binary, root, runner, screenshot):
     verify_sqlite(sample)
     profile_store = state / "profiles.sqlite"
     with closing(sqlite3.connect(profile_store.as_uri() + "?mode=ro", uri=True)) as db:
-        if db.execute("SELECT COUNT(*) FROM saved_profile").fetchone() != (0,):
+        if db.execute("SELECT COUNT(*) FROM server_profile").fetchone() != (0,):
             raise RuntimeError("The local SQLite session created a saved connection profile")
     if screenshot:
         shutil.copyfile(root / "receipt.png", screenshot)

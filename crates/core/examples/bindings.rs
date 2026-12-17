@@ -128,11 +128,11 @@ use datastratum_core::{
 use datastratum_core::{
     McpChangeGrant, McpChangeReceipt, McpChangeScope, McpClient, McpClientsState,
     McpComparisonGrant, McpComparisonOpen, McpComparisonReview, McpGrant, McpGrantBound,
-    McpGrantDuration, McpPending, McpPersistentAccess, McpQueryGrant, McpQueryOpen, McpQueryReview,
-    McpRowGrant, McpRowReview, McpRowScope, McpScope, McpSqlConnection, McpSqlGrant, McpSqlResult,
-    McpSqlReview, McpSqlState, RestrictedEngine, RestrictedExplain, RestrictedIdentity,
-    RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedReadResult,
-    RestrictedTruncation,
+    McpGrantDuration, McpPairingOutcome, McpPending, McpPersistentAccess, McpQueryGrant,
+    McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview, McpRowScope, McpScope,
+    McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState, RestrictedEngine,
+    RestrictedExplain, RestrictedIdentity, RestrictedReadCaps, RestrictedReadError,
+    RestrictedReadErrorKind, RestrictedReadResult, RestrictedTruncation,
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
@@ -205,6 +205,15 @@ use datastratum_core::{
 };
 
 fn main() -> io::Result<()> {
+    bindings(&env::args().skip(1).collect::<Vec<_>>())
+}
+
+#[test]
+fn checked_in_contract_is_current() -> io::Result<()> {
+    bindings(&["--check".to_owned()])
+}
+
+fn bindings(args: &[String]) -> io::Result<()> {
     let destination =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/index.ts");
     let config = Config::new();
@@ -240,6 +249,7 @@ fn main() -> io::Result<()> {
         McpAssistantSummary::decl(&config),
         McpInbox::decl(&config),
         McpPending::decl(&config),
+        McpPairingOutcome::decl(&config),
         McpGrant::decl(&config),
         McpComparisonReview::decl(&config),
         McpComparisonGrant::decl(&config),
@@ -778,8 +788,7 @@ fn main() -> io::Result<()> {
         }
     }
     output.push_str("\nexport type * from './sqlserver';\n");
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
+    match args {
         [] => {
             fs::create_dir_all(destination.parent().expect("bindings directory"))?;
             fs::write(destination, output)

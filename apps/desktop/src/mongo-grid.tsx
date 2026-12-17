@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   MongoDocumentSummary, MongoGridCell, MongoGridChange, MongoGridReceipt,
   MongoGridReview, MongoGridSort, MongoGridValue,
@@ -7,7 +7,8 @@ import { GridMore, isMenuKey, useGridActions, type GridAction } from "./grid-act
 import { useGridColumnOrder } from "./grid-column-order";
 import { Icon } from "./icons";
 import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection, type GridValueKind } from "./grid-edit-controls";
-import { GridDialog, PageCheckbox, useNativeGridReview } from "./nosql-grid-controls";
+import { GridDialog, PageCheckbox, useGridDraftGuard, useNativeGridReview, type GridDraftGuard } from "./nosql-grid-controls";
+import { scalarType } from "./mongo-filter";
 import { readError } from "./mongo-read";
 
 const tags: Record<string, string> = {
@@ -16,8 +17,8 @@ const tags: Record<string, string> = {
 };
 const scalarKinds = ["String", "Boolean", "Int32", "Int64", "Double", "Decimal128", "Date", "ObjectId", "Binary", "Null"];
 const maxSelection = 24;
-const editKind = (type: string): GridValueKind => type === "Boolean" ? "boolean" : ["Int32", "Int64"].includes(type)
-  ? "integer" : ["Double", "Decimal128", "Date"].includes(type) ? "decimal" : type === "Binary" ? "json" : "text";
+const editKind = (type: string): GridValueKind => type === "Boolean" ? "boolean" : ["Int32", "Int64", "Date"].includes(type)
+  ? "integer" : ["Double", "Decimal128"].includes(type) ? "decimal" : type === "Binary" ? "json" : "text";
 
 function decode(text: string, type: string) {
   if (type === "Date") return String(JSON.parse(text).$date.$numberLong);
@@ -34,6 +35,16 @@ function encode(value: string, type: string) {
   return value;
 }
 
+function draftError(entered: string, type: string) {
+  try { if (scalarType(entered) === type) return ""; }
+  catch (error) {
+    if (type === "Date") return "Enter UTC milliseconds as a signed 64-bit integer.";
+    if (type === "Int32" || type === "Int64") return "Enter a valid " + type + " integer.";
+    if (error instanceof Error) return error.message;
+  }
+  return "Enter a valid " + type + " value.";
+}
+
 type Mutations = ReturnType<typeof useMongoGrid>;
 export function useMongoGrid(sessionId: string) {
   return useNativeGridReview<MongoGridReview, MongoGridReceipt>("mongo", sessionId, reason =>
@@ -41,7 +52,7 @@ export function useMongoGrid(sessionId: string) {
 }
 
 export function MongoGridRows({ docs, before, busy, visible, writable, pageId, layoutSource, rowButton, inspect, stage,
-  findIdentity, filterField, sort, setSort, appliedField }: {
+  findIdentity, filterField, sort, setSort, appliedField, draftGuard, appliedUpdate }: {
   docs: MongoDocumentSummary[]; before: number; busy: boolean; visible: boolean; writable: boolean;
   pageId: string; layoutSource: string; appliedField?: string; sort: MongoGridSort | null;
   setSort: (sort: MongoGridSort | null) => void;
@@ -50,10 +61,30 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   inspect: (row: number) => void;
   stage: (change: MongoGridChange) => Promise<boolean>;
   findIdentity: (identity: string) => void;
+  draftGuard: GridDraftGuard;
+  appliedUpdate?: { index: number; reviewId: string };
 }) {
-  const [editing, setEditing] = useState<{ row: number; cell: MongoGridCell; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ row: number; cell: MongoGridCell; text: string; initial: string } | null>(null);
   const [draft, setDraft] = useState<Record<number, Record<string, string>>>({});
   const [error, setError] = useState("");
+  const errorId = useId();
+  const editInput = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(null);
+  const editCell = useRef<HTMLSpanElement>(null), restoreCell = useRef<HTMLSpanElement | null>(null);
+  const hasDraft = Object.values(draft).some(edits => Object.keys(edits).length > 0);
+  const unfinished = !!editing && editing.text !== editing.initial;
+  const { confirmation } = useGridDraftGuard(unfinished || hasDraft, () => {
+    setEditing(null); setDraft({}); setError("");
+  }, draftGuard);
+  useLayoutEffect(() => {
+    if (!editing && restoreCell.current) {
+      restoreCell.current.querySelector<HTMLButtonElement>("button")?.focus();
+      restoreCell.current = null;
+    }
+  }, [editing]);
+  useLayoutEffect(() => {
+    if (!appliedUpdate) return;
+    setDraft(previous => { const next = { ...previous }; delete next[appliedUpdate.index]; return next; });
+  }, [appliedUpdate?.reviewId]);
   const selection = useGridSelection();
   const rows = docs.map((_, i) => String(i));
   const fields = [...new Set(docs.flatMap(doc => doc.cells.map(cell => cell.field)))].filter(field => field !== "_id").slice(0, 12);
@@ -64,32 +95,47 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   const selected = rows.filter(key => selection.selected.has(key));
   const applicable = selected.length > 0 && selected.length <= maxSelection;
   const label = (index: number) => "Document " + (before + index + 1);
+  const draftValue = (row: number, name: string) => draft[row] && Object.hasOwn(draft[row], name) ? draft[row][name] : undefined;
   function start(row: number, cell: MongoGridCell) {
     if (busy || !writable || cell.editableEjson == null) return;
-    setError("");
-    setEditing({ row, cell, text: decode(draft[row]?.[cell.field] ?? cell.editableEjson, cell.nativeType) });
+    if (unfinished) { editInput.current?.focus(); return; }
+    openEditor(row, cell);
   }
-  function accept(direction: GridEditDirection) {
-    if (!editing) return;
+  function openEditor(row: number, cell: MongoGridCell) {
+    restoreCell.current = null;
+    setError("");
+    const text = decode(draftValue(row, cell.field) ?? cell.editableEjson!, cell.nativeType);
+    setEditing({ row, cell, text, initial: text });
+  }
+  function cancel() {
+    restoreCell.current = editCell.current;
+    setError("");
+    setEditing(null);
+  }
+  function accept(direction?: GridEditDirection) {
+    if (!editing || busy || !writable) return false;
     const { row, cell, text } = editing;
     const entered = encode(text, cell.nativeType);
-    // Native parsing enforces the exact representation and numeric bounds.
-    try { JSON.parse(entered); }
-    catch { setError("Enter a valid BSON value."); return; }
-    const edits = { ...draft[row] };
+    const issue = draftError(entered, cell.nativeType);
+    if (issue) { setError(issue); return false; }
+    const edits = { ...draft[row], [cell.field]: entered };
     if (entered === cell.editableEjson) delete edits[cell.field];
-    else edits[cell.field] = entered;
     setDraft({ ...draft, [row]: edits });
-    setEditing(null);
-    const col = columns.indexOf(cell.field);
-    const nextRow = direction === "down" ? row + 1 : row;
-    const nextCol = col + (direction === "forward" ? 1 : direction === "backward" ? -1 : 0);
-    const next = docs[nextRow]?.cells.find(field => field.field === columns[nextCol]);
-    if (next) start(nextRow, next);
+    if (direction === "down") {
+      const nextRow = docs.findIndex((doc, index) => index > row && doc.cells.some(field => field.field === cell.field && field.editableEjson != null));
+      if (nextRow !== -1) { openEditor(nextRow, docs[nextRow].cells.find(field => field.field === cell.field)!); return true; }
+    } else if (direction) {
+      const col = columns.indexOf(cell.field);
+      const candidates = direction === "forward" ? columns.slice(col + 1) : columns.slice(0, col).reverse();
+      const next = candidates.map(name => docs[row].cells.find(field => field.field === name)).find(field => field?.editableEjson != null);
+      if (next) { openEditor(row, next); return true; }
+    }
+    cancel();
+    return true;
   }
   function save(index: number) {
     const fields = Object.entries(draft[index] ?? {}).map(([field, valueEjson]) => ({ field, valueEjson }));
-    if (fields.length) void stage({ kind: "update", index, fields });
+    if (writable && !busy && !editing && fields.length) void stage({ kind: "update", index, fields });
   }
   function remove(indices: number[]) {
     if (writable && !busy) void stage({ kind: "delete", indices });
@@ -118,7 +164,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
     ];
     const cell = doc.cells.find(item => item.field === target.field);
     if (!cell) return [{ label: "Inspect document", run: () => inspect(row) }];
-    const exact = draft[row]?.[target.field] ?? cell.editableEjson;
+    const exact = draftValue(row, target.field) ?? cell.editableEjson;
     return [
       { label: "Inspect document", run: () => inspect(row) },
       ...(writable && cell.editableEjson != null ? [{ label: "Edit field", run: () => start(row, cell) }] : []),
@@ -150,10 +196,11 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
     <div className="nosql-grid-tools">
       <PageCheckbox label="Select documents on this page" checked={selected.length === rows.length} mixed={selected.length > 0 && selected.length < rows.length}
         disabled={busy} change={() => selection.togglePage(rows)}/>
-      <button className="mg-button" disabled={busy || !writable || !applicable} onClick={() => remove(selected.map(Number))}>Delete selected</button>
+      <button className="mg-button" disabled={busy || !writable || !applicable || !!editing} onClick={() => remove(selected.map(Number))}>Delete selected</button>
+      {hasDraft && <button type="button" className="mg-button" disabled={busy || !!editing} onClick={() => setDraft({})}>Discard document edits</button>}
       <small>{selected.length > maxSelection ? "Select up to 24 documents per review." : selected.length ? selected.length + " selected" : "F2 or double-click a cell to edit."}</small>
     </div>
-    {error && <p role="alert" className="nosql-mutation-status">{error}</p>}
+    {error && <p id={errorId} role="alert" className="nosql-mutation-status">{error}</p>}
     <div className="mongo-data-grid" data-grid-column-host role="grid" aria-label="Document fields">
       <div className="nosql-record-row mongo-data-title" role="row"><span className="nosql-row-checkbox" aria-hidden="true"> </span>
         {heading("_id")}
@@ -169,14 +216,17 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
               open={event => menu.open(event, { kind: "row", row })}/></span>
           {rowButton(doc, row)}
           {columns.map(field => {
-            const cell = doc.cells.find(cell => cell.field === field), dirty = draft[row]?.[field];
+            const cell = doc.cells.find(cell => cell.field === field), dirty = draftValue(row, field);
             const active = editing?.row === row && editing.cell.field === field;
-            return <span key={field} className="mongo-data-cell grid-cell-actions" role="gridcell" data-dirty={dirty != null}
+            return <span key={field} ref={active ? editCell : undefined} className="mongo-data-cell grid-cell-actions" role="gridcell" data-dirty={dirty != null}
               onContextMenu={event => { if (!active) menu.open(event, { kind: "cell", row, field }); }}>
-              {cell && (active ? <span onKeyDown={event => gridEditKey(event, { cancel: () => setEditing(null), accept })}>
+              {cell && (active ? <div className="nosql-cell-editor" onKeyDown={event => gridEditKey(event, { cancel, accept })}>
                 <GridValueInput label={field + " " + cell.nativeType} nativeType={cell.nativeType} kind={editKind(cell.nativeType)}
-                  value={editing.text} onChange={text => setEditing({ ...editing, text })} autoFocus maxLength={8192}/>
-              </span> : <button type="button" title={cell.nativeType + " · " + (dirty ?? cell.display)}
+                  value={editing.text} onChange={text => { setError(""); setEditing({ ...editing, text }); }} autoFocus maxLength={8192}
+                  disabled={busy || !writable} inputRef={editInput} invalid={!!error} describedBy={error ? errorId : undefined}/>
+                <div><button type="button" className="mg-button" disabled={busy || !writable} onClick={() => accept()}>Stage</button>
+                  <button type="button" className="mg-button" onClick={cancel}>Cancel edit</button></div>
+              </div> : <button type="button" title={cell.nativeType + " · " + (dirty ?? cell.display)}
                 aria-label={label(row) + " " + field + " " + (dirty ?? cell.display)}
                 onDoubleClick={() => start(row, cell)}
                 onKeyDown={event => {
@@ -189,12 +239,13 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
                 open={event => menu.open(event, { kind: "cell", row, field })}/>}
             </span>;
           })}
-          {changed && <button className="mg-button" disabled={busy || editing?.row === row} onClick={() => save(row)}>Save {label(row)}</button>}
+          {changed && <button className="mg-button" disabled={busy || !writable || !!editing} onClick={() => save(row)}>Save {label(row)}</button>}
         </div>;
       })}
     </div>
     {menu.render(actions, target => target.kind === "column" ? "Column actions for " + target.field
       : target.kind === "row" ? "Actions for " + label(target.row) : "Field actions for " + target.field)}
+    {confirmation}
   </>;
 }
 

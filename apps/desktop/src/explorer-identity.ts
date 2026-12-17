@@ -13,7 +13,7 @@ export type ExplorerObject = {
 };
 
 export type ScopedExplorerObject = { workspace: string; object: ExplorerObject };
-export type ExplorerReveal = ScopedExplorerObject & { serial: number };
+export type ExplorerReveal = ScopedExplorerObject & { serial: number; openRows?: boolean };
 
 export const explorerObjectKey = ({ engine, sessionId, database, schema, name, kind }: ExplorerObject) =>
   JSON.stringify([engine, sessionId, database, schema, name, kind]);

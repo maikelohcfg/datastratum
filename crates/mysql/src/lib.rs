@@ -155,8 +155,39 @@ fn numeric_version(value: &str) -> bool {
     }) && parts.next().is_none()
 }
 
+// Debian's MariaDB 11.8 packages include the package revision and origin in
+// VERSION(). The comment alone is not sufficient evidence of a distribution.
+fn debian_mariadb_version(version: &str) -> bool {
+    let Some((base, revision)) = version
+        .strip_suffix(" from debian")
+        .and_then(|v| v.split_once("-mariadb-0+deb"))
+    else {
+        return false;
+    };
+    let Some((release, update)) = revision.split_once('u') else {
+        return false;
+    };
+    numeric_version(base)
+        && [release, update]
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn classify(version: &str, comment: &str) -> Result<Family, Failure> {
     let v = version.to_ascii_lowercase();
+    if debian_mariadb_version(&v) {
+        // Exact @@version_comment from the signed Debian package, independent
+        // of the profile family, the requested database and TLS verification.
+        return match comment {
+            "-- Please help get to 10k stars at https://github.com/MariaDB/Server" => {
+                Ok(Family::Mariadb)
+            }
+            c if c.eq_ignore_ascii_case("MySQL Community Server - GPL") => {
+                Err(Failure::Conflicting)
+            }
+            _ => Err(Failure::Unknown),
+        };
+    }
     let maria = v.split_once("-mariadb").is_some_and(|(base, tail)| {
         numeric_version(base)
             && (tail.is_empty()
@@ -537,6 +568,46 @@ mod tests {
         ] {
             assert_eq!(classify(v, comment), Err(Failure::Unknown));
         }
+    }
+
+    #[test]
+    fn debian_mariadb_requires_the_complete_package_and_distribution_pair() {
+        const VERSION: &str = "11.8.9-MariaDB-0+deb13u1 from Debian";
+        const COMMENT: &str =
+            "-- Please help get to 10k stars at https://github.com/MariaDB/Server";
+        assert_eq!(classify(VERSION, COMMENT), Ok(Family::Mariadb));
+        assert_eq!(classify(VERSION, MYSQL), Err(Failure::Conflicting));
+        for (version, comment) in [
+            (VERSION, "Debian"),
+            (VERSION, "unknown"),
+            ("8.4.13", COMMENT),
+            ("11.8.9-MariaDB-ubu2404", COMMENT),
+            ("11.8.9-MariaDB-0+deb13u1", COMMENT),
+            ("11.8.9-MariaDB-0+deb13u from Debian", COMMENT),
+            ("11.8.9-MariaDB-0+debu1 from Debian", COMMENT),
+            ("11.8.9-MariaDB-0+deb13u1 from Debian extra", COMMENT),
+            ("11.8-MariaDB-0+deb13u1 from Debian", COMMENT),
+        ] {
+            assert_eq!(classify(version, comment), Err(Failure::Unknown));
+        }
+        let report = Report {
+            family: None,
+            version: VERSION.into(),
+            comment: COMMENT.into(),
+            database: Some("orders".into()),
+        };
+        assert_eq!(
+            validate(Family::Mysql, "orders", report.clone())
+                .unwrap_err()
+                .kind,
+            Failure::Mismatch
+        );
+        assert_eq!(
+            validate(Family::Mariadb, "elsewhere", report)
+                .unwrap_err()
+                .kind,
+            Failure::DatabaseMismatch
+        );
     }
 
     #[test]

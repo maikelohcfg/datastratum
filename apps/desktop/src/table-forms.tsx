@@ -30,6 +30,7 @@ export function RowForm({
   close,
   formatValue = postgresInput,
   valueKind,
+  dateTimeSeparator,
 }: {
   table: TableDataInfo;
   form: EditFormState;
@@ -39,6 +40,7 @@ export function RowForm({
   close: () => void;
   formatValue?: (value: Value) => string | null;
   valueKind?: (column: TableDataInfo["columns"][number]) => GridValueKind;
+  dateTimeSeparator?: "T" | " ";
 }) {
   if (form.kind === "insert") {
     const columns = table.columns.filter(column => !column.generated && column.insertable).map(column => ({
@@ -50,10 +52,10 @@ export function RowForm({
       save={fields => save({ kind: "insert", changeId: form.id, fields, defaultValues: fields.length === 0 })}/>;
   }
   return <UpdateRowForm table={table} form={form} busy={busy} problem={problem} save={save} close={close}
-    formatValue={formatValue} valueKind={valueKind}/>;
+    formatValue={formatValue} valueKind={valueKind} dateTimeSeparator={dateTimeSeparator}/>;
 }
 
-function UpdateRowForm({table, form, busy, problem, save, close, formatValue = postgresInput, valueKind}: Parameters<typeof RowForm>[0]) {
+function UpdateRowForm({table, form, busy, problem, save, close, formatValue = postgresInput, valueKind, dateTimeSeparator}: Parameters<typeof RowForm>[0]) {
   const editable = table.columns.filter(c => !c.generated && c.updatable);
   const [values, setValues] = useState<Map<number, FieldInput>>(() => {
     const result = new Map<number, FieldInput>();
@@ -135,7 +137,7 @@ function UpdateRowForm({table, form, busy, problem, save, close, formatValue = p
                 </select>
                 {v.mode === "value" ? (
                   <GridValueInput label={c.name + " value"} nativeType={c.nativeType}
-                    kind={valueKind?.(c) ?? (c.enumOptions ? "enum" : undefined)} options={c.enumOptions} value={v.text}
+                    kind={valueKind?.(c) ?? (c.enumOptions ? "enum" : undefined)} options={c.enumOptions} value={v.text} dateTimeSeparator={dateTimeSeparator}
                     disabled={busy} onChange={text => update(c.number, { ...v, text })}/>
                 ) : (
                   <span className="td-field-hint">

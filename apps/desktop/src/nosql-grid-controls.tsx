@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { useWindowWork } from "./window-work";
 import { invoke, type Target } from "./native";
 import "./nosql-grid.css";
 
@@ -75,6 +77,30 @@ export function GridDialog({ title, target, busy, close, children, footer }: {
     <div className="nosql-grid-dialog-body">{children}</div>
     <footer>{footer}</footer>
   </dialog>;
+}
+
+export type GridDraftGuard = RefObject<((proceed: () => void, onKeep?: () => void) => void) | null>;
+
+export function useGridDraftGuard(hasDraft: boolean, discard: () => void, guard?: GridDraftGuard) {
+  useWindowWork(hasDraft);
+  const [leave, setLeave] = useState<{ proceed: () => void; onKeep?: () => void } | null>(null);
+  function beforeLeave(proceed: () => void, onKeep?: () => void) {
+    if (hasDraft) setLeave({ proceed, onKeep });
+    else proceed();
+  }
+  useLayoutEffect(() => {
+    if (!guard) return;
+    guard.current = beforeLeave;
+    return () => { guard.current = null; };
+  });
+  const keep = () => { setLeave(null); leave?.onKeep?.(); };
+  const confirmation = leave && createPortal(<GridDialog title="Discard grid edits?" close={keep} footer={<>
+    <button type="button" className="nosql-grid-button" onClick={keep}>Keep editing</button>
+    <button type="button" className="nosql-grid-button" onClick={() => { setLeave(null); discard(); leave.proceed(); }}>Discard and continue</button>
+  </>}>
+    <p>Continuing will clear the unsaved edits for this page.</p>
+  </GridDialog>, document.body);
+  return { beforeLeave, confirmation };
 }
 
 export function PageCheckbox({ label, checked, mixed, disabled, change }: {

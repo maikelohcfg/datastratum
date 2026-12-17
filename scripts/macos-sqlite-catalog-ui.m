@@ -51,12 +51,12 @@ static NSString *compactText(NSString *value) {
 static void openCatalogReceipt(NSString *name) {
     NSString *file = [name stringByAppendingString:@" Open"];
     id control = await(@"SQLite receipt or Explorer file", ^id {
-        return lookup(@"Browse objects", @"AXButton", NO) ?: lookup(@"Connection details", @"AXButton", NO) ?:
+        return lookup(@"Browse tables", @"AXButton", NO) ?: lookup(@"Connection details", @"AXButton", NO) ?:
             lookup(@"Connection", @"AXRadioButton", NO) ?: lookup(@"Connection", @"AXTabButton", NO) ?:
             lookup(file, @"AXButton", NO) ?: lookup(name, @"AXButton", NO);
     });
     AXUIElementRef element = (__bridge AXUIElementRef)control;
-    if (named(element, @"Browse objects", NO)) return;
+    if (named(element, @"Browse tables", NO)) return;
     if (named(element, file, NO) || named(element, name, NO)) {
         if (![attribute(element, kAXExpandedAttribute) boolValue]) press(control);
         control = waitName(@"Connection details", @"AXButton", NO);

@@ -73,7 +73,7 @@ class Aggregation(ui.Surface):
             if node.get_role_name() == "status bar":
                 return target in ui.text_runs(node).casefold()
             accessible = node.get_text_iface()
-            return accessible is not None and target in accessible.get_text(0, 1024).casefold()
+            return accessible is not None and target in ui.Atspi.Text.get_text(node, 0, 1024).casefold()
 
         try:
             self.wait(expected, contains)
@@ -86,7 +86,7 @@ class Aggregation(ui.Surface):
                     if role == "status bar":
                         for child in ui.accessible_nodes(node):
                             interface = child.get_text_iface()
-                            visible = interface.get_text(0, -1)[:150] if interface is not None else ""
+                            visible = ui.Atspi.Text.get_text(child, 0, -1)[:150] if interface is not None else ""
                             print(f"  {child.get_role_name()}: {child.get_name()!r} / {visible!r}", flush=True)
             raise
 
@@ -95,6 +95,7 @@ class Aggregation(ui.Surface):
             self.process = subprocess.Popen([self.binary, "--connect-env", "--engine", "mongodb"], stdin=subprocess.DEVNULL)
             self.application = self.wait("the owned packaged MongoDB window", lambda n: n.get_role_name() == "application"
                                          and n.get_process_id() == self.process.pid)
+            self.press("Collection catalog")
         for op, *args in json.loads((BRIDGE / "steps.json").read_text()):
             if op == "press":
                 self.press(args[0])
@@ -143,6 +144,7 @@ def open_saved(surface, ca, other):
         profile.edit_saved_profile(saved.PROFILE)
         profile.label("Device credential attached")
         profile.action("Connect")
+        profile.open_collection_catalog(saved.PROFILE)
         profile.wait("saved collection catalog", lambda n: n.get_name() == "Open activity collection")
         (BRIDGE / "profile.json").write_text(json.dumps(identity))
         surface.process, surface.application = profile.process, profile.application

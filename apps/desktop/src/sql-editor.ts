@@ -16,21 +16,31 @@ import type { EditorParameterStatement, EditorScope } from "../../../packages/co
 import type { SourceRange } from "./sql-native";
 
 self.MonacoEnvironment = { getWorker: () => new MonacoWorker() };
+// Bracket pairs take the punctuation colour rather than Monaco's rainbow.
+const brackets = (color: string) => Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [`editorBracketHighlight.foreground${n}`, color]));
 monaco.editor.defineTheme("datastratum", {
   base: "vs", inherit: true,
   rules: [
     { token: "keyword", foreground: "5144A8", fontStyle: "bold" }, { token: "comment", foreground: "52637D", fontStyle: "italic" },
     { token: "number", foreground: "9B4716" }, { token: "string", foreground: "21664A" },
+    // The base theme colours these SQL tokens itself (red strings, magenta
+    // functions, slate operators). Use Cobalt colours with 4.5:1 instead.
+    { token: "string.sql", foreground: "21664A" }, { token: "predefined.sql", foreground: "244EB6" },
+    { token: "operator.sql", foreground: "3C4E69" }, { token: "delimiter", foreground: "3C4E69" },
   ],
   colors: { "editor.foreground": "#17223A", "editor.background": "#FFFFFF", "editor.lineHighlightBackground": "#EEF3FF",
-    "editor.selectionBackground": "#CDDCFF", "editorLineNumber.foreground": "#56677F", "editorLineNumber.activeForeground": "#244AAB" },
+    "editor.selectionBackground": "#CDDCFF", "editorLineNumber.foreground": "#56677F", "editorLineNumber.activeForeground": "#244AAB",
+    ...brackets("#3C4E69") },
 });
 monaco.editor.defineTheme("datastratum-dark",{
   base:"vs-dark",inherit:true,
   rules:[{token:"keyword",foreground:"C9B7FF",fontStyle:"bold"},{token:"comment",foreground:"A5B4C9",fontStyle:"italic"},
-    {token:"number",foreground:"F5BB8E"},{token:"string",foreground:"9CD7BD"}],
+    {token:"number",foreground:"F5BB8E"},{token:"string",foreground:"9CD7BD"},
+    {token:"string.sql",foreground:"9CD7BD"},{token:"predefined.sql",foreground:"AAC5FF"},
+    {token:"operator.sql",foreground:"C7D4E7"},{token:"delimiter",foreground:"C7D4E7"}],
   colors:{"editor.foreground":"#E4ECFA","editor.background":"#192538","editor.lineHighlightBackground":"#22324B",
-    "editor.selectionBackground":"#334F7B","editorLineNumber.foreground":"#A5B4C9","editorLineNumber.activeForeground":"#B8CFFF"},
+    "editor.selectionBackground":"#334F7B","editorLineNumber.foreground":"#A5B4C9","editorLineNumber.activeForeground":"#B8CFFF",
+    ...brackets("#C7D4E7")},
 });
 const editorTheme=()=>document.documentElement.dataset.appearance==="dark"?"datastratum-dark":"datastratum";
 window.addEventListener("datastratum:appearance",()=>monaco.editor.setTheme(editorTheme()));
@@ -182,7 +192,12 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
       const eol = crlf ? "\r\n" : "\n";
       if (model.getEOL() !== eol) model.pushEOL(crlf ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
     } else if ((!lf && !crlf) || (containsCrlf !== (model.getEOL() === "\r\n"))) {
-      inform(`Pasted text uses the document’s ${model.getEOL() === "\r\n" ? "CRLF" : "LF"} line endings.`);
+      // Monaco applies this paste after our capture handler. Publish the notice
+      // after the edit clears feedback from the previous draft.
+      const ending = model.getEOL() === "\r\n" ? "CRLF" : "LF";
+      queueMicrotask(() => {
+        if (!disposed) inform(`Pasted text uses the document’s ${ending} line endings.`);
+      });
     }
   }
   const owner = host.ownerDocument;
@@ -216,7 +231,12 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
     });
   }
   const selection = view.onDidChangeCursorSelection(notifyChange);
-  const content = model.onDidChangeContent(notifyChange);
+  const content = model.onDidChangeContent(() => {
+    // Selection changes leave feedback in place. A real edit retires it.
+    // The format/undo handlers can still report the new version afterwards.
+    inform("");
+    notifyChange();
+  });
   const decorations = view.createDecorationsCollection();
   function dispose() {
     disposed = true;

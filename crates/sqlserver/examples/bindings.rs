@@ -7,6 +7,15 @@ use std::{env, fs, io, path::Path};
 use ts_rs::{Config, TS};
 
 fn main() -> io::Result<()> {
+    bindings(&env::args().skip(1).collect::<Vec<_>>())
+}
+
+#[test]
+fn checked_in_contract_is_current() -> io::Result<()> {
+    bindings(&["--check".to_owned()])
+}
+
+fn bindings(args: &[String]) -> io::Result<()> {
     let destination =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/contracts/src/sqlserver.ts");
     let config = Config::default();
@@ -39,8 +48,7 @@ fn main() -> io::Result<()> {
         output.push_str(declaration.trim_end());
         output.push('\n');
     }
-    let args: Vec<_> = env::args().skip(1).collect();
-    match args.as_slice() {
+    match args {
         [] => fs::write(destination, output),
         [flag] if flag == "--check" => {
             if fs::read_to_string(destination)?.replace("\r\n", "\n") != output {

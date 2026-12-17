@@ -19,7 +19,7 @@ function validOffset(offset: number, prior: number | undefined, direction: Sqlit
   return Number.isSafeInteger(offset) && offset >= 0 && (direction === "first" ? offset === 0 :
     prior !== undefined && (direction === "next" ? offset > prior : offset < prior));
 }
-export async function catalogObjects(sessionId: string, prior: SqliteCatalogObjects | null, direction: "first" | "next", scope?: { workspace: string; explorer: boolean }) {
+export async function catalogObjects(sessionId: string, prior: SqliteCatalogObjects | null, direction: "first" | "next", scope?: { workspace: string | null; explorer: boolean }) {
   const result = await invoke<SqliteCatalogObjects>("sqlite_catalog_objects", {sessionId, pageId:prior?.pageId ?? null, direction, inventory:true, ...(scope?.explorer && { explorer: true }) }, scope);
   if (result.sessionId !== sessionId || !result.pageId || !Number.isInteger(result.schemaVersion)
       || !validOffset(result.offset,prior?.offset,direction) || result.objects.length > 25

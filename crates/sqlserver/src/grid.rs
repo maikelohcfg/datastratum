@@ -13,6 +13,7 @@ pub use meta::GridTable;
 use crate::{Error, Kind, RESPONSE_LIMIT, Session, Tds, Transaction, net::Budget, observe, types};
 use datastratum_core::{
     FilterOperator, Row, TableApplyState, TableDataInfo, TableDataRow, TableQuery, Value,
+    movement_inline_bytes,
 };
 use futures_util::TryStreamExt;
 use meta::quote;
@@ -143,28 +144,9 @@ impl RowBudget {
             Self::Encoded => serde_json::to_vec(row)
                 .map(|value| value.len())
                 .map_err(|_| Error::new(Kind::Limit)),
-            Self::Decoded => Ok(movement_row_bytes(row)),
+            Self::Decoded => Ok(movement_inline_bytes(row).unwrap_or(usize::MAX)),
         }
     }
-}
-
-fn movement_row_bytes(row: &Row) -> usize {
-    row.iter().fold(0usize, |bytes, value| {
-        let payload = match value {
-            Value::Null | Value::Bool(_) => 8,
-            Value::Bytes(value) | Value::NativeBinary(value) => value.len(),
-            Value::Int64(value)
-            | Value::UInt64(value)
-            | Value::Decimal(value)
-            | Value::Float(value)
-            | Value::Text(value)
-            | Value::Temporal(value)
-            | Value::Uuid(value)
-            | Value::Json(value)
-            | Value::NativeText(value) => value.len(),
-        };
-        bytes.saturating_add(payload.saturating_add(16))
-    })
 }
 
 async fn select_rows(

@@ -9,9 +9,10 @@ use super::{
     mapping, recovery, schema,
 };
 use datastratum_core::{
-    DiagramObjectRef, MOVEMENT_BLOB_CHUNK_BYTES, MovementBlobKind, MovementEngine, MovementPhase,
-    MovementReceipt, MovementRow, MovementSpool, MovementStep, MovementTablePhase,
-    MovementTableReceipt, MovementWriteMode, Row, Value,
+    DiagramObjectRef, MOVEMENT_BLOB_CHUNK_BYTES, MOVEMENT_INLINE_VALUE_OVERHEAD_BYTES,
+    MovementBlobKind, MovementEngine, MovementPhase, MovementReceipt, MovementRow, MovementSpool,
+    MovementStep, MovementTablePhase, MovementTableReceipt, MovementWriteMode, Row, Value,
+    movement_inline_bytes, movement_inline_value_bytes,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -331,30 +332,8 @@ fn source_error(database: &str, table: &DiagramObjectRef, error: ReadError) -> E
     }
 }
 
-fn inline_cell_bytes(cell: &Value) -> usize {
-    let bytes = match cell {
-        Value::Null | Value::Bool(_) => 8,
-        Value::Bytes(bytes) | Value::NativeBinary(bytes) => bytes.len(),
-        Value::Int64(value)
-        | Value::UInt64(value)
-        | Value::Decimal(value)
-        | Value::Float(value)
-        | Value::Text(value)
-        | Value::Temporal(value)
-        | Value::Uuid(value)
-        | Value::Json(value)
-        | Value::NativeText(value) => value.len(),
-    };
-    bytes.saturating_add(16)
-}
-
 fn valid_page(rows: &[MovementRow], database: &str, table: &DiagramObjectRef) -> Result<()> {
-    let bytes = rows
-        .iter()
-        .flat_map(|row| &row.values)
-        .try_fold(0_usize, |size, cell| {
-            size.checked_add(inline_cell_bytes(cell))
-        });
+    let bytes = movement_inline_bytes(rows.iter().flat_map(|row| &row.values));
     if rows.is_empty() {
         return Err(End::Failed(
             "The source returned an empty transfer batch.".into(),
@@ -475,8 +454,11 @@ fn legacy_rows(rows: &[MovementRow], spool: &MovementSpool) -> Result<Option<Vec
     for row in rows {
         for (index, value) in row.values.iter().enumerate() {
             let bytes = row.blobs.get(&index).map_or_else(
-                || inline_cell_bytes(value) as u64,
-                |blob| blob.length.saturating_add(16),
+                || movement_inline_value_bytes(value) as u64,
+                |blob| {
+                    blob.length
+                        .saturating_add(MOVEMENT_INLINE_VALUE_OVERHEAD_BYTES as u64)
+                },
             );
             let Some(budget) = remaining.checked_sub(bytes) else {
                 return Ok(None);

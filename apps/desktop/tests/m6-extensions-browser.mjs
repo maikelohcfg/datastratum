@@ -79,7 +79,7 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await page.goto(origin);
     const explorer=page.getByRole("complementary",{name:"Explorer"});
     const tabs=page.getByRole("tablist",{name:"Workspace documents"});
-    const prod=explorer.locator(":scope > ul > li").filter({has:page.getByRole("button",{name:/^Orders prod/})});
+    const prod=explorer.getByRole("list", { name: "Connections", exact: true }).locator(":scope > li").filter({has:page.getByRole("button",{name:/^Orders prod/})});
     await prod.getByRole("button",{name:/^Orders prod/}).click();
     await prod.getByRole("button",{name:"orders",exact:true}).click();
     await explorer.getByRole("button",{name:"New SQL for selected database"}).click();

@@ -97,9 +97,63 @@ export type McpAssistantSummary = { clientId: string, clientLabel: string, pause
  */
 verificationKey: string | null, contextRequests: number, catalog: McpCatalogGrant | null, access: Array<McpAccessGrant>, sets: Array<McpSetGrant>, sql: Array<McpSqlGrant>, pendingSql: number, requests: Array<McpAssistantRequest>, };
 
-export type McpInbox = { paired: number, pending: number, clients: Array<McpAssistantSummary>, };
+export type McpInbox = { paired: number, pending: number, clients: Array<McpAssistantSummary>,
+/**
+ * Assistant processes waiting for pairing, oldest first. No codes.
+ */
+pairing: Array<McpPending>,
+/**
+ * Recently ended pairing requests, newest first: at most 16, each kept
+ * for about five minutes.
+ */
+pairingEnded: Array<McpPairingOutcome>, };
 
-export type McpPending = { id: string, label: string, keyFingerprint: string, remainingSeconds: number, attemptsLeft: number, clientKeyFingerprint: string | null, };
+export type McpPending = { id: string,
+/**
+ * Untrusted presentation text from the client process.
+ */
+label: string, keyFingerprint: string,
+/**
+ * Seconds until this request ends if the operator does not decide.
+ */
+remainingSeconds: number,
+/**
+ * Wrong codes still allowed for this request: three in total, shared by
+ * every code it shows. Review request never resets them. At most five
+ * codes are shown per request.
+ */
+attemptsLeft: number, clientKeyFingerprint: string | null,
+/**
+ * `waiting` (no code exists) or `codeShown` (the bridge window shows one).
+ */
+phase: string,
+/**
+ * Seconds left for the shown code. Null while `waiting`.
+ */
+codeRemainingSeconds: number | null,
+/**
+ * Equal for requests with the same client label, so they can be shown
+ * together. Each request still needs its own decision.
+ */
+group: string,
+/**
+ * Arrival order across all requests, oldest first.
+ */
+sequence: number,
+/**
+ * The operator hid the in-app notice. The request is still pending.
+ */
+dismissed: boolean, };
+
+export type McpPairingOutcome = { requestId: string,
+/**
+ * `confirmed`, `rejected`, `expired`, `attemptsExhausted` or `disconnected`.
+ */
+outcome: string,
+/**
+ * The paired client's id. Present only when `confirmed`.
+ */
+clientId: string | null, };
 
 export type McpGrant = { connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<string>, expiresAt: string, reconnect: boolean, };
 
@@ -1046,7 +1100,11 @@ export type SqliteFileAccess = "read_only" | "read_write";
 
 export type SqliteFileChoice = { selectionId: string, intent: SqliteFileIntent, name: string, path: string, };
 
-export type SqliteFileReceipt = { sessionId: string, selectionId: string, requestId: string, name: string, path: string, access: SqliteFileAccess, sqliteVersion: string, sizeBytes: string, created: boolean, };
+export type SqliteFileReceipt = { sessionId: string, selectionId: string, requestId: string, name: string, path: string, access: SqliteFileAccess, sqliteVersion: string, sizeBytes: string, created: boolean,
+/**
+ * Only set for the host's disposable example, never inferred from a file name.
+ */
+sample: boolean, };
 
 export type SqliteFileError = { kind: SqliteFileErrorKind, message: string, code: number | null, symbol: string | null, };
 

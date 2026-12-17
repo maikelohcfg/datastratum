@@ -80,8 +80,21 @@ static void sqliteLaunch(NSString *binary, NSString *root) {
         atomically:YES encoding:NSUTF8StringEncoding error:nil], @"Cannot identify the owned application.");
 }
 
-static void captureReceipt(NSArray *action, NSString *root) {
+static id sqliteFileDetails(void) {
     id scope = waitName(@"SQLite connection receipt", nil, NO);
+    id details = await(@"File connection details", ^id {
+        return within(@[scope], ^BOOL(AXUIElementRef e) {
+            return named(e, @"Connection details", NO) && ([role(e) isEqualToString:@"AXDisclosureTriangle"]
+                || [role(e) isEqualToString:@"AXButton"]);
+        }, YES).firstObject;
+    });
+    if (![attribute((__bridge AXUIElementRef)details, kAXExpandedAttribute) boolValue]) press(details);
+    waitName(@"SQLite runtime", nil, NO);
+    return scope;
+}
+
+static void captureReceipt(NSArray *action, NSString *root) {
+    id scope = sqliteFileDetails();
     for (NSString *value in [action subarrayWithRange:NSMakeRange(1, 3)]) {
         await(value, ^id {
             return within(@[scope], ^BOOL(AXUIElementRef e) { return named(e, value, NO); }, YES).firstObject;

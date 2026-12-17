@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
 
 export function hashHost({engine,shared,launcher,windowed}) {
   window.isTauri=true;
@@ -8,7 +9,7 @@ export function hashHost({engine,shared,launcher,windowed}) {
   const b=s=>[...new TextEncoder().encode(s)], hashKey=[...b("ds:design:hash:"),0,255], sku=[...b("sku:"),0,255], binary=[0,255,65,13,10];
   const keys=[hashKey,b("other"),b("second hash"),[]], fields=[b("large"),sku,[],[92,90],b("text")], str=value=>({kind:"value",value});
   const copy=structuredClone, err=(kind,code,message)=>({kind,code,message});
-  let seq=0,rootPage=null,capture=null,stringCapture=null,pin=null,prior=null,page=null,sessionEnded=false;
+  let seq=0,rootPage=null,capture=null,stringCapture=null,pin=null,prior=null,page=null,sessionEnded=false,gridReview=null;
   const token=name=>name+"-"+(++seq);
   function newSession() { prior=pin && copy(pin); pin=null; capture=null; stringCapture=null; page=null; rootPage=null; sessionEnded=false; t.sessionId=token("fresh-session"); }
   data.replaceSession=()=>{newSession();window.dispatchEvent(new Event("focus"));};
@@ -39,6 +40,15 @@ export function hashHost({engine,shared,launcher,windowed}) {
     if(command==="key_edit_stage" && stringCapture?.id===args.captureId) return {reviewId:token("string-review"),captureId:stringCapture.id,
       sessionId:t.sessionId,key:copy(stringCapture.key),original:[49],proposed:copy(args.proposed),target:copy(t),verifiedTls:true};
     if(command==="key_edit_discard") return;
+    if(command==="key_grid_stage") {
+      const change=args.change;
+      if(!pin || !page || change.hashId!==pin.hashId || change.pageId!==page.pageId || change.kind!=="edit_hash") throw Error("Invalid hash review request");
+      gridReview={reviewId:token("field-review"),target:copy(t),items:change.fields.map(({index,value})=>({
+        key:copy(pin.key),field:copy(page.fields[index]),original:copy(binary),proposed:copy(value),nativeType:"hash",expiresAt:null,
+      }))};
+      return copy(gridReview);
+    }
+    if(command==="key_grid_discard" && gridReview?.reviewId===args.reviewId) { gridReview=null;return; }
     if(command==="key_hash_open" || command==="key_hash_resume") {
       const resume=command==="key_hash_resume", src=resume ? prior : capture;
       if(!src || (resume ? src.hashId!==args.hashId : src.id!==args.captureId)) throw err("stale",null,"No matching source pin.");
@@ -232,8 +242,72 @@ async function sharedConnection(browser,origin,watch) {
 
 export async function verifyHashBrowser(browser,origin,watch) {
   await browsing(browser,origin,watch);await failures(browser,origin,watch);await sharedConnection(browser,origin,watch);
-  for(const engine of ["Redis 7.4.12","Valkey 8.1.3"])await closingDocuments(browser,origin,watch,engine);
-  console.log("Redis and Valkey hash fields passed · pinned sources, independent tab closure, field-only paging, explicit byte reads, permissions, exact bulk limits, session recovery and seven responsive layouts");
+  for(const engine of ["Redis 7.4.12","Valkey 8.1.3"]){
+    await closingDocuments(browser,origin,watch,engine);
+    await editingDrafts(browser,origin,watch,engine);
+  }
+  console.log("Redis and Valkey hash fields passed · pinned sources, grid draft recovery, independent tab closure, field-only paging, exact byte reads, permissions, limits and responsive layouts");
+}
+
+async function editingDrafts(browser,origin,watch,engine) {
+  const {page,button,tab,fields,calls,open}=await createHash(browser,origin,watch,{engine});
+  try {
+    await open();
+    const sku=fields(skuLabel), empty=fields(emptyLabel);
+    const bytes=page.getByRole("textbox",{name:"Hex bytes for sku:\\x00\\xFF",exact:true});
+    const confirmation=page.getByRole("dialog",{name:"Discard grid edits?"});
+    await sku.waitFor();
+    await page.setViewportSize({width:760,height:500});
+    await assertVisibleRows(page.locator("#hash-work .kb-list-scroll:visible"),{rows:".nosql-record-row",header:null,minimum:2});
+    await sku.press("F2");
+    await bytes.waitFor();
+    await page.setViewportSize({width:1440,height:900});
+    assert.equal(await bytes.inputValue(),"00 FF 41 0D 0A");
+    await bytes.fill("A");
+    await empty.dblclick();
+    assert.equal(await bytes.inputValue(),"A");
+    assert.equal(await page.getByRole("textbox",{name:"Hex bytes for Empty field name"}).count(),0);
+    await bytes.press("Tab");
+    await page.getByText("Complete each hexadecimal byte with two digits.",{exact:true}).waitFor();
+    assert.equal(await bytes.getAttribute("aria-invalid"),"true");
+    assert.ok(await button("Stage").evaluate(element=>element===document.activeElement));
+    await bytes.press("Shift+Tab");
+    assert.ok(await bytes.evaluate(element=>element!==document.activeElement));
+    await button("Cancel edit").press("Enter");
+    assert.ok(await sku.evaluate(element=>element===document.activeElement));
+    assert.equal(await button("Save hash fields").count(),0);
+
+    await sku.press("F2");
+    await bytes.fill("DE AD 00 FF");
+    await tab("Keys").click();
+    await tab("Hash fields").click();
+    assert.equal(await bytes.inputValue(),"DE AD 00 FF");
+    const scans=(await calls("key_hash_start")).length;
+    await button("Restart scan").click();
+    await confirmation.getByRole("button",{name:"Keep editing"}).press("Enter");
+    assert.equal((await calls("key_hash_start")).length,scans);
+    assert.equal(await bytes.inputValue(),"DE AD 00 FF");
+    await bytes.press("Tab");
+    const emptyBytes=page.getByRole("textbox",{name:"Hex bytes for Empty field name"});
+    await emptyBytes.waitFor();
+    assert.equal(await emptyBytes.inputValue(),"");
+    await emptyBytes.press("Escape");
+    assert.ok(await empty.evaluate(element=>element===document.activeElement));
+    await button("Save hash fields").click();
+    const review=page.getByRole("dialog",{name:"Review key server change"});
+    await review.getByText("DE AD 00 FF",{exact:true}).waitFor();
+    assert.deepEqual((await calls("key_grid_stage")).at(-1).change.fields,[{index:1,value:[222,173,0,255]}]);
+    assert.equal((await calls("key_grid_apply")).length,0);
+    await review.getByRole("button",{name:"Cancel review"}).click();
+    await button("Close hash fields").click();
+    await confirmation.getByRole("button",{name:"Keep editing"}).click();
+    assert.ok(await button("Save hash fields").isEnabled());
+    await button("Restart scan").click();
+    await confirmation.getByRole("button",{name:"Discard and continue"}).click();
+    await sku.waitFor();
+    assert.equal((await calls("key_hash_start")).length,scans+1);
+    assert.equal(await button("Save hash fields").count(),0);
+  } finally { await page.close(); }
 }
 
 async function closingDocuments(browser,origin,watch,engine) {

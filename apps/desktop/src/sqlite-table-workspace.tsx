@@ -4,8 +4,8 @@ import {catalogText} from "./catalog-identifier";
 import {Icon} from "./icons";
 import {sqliteSessionChecks,useOnScreen} from "./native";
 import {sqliteDiagnostic} from "./sqlite-editor-native";
-import {rowIdentity,SqliteTableGrid} from "./sqlite-table-grid";
-import {cellText,checkedData,isDraftRow,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
+import {SqliteTableGrid} from "./sqlite-table-grid";
+import {cellText,checkedData,isDraftRow,rowIdentity,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
 import {SqliteTableSheet,type TableSheet} from "./sqlite-table-sheets";
 import type {Position} from "./table-row-grid";
 import {BestEffortPaging,useGridQuery} from "./grid-query-form";
@@ -304,6 +304,18 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
     const limit=readTablePageSize(gridSource);
     if(limit!==s.query.limit)resizePage(limit);
   });
+  useLayoutEffect(() => {
+    const source = document.activeElement;
+    if (!shown || !readable || !source?.matches("#window-explorer [data-object-row]")) return;
+    // Loading an Explorer table can cross a lazy import. Don't move the focus
+    // if the user has gone somewhere else while that request was in flight.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement !== source || !source.matches('[aria-current="true"]')) return;
+      const cells = root.current?.querySelectorAll<HTMLElement>('[role=gridcell][tabindex="0"],.mt-field[aria-pressed=true]');
+      [...(cells ?? [])].find(cell => cell.getClientRects().length)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [shown, readable]);
   const deleting=selectedRows.length ? selectedRows : row ? [row] : [];
   return <section className="mt-workspace st-workspace" role="tabpanel" ref={root} hidden={!visible} aria-labelledby={tabId} id={"sqlite-data-"+s.dataId}>
     <div className="sc-target"><Icon name="database"/><strong>{catalogText(fileName).text}</strong><span>/</span><code>main</code>

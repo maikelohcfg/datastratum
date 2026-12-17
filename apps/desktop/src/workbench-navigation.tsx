@@ -201,7 +201,9 @@ export function visibleCommand(panel: ParentNode | null | undefined, selector: s
 
 export function currentCloseButton(tabs: HTMLElement | null) {
   const tab = tabs?.querySelector<HTMLElement>('button[role="tab"][aria-selected="true"]');
-  return visibleCommand(tab?.parentElement, ':scope > button[aria-label^="Close "]');
+  // A document strip keeps close buttons in their own group, described by their tab.
+  return visibleCommand(tab?.parentElement, ':scope > button[aria-label^="Close "]')
+    ?? (tab?.id ? visibleCommand(tabs, `button[aria-label^="Close "][aria-describedby="${CSS.escape(tab.id)}"]`) : undefined);
 }
 
 export function useLocalNavigation(enabled: boolean, open: boolean, setOpen: (open: boolean) => void, options: {
@@ -219,7 +221,7 @@ export function useLocalNavigation(enabled: boolean, open: boolean, setOpen: (op
   const [tabs, setTabs] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (!enabled || area !== "SQL") return;
-    setTabs(root.current?.querySelector<HTMLElement>(".editor-tabs[role=tablist]") ?? null);
+    setTabs(root.current?.querySelector<HTMLElement>(".editor-tabs") ?? null);
   }, [enabled, area]);
   const activity = useWindowActivity(enabled, open && area === "Activity");
   function choose(next: NavigationArea, toggle = false) {
@@ -233,7 +235,7 @@ export function useLocalNavigation(enabled: boolean, open: boolean, setOpen: (op
       case "activity": choose("Activity"); return;
       case "commands": options.palette?.(); return;
       case "close-tab": {
-        const button = currentCloseButton(root.current?.querySelector(".editor-tabs[role=tablist]") ?? null);
+        const button = currentCloseButton(root.current?.querySelector(".editor-tabs") ?? null);
         if (button) button.click();
         else setNotice("Select a document with a Close tab action.");
         return;

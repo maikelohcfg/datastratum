@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
+import {closeReviewHost} from "../scripts/table-data-browser.mjs";
 
 function savedProfileHost(){
   const previous=window.__TAURI_INTERNALS__.invoke;
@@ -35,6 +37,10 @@ function savedProfileHost(){
       return structuredClone(draft);
     }
     if(command==="profile_connect") { parent=target(args.fields.database||"master","base-catalog"); return context(parent); }
+    if(command==="profile_connect_saved") {
+      if(scoped!==main || args.profileId!=="sqlserver-profile")throw "Reconnect the lost server in its own workspace";
+      parent=target("master","base-catalog");return context(parent);
+    }
     if(command==="profile_discard") return;
     if(command==="connection_databases") return {names:["master","finance"],next:null,limited:false,message:null};
     if(command==="workspace_open_database") {
@@ -43,7 +49,15 @@ function savedProfileHost(){
       return {workspaceKey:child,context:context(secondary)};
     }
     if(command==="sqlserver_objects") {
+      if(window.loseParent && scoped===main && args.sessionId===parent?.sessionId) {
+        parent=null;
+        throw "The connection closed while listing tables.";
+      }
       if(args.sessionId!==secondary?.sessionId || args.workspaceKey!==child || scoped!==child)throw "Unexpected catalog target";
+      if(window.failObjectList) {
+        window.failObjectList=false;
+        throw "SQL Server could not allocate enough memory for the request (number 701).";
+      }
       return {items:[{id:31,schema:"sales",name:"orders",kind:"table"}],after:null};
     }
     if(command==="sqlserver_open") {
@@ -70,15 +84,56 @@ export async function verifySavedSqlserver(browser,origin,watch){
     await button("Test connection").click();
     await page.getByText("SQL Server 16 connected over verified TLS. The test session closed.",{exact:true}).waitFor();
     await button("Save profile").click();
+    await page.getByText(/Choose Connect to open SQL Server\./).waitFor();
     await button("Connect").click();
     await page.getByRole("region",{name:"Connected Home"}).getByRole("heading",{name:"Connected to master",exact:true}).waitFor();
     await page.getByRole("button",{name:/^Reporting SQL Server/}).click();
     await button("finance").click();
     await button("sales.orders").waitFor();
+    // A metadata error can leave this session usable. Check just that database
+    // without reconnecting, replaying the search or switching the target.
+    const before=await page.evaluate(()=>{window.failObjectList=true;return window.savedSqlServerCalls.length;});
+    await page.getByRole("searchbox",{name:"Search tables and views"}).fill("ord");
+    const note=page.getByRole("listitem").getByRole("status").filter({hasText:/could not allocate enough memory/});
+    await note.waitFor();
+    assert.equal(await note.getByRole("button").count(),0,"The Retry action stays outside the live message");
+    await page.waitForFunction(n=>window.savedSqlServerCalls.slice(n).some(call=>call.command==="workbench_context"),before,{timeout:5000});
+    const checks=await page.evaluate(n=>window.savedSqlServerCalls.slice(n).filter(call=>call.command==="workbench_context")
+      .map(call=>[call.workspace,call.args.retry]),before);
+    assert.deepEqual(checks,[["sqlserver-child",false]]);
+    await button("Retry").press("Enter");
+    await button("sales.orders").waitFor();
+    assert(await page.getByRole("searchbox",{name:"Search tables and views"}).evaluate(e=>e===document.activeElement),
+      "Retry returns to the current search when the button disappears");
     await button("New SQL for selected database").click();
     await page.getByRole("tab",{name:/Query 1/}).waitFor();
+    await page.getByRole("group",{name:"Run on Reporting / finance · Development",exact:true}).waitFor();
     const opens=await page.evaluate(()=>window.savedSqlServerCalls.filter(call=>call.command==="sqlserver_open"));
     assert(opens.some(call=>call.args.workspaceKey==="sqlserver-child" && call.args.catalogSession==="finance-catalog"));
+    await page.evaluate(()=>{window.loseParent=true;});
+    await button("master").press("Enter");
+    const saved=button("Connect to Reporting");
+    await saved.waitFor();
+    assert(await saved.evaluate(e=>e===document.activeElement),"Return to the saved profile after losing the focused server");
+    const kept = page.getByRole("list",{name:"Database sessions"});
+    await kept.getByRole("button",{name:/^finance Reporting/}).press("Enter");
+    await kept.getByRole("button",{name:"sales.orders",exact:true}).waitFor();
+    await button("Disconnect database Reporting / finance").click();
+    const close = page.getByRole("dialog",{name:"Disconnect Reporting / finance?"});
+    await close.getByRole("button",{name:"Keep editing"}).click();
+    await kept.getByRole("button",{name:"sales.orders",exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.savedSqlServerCalls
+      .filter(call=>["profile_connect","workspace_open_database","workspace_close"].includes(call.command))
+      .map(call=>call.command)),["profile_connect","workspace_open_database"],"Browsing an existing session never implicitly reopens the server");
+    await page.evaluate(()=>{window.loseParent=false;});
+    await saved.click();
+    await kept.waitFor({state:"detached"});
+    // The server reconnects in place and keeps its database expanded.
+    assert.equal(await page.getByRole("button",{name:/^Reporting SQL Server/}).getAttribute("aria-expanded"),"true");
+    await button("finance").click();
+    await button("sales.orders").waitFor();
+    assert.equal(await page.evaluate(()=>window.savedSqlServerCalls.filter(call=>call.command==="workspace_open_database").length),1,
+      "Restoring the same root reuses the open database");
     assert.equal(await page.evaluate(()=>window.savedSqlServerCalls.filter(call=>call.command==="profile_credential").length),1);
   }finally{await page.close();}
 }
@@ -143,16 +198,17 @@ function host(){
       const sample=(rowStart=0)=>({version:++gridVersion,hasNext:rowStart<200,hasPrevious:rowStart>0,limited:false,rowStart,seekLimit:500000,
         rows:(rowStart===3?[3]:Array.from({length:rowStart===200?4:3},(_,i)=>rowStart+i)).map(n=>({rowId:`grid-row-${gridVersion}-${n}`,hasEditIdentity:true,values:[
           {kind:"int64",value:String(9007199254740993n+BigInt(n))},{kind:"decimal",value:`${n+1}.0100`},{kind:"bytes",value:[0,0,0,0,0,0,0,n]},
+          {kind:"temporal",value:"2024-11-03T01:30:00.1234567-04:00"},
         ]}))});
       if(cmd==="sqlserver_grid_open"){
         assertObject(a.sessionId==="tds-1" && a.objectId===17);
         const column=(number,name,nativeType,generated=false,identity=false)=>({number,name,nativeType,generated,identity,
           comparable:true,nullable:false,hasDefault:false,insertable:!generated&&!identity,updatable:!generated&&!identity});
         return {table:{tabId:"tds-grid",connectionId:a.sessionId,connectionRevision:0,schema:"sales",name:"orders",kind:"table",role:"reader",
-          columns:[column(1,"id","bigint",false,true),column(2,"amount","decimal(38,4)"),column(3,"rv","rowversion",true)],
+          columns:[column(1,"id","bigint",false,true),column(2,"amount","decimal(38,4)"),column(3,"rv","rowversion",true),column(4,"recorded_at","datetimeoffset(7)")],
           keyColumns:[1],foreignKeys:[],canInsert:true,canUpdate:true,canDelete:true,readOnlyReason:null},
           identity:{spid:82,database:"ds_fixture",login:"ds_login",databaseUser:"reader",version:"16",edition:"Developer Edition"},
-          valueTypes:["bigint","decimal","timestamp"],page:sample()};
+          valueTypes:["bigint","decimal","timestamp","datetimeoffset"],page:sample()};
       }
       assertObject(a.sessionId==="tds-grid");
       if(cmd==="sqlserver_grid_page"){
@@ -181,6 +237,10 @@ function host(){
       }
       if(cmd==="sqlserver_grid_apply"){
         assertObject(a.reviewId===gridReview?.id);
+        if(fixture.gridConflict){
+          fixture.gridConflict=false;
+          return {reviewId:a.reviewId,state:"conflict",affectedRows:0,error:null,connectionRetired:false,canVerify:false,journalError:false};
+        }
         return {reviewId:a.reviewId,state:"committed",affectedRows:gridReview.statements.length,error:null,connectionRetired:false,canVerify:false,journalError:false};
       }
       if(cmd==="sqlserver_grid_close"){
@@ -243,6 +303,7 @@ export async function verifySqlserver(browser,origin,watch){
   const mode=m=>p.evaluate(m=>window.sqlserverFixture.mode=m,m);
   const calls=kind=>p.evaluate(cmd=>window.sqlserverFixture.calls.filter(x=>x.cmd===cmd),kind);
   try{
+    await p.addInitScript(closeReviewHost);
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,host].map(fn=>"("+fn.toString()+")();").join("")});await p.goto(origin);
     await b("Open SQL Server session").click();
     const area=doc().locator("textarea.inputarea").first(),source="select '🧊';\nGO\nSELECT 2;";
@@ -253,6 +314,9 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByText("sys.decimal · NULL").waitFor();await b("sales.order_view").waitFor();
     await b("Open Table Data").click();
     await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    await p.setViewportSize({width:760,height:500});
+    await assertVisibleRows(doc().locator(".mt-grid-clip"),{minimum:2});
+    await p.setViewportSize({width:1280,height:780});
     assert.equal(await b("sales.orders").getAttribute("aria-current"),"true");
     await b("Toggle side panel").click();
     await b("Reveal in Explorer").click();
@@ -296,24 +360,70 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByRole("combobox",{name:"Search sort column 1",exact:true}).fill("amount");
     await p.getByRole("option",{name:/^amount /}).click();await b("Apply sort").click();
     assert.equal((await calls("sqlserver_grid_page")).at(-1).query.order[0].column,2);
+    await doc().getByRole("gridcell",{name:"recorded_at · 2024-11-03T01:30:00.1234567-04:00",exact:true}).first().press("F2");
+    const recorded=doc().getByRole("textbox",{name:"Value for recorded_at",exact:true});
+    await doc().getByLabel("Value for recorded_at time picker",{exact:true}).filter({visible:true}).fill("12:14");
+    assert.equal(await recorded.inputValue(),"2024-11-03T12:14:00.1234567-04:00");
+    await recorded.press("Escape");
+    await recorded.waitFor({state:"hidden"});
+    assert.equal((await calls("sqlserver_grid_review")).length+(await calls("sqlserver_grid_apply")).length,0);
     await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
     const amount=doc().getByRole("textbox",{name:"Value for amount"});
     await amount.fill("9007199254740993.0100");await amount.press("Enter");await amount.press("Tab");
     assert.equal((await calls("sqlserver_grid_review")).length,0);
+    // The open editor names its table, column and row key. Paging and filtering wait for it.
+    assert.equal(await doc().locator("h1").innerText(),"sales.orders");
+    await doc().getByRole("region",{name:"amount",exact:true}).getByText("id = 9007199254740993",{exact:true}).waitFor();
+    for(const control of [p.getByRole("button",{name:/^Filter/}),b("Next row page"),p.getByRole("combobox",{name:"Rows per page",exact:true})])
+      assert(await control.isDisabled());
+    // Another document tab, window close and closing the tab keep the open cell. The unsent query in
+    // Query 1 also holds the window's pending flag here, so the flag alone does not isolate the cell.
+    await p.getByRole("tab",{name:"Query 1",exact:true}).click();await p.getByRole("tab",{name:"sales.orders",exact:true}).click();
+    assert.equal(await amount.inputValue(),"9007199254740993.0100");
+    await p.waitForFunction(()=>window.closeReview.pending()===true);
+    await p.evaluate(()=>window.closeReview.trigger({ticket:"sqlserver-cell",quit:false,windows:1}));
+    await p.getByRole("dialog",{name:"Close this window?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    assert.deepEqual(await p.evaluate(()=>window.closeReview.decisions()),[{ticket:"sqlserver-cell",discard:false}]);
+    await b("Close sales.orders").click();
+    await p.getByRole("dialog",{name:"Close Table Data?",exact:true}).getByRole("button",{name:"Keep tab",exact:true}).click();
+    assert.equal(await amount.inputValue(),"9007199254740993.0100");
+    assert.equal((await calls("sqlserver_grid_review")).length+(await calls("sqlserver_grid_close")).length,0);
     await amount.focus();await p.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");
     await p.getByText("SQL Server committed 1 change.",{exact:true}).waitFor();
     await b("Next row page").waitFor({state:"visible"});
     assert.deepEqual((await calls("sqlserver_grid_review")).at(-1).changes[0].fields,[{column:2,value:"9007199254740993.0100"}]);
+    // Save cell reviewed one update bound to the captured row handle and page version, then applied that review.
+    const saved=(await calls("sqlserver_grid_review")).at(-1);
+    assert.deepEqual([saved.changes.length,saved.changes[0].kind,typeof saved.version],[1,"update","number"]);
+    assert.match(saved.changes[0].rowId,/^grid-row-\d+-0$/);
+    assert.deepEqual((await calls("sqlserver_grid_apply")).map(call=>call.reviewId),["tds-grid-review"]);
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740994",exact:true}).click();
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740995",exact:true}).click({modifiers:["Shift"]});
     await b("Delete 2 rows").click();await b("Stage deletion").click();
     await b("Insert row").click();
-    await p.getByRole("textbox",{name:"amount value",exact:true}).fill("3.3000");await b("Review insert").click();
+    await p.getByRole("textbox",{name:"amount value",exact:true}).fill("3.3000");
+    await p.getByRole("textbox",{name:"recorded_at value",exact:true}).fill("2024-11-04T08:00:00-04:00");await b("Review insert").click();
     await p.getByRole("dialog",{name:"Review staged changes"}).waitFor();
     assert.equal((await calls("sqlserver_grid_apply")).length,1);
     const gridBatch=(await calls("sqlserver_grid_review")).at(-1);
     assert.deepEqual(gridBatch.changes.map(change=>change.kind),["delete","delete","insert"]);
     await b("Apply 3 changes").click();await p.getByText("SQL Server committed 3 changes.",{exact:true}).waitFor();
+    // Another writer changed the row: SQL Server rolls back and keeps the change staged. It is not retried
+    // or overwritten; Discard then Refresh rows reads the current row.
+    const appliedBeforeConflict=(await calls("sqlserver_grid_apply")).length;
+    await p.evaluate(()=>{window.sqlserverFixture.gridConflict=true;});
+    // This fixture reuses one review id, so read the committed rows explicitly before the next edit.
+    await b("Refresh rows").click();
+    await p.waitForFunction(()=>[...document.querySelectorAll(".tds-grid-workspace button")].some(button=>button.textContent==="Edit row" && !button.disabled));
+    await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
+    await amount.fill("5.5000");await amount.focus();await p.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");
+    await p.getByText("A captured row changed or disappeared. SQL Server rolled back the batch.",{exact:true}).waitFor();
+    await doc().getByRole("gridcell",{name:"amount · 1.0100, staged 5.5000",exact:true}).waitFor();
+    for(const control of [b("Review changes"),b("Refresh rows")])assert(await control.isDisabled());
+    assert.equal((await calls("sqlserver_grid_apply")).length,appliedBeforeConflict+1);
+    await b("Discard change").click();await b("Refresh rows").click();
+    await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_apply")).length,appliedBeforeConflict+1);
     await p.evaluate(()=>{window.sqlserverFixture.holdGridClose=true;});
     await b("Close sales.orders").click();
     await p.waitForFunction(()=>typeof window.sqlserverFixture.finishGridClose==="function");
@@ -392,8 +502,8 @@ export async function verifySqlserver(browser,origin,watch){
     const page=(await calls("sqlserver_page")).at(-1);
     assert.deepEqual([page.sessionId,page.runId,page.result,page.index,page.size],["tds-1","retained-"+storedRun.requestId,0,1,1000]);
     assert.equal((await calls("sqlserver_execute")).length,runCount);
-    await b("Export…").click();
-    let exportDialog=p.getByRole("dialog",{name:"Export query result"});
+    await b("Export loaded rows…").click();
+    let exportDialog=p.getByRole("dialog",{name:"Export loaded rows"});
     assert(await exportDialog.getByRole("radio",{name:/Entire result/}).isChecked());
     await exportDialog.getByRole("radio",{name:/Current page/}).check();
     await exportDialog.getByRole("button",{name:"Choose destination…"}).click();
@@ -406,11 +516,11 @@ export async function verifySqlserver(browser,origin,watch){
     assert.equal((await calls("sqlserver_execute")).length,runCount);
     await doc().getByLabel("Result set").selectOption("1");await doc().getByText("Query completed. Showing the first row.",{exact:true}).waitFor();
     assert.equal(await doc().locator(".sql-warning:visible").count(),0);
-    assert.equal(await b("Run and export all rows…").count(),0);
+    assert.equal(await b("Run again and export all rows…").count(),0);
     await b("Inspect value").click();
     await p.getByRole("dialog",{name:"Inspect value"}).getByText("00 FF",{exact:true}).waitFor();await p.keyboard.press("Escape");
-    await b("Export…").click();
-    exportDialog=p.getByRole("dialog",{name:"Export query result"});
+    await b("Export loaded rows…").click();
+    exportDialog=p.getByRole("dialog",{name:"Export loaded rows"});
     await exportDialog.getByText("Retention ended.",{exact:true}).waitFor();
     assert(await exportDialog.getByRole("radio",{name:/Entire result/}).isDisabled());
     assert(await exportDialog.getByRole("radio",{name:/Current page/}).isEnabled());
@@ -422,12 +532,12 @@ export async function verifySqlserver(browser,origin,watch){
     const selected=(await calls("sqlserver_execute")).at(-1);assert.equal(selected.scope,"selection");assert.equal(source.slice(selected.start,selected.end),"SELECT 2;");
     assert.ok(selected.sequence > dispatch.sequence && dispatch.sequence >= 1);
     await area.focus();await p.keyboard.press("End");await p.keyboard.press("Shift+Home");
-    await b("Run batch and export first result set…").click();
+    await b("Run selection and export first result set…").click();
     const runDialog=p.getByRole("dialog",{name:"Run and export"});
     await runDialog.getByText("SELECT 2;",{exact:true}).waitFor();
     assert.equal((await calls("sqlserver_execute")).length,runCount+1);
     await runDialog.getByRole("button",{name:"Choose destination…"}).click();
-    await runDialog.getByRole("button",{name:"Run batch and export first result set",exact:true}).click();
+    await runDialog.getByRole("button",{name:"Run selection and export first result set",exact:true}).click();
     await doc().getByRole("gridcell",{name:"2",exact:true}).waitFor();
     await doc().getByLabel("Result set").selectOption("1");
     await doc().getByRole("gridcell",{name:"3",exact:true}).waitFor();
@@ -439,8 +549,11 @@ export async function verifySqlserver(browser,origin,watch){
     await mode("capped");await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT 99;");
     await b("Run all").click();await doc().getByText("Query completed. Showing the first row.",{exact:true}).waitFor();
     await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT 42;");
-    await b("Run and export all rows…").click();await runDialog.getByText("SELECT 99;",{exact:true}).waitFor();
-    await runDialog.getByRole("button",{name:"Back"}).click();await mode("");
+    await b("Run again and export all rows…").click();
+    const repeatDialog=p.getByRole("dialog",{name:"Run again and export",exact:true});
+    await repeatDialog.getByText("SELECT 99;",{exact:true}).waitFor();
+    await repeatDialog.getByText(/Data may have changed since the original run/).waitFor();
+    await repeatDialog.getByRole("button",{name:"Back"}).click();await mode("");
     await mode("busy");
     await b("Transaction · Idle").click();await b("Begin transaction").click();
     await doc().getByText("The tab has a request in progress. This SQL was not submitted.",{exact:true}).waitFor();
@@ -487,6 +600,10 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Close data movement").click();
     await mode("fail");await b("Run all").click();await doc().getByText(/Number 2627 · State 1 · Severity 14 · Line 3/).waitFor();
     await b("Transaction · Rollback required").click();assert(await b("Commit transaction").isDisabled());await b("Rollback transaction").click();await b("Transaction · Idle").waitFor();
+    await p.evaluate(()=>{window.sqlserverFixture.error.number=701;});
+    await mode("fail");await b("Run all").click();
+    await doc().getByText(/SQL Server could not allocate enough memory for the request\. Number 701/).waitFor();
+    await b("Transaction · Rollback required").click();await b("Rollback transaction").click();await b("Transaction · Idle").waitFor();
     await mode("slow");await b("Run all").click();
     await b("Close Query 1").click();
     const dispatchedClose=p.getByRole("dialog",{name:"Close Query 1?"});
@@ -496,6 +613,7 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Cancel").click();await doc().getByText(/Execution cancelled/).waitFor();
     assert.equal((await calls("sqlserver_execute")).at(-1).requestId,(await calls("sqlserver_cancel")).at(-1).requestId);
     await mode("unknown");await b("Run all").click();await b("Open fresh query").waitFor();assert(await b("Run all").isDisabled());
+    assert.equal(await doc().getByText(/could not allocate enough memory/).count(),0);
     await p.getByRole("tab",{name:"Query 2",exact:true}).click();await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("select 1;");
     await mode("format-refusal");await b("Format document").click();await doc().getByText("T-SQL tokens changed.",{exact:true}).waitFor();
     await mode("");await b("Format document").click();await b("Undo formatting").click();await b("Run all").click();assert.equal((await calls("sqlserver_execute")).at(-1).sql,"select 1;");

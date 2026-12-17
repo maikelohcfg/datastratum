@@ -150,7 +150,8 @@ def exercise(package, executable, fixture, screenshot):
         audit = bridge / "activity.sqlite"
     else:
         with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as profiles:
-            common = "connection_profile" if profiles.execute("PRAGMA user_version").fetchone() == (3,) else "saved_profile"
+            version = profiles.execute("PRAGMA user_version").fetchone()[0]
+            common = "connection_profile" if version == 3 else "saved_profile" if version < 6 else "server_profile"
             expected, = profiles.execute(f"SELECT id,revision FROM {common}").fetchall()
         audit = state / "activity.sqlite"
     check(expected[1] == (2 if linux else 1), "A guarded attempt used an unexpected saved profile revision")

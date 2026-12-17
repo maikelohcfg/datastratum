@@ -26,15 +26,17 @@ export function DurationPicker({ value, change, persistent, disabled }: PickerPr
   const choices: McpGrantDuration[] = [15, 60, 480, "session"];
   if (persistent) choices.push("persistent");
   const explanation = value === "persistent"
-    ? "Only this verified assistant can resume with the same database open. In a new window, use Restore access if needed. DataStratum never reopens the connection or retrieves credentials automatically. A new pairing or key needs new approval."
+    ? "Only this assistant, reconnecting with its saved key, can resume with the same database open. In a new window, use Restore access if needed. DataStratum never reopens the connection or retrieves credentials automatically. A new pairing or key needs new approval."
     : value === "session" ? "Ends on assistant or database disconnect, or revocation." + (persistent ? "" : " Approve access again after reconnecting.")
     : "Ends at the time limit, on assistant or database disconnect, or on revocation.";
+  // Until revoked is missing when it is not possible; say why in one sentence.
+  const absent = persistent ? "" : " Until revoked is offered only for an assistant with its own security key, and not for SQLite files.";
   return <div className="ai-duration">
     <label>Access duration<select aria-label="Access duration" aria-describedby={note} value={value} disabled={disabled} onChange={event => {
       const choice = choices.find(item => String(item) === event.target.value);
       if (choice !== undefined) change(choice);
     }}>{choices.map(item => <option key={item} value={item}>{durationLabel(item)}</option>)}</select></label>
-    <small id={note}>{explanation}</small>
+    <small id={note}>{explanation}{absent}</small>
   </div>;
 }
 
