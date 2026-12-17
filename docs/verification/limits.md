@@ -16,6 +16,12 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, MySQL, MariaDB and MongoDB reach the server through a local forward that holds at most 32 concurrent channels per database session; the other engines open one channel per session. SQL Server routes have only been tested at the driver level, not through the desktop. MongoDB replica sets and Redis Cluster do not work through a route.
 - Saved network profiles use verified TLS by default, but every engine also offers **Plain text**, which sends database traffic unencrypted. Redis and Valkey support standalone servers only.
 - Closing a connection whose server has stopped answering was exercised on PostgreSQL only.
+- A bastion host key is pinned when you first confirm it. If the bastion's key changes, that profile can no longer connect, and the app cannot yet remove or replace the pin.
+- The bastion is offered every key in your SSH agent, not only one meant for it. It sees their public keys, which can link you across services, and many keys can use up its login attempts (`MaxAuthTries`).
+- DataStratum finds `ssh` and `ssh-keyscan` through your PATH. On Windows, another account that can write to a folder early in PATH could supply its own `ssh.exe`, which would see the bastion connection and your SSH agent.
+- A private certificate authority you select is added to the operating system's trusted roots on SQL Server, so a public certificate for the same hostname is also accepted. On MySQL, MariaDB, Redis, Valkey and MongoDB it replaces them. Hostname verification stays on in both cases.
+- Database drivers keep their own copy of the password in memory for the session, and it is not wiped afterwards. It is never printed or logged.
+- A desktop launched with `--connect-env` keeps `PGPASSWORD` or `MSSQL_PASSWORD` in its environment, and programs it starts, such as `ssh`, inherit it. `pg_dump`, plugins and Codex start with a cleared environment.
 - Jobs run only while the desktop is open. The CLI runs a job only when you start it.
 
 ## Query editors and results
@@ -62,5 +68,6 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - A client can still learn something from how long a statement takes and whether it fails, even when you hold its result for review.
 - A drafted query over 4,096 bytes is withheld. A drafted SELECT can still call a function that changes data; nothing runs until you run it.
 - On Windows, restarting the app ends saved MCP grants.
+- The Codex adapter was tested with Codex 0.159.2 and switches off a fixed list of Codex abilities. Newer versions are accepted. An ability that a newer Codex adds is not on that list and could be used within a turn before DataStratum sees it.
 
 The [verification guide](README.md) explains how these limits were checked and how to repeat the checks.

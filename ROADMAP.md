@@ -36,6 +36,13 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 - Measure startup time, idle memory and installer size on reference hardware and reduce the gaps against the targets (about 2 s cold start, 150 MB idle memory, 50 MB installer).
 - Test accessibility with people who use assistive technology, and with VoiceOver and a Windows screen reader.
 - Exercise closing stalled connections on every engine, not only PostgreSQL.
+- Hardening found before publication ([known limits](docs/verification/limits.md#connections-and-sessions)):
+  - remove or replace a pinned bastion host key;
+  - offer the bastion only the key chosen for that profile;
+  - start `ssh` and `ssh-keyscan` from fixed locations instead of PATH;
+  - treat a private certificate authority the same way on every engine;
+  - clear launch passwords from the environment after reading them, and wipe driver copies where the driver allows;
+  - refuse Codex versions newer than the tested one until they are checked.
 
 ## Later (0.3 to 1.0)
 
