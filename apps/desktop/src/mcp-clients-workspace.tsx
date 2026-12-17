@@ -44,6 +44,8 @@ const restoreHints = new Map<string,string>([
   ["Enable SQL access for this production connection before restoring the approval.", "Enable SQL grants on the original production connection, then restore access again."],
   ["This assistant is paused in DataStratum.", "Resume assistant access in Manage before restoring this approval."],
 ]);
+// The assistant changed between drawing a button and its click.
+class StaleChoice extends Error {}
 class RestoreFailure extends Error {
   constructor(reason:unknown) {
     const message = typeof reason==="string" ? reason : reason instanceof Error ? reason.message : "";
@@ -192,7 +194,7 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(known ? error : error instanceof RestoreFailure ? error.message : "The action was not confirmed. Check the current request or session below.");
+            setNotice(known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
         } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false);}}
       }
@@ -211,12 +213,18 @@ export default function ExternalClientsWorkspace(props:Props) {
   const client = selection.type === "client" ? view?.clients.find(c => c.id === selection.id) : undefined;
   const assistants = view ? assistantsFrom(view, props.inbox) : [];
   const forgetting_assistant = assistants.find(a=>a.key===forgetAssistant);
+  // Act only if the host still reports the state the card showed when it
+  // was clicked, so a card that changed under the pointer is never resumed.
   function pauseAssistant(a:Assistant, paused:boolean) {
-    const ids = a.pauseTargets;
     void run(async()=>{
-      for (const clientId of ids) await invoke<void>("mcp_client_pause",{clientId,paused});
+      const [state, inbox] = await Promise.all([mcpNative.state(), invoke<McpInbox>("mcp_inbox")]);
+      const now = assistantsFrom(state, inbox).find(x => x.key === a.key);
+      if (!now || now.paused !== a.paused || now.paused === paused || !now.pauseTargets.length)
+        throw new StaleChoice(`${text(a.label)} changed before your click. Nothing was ${paused ? "paused" : "resumed"}. Check its status and try again.`);
+      for (const clientId of now.pauseTargets) await invoke<void>("mcp_client_pause",{clientId,paused});
       return mcpNative.state();
-    },()=>setNotice(`${paused ? "Paused" : "Resumed"} access for ${text(a.label)}.`));
+    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. A new pairing request from it still needs your confirmation and starts without database access.`
+      : `Resumed access for ${text(a.label)}.`));
   }
   function forgetConfirmed(a:Assistant) {
     void run(async()=>{

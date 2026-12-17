@@ -44,7 +44,7 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
     const key = client.clientKeyFingerprint ? "key:" + client.clientKeyFingerprint : "label:" + client.label;
     byKey.set(key, [...byKey.get(key) ?? [], client]);
   }
-  return [...byKey].map(([key, registrations]) => {
+  const assistants = [...byKey].map(([key, registrations]) => {
     const ids = new Set(registrations.map(c => c.id));
     const sessions = registrations.filter(paired);
     const summaries = (inbox?.clients ?? []).filter(s => ids.has(s.clientId) && sessions.some(c => c.id === s.clientId));
@@ -87,8 +87,11 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
       lastActivity: times[times.length - 1],
     };
   });
-  // Keep the order the assistants were first registered in. Connecting or
-  // pausing changes a card's status, never its position under the pointer.
+  // By name, then in the order first seen. Connecting or pausing changes a
+  // card's status, never its position under the pointer.
+  const first = new Map(assistants.map((a, i) => [a.key, i]));
+  const name = (a: Assistant) => text(a.label).toLocaleLowerCase();
+  return assistants.sort((a, b) => name(a).localeCompare(name(b)) || first.get(a.key)! - first.get(b.key)!);
 }
 
 export function forgettable(a: Assistant) {
@@ -114,11 +117,12 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
     </header>
     <dl className="ai-assistant-facts">
       <div><dt>Connection</dt><dd>{a.sessions.length ? `Connected · ${a.sessions.length} active ${a.sessions.length === 1 ? "session" : "sessions"}` : "Offline · No active sessions"}</dd></div>
-      {a.databases.length || !a.rememberedScopes.length || a.sessions.length ? <>
-        <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
-        <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
-      </> : <div><dt>Remembered access</dt><dd>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
-        <small>{a.paused ? "Paused. It stays paused when the assistant reconnects." : "Resumes when the assistant reconnects."}</small></dd></div>}
+      <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
+      <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
+      {/* The same rows whether connected or not, so buttons never move. */}
+      {a.rememberedScopes.length > 0 && <div><dt>Remembered access</dt><dd>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
+        <small>{a.paused ? "Paused. It stays paused when the assistant reconnects."
+          : a.sessions.length ? "Kept until you revoke it." : "Resumes when the assistant reconnects."}</small></dd></div>}
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
       {a.lastActivity && <div><dt>Last activity</dt><dd><time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time></dd></div>}
     </dl>
