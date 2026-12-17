@@ -181,3 +181,33 @@ fn a_weak_stored_key_withdraws_the_approval_for_review() {
     let r = Registry::open(dir.path()).unwrap();
     assert!(r.remembered.is_empty());
 }
+
+#[test]
+fn a_disconnected_remembered_client_can_be_paused_and_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Clock::new();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let item = approved(&mut r, &c);
+    r.commit_remembered(None, Some(item.clone()), &[]).unwrap();
+    r.close(&peer(1, None).session).unwrap();
+    r.set_pause(&item.client, true).unwrap();
+    assert!(r.persistent_views()[0].paused);
+    drop(r);
+    let mut r = Registry::open(dir.path()).unwrap();
+    assert!(r.persistent_views()[0].paused);
+    // Reconnecting with the verified key resumes the client, still paused.
+    let p = peer(3, Some(77));
+    assert!(matches!(
+        r.opened(&c, c.now().unwrap(), &p).unwrap(),
+        Pairing::Resumed
+    ));
+    assert!(
+        r.check_restore(&r.remembered[&item.id], &p.session)
+            .is_err()
+    );
+    r.close(&p.session).unwrap();
+    r.set_pause(&item.client, false).unwrap();
+    assert!(!r.persistent_views()[0].paused);
+    // A client with nothing remembered and no session is still refused.
+    assert!(r.set_pause(&new_id(), true).is_err());
+}
