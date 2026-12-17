@@ -6,9 +6,40 @@ mod sets;
 
 use super::*;
 use datastratum_mcp_bridge::{
-    AssistantTool, CatalogTool, Challenge, Client, DraftRequest, Endpoint, FlushReceipt,
+    AssistantTool, CatalogTool, Challenge, Client, DraftRequest, Endpoint, FlushReceipt, Notice,
     ObjectPage, ObjectRef, Pairing, SqlTool,
 };
+
+/// Ask for pairing, choose Review request and read the code from the bridge,
+/// as the operator does from the bridge's own window.
+fn review(explorer: &Explorer, client: &mut Client) -> (String, String) {
+    block_on(client.request_pairing()).unwrap().unwrap();
+    let state = explorer
+        .ipc(&explorer.root, "mcp_clients_state", json!({}))
+        .unwrap();
+    assert_eq!(state["pending"][0]["phase"], "waiting");
+    let id = state["pending"][0]["id"].as_str().unwrap().to_owned();
+    let state = explorer
+        .ipc(
+            &explorer.root,
+            "mcp_clients_review",
+            json!({"requestId":id}),
+        )
+        .unwrap();
+    assert_eq!(state["pending"][0]["phase"], "codeShown");
+    let Notice::Show(code) = block_on(client.notice()).unwrap() else {
+        panic!("Review request shows the code in the bridge")
+    };
+    assert!(!state.to_string().contains(&code));
+    (id, code)
+}
+/// The bridge reads the approval before it sends its next request.
+fn approved(client: &mut Client) {
+    assert!(matches!(
+        block_on(client.notice()).unwrap(),
+        Notice::Approved
+    ));
+}
 
 fn fixture(explorer: &Explorer, engine: &str) -> Value {
     let draft = explorer.new_profile(engine);
@@ -63,13 +94,10 @@ fn pair(explorer: &Explorer) -> (Client, String) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     });
-    let (client, Pairing::Code(code)) = block_on(challenge.prove(None)).unwrap() else {
+    let (mut client, Pairing::Unpaired) = block_on(challenge.prove(None)).unwrap() else {
         panic!("The first session must have no saved identity")
     };
-    let state = explorer
-        .ipc(&explorer.root, "mcp_clients_state", json!({}))
-        .unwrap();
-    let id = state["pending"][0]["id"].as_str().unwrap().to_owned();
+    let (id, code) = review(explorer, &mut client);
     explorer
         .ipc(
             &explorer.root,
@@ -77,6 +105,7 @@ fn pair(explorer: &Explorer) -> (Client, String) {
             json!({"requestId":id,"code":code}),
         )
         .unwrap();
+    approved(&mut client);
     (client, id)
 }
 

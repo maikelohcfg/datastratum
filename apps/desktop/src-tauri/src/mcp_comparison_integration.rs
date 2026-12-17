@@ -56,6 +56,7 @@ fn stock_client_compares_and_opens() {
             snapshots::snapshot_status,
             snapshots::comparison::migration::migration_plan_page,
             mcp_clients_state,
+            mcp_clients_review,
             mcp_clients_confirm,
             mcp_comparison_captures,
             mcp_comparison_review,
@@ -130,9 +131,12 @@ fn stock_client_compares_and_opens() {
         assert!(output.read_line(&mut text).unwrap() > 0);
         serde_json::from_str::<Value>(&text).unwrap()
     };
-    let code = exchange(serde_json::from_str(config["configuration"].as_str().unwrap()).unwrap());
-    let pending = desktop("mcp_clients_state", json!({}));
-    let client = pending["pending"][0]["id"].clone();
+    // Asking for access creates the request; only Review request shows a code.
+    let asked = exchange(serde_json::from_str(config["configuration"].as_str().unwrap()).unwrap());
+    assert!(asked.to_string().contains("authorization_required"));
+    let client = desktop("mcp_clients_state", json!({}))["pending"][0]["id"].clone();
+    desktop("mcp_clients_review", json!({"requestId":client}));
+    let code = crate::mcp_integration::shown_code(&app, &client, exchange(json!({"op":"code"})));
     let mut tool = |name: &str, args: Value| exchange(json!({"tool":name,"arguments":args}));
     let contents = |v: Value| -> Value {
         assert_ne!(v["isError"], true, "{}", v["content"]);
@@ -142,7 +146,7 @@ fn stock_client_compares_and_opens() {
     denied(tool("list_comparison_grants", json!({})));
     desktop(
         "mcp_clients_confirm",
-        json!({"requestId":client,"code":code["code"]}),
+        json!({"requestId":client,"code":code}),
     );
     assert_eq!(
         contents(tool("list_comparison_grants", json!({}))),

@@ -111,6 +111,7 @@ impl Registration {
     fn validate(&self) -> Result<()> {
         if self.key.is_empty()
             || self.key.len() > 256
+            || !datastratum_mcp_bridge::strong_key(&self.key)
             || Uuid::parse_str(&self.id).is_err()
             || Uuid::parse_str(&self.client).is_err()
             || Uuid::parse_str(&self.target.profile).is_err()
@@ -201,12 +202,28 @@ impl Registration {
     }
 }
 
+/// A stored key that is weak or non-canonical never resumes: its approval is
+/// withdrawn with an audit event, so the client must pair and be reviewed again.
+pub(super) const WEAK_KEY: &str = "Saved approval withdrawn: the client key failed verification";
+
 pub(super) fn load(
-    store: &Store,
+    store: &mut Store,
     clients: &mut HashMap<String, Client>,
 ) -> Result<HashMap<String, Arc<Registration>>> {
     let mut remembered = HashMap::new();
-    for item in store.registrations()? {
+    let (items, weak): (Vec<_>, Vec<_>) = store
+        .registrations()?
+        .into_iter()
+        .partition(|item| datastratum_mcp_bridge::strong_key(&item.key));
+    if !weak.is_empty() {
+        let ids: Vec<_> = weak.iter().map(|item| item.id.as_str()).collect();
+        let events: Vec<_> = weak
+            .iter()
+            .map(|item| (item.audit(), WEAK_KEY, 0))
+            .collect();
+        store.commit_registrations(&ids, &[], &events)?;
+    }
+    for item in items {
         item.validate()?;
         if clients
             .iter()
