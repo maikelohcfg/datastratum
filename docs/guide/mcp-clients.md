@@ -73,7 +73,7 @@ Trust only recognizes the app. It shares no database. Every session of a trusted
 1. Open **Tools → AI integrations**. Under **Trusted assistants**, choose **Turn on assistant sign-in**. It is off until you do this. DataStratum then listens on an address on this computer, `http://127.0.0.1:` and a port it keeps. It refuses connections from other user accounts. Keep sign-in off on a computer that other people use at the same time: while DataStratum is closed, another account could take that port and answer the assistant in its place.
 2. Choose **Set up an assistant**. In `config.toml` in your Codex home folder, put the shown entry in place of any existing `datastratum` section. The entry holds only the address, not a secret. Do not commit it to a project.
 3. Run `codex mcp login datastratum` in a terminal. Your browser shows a page with a six-digit code.
-4. In DataStratum, choose **Review sign-in** on the sign-in you just started. Type the code from the browser page, choose how long to trust the app, and choose **Trust app**. Nothing is chosen for you. Never send the code to the assistant.
+4. In DataStratum, choose **Review sign-in** on the sign-in you just started. Type the code from the browser page, choose how long to trust the app, and choose **Trust app**. Nothing is chosen for you. Never send the code to the assistant. If the page did not open or you closed it, choose **Deny sign-in** and run the login command again: DataStratum cannot show the code itself.
 
 | Choice | The app connects without a code | It ends when |
 | --- | --- | --- |

@@ -117,7 +117,8 @@ December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · Rust 1.96.1 · Chr
 - In the debug app with isolated state, assistant sign-in was off at first. After it was turned on, `codex mcp login` appeared under **Pending requests** and in the notice at the bottom, and the status bar counted it. The review offered three durations with none selected, and **Trust app** stayed disabled. The sign-in nobody approved ended by itself and left no trust. With sign-in on, the real companion still created a pairing request. Turning sign-in off closed the local address and left that request in place.
 
 Not run:
-- Typing the code in the packaged app, and the steps after it in that window.
+- Typing the code in the packaged app, and the steps after it in that window. The browser groups and the Codex script above cover these steps separately.
+- The dialog's line for a missing sign-in page, in the packaged app. It was added after that run and checked in the browser group.
 - Linux and Windows desktops. Assistant sign-in is not available on Windows.
 - A connection from a second macOS user. Two users were exercised on Linux against the endpoint alone.
 - Waiting 24 hours for trust to end, a power loss during a save, and a restore from Time Machine.

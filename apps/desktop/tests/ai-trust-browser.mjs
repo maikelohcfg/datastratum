@@ -134,6 +134,7 @@ export async function verifyAssistantSignIn(browser, origin, watch) {
     // Approving needs the typed code and a choice; nothing is chosen in advance.
     await notice.getByRole("button", { name: "Review sign-in" }).click();
     await review(p).getByText(/calls itself Codex/).waitFor();
+    await review(p).getByText("No page with a code? DataStratum cannot show it here. Deny this sign-in, then start it again from the assistant.").waitFor();
     await p.waitForFunction(() => document.activeElement?.getAttribute("inputmode") === "numeric");
     const approve = review(p).getByRole("button", { name: "Trust app" });
     assert.equal(await review(p).getByRole("radio", { checked: true }).count(), 0, "no trust is chosen in advance");

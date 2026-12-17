@@ -133,6 +133,7 @@ export function SignInReview({ initial, logins, close, refresh }: {
         <button type="button" disabled={busy} onClick={() => close()}>Close</button>
         <button className="mcp-primary" disabled={!usable || !complete || !trust}>Trust app</button>
       </div>
+      <p className="ai-pairing-hint">No page with a code? DataStratum cannot show it here. Deny this sign-in, then start it again from the assistant.</p>
       <p className="ai-pairing-hint">Close keeps the request waiting under AI integrations until it ends. Deny ends it now.</p>
     </form>
   </dialog>;
