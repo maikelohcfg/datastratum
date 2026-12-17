@@ -43,8 +43,11 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
   const asked = useRef(new Set<string>());
   const missing = useRef(new Map<string, number>());
   const [wake, setWake] = useState(0);
+  // "" while no request is chosen: after the chosen one ends, the operator
+  // picks the next, so a click meant for it never lands on another.
   const [selected, select] = useState(initial);
-  const [code, setCode] = useState("");
+  const [complete, setComplete] = useState(false);
+  const deciding = useRef(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
@@ -54,6 +57,10 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
   const remaining = useCountdown("request:" + selected, request ? request.remainingSeconds : null);
   const codeLeft = useCountdown("code:" + selected, request?.phase === "codeShown" ? request.codeRemainingSeconds : null);
   const name = text(label.current || "The assistant");
+  // The code stays out of the DOM: the field is uncontrolled and read on submit.
+  const clearCode = () => { if (input.current) input.current.value = ""; setComplete(false); };
+  const choose = (id: string) => { select(id); clearCode(); setProblem(""); };
+  const choices = useRef<HTMLFieldSetElement>(null);
   const current = useRef({ close });
   current.current = { close };
 
@@ -97,7 +104,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
       if (!group.length && !waiting) current.current.close(last.message);
       else {
         setNote(last.message);
-        if (group.length && !group.some(r => r.id === selected)) { select(group[0].id); setCode(""); setProblem(""); }
+        if (selected && !group.some(r => r.id === selected)) choose("");
       }
     }
     return () => clearTimeout(timer);
@@ -122,11 +129,14 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
     if (request?.phase === "waiting" && !asked.current.has(request.id)) void showCode(request.id);
   }, [request?.id, request?.phase]);
 
-  async function decide(kind: "confirm" | "reject") {
-    if (!request || busy) return;
-    const digits = code;
-    setCode("");
+  // Bound to the request drawn with the button, so a selection that changed
+  // under the pointer is never decided.
+  async function decide(kind: "confirm" | "reject", id: string) {
+    if (!request || request.id !== id || deciding.current) return;
+    const digits = input.current?.value ?? "";
+    clearCode();
     if (kind === "confirm" && !/^\d{6}$/.test(digits)) return;
+    deciding.current = true;
     setBusy(true); setProblem(""); setNote("");
     try {
       const next = kind === "confirm" ? await mcpNative.confirm(request.id, digits) : await mcpNative.reject(request.id);
@@ -137,11 +147,19 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
       setProblem(wrong ? reason as string
         : kind === "confirm" ? "The code was not confirmed. Check this request and try again." : "The rejection was not confirmed. Check this request and try again.");
     } finally {
+      deciding.current = false;
       setBusy(false);
       refresh();
       requestAnimationFrame(() => input.current?.focus());
     }
   }
+
+  // With no request chosen, put focus on the choice, not on the page behind.
+  useEffect(() => {
+    const at = document.activeElement;
+    if (!request && group.length && (!at || at === document.body || at === dialog.current))
+      choices.current?.querySelector<HTMLInputElement>("input")?.focus();
+  }, [selected, group.length]);
 
   const shown = request?.phase === "codeShown";
   const status = request && asking[request.id];
@@ -155,13 +173,15 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id={title}>Review request from <bdi>{name}</bdi></h2>
     <p id={describe}>Pairing confirms that this request comes from the assistant you started. It shares no database. You choose database access separately in AI integrations.</p>
-    {group.length > 1 && <fieldset className="ai-pairing-choice"><legend>{group.length} requests from <bdi>{name}</bdi></legend>
-      {group.map((r, i) => <label key={r.id}><input type="radio" name={title + "-request"} checked={r.id === selected} disabled={busy}
-        onChange={() => { select(r.id); setCode(""); setProblem(""); }}/>
-        Request {i + 1} · Session key …{text(r.keyFingerprint.slice(-6))}</label>)}
+    {(group.length > 1 || !request && group.length > 0) && <fieldset ref={choices} className="ai-pairing-choice">
+      <legend>{group.length === 1 ? "1 request" : group.length + " requests"} from <bdi>{name}</bdi></legend>
+      {group.map(r => <label key={r.id}><input type="radio" name={title + "-request"} checked={r.id === selected} disabled={busy}
+        onChange={() => choose(r.id)}/>
+        Request …{text(r.keyFingerprint.slice(-6))}</label>)}
     </fieldset>}
     {note && <p className="ai-pairing-note" role="status">{note}</p>}
-    {request && <form onSubmit={event => { event.preventDefault(); void decide("confirm"); }}>
+    {!request && group.length > 0 && <p className="ai-pairing-note">Choose a request to continue.</p>}
+    {request && <form onSubmit={event => { event.preventDefault(); void decide("confirm", request.id); }}>
       <p className="ai-pairing-code-status" role="status">{status === "failed"
         ? <>DataStratum could not ask the assistant to show its code. <button type="button" className="text-action" disabled={busy} onClick={() => void showCode(request.id)}>Show the code again</button></>
         : status === "asking" || !shown ? "Asking the assistant to show its code…"
@@ -169,17 +189,19 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
         : <>A DataStratum window opened by <bdi>{name}</bdi> shows a six-digit code. Type it here. Never send the code to the assistant.</>}</p>
       <label className="ai-pairing-code">Six-digit code
         <input ref={input} type="text" inputMode="numeric" autoComplete="off" spellCheck={false} maxLength={6} pattern="[0-9]{6}"
-          aria-describedby={limits} disabled={busy || !codeUsable} value={code}
-          onChange={event => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}/></label>
+          aria-describedby={limits} disabled={busy || !codeUsable}
+          onInput={event => { const field = event.currentTarget, digits = field.value.replace(/\D/g, "").slice(0, 6);
+            if (field.value !== digits) field.value = digits;
+            setComplete(digits.length === 6); }}/></label>
       <p id={limits} className="ai-pairing-limits">
         {shown && <>{request.attemptsLeft} {request.attemptsLeft === 1 ? "attempt" : "attempts"} left · Code expires in <time>{clock(codeLeft ?? 0)}</time> · </>}
-        Request ends in <time>{clock(remaining ?? 0)}</time> · Session key …{text(request.keyFingerprint.slice(-6))}{request.clientKeyFingerprint ? " · Verified client key" : ""}</p>
+        Request ends in <time>{clock(remaining ?? 0)}</time></p>
       {problem && <p className="mcp-notice" role="alert">{problem}</p>}
       <div className="mcp-actions ai-pairing-actions">
-        <button type="button" className="ai-reject" disabled={busy} onClick={() => void decide("reject")}>Reject request</button>
+        <button type="button" className="ai-reject" disabled={busy} onClick={() => void decide("reject", request.id)}>Reject request</button>
         <span className="ai-pairing-spacer"/>
         <button type="button" ref={closer} disabled={busy} onClick={() => close()}>Close</button>
-        <button className="mcp-primary" disabled={busy || !codeUsable || !/^\d{6}$/.test(code)}>Confirm pairing</button>
+        <button className="mcp-primary" disabled={busy || !codeUsable || !complete}>Confirm pairing</button>
       </div>
       <p className="ai-pairing-hint">{shown && codeUsable ? <>Code window closed? <button type="button" className="text-action" disabled={busy} onClick={() => void showCode(request.id)}>Show a new code</button>. </> : null}
         Close keeps the request waiting under AI integrations. Reject ends it.</p>
