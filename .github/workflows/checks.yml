@@ -78,7 +78,7 @@ jobs:
         with:
           node-version: 24.21.0
           package-manager-cache: false
-      - run: npm install --global pnpm@9.15.0
+      - run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/linux-package.test.mjs
       - run: pnpm audit --audit-level high
