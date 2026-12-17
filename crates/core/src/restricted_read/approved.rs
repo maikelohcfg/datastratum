@@ -748,18 +748,21 @@ mod tests {
     fn mysql_and_mariadb_bind_only_the_exact_reviewed_database_name() {
         for sql in [
             "SELECT COUNT(*) FROM orders",
-            "SELECT COUNT(*) FROM quality.orders",
+            "SELECT COUNT(*) FROM orders_dev.orders",
             "SELECT COUNT(*) FROM `orders_dev`.`orders`",
         ] {
-            let read = select(sql, Dialect::Mysql, "quality").unwrap();
-            assert_eq!(read.relations[0].schema, "quality");
+            let read = select(sql, Dialect::Mysql, "orders_dev").unwrap();
+            assert_eq!(read.relations[0].schema, "orders_dev");
         }
         for sql in [
             "SELECT COUNT(*) FROM Quality.orders",
             "SELECT COUNT(*) FROM `Quality`.`orders`",
         ] {
             assert_eq!(
-                select(sql, Dialect::Mysql, "quality").err().unwrap().kind,
+                select(sql, Dialect::Mysql, "orders_dev")
+                    .err()
+                    .unwrap()
+                    .kind,
                 RestrictedReadErrorKind::Unsupported
             );
             assert!(select(sql, Dialect::Mysql, "Quality").is_ok());
@@ -790,9 +793,9 @@ mod tests {
             "SELECT SQL_CALC_FOUND_ROWS id FROM app_table",
             "SELECT CURRENT_TIMESTAMP FROM app_table",
         ] {
-            assert!(select(sql, Dialect::Mysql, "quality").is_err(), "{sql}");
+            assert!(select(sql, Dialect::Mysql, "orders_dev").is_err(), "{sql}");
         }
-        assert!(select("SELECT ALL id FROM app_table", Dialect::Mysql, "quality").is_ok());
+        assert!(select("SELECT ALL id FROM app_table", Dialect::Mysql, "orders_dev").is_ok());
     }
 
     #[test]
