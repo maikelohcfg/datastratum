@@ -3,7 +3,7 @@ use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
-        Relational, Schema, Table, inline_rows,
+        Relational, Schema, Table, UpdateReference, inline_rows,
     },
     workspaces::Workspace,
 };
@@ -264,6 +264,21 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
             .write_blocker
             .map(str::to_owned)
             .or_else(|| lacks_required.then(|| PORTABLE_INSERT_BLOCKER.into())),
+        update_references: native
+            .update_references
+            .iter()
+            .map(|reference| UpdateReference {
+                through: format!(
+                    "foreign key {:?} on {}.{} (ON UPDATE {})",
+                    reference.constraint, reference.schema, reference.table, reference.action
+                ),
+                columns: reference.columns.clone(),
+            })
+            .chain((!native.unlisted_reference_columns.is_empty()).then(|| UpdateReference {
+                through: "foreign keys in tables this account cannot see. An account with a global privilege, such as SELECT on *.*, can list them".into(),
+                columns: native.unlisted_reference_columns.clone(),
+            }))
+            .collect(),
     }
 }
 

@@ -185,11 +185,53 @@ pub(crate) struct Table {
     /// Additional ordered unique keys whose columns are all non-null.
     pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<String>,
+    /// Foreign keys whose ON UPDATE action changes rows in other tables when
+    /// these columns change. Engines include this evidence in `revision`.
+    pub update_references: Vec<UpdateReference>,
+}
+
+/// An inbound foreign key, or keys the account cannot list, that can rewrite
+/// other tables when an Upsert or Update-only transfer assigns `columns`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UpdateReference {
+    pub columns: Vec<String>,
+    /// Plain description, e.g. `foreign key "a_fk" on public.child (ON UPDATE CASCADE)`.
+    pub through: String,
 }
 
 impl Table {
     pub fn same_physical_object(&self, other: &Self) -> bool {
         same_physical_identity(&self.physical_identity, &other.physical_identity)
+    }
+
+    /// Upsert and Update-only assign every mapped column outside the match key.
+    /// Block an assignment that an inbound foreign key would carry into other tables.
+    pub fn update_reference_issues(
+        &self,
+        mode: MovementWriteMode,
+        match_columns: &[String],
+        mapped: &[String],
+    ) -> Vec<String> {
+        if !matches!(
+            mode,
+            MovementWriteMode::Upsert | MovementWriteMode::UpdateOnly
+        ) {
+            return Vec::new();
+        }
+        let mut issues = Vec::new();
+        for column in mapped.iter().filter(|name| !match_columns.contains(name)) {
+            for reference in &self.update_references {
+                if reference.columns.contains(column) {
+                    issues.push(format!(
+                        "Updating {} could change rows in other tables through {}. To update existing rows, leave {} out of the mapping and choose Update only. To add new rows, choose Insert missing or Append.",
+                        display_identifier(column),
+                        reference.through,
+                        display_identifier(column),
+                    ));
+                }
+            }
+        }
+        issues
     }
 
     pub fn has_text_key(&self, match_columns: &[String]) -> bool {

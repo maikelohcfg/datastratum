@@ -7,7 +7,7 @@ use crate::data_movement::recovery::{Counts, Evidence};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, ReadError, ReadLimit,
-        Relational, Schema, Table,
+        Relational, Schema, Table, UpdateReference,
     },
     workspaces::Workspace,
 };
@@ -126,6 +126,17 @@ impl Endpoint {
                 .write_blocker
                 .clone()
                 .or_else(|| relation.write_blocker.clone()),
+            update_references: relation
+                .update_references
+                .iter()
+                .map(|reference| UpdateReference {
+                    through: format!(
+                        "a foreign key on table {:?} (ON UPDATE {})",
+                        reference.table, reference.action
+                    ),
+                    columns: reference.columns.clone(),
+                })
+                .collect(),
         }
     }
 

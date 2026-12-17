@@ -80,10 +80,24 @@ pub struct Relation {
     pub primary_key: Vec<String>,
     pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<String>,
+    /// Foreign keys whose ON UPDATE action rewrites the referencing rows.
+    pub update_references: Vec<UpdateReference>,
     pub definition: String,
     primary_collations: Vec<String>,
     unique_collations: BTreeMap<Vec<String>, Vec<String>>,
 }
+
+/// A foreign key with ON UPDATE CASCADE, SET NULL or SET DEFAULT in `table`
+/// that references `columns` of the inspected table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateReference {
+    pub table: String,
+    pub id: i64,
+    pub action: String,
+    pub columns: Vec<String>,
+}
+
+const UPDATE_REFERENCE_ROWS: usize = 1024;
 
 pub struct Index {
     pub name: String,
@@ -114,6 +128,38 @@ pub enum Outcome {
     },
 }
 
+impl Relation {
+    /// Upsert and Update-only assign every column outside the match key. Refuse
+    /// an assignment that a foreign-key update action would carry into another table.
+    pub fn update_blocker(
+        &self,
+        mode: MovementWriteMode,
+        match_columns: &[String],
+        columns: &[String],
+    ) -> Option<String> {
+        if !matches!(
+            mode,
+            MovementWriteMode::Upsert | MovementWriteMode::UpdateOnly
+        ) {
+            return None;
+        }
+        columns
+            .iter()
+            .filter(|name| !match_columns.contains(name))
+            .find_map(|name| {
+                self.update_references
+                    .iter()
+                    .find(|reference| reference.columns.contains(name))
+                    .map(|reference| {
+                        format!(
+                            "Updating SQLite column {name:?} would change rows in table {:?} through its foreign key (ON UPDATE {}).",
+                            reference.table, reference.action
+                        )
+                    })
+            })
+    }
+}
+
 impl Session {
     pub fn movement(&self) -> Result<Movement> {
         self.status().map_err(|error| error.to_string())?;
@@ -127,6 +173,64 @@ impl Session {
 
 fn error(error: rusqlite::Error) -> String {
     TableError::from(error).to_string()
+}
+
+/// Read every table's foreign keys that reference `table` with an update action
+/// other than NO ACTION or RESTRICT. A missing parent column names the primary key.
+fn update_references(
+    db: &Connection,
+    table: &str,
+    columns: &[Column],
+    primary_key: &[(usize, usize)],
+) -> Result<Vec<UpdateReference>> {
+    let mut query = db
+        .prepare(
+            "SELECT s.name,f.id,f.on_update,f.seq,f.\"to\" FROM main.sqlite_schema AS s
+             JOIN temp.pragma_foreign_key_list(s.name,'main') AS f
+             WHERE s.type='table' AND f.\"table\"=?1 COLLATE NOCASE
+               AND upper(f.on_update) NOT IN ('NO ACTION','RESTRICT')
+             ORDER BY s.name,f.id,f.seq LIMIT ?2",
+        )
+        .map_err(error)?;
+    let mut rows = query
+        .query(rusqlite::params![table, UPDATE_REFERENCE_ROWS as i64 + 1])
+        .map_err(error)?;
+    let mut references: Vec<UpdateReference> = Vec::new();
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(error)? {
+        count += 1;
+        if count > UPDATE_REFERENCE_ROWS {
+            return Err(table_metadata_limit());
+        }
+        let child: String = row.get(0).map_err(error)?;
+        let id: i64 = row.get(1).map_err(error)?;
+        let action: String = row.get(2).map_err(error)?;
+        let seq = row.get::<_, u32>(3).map_err(error)? as usize;
+        let to: Option<String> = row.get(4).map_err(error)?;
+        // Without a resolvable parent column, treat every column as referenced.
+        let referenced = match to {
+            Some(to) => vec![
+                columns
+                    .iter()
+                    .find(|column| column.name.eq_ignore_ascii_case(&to))
+                    .map_or(to, |column| column.name.clone()),
+            ],
+            None => match primary_key.get(seq) {
+                Some(&(_, index)) => vec![columns[index].name.clone()],
+                None => columns.iter().map(|column| column.name.clone()).collect(),
+            },
+        };
+        match references.last_mut() {
+            Some(last) if last.table == child && last.id == id => last.columns.extend(referenced),
+            _ => references.push(UpdateReference {
+                table: child,
+                id,
+                action: action.to_ascii_uppercase(),
+                columns: referenced,
+            }),
+        }
+    }
+    Ok(references)
 }
 
 fn quote(name: &str) -> String {
@@ -364,6 +468,7 @@ impl Movement {
             }
         }
         keys.sort_unstable();
+        let update_references = update_references(db, &object.name, &columns, &keys)?;
         let mut primary_key = if keys.len() <= 16
             && keys
                 .iter()
@@ -429,10 +534,17 @@ impl Movement {
         let physical_identity = format!("sqlite:{:x}", hash.finalize_reset());
         hash.update(schema_version.to_le_bytes());
         hash.update(definition.as_bytes());
+        // Tables without update actions keep the revision of earlier receipts.
+        let references = if update_references.is_empty() {
+            String::new()
+        } else {
+            format!(":{update_references:?}")
+        };
+        hash.update(&references);
         let revision = format!("{:x}", hash.finalize_reset());
         hash.update(definition.as_bytes());
         hash.update(format!(
-            "{triggers}:{primary_collations:?}:{unique_collations:?}"
+            "{triggers}:{primary_collations:?}:{unique_collations:?}{references}"
         ));
         let setup_revision = format!("{:x}", hash.finalize());
         Ok(Some(Relation {
@@ -444,6 +556,7 @@ impl Movement {
             primary_key,
             unique_keys,
             write_blocker: blocker.map(str::to_owned),
+            update_references,
             definition,
             primary_collations,
             unique_collations,
@@ -554,6 +667,9 @@ impl Movement {
             self.require(db, relation)?;
             if let Some(reason) = &relation.write_blocker {
                 return Err(reason.clone());
+            }
+            if let Some(reason) = relation.update_blocker(mode, match_columns, columns) {
+                return Err(reason);
             }
             let mut statement = db.prepare(&sql).map_err(error)?;
             let mut lookup = db.prepare(&lookup).map_err(error)?;

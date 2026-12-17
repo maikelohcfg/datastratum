@@ -15,7 +15,7 @@ use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
 pub use grid::{TABLE_GRID_SEEK_LIMIT, TableGridCursor};
 pub use movement::{
     INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex,
-    MovementTable, MovementWrite,
+    MovementTable, MovementUpdateReference, MovementWrite,
 };
 pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_GRID_COLUMNS;
 use mysql_async::{Conn, prelude::Queryable};

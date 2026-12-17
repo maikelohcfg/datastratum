@@ -98,6 +98,7 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
             primary_key: if primary { vec!["id".into()] } else { vec![] },
             unique_keys: vec![],
             write_blocker: None,
+            update_references: vec![],
         },
     })
 }
@@ -435,7 +436,9 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          INSERT INTO imported_labels VALUES (90,4,5,'Updated'),(92,4,6,'Absent');
          CREATE TABLE recovery_incoming(code TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL);
          INSERT INTO recovery_incoming VALUES ('ACME','Preserved'),('OTHER','Proposed'),('THIRD','New');
-         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);"
+         CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
+         CREATE TABLE cascade_source(id INTEGER NOT NULL PRIMARY KEY, code TEXT NOT NULL, note TEXT NOT NULL);
+         INSERT INTO cascade_source VALUES (1,'B','new');"
     ).unwrap();
     Connection::open(&to).unwrap().execute_batch(
         "CREATE TABLE contacts(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, picture BLOB);
@@ -451,7 +454,13 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
            label TEXT NOT NULL, notes TEXT NOT NULL, UNIQUE(region,code));
          INSERT INTO known_labels VALUES (91,4,5,'Old','Preserved');
          CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
-         INSERT INTO recovery_archive VALUES ('acme','Preserved'),('OTHER','Earlier');"
+         INSERT INTO recovery_archive VALUES ('acme','Preserved'),('OTHER','Earlier');
+         CREATE TABLE cascade_parent(id INTEGER NOT NULL PRIMARY KEY, code TEXT NOT NULL UNIQUE, note TEXT NOT NULL);
+         CREATE TABLE cascade_child(id INTEGER NOT NULL PRIMARY KEY, parent_code TEXT REFERENCES cascade_parent(code) ON UPDATE CASCADE);
+         CREATE TABLE cleared_child(id INTEGER NOT NULL PRIMARY KEY, parent_code TEXT REFERENCES cascade_parent(code) ON UPDATE SET NULL);
+         INSERT INTO cascade_parent VALUES (1,'A','old');
+         INSERT INTO cascade_child VALUES (10,'A');
+         INSERT INTO cleared_child VALUES (20,'A');"
     ).unwrap();
 
     let shared = Shared::default();
@@ -618,6 +627,58 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
         )
         .unwrap();
     assert_eq!(retained, (91, "Updated".into(), "Preserved".into()));
+
+    // Updating a referenced column would rewrite unreviewed child tables through
+    // ON UPDATE CASCADE and SET NULL. Update only without that column is allowed.
+    for mode in ["upsert", "update_only"] {
+        let cascading = batch_review(
+            json!([
+                {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+                 "action":"copy","mappings":null,"writeMode":mode}
+            ]),
+            None,
+        );
+        let issues = cascading["tables"][0]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 2, "{cascading}");
+        for (issue, child, action) in [
+            (&issues[0], "cascade_child", "CASCADE"),
+            (&issues[1], "cleared_child", "SET NULL"),
+        ] {
+            let issue = issue.as_str().unwrap();
+            assert!(
+                issue.starts_with("Updating \"code\" could change rows in other tables")
+                    && issue.contains(&format!("{child:?} (ON UPDATE {action})"))
+                    && issue.contains("leave \"code\" out of the mapping and choose Update only"),
+                "{issue}"
+            );
+        }
+    }
+    let appended = batch_review(
+        json!([
+            {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+             "action":"copy","mappings":null,"writeMode":"insert_missing"}
+        ]),
+        None,
+    );
+    assert_eq!(appended["issues"], json!([]), "{appended}");
+    let narrowed = begin(&batch_review(
+        json!([
+            {"source":{"schema":"main","name":"cascade_source"},"destination":{"schema":"main","name":"cascade_parent"},
+             "action":"copy","writeMode":"update_only",
+             "mappings":[{"source":"id","destination":"id"},{"source":"note","destination":"note"}]}
+        ]),
+        None,
+    ));
+    assert_eq!(narrowed["phase"], "verified", "{narrowed:?}");
+    assert_eq!(narrowed["tables"][0]["rowsUpdated"], "1");
+    let children: (String, String, Option<String>) = fresh
+        .query_row(
+            "SELECT p.code||':'||p.note, c.parent_code, n.parent_code FROM cascade_parent p, cascade_child c, cleared_child n",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(children, ("A:new".into(), "A".into(), Some("A".into())));
 
     let reusable = batch_review(
         json!([

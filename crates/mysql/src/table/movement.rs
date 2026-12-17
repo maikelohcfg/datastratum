@@ -43,9 +43,32 @@ pub struct MovementTable {
     pub primary_key: Vec<String>,
     pub unique_keys: Vec<Vec<String>>,
     pub write_blocker: Option<&'static str>,
+    /// Inbound foreign keys whose ON UPDATE action rewrites the referencing rows.
+    pub update_references: Vec<MovementUpdateReference>,
+    /// Indexed columns that foreign keys in tables this account cannot see may
+    /// reference. Empty when the account can list every referencing table.
+    pub unlisted_reference_columns: Vec<String>,
     shape: Shape,
     packet_bytes: usize,
 }
+
+#[derive(Debug)]
+pub struct MovementUpdateReference {
+    pub schema: String,
+    pub table: String,
+    pub constraint: String,
+    /// CASCADE, SET NULL or SET DEFAULT.
+    pub action: String,
+    pub columns: Vec<String>,
+}
+
+/// INFORMATION_SCHEMA lists a foreign key only when the account holds a
+/// privilege on the referencing table. A global table privilege shows them all.
+const LISTS_EVERY_TABLE: &str = "SELECT EXISTS(SELECT 1 FROM information_schema.USER_PRIVILEGES WHERE GRANTEE=g.account \
+    AND PRIVILEGE_TYPE IN ('SELECT','INSERT','UPDATE','DELETE','CREATE','DROP','REFERENCES','INDEX','ALTER','CREATE VIEW','SHOW VIEW','TRIGGER')) \
+    FROM (SELECT CONCAT(QUOTE(LEFT(CURRENT_USER(),CHAR_LENGTH(CURRENT_USER())-CHAR_LENGTH(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))-1)), \
+              '@',QUOTE(SUBSTRING_INDEX(CURRENT_USER(),'@',-1))) AS account) g";
+const UPDATE_REFERENCE_ROWS: usize = 1024;
 
 pub enum MovementWrite {
     Committed,
@@ -159,6 +182,14 @@ async fn observed_table(
     } else {
         Vec::new()
     };
+    let (update_references, unlisted_reference_columns) =
+        update_references(conn, database, name).await?;
+    // Tables without update actions keep the revision of earlier receipts.
+    let references = if update_references.is_empty() && unlisted_reference_columns.is_empty() {
+        String::new()
+    } else {
+        format!(":{update_references:?}:{unlisted_reference_columns:?}")
+    };
     let physical = format!(
         "{:x}",
         Sha256::digest(format!("{family:?}:{server:?}:{database:?}:{name:?}"))
@@ -166,7 +197,7 @@ async fn observed_table(
     let revision = format!(
         "{:x}",
         Sha256::digest(format!(
-            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}:{unique_keys:?}",
+            "{physical}:{created:?}:{:?}:{:?}:{trigger:?}:{unique_keys:?}{references}",
             shape.cursor_identity(),
             shape.fields
         ))
@@ -214,9 +245,78 @@ async fn observed_table(
         primary_key,
         unique_keys,
         write_blocker,
+        update_references,
+        unlisted_reference_columns,
         shape,
         packet_bytes,
     }))
+}
+
+async fn update_references(
+    conn: &mut Conn,
+    database: &str,
+    name: &str,
+) -> Res<(Vec<MovementUpdateReference>, Vec<String>)> {
+    let rows: Vec<(String, String, String, String, String)> = conn
+        .exec(
+            format!(
+                "SELECT rc.CONSTRAINT_SCHEMA, rc.TABLE_NAME, rc.CONSTRAINT_NAME, rc.UPDATE_RULE, k.REFERENCED_COLUMN_NAME \
+                 FROM information_schema.REFERENTIAL_CONSTRAINTS rc JOIN information_schema.KEY_COLUMN_USAGE k \
+                   ON BINARY k.CONSTRAINT_SCHEMA=BINARY rc.CONSTRAINT_SCHEMA AND BINARY k.TABLE_NAME=BINARY rc.TABLE_NAME \
+                  AND BINARY k.CONSTRAINT_NAME=BINARY rc.CONSTRAINT_NAME AND k.REFERENCED_COLUMN_NAME IS NOT NULL \
+                 WHERE BINARY rc.UNIQUE_CONSTRAINT_SCHEMA=BINARY ? AND BINARY rc.REFERENCED_TABLE_NAME=BINARY ? \
+                   AND rc.UPDATE_RULE NOT IN ('RESTRICT','NO ACTION') \
+                 ORDER BY BINARY rc.CONSTRAINT_SCHEMA, BINARY rc.TABLE_NAME, BINARY rc.CONSTRAINT_NAME, k.ORDINAL_POSITION \
+                 LIMIT {}",
+                UPDATE_REFERENCE_ROWS + 1
+            ),
+            (database, name),
+        )
+        .await?;
+    if rows.len() > UPDATE_REFERENCE_ROWS {
+        return Err(TableFailure::Invalid.into());
+    }
+    let mut references: Vec<MovementUpdateReference> = Vec::new();
+    for (schema, table, constraint, action, column) in rows {
+        match references.last_mut() {
+            Some(last)
+                if last.schema == schema
+                    && last.table == table
+                    && last.constraint == constraint =>
+            {
+                last.columns.push(column);
+            }
+            _ => references.push(MovementUpdateReference {
+                schema,
+                table,
+                constraint,
+                action,
+                columns: vec![column],
+            }),
+        }
+    }
+    let lists_every_table: Option<u8> = conn.query_first(LISTS_EVERY_TABLE).await?;
+    let unlisted = if lists_every_table == Some(1) {
+        Vec::new()
+    } else {
+        // InnoDB requires an index whose leading columns are the referenced columns.
+        let mut columns: Vec<String> = conn
+            .exec(
+                format!(
+                    "SELECT DISTINCT COLUMN_NAME FROM information_schema.STATISTICS \
+                     WHERE BINARY TABLE_SCHEMA=BINARY ? AND BINARY TABLE_NAME=BINARY ? AND COLUMN_NAME IS NOT NULL LIMIT {}",
+                    UPDATE_REFERENCE_ROWS + 1
+                ),
+                (database, name),
+            )
+            .await?;
+        if columns.len() > UPDATE_REFERENCE_ROWS {
+            return Err(TableFailure::Invalid.into());
+        }
+        columns.sort_unstable();
+        columns
+    };
+    Ok((references, unlisted))
 }
 
 async fn movement_unique_keys(

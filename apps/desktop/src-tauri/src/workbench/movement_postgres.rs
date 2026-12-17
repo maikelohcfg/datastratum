@@ -7,7 +7,7 @@ use crate::data_movement::recovery::{Counts, Evidence, authority_digest};
 use crate::{
     data_movement::adapter::{
         BatchWrite, Column, Commit, DataType, ForeignKey, Index, KeyedWrite, PAGE_BYTES, PAGE_ROWS,
-        ReadError, ReadLimit, Relational, RowDisposition, Schema, Table,
+        ReadError, ReadLimit, Relational, RowDisposition, Schema, Table, UpdateReference,
     },
     workspaces::Workspace,
 };
@@ -230,6 +230,17 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
             .write_blocker
             .map(str::to_owned)
             .or_else(|| unavailable.then(|| INSERT_BLOCKER.into())),
+        update_references: identity
+            .update_references
+            .into_iter()
+            .map(|reference| UpdateReference {
+                through: format!(
+                    "foreign key {:?} on {}.{} (ON UPDATE {})",
+                    reference.constraint, reference.schema, reference.table, reference.action
+                ),
+                columns: reference.columns,
+            })
+            .collect(),
     })
 }
 

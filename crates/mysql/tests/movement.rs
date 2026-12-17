@@ -634,3 +634,84 @@ async fn mariadb_native_uuid_and_bit_keys_batch_without_text_coercion() {
         3
     );
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn foreign_keys_that_rewrite_other_tables_are_reported() {
+    const TABLES: [&str; 4] = [
+        "fixture_ref_cascade",
+        "fixture_ref_cleared",
+        "fixture_ref_kept",
+        "fixture_ref_parent",
+    ];
+    for table in TABLES {
+        ddl(&format!("DROP TABLE IF EXISTS {table}")).await;
+    }
+    ddl("CREATE TABLE fixture_ref_parent (id INT PRIMARY KEY, code VARCHAR(10) NOT NULL UNIQUE, note VARCHAR(20)) ENGINE=InnoDB").await;
+    for (table, constraint, action) in [
+        ("fixture_ref_cascade", "fixture_ref_follows", "CASCADE"),
+        ("fixture_ref_cleared", "fixture_ref_clears", "SET NULL"),
+        (
+            "fixture_ref_kept",
+            "fixture_ref_keeps",
+            "RESTRICT ON DELETE CASCADE",
+        ),
+    ] {
+        ddl(&format!(
+            "CREATE TABLE {table} (id INT PRIMARY KEY, code VARCHAR(10), CONSTRAINT {constraint} \
+             FOREIGN KEY (code) REFERENCES fixture_ref_parent (code) ON UPDATE {action}) ENGINE=InnoDB"
+        ))
+        .await;
+    }
+    let first = open()
+        .await
+        .movement_table("fixture_ref_parent")
+        .await
+        .unwrap()
+        .unwrap();
+    let references = first
+        .update_references
+        .iter()
+        .map(|reference| {
+            (
+                reference.table.as_str(),
+                reference.constraint.as_str(),
+                reference.action.as_str(),
+                reference.columns.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        references,
+        [
+            (
+                "fixture_ref_cascade",
+                "fixture_ref_follows",
+                "CASCADE",
+                vec!["code".to_owned()]
+            ),
+            (
+                "fixture_ref_cleared",
+                "fixture_ref_clears",
+                "SET NULL",
+                vec!["code".to_owned()]
+            ),
+        ]
+    );
+    // Database grants cannot list foreign keys in tables of other databases,
+    // so every indexed column may be referenced.
+    assert_eq!(first.unlisted_reference_columns, ["code", "id"]);
+    ddl("ALTER TABLE fixture_ref_cascade DROP FOREIGN KEY fixture_ref_follows").await;
+    let second = open()
+        .await
+        .movement_table("fixture_ref_parent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.update_references.len(), 1);
+    assert_eq!(second.physical, first.physical);
+    assert_ne!(second.revision, first.revision);
+    for table in TABLES {
+        ddl(&format!("DROP TABLE {table}")).await;
+    }
+}

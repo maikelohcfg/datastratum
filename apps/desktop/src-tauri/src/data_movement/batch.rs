@@ -903,6 +903,11 @@ async fn inspect_pair(
         &mut result.mappings,
         issues,
     );
+    issues.extend(to.update_reference_issues(
+        entry.write_mode,
+        &result.match_columns,
+        &mapping.columns,
+    ));
     state.tables[index]
         .match_columns
         .clone_from(&result.match_columns);

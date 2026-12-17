@@ -8,7 +8,23 @@ pub struct MovementIdentity {
     pub revision: String,
     pub setup_revision: String,
     pub write_blocker: Option<&'static str>,
+    /// Inbound foreign keys whose ON UPDATE action rewrites the referencing rows.
+    pub update_references: Vec<UpdateReference>,
 }
+
+/// A foreign key in another table, or this one, with ON UPDATE CASCADE,
+/// SET NULL or SET DEFAULT that references `columns` of this table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateReference {
+    pub constraint: String,
+    pub schema: String,
+    pub table: String,
+    /// CASCADE, SET NULL or SET DEFAULT.
+    pub action: &'static str,
+    pub columns: Vec<String>,
+}
+
+const UPDATE_REFERENCE_ROWS: usize = 1024;
 
 impl Table {
     /// This check runs with a relation lock on the dedicated movement session.
@@ -58,6 +74,13 @@ impl Table {
         if !within_limit {
             return Err(TableError::CatalogLimit);
         }
+        let update_references = update_references(session, self.oid).await?;
+        // Tables without update actions keep the revision of earlier receipts.
+        let references = if update_references.is_empty() {
+            String::new()
+        } else {
+            format!("\n{update_references:?}")
+        };
         let physical = format!(
             "{:x}",
             Sha256::digest(format!(
@@ -68,7 +91,7 @@ impl Table {
         let revision = format!(
             "{:x}",
             Sha256::digest(format!(
-                "{physical}\n{encoding}\n{objects}\n{triggers}\n{uncertain_key_order}\n{:?}",
+                "{physical}\n{encoding}\n{objects}\n{triggers}\n{uncertain_key_order}\n{:?}{references}",
                 self.definition
             ))
         );
@@ -95,6 +118,67 @@ impl Table {
             revision,
             setup_revision,
             write_blocker,
+            update_references,
         })
     }
+}
+
+/// Foreign-key actions are internal triggers that the trigger check excludes.
+/// pg_constraint is readable by every role, so the list is complete.
+async fn update_references(
+    session: &mut Session,
+    oid: u32,
+) -> Result<Vec<UpdateReference>, TableError> {
+    let rows = catalog_rows(
+        session,
+        r#"SELECT c.oid::pg_catalog.text, c.conname::pg_catalog.text, n.nspname::pg_catalog.text,
+                r.relname::pg_catalog.text, c.confupdtype::pg_catalog.text, a.attname::pg_catalog.text
+            FROM pg_catalog.pg_constraint c
+            JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
+            CROSS JOIN LATERAL pg_catalog.unnest(c.confkey) WITH ORDINALITY AS k(attnum, position)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum
+            WHERE c.contype='f' AND c.confrelid=$1 AND c.confupdtype NOT IN ('a','r')
+            ORDER BY c.oid, k.position"#,
+        &[&oid],
+        UPDATE_REFERENCE_ROWS,
+    )
+    .await?;
+    let mut references: Vec<(String, UpdateReference)> = Vec::new();
+    for row in rows {
+        let [
+            Value::Text(id),
+            Value::Text(constraint),
+            Value::Text(schema),
+            Value::Text(table),
+            Value::Text(action),
+            Value::Text(column),
+        ] = row.as_slice()
+        else {
+            return Err(TableError::Catalog);
+        };
+        let action = match action.as_str() {
+            "c" => "CASCADE",
+            "n" => "SET NULL",
+            "d" => "SET DEFAULT",
+            _ => return Err(TableError::Catalog),
+        };
+        match references.last_mut() {
+            Some((last, reference)) if last == id => reference.columns.push(column.clone()),
+            _ => references.push((
+                id.clone(),
+                UpdateReference {
+                    constraint: constraint.clone(),
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    action,
+                    columns: vec![column.clone()],
+                },
+            )),
+        }
+    }
+    Ok(references
+        .into_iter()
+        .map(|(_, reference)| reference)
+        .collect())
 }

@@ -247,6 +247,10 @@ impl Adapter {
                 primary_key: key,
                 unique_keys: Vec::new(),
                 write_blocker,
+                // SQL Server keyed writes match the primary key. A foreign key
+                // can also reference a unique index; the catalog does not yet
+                // report inbound update actions to this adapter.
+                update_references: Vec::new(),
             },
         )))
     }
