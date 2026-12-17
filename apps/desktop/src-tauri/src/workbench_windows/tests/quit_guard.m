@@ -1,4 +1,6 @@
-// Standalone AppKit control test for the quit guard. It opens no window.
+// AppKit control test for the quit guard. It opens no window. On macOS,
+// `cargo test -p datastratum-desktop` compiles and runs it
+// (the_quit_guard_cancels_terminate_while_work_is_held). By hand:
 // xcrun clang -fobjc-arc -Wall -Werror -framework AppKit quit_guard.m -o quit-guard && ./quit-guard
 #import "../quit_guard.m"
 #include <stdio.h>
