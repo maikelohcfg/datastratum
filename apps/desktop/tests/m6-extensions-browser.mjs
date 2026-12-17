@@ -143,7 +143,7 @@ export async function verifyM6Extensions(browser,origin,watch){
     await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",null);});
     await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="workbench_window_close"));assert.equal(await b("Keep desktop open").count(),0);
     await b("Export formatters").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
-    await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await capture("installation.png");
+    await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await p.getByText("Publisher named by the package",{exact:true}).waitFor();await capture("installation.png");
     await trust.check();await b("Install formatter").click();await b("Disable formatter").click();await b("Enable formatter").click();await b("Remove formatter…").click();await b("Keep formatter").click();
     await b("New SQL editor").click();const editor=p.locator(".sql-document:visible textarea.inputarea").first();await editor.focus();await p.keyboard.insertText("SELECT 1;");
     await p.getByRole("button",{name:"Run all",exact:true}).click();

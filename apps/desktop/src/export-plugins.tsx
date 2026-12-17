@@ -10,10 +10,10 @@ import "./schedule-workspace.css";
 
 export const safeLabel=(value:string)=>catalogText(value).text;
 export function PluginIdentity({info:p}:{info:PluginInfo}){
-  return <dl><dt>Plugin ID</dt><dd>{safeLabel(p.id)}</dd><dt>Package publisher</dt><dd>{safeLabel(p.publisher)}</dd>
+  return <dl><dt>Plugin ID</dt><dd>{safeLabel(p.id)}</dd><dt>Publisher named by the package</dt><dd>{safeLabel(p.publisher)}</dd>
     <dt>Package version</dt><dd>{safeLabel(p.version)} · protocol {p.protocol}</dd><dt>Filename extension</dt><dd>{safeLabel(p.extension)}</dd>
     <dt>Package fingerprint · SHA-256</dt><dd><code>{p.fingerprint}</code></dd>
-    <dt>Signing key</dt><dd>{p.signer ? <><code>{p.signer}</code> · verified Ed25519 signature</> : "Unsigned package"}</dd></dl>;
+    <dt>Signing key</dt><dd>{p.signer ? <><code>{p.signer}</code> · The package is signed with this Ed25519 key. The key comes from the package itself, so it proves the package was not changed after signing, not who the publisher is.</> : "Unsigned package"}</dd></dl>;
 }
 export function PluginRunStatus({run:r}:{run:PluginRun}){
   const [issue,setIssue]=useState(""),[pending,setPending]=useState(false),busy=useRef(false);
