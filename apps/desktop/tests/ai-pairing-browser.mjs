@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { installSqlFixture } from "../scripts/sql-workspace-browser.mjs";
+import { multiHost } from "./multi-connection-browser.mjs";
 
 // The host announces a pairing request only after an assistant asks for data.
 // This fixture plays the host's part at the renderer's real entry point. It
@@ -162,6 +163,25 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     assert.equal(await notice(p, "Codex").getByText("2 requests").count(), 0);
     assert.deepEqual((await calls(p, "mcp_clients_reject")).length, 1, "Close is not a rejection");
     assert.deepEqual(await p.evaluate(() => window.pairFixture.pending.map(r => r.id).sort()), ["r1", "r3"]);
+    // In a connection window the notice sits beside the full-height rail and
+    // below the workspace, also at 760 by 500.
+    const shell = await browser.newPage({ viewport: { width: 760, height: 500 } });
+    watch(shell);
+    try {
+      await shell.addInitScript({ content: [multiHost, pairingFixture].map(fn => "(" + fn.toString() + ")();").join("") });
+      await shell.goto(origin);
+      await shell.locator(".connection-shell").waitFor();
+      await shell.locator(".connection-pane:not([hidden]) .workbench").waitFor();
+      await fixture(shell, () => { window.pairFixture.request("s1", "Codex"); window.pairFixture.poll(); });
+      await notice(shell, "Codex").waitFor();
+      const strip = await notices(shell).boundingBox(), text = await notice(shell, "Codex").locator("p").boundingBox();
+      const rail = await shell.locator(".rail:visible").first().boundingBox();
+      const pane = await shell.locator(".connection-pane:not([hidden])").boundingBox();
+      assert(text.x >= rail.x + rail.width, "the rail must not cover the notice text");
+      assert(pane.y + pane.height <= strip.y + 1, "the notice must sit below the workspace");
+      assert(strip.y + strip.height <= 500 + 1);
+      assert(await shell.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    } finally { await shell.close(); }
     console.log("Assistant request notices passed · none on start, one per assistant, quiet retry, dismiss versus reject, grouped decisions, editor focus kept.");
   } finally { await p.close(); }
 }

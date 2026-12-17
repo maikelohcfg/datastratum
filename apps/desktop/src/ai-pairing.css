@@ -35,3 +35,6 @@
 .ai-pairing-spacer { flex: 1 1 auto; }
 .ai-pairing-review .ai-reject { color: var(--error, #b42318); border-color: currentColor; background: var(--paper); }
 .ai-pairing-review .text-action { padding: 0; border: 0; background: none; color: var(--action); text-decoration: underline; font-weight: 600; cursor: pointer; }
+/* In a connection window the navigation rail runs the full height. Continue it beside the notice. */
+#root:has(> .connection-shell) > .ai-request-notices { border-inline-start: 64px solid var(--rail); }
+@media (max-width: 760px) { #root:has(> .connection-shell) > .ai-request-notices { border-inline-start-width: 51px; } }
