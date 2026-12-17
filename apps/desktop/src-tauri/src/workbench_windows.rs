@@ -11,6 +11,7 @@ use tauri::{
 use uuid::Uuid;
 
 pub(crate) mod changes;
+mod close_alert;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
 
