@@ -4,7 +4,68 @@ A paired MCP client such as Codex or Claude Code can see only what you grant it.
 
 ## Pair an external MCP client
 
-Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. When the client starts, its bridge opens a separate local window. Select the pending request in DataStratum and enter the six-digit code within 90 seconds. Three incorrect entries retire the request.
+Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. You set this up once per app. After that, each conversation that needs DataStratum asks you for approval separately.
+
+### When the assistant starts
+
+Starting Codex, or a new conversation in another assistant, does nothing in DataStratum. No window opens and no request appears. The DataStratum companion links to the desktop only when the assistant first calls one of its tools. A client that holds its own signing key links at start to prove that key, but it still creates no request.
+
+### The request
+
+The first call that needs access creates one request in DataStratum. Calling `request_access`, or any DataStratum tool except `get_session_context`, does this. The request appears quietly in **AI integrations**, with no code and no window. The assistant's call does not wait for you: it returns `authorization_required` at once, and the assistant is told to ask you to approve it in DataStratum. One conversation has at most one request waiting at a time.
+
+### Review request and the code window
+
+Choose **Review request** on the request you expect. Only then does DataStratum create a six-digit code. The code goes to the companion of that one conversation, which opens a small **DataStratum pairing** window on your screen. On macOS and Linux the window stays above other windows and does not take the keyboard from DataStratum. Type the code into DataStratum. Never send the code to the assistant or paste it into chat.
+
+The code reaches only the window of the conversation that asked. If you started several conversations, each one has its own request and its own window.
+
+### What the limits mean
+
+| Limit | What happens |
+| --- | --- |
+| 90 seconds per code | The code and its window expire. Choose **Review request** again to get a new code. |
+| Three wrong codes per request | Wrong entries count across every code the request has shown. A new code does not reset them. After the third wrong entry the request ends. |
+| Five codes per request | After the fifth code, the request ends. |
+| 10 minutes per request | A request you do not review ends after 10 minutes. |
+| Three requests per conversation | A conversation can ask three times in total. After that DataStratum refuses it. |
+| 16 waiting requests | DataStratum refuses new requests from any assistant while 16 are waiting. |
+| One minute after a rejection | Other conversations with the same assistant name cannot ask for one minute. |
+
+When a request ends without a rejection, the assistant can ask again until it reaches the limit of three requests. A refused assistant receives the same neutral answer whatever the reason. The reason appears only in DataStratum's recent activity.
+
+### Dismiss, close or reject
+
+Dismissing the notice hides it, and the request keeps waiting. Closing the code window has the same effect: you can review the request again for a new code. Only **Reject request** ends a request on purpose. A rejected conversation cannot ask again.
+
+The code window also closes by itself when you confirm or reject, when the code or request expires, when a limit ends the request, or when DataStratum or the assistant quits.
+
+### Pairing is not database access
+
+A paired conversation starts with no database permissions. It can call `get_session_context`, which returns an empty list until you grant access. You choose databases separately, as described below. Each paired conversation is a separate client with its own access.
+
+### Remembered access
+
+An assistant can return without asking only if it proves its own signing key. It also needs an approval you chose to keep **Until revoked** on a saved server connection. Then the next conversation with that key resumes without a new request or code. Its access returns when you open the matching saved connection with the same login and privileges. Only one conversation with that key can be connected at a time.
+
+Stock clients such as Codex hold no signing key. Each new conversation pairs again, and its access lasts at most for that conversation. A copied configuration or a matching assistant name carries no access.
+
+### Pause, Forget and Revoke
+
+**Pause** stops new work for an assistant that is already paired. It also clears its approvals for the session and withdraws its pending results. Paused remembered access stays paused when that assistant reconnects. Pause does not cover new pairings: another conversation can still ask, and once you approve it, it starts unpaused.
+
+**Revoke client access…** ends one paired conversation's grants and any remembered access stored for it. **Forget assistant…** does this for every connected conversation of that assistant and removes all its remembered access. After either one, the assistant must ask again, and you confirm a new code. **Revoke remembered access…** removes one stored approval that is not in use, so the assistant can no longer resume it. None of these can recall information the assistant has already received.
+
+### If it does not work
+
+- **No request appears.** Keep DataStratum open, check that the assistant enabled the DataStratum server, and ask it to call `request_access`. Starting a conversation never creates a request.
+- **No code window appears.** Choose **Review request** first. The window opens on the computer and in the desktop session where the assistant runs. On Linux it needs a graphical display.
+- **The code did not match.** Check that you are reading the window of the request you reviewed. A new code keeps the remaining wrong attempts.
+- **The assistant says DataStratum is not accepting a request.** Check recent activity in DataStratum for the reason: a rejection, three requests from that conversation, a recent rejection of that name, or 16 waiting requests. Start a new conversation if this one was rejected or used its requests.
+- **`authorization_required` after you confirmed.** Ask the assistant to call `get_session_context` again in the same conversation. A different conversation needs its own approval.
+- **Remembered access does not return.** Open the original saved connection with the same login, check that access is not paused, and close other conversations of that assistant.
+
+### After pairing
 
 Choose **Verify it works** and send the test prompt to your assistant. Then use **Choose database access** to select a saved connection. Use **One database** for object-level choices, including SQLite. With **Multiple databases**, check specific names, share all current user databases or explicitly include future user databases. Check the default permissions, exceptions and expiry before confirming. **Add another connection** shares another server with the same paired assistant.
 
@@ -12,7 +73,7 @@ Review requests in the workbench. In **Manage**, inspect a database set to refre
 
 Pairing starts with zero database permissions. To share PostgreSQL metadata, connect a saved profile, select a base table in Explorer, then choose the paired client and **Review metadata grant**. Review the database, profile revision and role. Choose one to three columns, set the duration to 15 minutes or one hour and confirm disclosure. The client can request the approved column names, native types and nullability through `describe_object`. It can keep or forward definitions it receives. Each grant is limited to a single table, zero data rows and 4 KiB per response. The database login needs access to the dedicated `ds_ai_meta` role described in [the assistant guide](assistant.md#review-an-ai-request-about-a-postgresql-table).
 
-**Revoke client access…** ends the grant and its reconnect authority. Standard clients pair each new bridge process. A cooperating client can prove a separately held signing key to request reconnection within the original grant period. A copied configuration or matching display name carries no grant. The installed desktop and companion communicate locally. The desktop holds the database credentials.
+The installed desktop and companion communicate locally. The desktop holds the database credentials.
 
 ### Share a PostgreSQL schema comparison with a paired MCP client
 

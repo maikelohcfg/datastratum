@@ -54,6 +54,8 @@ DataStratum is for developers, database administrators and data engineers who wo
 - **Files open read-only.** SQLite and DuckDB files need an explicit choice before anything is written. Parquet files are never written.
 - **AI sees only what you allow.** You review each request to a model before it is sent. An MCP client sees only the database you choose, for as long as you choose, and you can revoke its access at any time.
 
+Connecting an MCP client such as Codex or Claude Code is set up once, and each conversation is approved separately. Starting a conversation asks you nothing. When the assistant first needs DataStratum, a request waits quietly in **AI integrations**. If you choose **Review request**, the assistant's own process shows a six-digit code in a small window, and you type it into DataStratum. Pairing alone shares no database; you then choose what it may see. [External MCP clients](docs/guide/mcp-clients.md#pair-an-external-mcp-client) explains the limits, rejecting a request and revoking access.
+
 The [architecture](docs/architecture.md) and [threat model](docs/security/threat-model.md) explain these boundaries in detail.
 
 ## Install and first launch
