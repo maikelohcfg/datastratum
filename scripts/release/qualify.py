@@ -384,7 +384,7 @@ def main():
     if args.list or not args.check:
         for item in CHECKS:
             print(
-                f"POC-{item.scenario}  {item.name:21s}  {item.scope}\n        {shlex.join(item.command)}"
+                f"Scenario {item.scenario}  {item.name:21s}  {item.scope}\n        {shlex.join(item.command)}"
             )
         return
     check = next(item for item in CHECKS if item.name == args.check)
@@ -436,7 +436,7 @@ def main():
     receipt = folder / "receipt.json"
     record = {
         "formatVersion": 1,
-        "scenario": f"POC-{check.scenario}",
+        "scenario": check.scenario,
         "check": check.name,
         "scope": check.scope,
         "host": platform.platform(),

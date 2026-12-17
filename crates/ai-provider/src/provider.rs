@@ -1,4 +1,4 @@
-//! Provider-neutral generation contracts (foundation 14.3).
+//! Provider-neutral generation contracts.
 //!
 //! Authentication is separate from generation: callers resolve a credential natively and pass a
 //! borrowed secret to each call. A [`Prepared`] request carries the exact bytes the operator
@@ -215,7 +215,7 @@ impl Prepared {
     }
 }
 
-/// The provider interface of foundation 14.3. [`Recipient`] implements it for every adapter.
+/// The provider interface. [`Recipient`] implements it for every adapter.
 pub trait AiProvider: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
 

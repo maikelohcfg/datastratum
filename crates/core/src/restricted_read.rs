@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 pub mod approved;
 
-/// Foundation §5.2: AI results return at most 200 rows within 30 seconds.
+/// Results for AI and external clients return at most 200 rows within 30 seconds.
 pub const RESTRICTED_READ_MAX_ROWS: u32 = 200;
 pub const RESTRICTED_READ_MAX_SECONDS: u32 = 30;
 pub const RESTRICTED_READ_DEFAULT_BYTES: u32 = 64 * 1024;
@@ -243,7 +243,7 @@ impl std::error::Error for RestrictedReadError {}
 mod tests {
     use super::*;
     #[test]
-    fn caps_reject_values_outside_the_foundation_budget() {
+    fn caps_reject_values_outside_the_allowed_budget() {
         assert!(RestrictedReadCaps::default().checked().is_ok());
         for caps in [
             RestrictedReadCaps {

@@ -944,7 +944,7 @@ async function verifyDatabasePicker(browser, origin, watch) {
     const sourceDatabase = copy.getByLabel("Source database", { exact: true });
     const destinationDatabase = copy.getByLabel("Destination database", { exact: true });
     const calls = command => page.evaluate(command => window.host.calls.filter(call => call.cmd === command), command);
-    const saved = { label: "Quality-local · MariaDB" };
+    const saved = { label: "Shop-local · MariaDB" };
     await source.locator("option", { hasText: saved.label }).waitFor({ state: "attached" });
     assert.equal((await calls("profile_connect_saved")).length, 0);
     assert.equal(await sourceDatabase.isDisabled(), true);
@@ -972,18 +972,18 @@ async function verifyDatabasePicker(browser, origin, watch) {
     const destinationPanel = copy.locator(".xf-origin.to");
     await destinationPanel.getByText("This login cannot list every database.", { exact: true }).waitFor();
     await destinationPanel.getByRole("button", { name: "Enter database name…", exact: true }).click();
-    await destinationPanel.getByLabel("Destination database name", { exact: true }).fill("archive_quality");
+    await destinationPanel.getByLabel("Destination database name", { exact: true }).fill("shop_archive");
     await destinationPanel.getByRole("button", { name: "Use database", exact: true }).click();
     await mappingButton(copy, "quality.items").waitFor();
-    assert.equal(await destinationDatabase.inputValue(), "archive_quality");
+    assert.equal(await destinationDatabase.inputValue(), "shop_archive");
     assert.equal(await copy.getByRole("checkbox", { name: "quality.items", exact: true }).isChecked(), true);
     assert.equal((await calls("profile_connect_saved")).length, 1);
     const sessions = await page.evaluate(() => Object.fromEntries([...window.host.spaces].map(([workspace, entry]) => [entry.current.target?.database,
       { workspaceId: workspace, sessionId: entry.current.target?.sessionId }])));
     const catalogs = (await calls("data_movement_objects")).map(call => call.args.endpoint);
     assert.ok(catalogs.some(endpoint => endpoint.sessionId === sessions.quality.sessionId));
-    assert.ok(catalogs.some(endpoint => endpoint.sessionId === sessions.archive_quality.sessionId));
-    assert.ok(catalogs.every(endpoint => [sessions.quality.sessionId, sessions.archive_quality.sessionId].includes(endpoint.sessionId)));
+    assert.ok(catalogs.some(endpoint => endpoint.sessionId === sessions.shop_archive.sessionId));
+    assert.ok(catalogs.every(endpoint => [sessions.quality.sessionId, sessions.shop_archive.sessionId].includes(endpoint.sessionId)));
     assert.equal((await calls("data_movement_start")).length, 0);
   } finally { await page.close(); }
 }

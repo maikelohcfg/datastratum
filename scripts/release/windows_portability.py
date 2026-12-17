@@ -1,4 +1,4 @@
-"""Installed Windows portability regression (POC-10) for an NSIS-installed DataStratum.
+"""Installed Windows portability regression (release scenario 10) for an NSIS-installed DataStratum.
 
 Run on Windows after a silent NSIS install, against the installation folder:
 
