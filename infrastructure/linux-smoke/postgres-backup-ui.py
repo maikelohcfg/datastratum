@@ -67,7 +67,7 @@ class BackupSurface(snapshot.SnapshotSurface):
     def profile(self, name, db, role, secret, existing=False, connect=False):
         host = "postgres.datastratum.test"
         if existing:
-            self.action("Open profile " + name)
+            self.edit_saved_profile(name)
         else:
             self.action("New connection")
             self.action("PostgreSQL")

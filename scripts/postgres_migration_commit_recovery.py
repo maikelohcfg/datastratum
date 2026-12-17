@@ -72,6 +72,7 @@ def walk(root, db, command, env, password=None):
         ["offline"],
         ["checkpoint", "release"],
         ["reattach-writer"],
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         *pair(1),
         ["press", "Return to apply"],

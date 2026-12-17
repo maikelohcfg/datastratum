@@ -33,7 +33,7 @@
 .explorer-tree .icon { flex-shrink: 0; }
 .explorer-tree .tree-note { margin: 4px 6px 6px; overflow-wrap: anywhere; }
 .explorer-node-action { width: 25px; height: 25px; }
-.explorer-tools-heading { margin-top: 18px; }
+.window-explorer > .explorer-transfer { width: calc(100% - 14px); margin: 12px 7px; text-align: left; }
 .explorer-more { margin: 5px 9px; }
 .explorer-actions { position: relative; }
 .explorer-actions summary { cursor: pointer; font-size: 19px; }
@@ -90,3 +90,17 @@
 .explorer-line > .tree-item { flex: 1; }
 .explorer-context-menu { position: fixed; inset: auto; z-index: 30; max-width: calc(100vw - 8px); }
 .explorer-context-menu button:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
+.explorer-node-label .saved-server-action { color: var(--dark-blue-text, #244eb6); font-weight: 650; }
+.explorer-menu [aria-disabled="true"] { opacity: .65; cursor: default; }
+.explorer-menu-reason { display: block; font-size: 10px; }
+.profile-mutation { width: min(440px, calc(100vw - 28px)); padding: 20px; }
+.profile-mutation form, .profile-mutation label { display: grid; gap: 12px; }
+.profile-mutation h2, .profile-mutation p { margin: 0; }
+.profile-mutation footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Leave the target environment readable even in a narrow Explorer. */
+.window-explorer { scroll-padding-top: 56px; }
+.window-explorer > .explorer-tree > li > .explorer-line .explorer-node-label small,
+.window-explorer > .explorer-tree > .explorer-line .explorer-node-label small {
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+}

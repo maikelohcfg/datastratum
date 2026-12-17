@@ -8,7 +8,8 @@ pub mod restricted_read;
 mod table;
 pub mod transfer;
 pub use catalog::{
-    CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage, ObjectPage,
+    CatalogAuthority, CatalogColumn, CatalogError, CatalogFailure, CatalogObject, ColumnPage,
+    ObjectPage,
 };
 pub use editor::{
     EDITOR_BATCH_BYTES, EditorCancel, EditorError, EditorFailure, MysqlEditor, NativeSet,
@@ -16,9 +17,9 @@ pub use editor::{
 };
 pub use table::{
     INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex,
-    MovementReadLimit, MovementTable, MovementWrite, TABLE_GRID_COLUMN_LIMIT, TableApply,
-    TableColumn, TableError, TableFailure, TableGridApply, TableGridBatch, TableGridCursor,
-    TableGridEvidence, TablePage, TableReview,
+    MovementReadLimit, MovementTable, MovementWrite, TABLE_GRID_COLUMN_LIMIT,
+    TABLE_GRID_SEEK_LIMIT, TableApply, TableColumn, TableError, TableFailure, TableGridApply,
+    TableGridBatch, TableGridCursor, TableGridEvidence, TablePage, TableReview,
 };
 
 use mysql_async::{Conn, DriverError, IoError, OptsBuilder, SslOpts, Value, prelude::Queryable};
@@ -243,6 +244,7 @@ pub struct MysqlConnection {
     transfer: transfer::State,
     conn: Conn,
     report: Report,
+    catalog_authority: Option<catalog::CatalogAuthority>,
     usable: bool,
 }
 
@@ -463,15 +465,19 @@ impl MysqlConnection {
             .and_then(|observed| observed)
             .and_then(|report| validate(family, database, report));
         match checked {
-            Ok(report) => Ok(Self {
-                socket_id: uuid::Uuid::new_v4(),
-                port,
-                forward,
-                transfer: transfer::State::Idle,
-                conn,
-                report,
-                usable: true,
-            }),
+            Ok(report) => {
+                let catalog_authority = catalog::observe_authority(&mut conn, &report).await?;
+                Ok(Self {
+                    socket_id: uuid::Uuid::new_v4(),
+                    port,
+                    forward,
+                    transfer: transfer::State::Idle,
+                    conn,
+                    report,
+                    catalog_authority,
+                    usable: true,
+                })
+            }
             Err(error) => {
                 let _ = timeout(IO_TIMEOUT, conn.disconnect()).await;
                 Err(error)

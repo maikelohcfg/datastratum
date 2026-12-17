@@ -593,6 +593,42 @@ impl KeyBrowser {
         self.held().has_active(profile)
     }
 
+    /// Capture a locally held, verified keyspace without opening a socket or resolving a secret.
+    pub(crate) async fn ai_keyspace_binding(
+        &self,
+        session_id: &str,
+    ) -> Option<(
+        WorkbenchTarget,
+        Profiles,
+        datastratum_keyvalue::CatalogKeyspace,
+    )> {
+        let state = self.lock().await;
+        let session = state.session.as_ref()?;
+        if session.ended || state.retirement.is_some() || session.target.session_id != session_id {
+            return None;
+        }
+        Some((
+            session.target.clone(),
+            session.source.profiles.as_ref()?.clone(),
+            session.client.catalog_keyspace().ok()?,
+        ))
+    }
+
+    pub(crate) async fn lock_ai_keyspace<'a>(
+        &'a self,
+        target: &WorkbenchTarget,
+    ) -> Result<impl Send + 'a + use<'a>, String> {
+        let state = self.lock().await;
+        if state.retirement.is_some()
+            || !state.session.as_ref().is_some_and(|session| {
+                !session.ended && !session.client.is_ended() && session.target == *target
+            })
+        {
+            return Err(ended().message);
+        }
+        Ok(state)
+    }
+
     pub(crate) async fn connect_saved(
         &self,
         client: KeyConnection,

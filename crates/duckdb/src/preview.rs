@@ -255,6 +255,75 @@ pub(crate) fn bounded_projection_with(
         bindings,
     )
 }
+
+pub(super) fn bounded_grid_projection(
+    engine: &Engine,
+    query: &str,
+    columns: Vec<Column>,
+    rows: usize,
+    total: usize,
+    bindings: &[Value],
+) -> Result<Preview> {
+    if columns.len() <= COLUMNS {
+        return bounded_projection_with(engine, query, columns, rows, total, bindings);
+    }
+
+    let formats = formats(&columns)?;
+    let aliases = (0..columns.len())
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>();
+    let values = aliases
+        .iter()
+        .zip(&formats)
+        .map(|(name, format)| {
+            if matches!(format, Format::Blob) {
+                // Avoid expanding oversized blobs. '!' cannot be a hex value.
+                format!(
+                    "CASE WHEN system.main.octet_length(s.{name})>{} THEN '!' ELSE system.main.hex(s.{name}) END",
+                    QUERY_CELL_BYTES / 2
+                )
+            } else {
+                format!("CAST(s.{name} AS VARCHAR)")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    // The usual per-column row guard allocates too many native expression vectors
+    // for a wide projection. Stream the values with the same byte bounds instead.
+    let sql = format!(
+        "SELECT {values} FROM ({query}) s({}) LIMIT {}",
+        aliases.join(","),
+        rows + 1
+    );
+    let (raw, limited) = engine.bound_strings(&sql, bindings, columns.len(), rows, total)?;
+    let mut page = Preview {
+        columns,
+        rows: Vec::with_capacity(raw.len()),
+        limited,
+    };
+    let mut used = 2;
+    for row in raw {
+        if formats.iter().zip(&row).any(|(format, cell)| {
+            cell.as_ref().is_some_and(|cell| {
+                cell.len() > QUERY_CELL_BYTES || matches!(format, Format::Blob) && cell == "!"
+            })
+        }) || row.iter().flatten().map(String::len).sum::<usize>() > QUERY_ROW_BYTES
+        {
+            page.limited = true;
+            break;
+        }
+        let decoded = formats
+            .iter()
+            .zip(row)
+            .map(|(&format, cell)| format.value(cell))
+            .collect::<Result<_>>()?;
+        if !retain(&mut page, decoded, &mut used, QUERY_ROW_BYTES, total)? {
+            break;
+        }
+    }
+    Ok(page)
+}
+
 fn capture(
     engine: &Engine,
     from: &str,

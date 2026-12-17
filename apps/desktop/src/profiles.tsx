@@ -58,6 +58,20 @@ export function useProfileList(enabled = true) {
 }
 
 export type ExplorerProfiles = ReturnType<typeof useProfileList> & { open: (id: string | null) => void };
+export const savedProfileApi = {
+  connect: (profile: ProfileSummary, workspace: string) => invoke<WorkbenchContext>("profile_connect_saved",
+    { profileId: profile.id, revision: profile.revision }, { workspace }),
+  rename: (profile: ProfileSummary, name: string) => invoke<void>("profile_rename",
+    { profileId: profile.id, revision: profile.revision, name }),
+  remove: (profile: ProfileSummary) => invoke<boolean>("profile_remove", { profileId: profile.id, revision: profile.revision }),
+};
+
+export function savedConnectionIssue(message: string, status?: string) {
+  if (status === "needs_host_key" || status === "changed_host_key" || status === "tls_error"
+    || /^(Compare the presented host fingerprint|The bastion host key changed|TLS verification failed|The TLS handshake failed)/.test(message)) return "trust";
+  if (/^(Use native entry to attach a credential|credential does not exist|credential storage is unavailable|System credential storage is unavailable)/i.test(message)) return "credential";
+  return null;
+}
 export const environmentLabels = { development: "Development", staging: "Staging", production: "Production" };
 export const engineLabels = { postgresql: "PostgreSQL", mysql: "MySQL", mariadb: "MariaDB", sqlserver: "SQL Server", mongodb: "MongoDB", redis: "Redis", valkey: "Valkey" } as const;
 export function profileEngine(fields: ProfileFields): ProfileEngine {

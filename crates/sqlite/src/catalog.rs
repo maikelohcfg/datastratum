@@ -1,4 +1,5 @@
 //! Bounded, read-only metadata on the admitted main file. The native host owns page tokens.
+mod ai_metadata;
 mod diagram_schema;
 pub(crate) mod live_diagram;
 use super::Session;

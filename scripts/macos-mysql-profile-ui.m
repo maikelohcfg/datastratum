@@ -21,7 +21,7 @@ static void connectMysqlProfile(BOOL reopen) {
         step(@"Importing the private CA through the native file picker");
         profilePickCA(source,digest);
     } else {
-        press(mongoControl([@"Open profile " stringByAppendingString:profile]));
+        editSavedProfile(profile);
         waitName(@"Profile revision 1",nil,NO);
         waitName(@"No credential attached",nil,NO);
     }

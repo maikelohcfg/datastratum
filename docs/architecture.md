@@ -92,7 +92,7 @@ The frontend calls the host through small per-feature modules (`apps/desktop/src
 
 `datastratum-mcp serve --transport stdio` is launched by an external MCP client and speaks MCP over STDIO. It holds no database connections of its own: it forwards each tool call to the running desktop over a local link (a Unix socket in an owner-only directory with peer UID checks, or a Windows named pipe with a single-account DACL and process checks), framed at 8 KiB. The desktop and companion authenticate each other with Ed25519 signatures; a new external client is paired by a code shown in a native window, and paired clients can resume. If the desktop is not running, calls fail with `application_not_running`.
 
-Tools such as `list_objects`, `compare_schemas`, `execute_read_query`, `explain_query`, `open_in_editor` and `propose_data_changes` operate only within grants the desktop operator issued, and database changes need a one-time approval in the desktop. See [ADR-011](adr/0011-external-mcp-pairing.md).
+Tools such as `list_objects`, `compare_schemas`, `execute_read_query`, `explain_query`, `open_in_editor` and `propose_data_changes` operate only within grants the desktop operator issued, and database changes need a one-time approval in the desktop. The operator chooses a duration, whether to review each operation and how to release SQL results. Remembered access needs a verified client key and a fresh match to an already open connection. Privileged SQL accounts use a limited SELECT grammar and engine-specific table checks. See [ADR-011](adr/0011-external-mcp-pairing.md), [ADR-024](adr/0024-ai-integrations.md) and [ADR-025](adr/0025-assistant-grant-lifetime.md).
 
 ### Plugin workers
 

@@ -94,6 +94,50 @@ impl Change {
     }
 }
 impl Registry {
+    pub(super) fn discover_change_operations(
+        &self,
+        session: &str,
+        clock: &Clock,
+        now: Now,
+    ) -> Vec<&'static str> {
+        let Some(owner) = self.sessions.get(session) else {
+            return Vec::new();
+        };
+        let mut operations = std::collections::BTreeSet::new();
+        for grant in self.changes.grants.values().filter(|grant| {
+            grant.enabled
+                && grant.session == session
+                && grant.owner == *owner
+                && clock.remaining(&grant.deadline, now) > 0
+        }) {
+            if grant.view.phase == "granted" {
+                operations.insert("propose_data_changes");
+            }
+            if grant.view.phase == "proposed" && grant.view.proposal_id.is_some() {
+                operations.insert("request_execution");
+            }
+            if grant.view.approval_id.is_some() {
+                operations.insert("get_approval_status");
+            }
+            if grant.view.job_id.is_some() {
+                operations.insert("get_job_status");
+            }
+        }
+        operations.into_iter().collect()
+    }
+
+    pub(super) fn change_awaits_review(&self, client: &str) -> bool {
+        self.sessions.iter().any(|(session, owner)| {
+            owner == client
+                && self
+                    .changes
+                    .slots
+                    .get(session)
+                    .and_then(|slot| slot.latest.as_ref())
+                    .and_then(|id| self.changes.grants.get(id))
+                    .is_some_and(|g| g.enabled && g.view.phase == "review")
+        })
+    }
     pub(super) fn change_view(&self, client: &str) -> Option<McpChangeGrant> {
         self.sessions
             .iter()
@@ -135,6 +179,28 @@ impl Registry {
             }
             false
         });
+    }
+
+    pub(super) fn pause_change(&mut self, session: &str) {
+        for grant in self.changes.grants.values_mut().filter(|grant| {
+            grant.session == session
+                && grant.enabled
+                && matches!(grant.view.phase.as_str(), "proposed" | "review")
+        }) {
+            let audit = grant.audit(grant.view.approval_id.as_deref(), "request_execution");
+            grant.view.phase = "denied".into();
+            grant.view.replacement = None;
+            grant.view.digest = None;
+            grant.decision = None;
+            self.receipt_warning |= self
+                .store
+                .scoped(
+                    &audit,
+                    "Unapproved staging proposal withdrawn on assistant pause",
+                    0,
+                )
+                .is_err();
+        }
     }
     pub(super) fn prune_changes(&mut self, clock: &Clock, now: Now) -> Result<()> {
         for g in self.changes.grants.values_mut().filter(|g| g.enabled) {
@@ -321,8 +387,19 @@ pub(super) async fn invoke<R: Runtime>(
     send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
 ) -> Result<()> {
     let clients = app.state::<McpClients>();
+    let epoch = if matches!(
+        request,
+        ChangeTool::Approval { .. } | ChangeTool::Job { .. }
+    ) {
+        None
+    } else {
+        Some(clients.access(|r, _| r.activity_epoch(session))?)
+    };
     let mut call = || {
         clients.access(|r, now| {
+            if let Some(epoch) = epoch {
+                r.check_activity(session, epoch)?;
+            }
             let (response, notify) = r.change_response(&clients.clock, now, session, &request)?;
             if !send(&response.to_string()) {
                 return Err(CHANGED.into());

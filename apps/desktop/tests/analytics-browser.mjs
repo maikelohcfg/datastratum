@@ -109,7 +109,7 @@ export async function verifyAnalytics(browser,origin,watch) {
   const close=async()=>{await button("Close workspace").click();await button("Close workspace",dlg("Close analytics workspace?")).click();await button("New analytics workspace").waitFor();};
   try{
     await page.addInitScript(analyticsHost);await page.goto(origin);
-    await button("Local analytics").click();await button("New analytics workspace").waitFor();
+    await button("Join DuckDB & Parquet").click();await button("New analytics workspace").waitFor();
     await page.evaluate(()=>window.analysisFixture.openElsewhere());
     await button("New analytics workspace").click();await page.getByText("Another workspace is open.",{exact:true}).waitFor();
     assert.equal((await calls("analytics_status")).length,0);
@@ -140,7 +140,7 @@ export async function verifyAnalytics(browser,origin,watch) {
     await button("Chart data").click();await page.getByRole("table").getByText("9007199254740993",{exact:true}).waitFor();
     await button("Joined rows").click();await page.getByRole("table").getByText("123456789012345.12345678",{exact:true}).waitFor();
     await page.getByRole("cell",{name:"SQL NULL",exact:true}).waitFor();await page.getByRole("cell",{name:"Empty text, zero characters",exact:true}).waitFor();
-    await button("SQL").click();await page.getByText(/SUM\("exact_integer"\)/).waitFor();
+    await button("SQL",page.getByRole("group",{name:"Result views"})).click();await page.getByText(/SUM\("exact_integer"\)/).waitFor();
     await page.locator(".an-configure summary").click();await left.selectOption("notes");await right.selectOption("region");
     assert.equal(await page.getByRole("region",{name:"Join result"}).count(),0);assert(await button("Save definition").isDisabled());
     await button("Run join").click();await page.getByText("No matching rows for these join columns.").waitFor();
@@ -166,7 +166,7 @@ export async function verifyAnalytics(browser,origin,watch) {
     assert(await button("Copy dataset",review).isDisabled());await select("Base table","main.materialized_customers",review);
     await button("Copy dataset",review).click();await issueCopy("parquet");assert.equal((await calls("analytics_join")).length,beforeRuns);
     await button("Run join").click();await page.getByRole("region",{name:"Chart",exact:true}).getByText("-0.00000001",{exact:true}).waitFor();
-    await close();await button("Back to Explorer").click();await button("Local analytics").waitFor();
+    await close();await button("Back to Explorer").click();await button("Join DuckDB & Parquet").waitFor();
     console.log("Local analytics passed · explicit source grants, atomic copy receipts, exact joined and chart values, three recovery paths, restored definitions and seven viewport sizes.");
   }finally {await page.close();}
 }

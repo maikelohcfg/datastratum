@@ -95,7 +95,8 @@ async function verifySharedMcpQuery(browser,origin,watch){
     await explorer.getByRole("button",{name:"New SQL for selected database"}).click();
     await write(p,"SELECT 'operator draft';");
     await explorer.getByRole("button",{name:"type_cases",exact:true}).click();
-    await explorer.getByRole("button",{name:"External clients",exact:true}).click();
+    await b("Find a command").click();
+    await p.getByRole("dialog",{name:"Command palette"}).getByRole("button",{name:"AI integrations",exact:true}).click();
     await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review query plan").click();
     await p.getByRole("checkbox",{name:/status · text/}).check();
@@ -137,7 +138,7 @@ export async function verifyMcpQuery(browser,origin,watch){
   const queryCalls=op=>p.evaluate(op=>window.queryFixture.calls.filter(c=>c.cmd===op),op);
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,queryBridge].map(fn=>"("+fn.toString()+")();").join("")});
-    await p.goto(origin);await b("New SQL editor").click();await write(p,previous);await b("type_cases").click();await b("External clients").click();
+    await p.goto(origin);await b("New SQL editor").click();await write(p,previous);await b("type_cases").click();await b("AI integrations").click();
     await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review query plan").click();await h("Review the generated query").waitFor();await cb(/status · text/).check();
     await after.fill("9223372036854775808");await b("Preview estimate locally").click();await p.getByRole("alert").getByText(/signed 64-bit/).waitFor();
@@ -179,7 +180,7 @@ export async function verifyMcpQuery(browser,origin,watch){
     await request("adopt");await request("duplicate");assert.equal(await p.locator(".sql-doc-tab").count(),2);
     await p.getByRole("tab",{name:"query-1.sql",exact:true}).click();await editor(p,1).waitFor();
     await p.locator(".sql-document:visible .view-lines").filter({hasText:"operator"}).waitFor();
-    await p.getByRole("tab",{name:"External clients",exact:true}).click();await h("SQL draft opened").waitFor();
+    await p.getByRole("tab",{name:"AI integrations",exact:true}).click();await h("SQL draft opened").waitFor();
     for(const [status,title] of [["uncertainEditor","Handoff unconfirmed"],["uncertainEstimate","Plan delivery unconfirmed"],["changed","Review required"],["expired","Query grant expired"]]){
       await terminal(status);await h(title).waitFor();assert.equal(await b("Grant access").count(),0);
     }

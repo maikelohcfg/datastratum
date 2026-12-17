@@ -135,7 +135,7 @@ export async function verifyProfiles(browser, origin, watch) {
     };
   });
   await page.goto(origin);
-  const create = page.getByRole("button", { name: "New connection" });
+  const create = page.locator("#new-connection");
   const sheet = page.locator("dialog.profile-sheet");
   const action = label => sheet.getByRole("button", { name: label, exact: true });
   const profile = sheet.getByRole("tab", { name: "Profile", exact: true });

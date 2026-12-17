@@ -179,11 +179,9 @@ function installDraftFixture({ source, earlierSource, id, emptyId, oldId, launch
 }
 export { installDraftFixture as draftFixture };
 
-async function library(page, compact = false) {
-  await button(page, "Queries").click();
-  const navigation = compact
-    ? page.getByRole("navigation", { name: "Query libraries" })
-    : page.getByRole("complementary", { name: "Workspace navigation" });
+async function library(page) {
+  await button(page, "SQL").click();
+  const navigation = page.getByRole("complementary", { name: "Workspace navigation" });
   await button(navigation, "Private drafts").click();
   await tab(page, "Private drafts").waitFor();
 }
@@ -236,7 +234,7 @@ async function keepAndResume(page) {
   await button(details(page), "Focus open editor").click();
   assert.equal((await requests(page, "private_draft_open")).length, 1);
   assert.equal(await tab(page, "Orders.sql").count(), 1);
-  await button(page, "Open new SQL editor").click();
+  await button(page.getByRole("complementary", { name: "Workspace navigation" }), "New SQL").click();
   await writeSql(page, "query-1.sql", "SELECT 'keep me';\n-- typed literally");
   await button(page, "Keep draft on this device…").click();
   await dialog(page)
@@ -386,7 +384,7 @@ async function exactClose(page) {
 
 async function earlierAndCompact(page) {
   await page.setViewportSize({ width: 390, height: 700 });
-  await library(page, true);
+  await library(page);
   const first = list(page).getByRole("option").first();
   await first.waitFor();
   assert.equal((await requests(page, "private_draft_read")).length, 0);

@@ -10,6 +10,7 @@ struct Order {
 
 pub(super) struct Clauses {
     pub sql: String,
+    pub predicate_len: usize,
     pub values: Vec<Value>,
     pub ordered_columns: Vec<usize>,
     pub offset: Option<usize>,
@@ -20,7 +21,7 @@ pub(super) fn clauses(
     query: &TableQuery,
     after: Option<&Cursor>,
 ) -> Result<Clauses> {
-    if !(1..=200).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
+    if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
         return Err(Failure::Limit.into());
     }
     let mut filters = Vec::new();
@@ -139,6 +140,7 @@ pub(super) fn clauses(
         sql.push_str(" WHERE ");
         sql.push_str(&filters.join(" AND "));
     }
+    let predicate_len = sql.len();
     let mut parts = order
         .iter()
         .map(|field| {
@@ -163,6 +165,7 @@ pub(super) fn clauses(
     }
     Ok(Clauses {
         sql,
+        predicate_len,
         values,
         ordered_columns: order.into_iter().map(|sort| sort.column).collect(),
         offset,

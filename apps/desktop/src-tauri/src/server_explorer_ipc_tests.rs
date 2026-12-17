@@ -1,8 +1,10 @@
 //! Native acceptance against the pinned fixtures in scripts/check-server-explorer.py.
 
+mod ai;
+
 use crate::{
     Workbench, database_discovery, desktop_context, draft_commands, editor_commands,
-    history_commands, mongo_browser,
+    history_commands, mcp_clients as mcp, mongo_browser,
     native_entry::EntryChoice,
     profile_commands as profiles_ipc,
     profiles::Profiles,
@@ -37,14 +39,51 @@ impl Explorer {
         let profiles = Profiles::new(state.path().to_owned());
         let app = mock_builder()
             .manage(profiles.clone())
+            .manage(mcp::McpClients::new(state.path().to_owned()))
             .manage(Workspaces::single(Workbench::new(None)))
+            .manage(crate::sqlserver::SqlServer::new(false))
             .invoke_handler(tauri::generate_handler![
                 crate::workbench_context,
+                mcp::mcp_clients_state,
+                mcp::mcp_clients_confirm,
+                mcp::mcp_clients_revoke,
+                mcp::mcp_client_pause,
+                mcp::mcp_inbox,
+                mcp::preferences::mcp_preferences_save,
+                mcp::preferences::mcp_preferences_list,
+                mcp::preferences::mcp_preferences_remove,
+                mcp::mcp_access_inspect,
+                mcp::mcp_access_objects,
+                mcp::mcp_access_review,
+                mcp::mcp_access_grant,
+                mcp::mcp_access_revoke,
+                mcp::mcp_access_duration,
+                mcp::mcp_access_forget,
+                mcp::mcp_access_restore,
+                mcp::mcp_access_set_inspect,
+                mcp::mcp_access_set_review,
+                mcp::mcp_access_set_grant,
+                mcp::mcp_access_set_refresh,
+                mcp::mcp_access_set_revoke,
+                mcp::mcp_access_set_duration,
+                mcp::mcp_request_review,
+                mcp::mcp_request_decide,
+                mcp::mcp_request_auto,
+                mcp::mcp_request_handoff,
+                mcp::mcp_sql_state,
+                mcp::mcp_sql_release,
+                mcp::mcp_sql_revoke,
+                mcp::mcp_sql_duration,
+                crate::data_movement::data_movement_endpoints,
+                crate::data_movement::data_movement_objects,
                 workspaces::workspaces_list,
                 profiles_ipc::profile_open,
                 profiles_ipc::profile_test,
                 profiles_ipc::profile_save,
                 profiles_ipc::profile_connect,
+                profiles_ipc::profile_connect_saved,
+                profiles_ipc::profile_rename,
+                profiles_ipc::profile_remove,
                 profiles_ipc::profile_disconnect,
                 profiles_ipc::workspace_open_database,
                 database_discovery::connection_databases,
@@ -58,6 +97,7 @@ impl Explorer {
                 catalog::mysql_catalog_columns,
                 catalog::mysql_catalog_complete,
                 mysql_tables::mysql_table_open,
+                crate::workbench::sqlite_files::sqlite_file_admit,
                 editor_commands::editor_open,
                 editor_commands::editor_draft_ticket,
                 editor_commands::editor_start,
@@ -92,6 +132,19 @@ impl Explorer {
 
     fn ipc(&self, key: &str, command: &str, args: Value) -> Result<Value, Value> {
         call(&self.window, Some(key), command, args)
+    }
+
+    fn transfer_target(&self, workspace: &str, target: &Value) -> Value {
+        let list = self
+            .ipc(&self.root, "data_movement_endpoints", json!({}))
+            .unwrap();
+        let id = json!({"workspaceId": workspace, "sessionId": target["sessionId"]});
+        let endpoints = list.as_array().unwrap();
+        assert!(endpoints.iter().all(|entry| entry["database"] != ""));
+        let matches: Vec<_> = endpoints.iter().filter(|entry| entry["id"] == id).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["database"], target["database"]);
+        id
     }
 
     fn new_profile(&self, engine: &str) -> Value {
@@ -141,7 +194,30 @@ impl Explorer {
         assert_eq!(connected["state"], "connected");
         assert_eq!(connected["target"]["connectionId"], saved["profileId"]);
         assert_eq!(connected["target"]["connectionRevision"], saved["revision"]);
-        connected["target"].clone()
+        self.disconnect(&self.root, &connected["target"]);
+        let owner = json!({"profileId": saved["profileId"], "revision": saved["revision"]});
+        let mut stale = owner.clone();
+        stale["revision"] = json!(saved["revision"].as_u64().unwrap() + 1);
+        assert!(
+            self.ipc(&self.root, "profile_connect_saved", stale)
+                .is_err()
+        );
+        let direct = self
+            .ipc(&self.root, "profile_connect_saved", owner.clone())
+            .unwrap();
+        assert_eq!(direct["state"], "connected");
+        let target = &direct["target"];
+        assert_eq!(target["connectionId"], saved["profileId"]);
+        assert_eq!(target["connectionRevision"], saved["revision"]);
+        assert_ne!(target["sessionId"], connected["target"]["sessionId"]);
+        for command in ["profile_connect_saved", "profile_remove", "profile_rename"] {
+            let mut args = owner.clone();
+            if command == "profile_rename" {
+                args["name"] = json!("Active profile");
+            }
+            assert!(self.ipc(&self.root, command, args).is_err(), "{command}");
+        }
+        target.clone()
     }
 
     fn open_database(&self, target: &Value, database: &str) -> Result<Value, Value> {
@@ -265,6 +341,7 @@ fn key_family_sibling_database(engine: &str) {
     let sibling = explorer.open_database(&server, "3").unwrap();
     let child = &sibling["context"]["target"];
     assert_eq!(child["database"], "3");
+    explorer.transfer_target(sibling["workspaceKey"].as_str().unwrap(), child);
     for (key, target, marker) in [
         (sibling["workspaceKey"].as_str().unwrap(), child, "three"),
         (explorer.root.as_str(), &server, "zero"),
@@ -318,6 +395,26 @@ fn mysql_family_sibling_database(engine: &str, authenticated: bool) {
     assert_eq!(server["database"], "");
     assert_eq!(server["mysqlIdentity"]["family"], engine);
     assert!(server["mysqlIdentity"]["database"].is_null());
+    assert_eq!(
+        explorer
+            .ipc(&explorer.root, "data_movement_endpoints", json!({}))
+            .unwrap(),
+        json!([])
+    );
+    let reject_source = |workspace: &str| {
+        let id = json!({"workspaceId": workspace, "sessionId": server["sessionId"]});
+        assert_eq!(
+            explorer
+                .ipc(
+                    &explorer.root,
+                    "data_movement_objects",
+                    json!({"endpoint": id, "after": null})
+                )
+                .unwrap_err(),
+            "This movement endpoint is no longer open in the current workbench window."
+        );
+    };
+    reject_source(&explorer.root);
     let source = json!({"connectionId": server["connectionId"], "connectionRevision": server["connectionRevision"],
         "sessionId": server["sessionId"], "database": ""});
     for (command, args) in [
@@ -364,6 +461,22 @@ fn mysql_family_sibling_database(engine: &str, authenticated: bool) {
         assert_eq!(target["database"], database);
         assert_ne!(target["sessionId"], server["sessionId"]);
         assert_eq!(target["mysqlIdentity"]["database"], database);
+        reject_source(key); // A database workspace cannot borrow the parent session.
+        let endpoint = explorer.transfer_target(key, target);
+        let tables = explorer
+            .ipc(
+                &explorer.root,
+                "data_movement_objects",
+                json!({"endpoint": endpoint, "after": null}),
+            )
+            .unwrap();
+        assert!(
+            tables["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|object| object["name"] == "activity" && object["schema"] == database)
+        );
         let source = json!({"connectionId": target["connectionId"], "connectionRevision": target["connectionRevision"],
             "sessionId": target["sessionId"], "database": database});
         let mut forged = source.clone();
@@ -494,6 +607,7 @@ fn live_mongodb_sibling_database() {
     let beta_key = opened["workspaceKey"].as_str().unwrap();
     let beta = &opened["context"]["target"];
     assert_ne!(beta_key, explorer.root);
+    explorer.transfer_target(beta_key, beta);
     assert_ne!(beta["sessionId"], alpha["sessionId"]);
     assert_eq!(beta["connectionId"], alpha["connectionId"]);
     assert_eq!(beta["connectionRevision"], alpha["connectionRevision"]);
@@ -640,6 +754,7 @@ fn live_postgresql_sibling_database() {
     let sibling_key = sibling["workspaceKey"].as_str().unwrap();
     let beta = &sibling["context"]["target"];
     let beta_session = &beta["sessionId"];
+    explorer.transfer_target(sibling_key, beta);
     assert_ne!(session, beta_session);
     let revision = alpha["connectionRevision"].as_u64().unwrap() as u32;
     let registry = explorer.app.state::<Workspaces>();

@@ -32,8 +32,8 @@ function displayScope(outline: MysqlEditorOutline, draft: Draft) {
 function input(draft:Draft,scope:EditorScope):MysqlSqlInput {
   return {sql:draft.source,scope,start:scope==="statement" ? draft.caret : draft.from,end:scope==="statement" ? draft.caret : draft.to};
 }
-export default function MysqlSqlWorkspace({initial,target,environment,family,status,visible,name,closing,update,newQuery,openProfile,checkCurrent}:{
-  initial:MysqlEditorSnapshot;target:Target;environment:string;family:"mysql"|"mariadb";status:SourceStatus;
+export default function MysqlSqlWorkspace({initial,initialSql = "",target,environment,family,status,visible,name,closing,update,newQuery,openProfile,checkCurrent}:{
+  initial:MysqlEditorSnapshot;initialSql?:string;target:Target;environment:string;family:"mysql"|"mariadb";status:SourceStatus;
   visible:boolean;name:string;closing:boolean;update:(id:string,state:MysqlQueryState)=>void;newQuery:()=>void;openProfile:()=>void;checkCurrent:()=>void;
 }) {
   const id=initial.editorId, host=useRef<HTMLDivElement>(null), dock=useRef<HTMLDivElement>(null);
@@ -76,9 +76,9 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
   const canRun=(scope:EditorScope)=>formatOK && !exact?.message && (scope!=="selection" || selected && (!scoped || !!scoped.length));
   useLayoutEffect(()=>{
     if(!host.current) return;
-    const instance=createEditor(host.current,name,id,"",()=>null,setNote,()=>{
+    const instance=createEditor(host.current,name,id,initialSql,()=>null,setNote,()=>{
       if(editor.current) setDraft(readDraft(editor.current.view));
-    },"mysql",false,undefined,undefined,()=>completion.current);
+    },"mysql",!!initialSql,undefined,undefined,()=>completion.current);
     editor.current=instance; setDraft(readDraft(instance.view));
     const history=instance.view.getModel()!.onDidChangeContent(event=>{
       const previous=undo.current;
@@ -88,7 +88,7 @@ export default function MysqlSqlWorkspace({initial,target,environment,family,sta
       }
     });
     return ()=>{formatJob.current?.abort();history.dispose();editor.current=null;instance.dispose();};
-  },[id,name]);
+  },[id,name,initialSql]);
   useLayoutEffect(()=>{editor.current?.view.updateOptions({readOnly:closing});},[closing]);
   useSqlEditorActivation(shown, editor);
   useEffect(()=>{

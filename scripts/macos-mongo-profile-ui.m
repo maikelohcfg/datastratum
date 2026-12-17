@@ -111,12 +111,11 @@ static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
             [env[@"DS_MONGO_AUTH_DATABASE"] isEqualToString:@"ds_identity_proof"] &&
             [env[@"DS_PROOF_CA_DIGEST"] length] == 64 && [source.lastPathComponent isEqualToString:@"selected-fixture.pem"] &&
             [NSFileManager.defaultManager fileExistsAtPath:source] != reopen, @"Unexpected saved-profile fixture scope.");
-    NSString *shortcut = [@"Open profile " stringByAppendingString:proofProfile];
     if (!reopen) {
         fillMongoProfile(env);
     } else {
         step(@"Opening the saved profile after restarting with the selected PEM moved");
-        press(mongoControl(shortcut));
+        editSavedProfile(proofProfile);
         waitName(@"Profile revision 1", nil, NO);
         waitName(@"No credential attached", nil, NO);
         press(mongoControl(@"Test connection"));
@@ -137,6 +136,6 @@ static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
     mongoDocument(1, 1);
     mongoField(@"wide", @"Int64", @"9007199254740993");
     mongoCanonical();
-    press(mongoControl(shortcut));
+    editSavedProfile(proofProfile);
     press(mongoControl(@"Disconnect"));
 }

@@ -151,6 +151,24 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     assert_eq!(rows[0][3]["value"], json!([0, 255, 171]));
     assert_eq!(rows[0][5]["kind"], "null");
     assert_eq!(rows[1][5]["value"], "");
+    assert_eq!(tab.snapshot["query"]["limit"], 100);
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","query":{"limit":500,"filters":[],"order":[]}}),
+    );
+    assert_eq!(tab.snapshot["query"]["limit"], 500);
+    assert_eq!(tab.snapshot["page"], 1);
+    let before_count = tab.snapshot.clone();
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":{"count":Uuid::new_v4().to_string()}}),
+    );
+    assert_eq!(tab.snapshot["version"], before_count["version"]);
+    assert_eq!(tab.snapshot["rows"], before_count["rows"]);
+    assert_eq!(
+        tab.snapshot["rowCount"],
+        before_count["rows"].as_array().unwrap().len().to_string()
+    );
     assert!(
         tab.snapshot["columns"][2]["editable"] == true,
         "{}",
@@ -280,6 +298,39 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     invoke(&main, "mysql_table_close", close.clone()).unwrap();
     invoke(&main, "mysql_table_close", close).unwrap();
     assert!(invoke(&main, "mysql_table_open", open).is_err());
+    tab.snapshot = fresh;
+    let failed = invoke(
+        &main,
+        "mysql_table_page",
+        tab.args(
+            json!({"direction":"refresh","query":{"limit":100,"filters":[],"order":[
+                {"column":999,"descending":true,"nullsFirst":false}
+            ]}}),
+        ),
+    );
+    assert!(failed.is_err());
+    assert_eq!(
+        invoke(&main, "mysql_table_status", tab.args(json!({}))).unwrap(),
+        tab.snapshot
+    );
+    checkpoint(&dir, "read_socket_lost");
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
+    assert_eq!(tab.snapshot["readError"]["kind"], "closed");
+    assert_eq!(tab.snapshot["rows"], json!([]));
+    assert_eq!(tab.snapshot["hasNext"], false);
+    assert_eq!(tab.snapshot["hasPrevious"], false);
+    assert!(tab.snapshot["rowStart"].is_null());
+    assert!(tab.snapshot["rowCount"].is_null());
+    let fresh = invoke(
+        &main,
+        "mysql_table_fresh",
+        tab.args(json!({"requestId":Uuid::new_v4().to_string()})),
+    )
+    .unwrap();
+    assert_ne!(fresh["dataId"], tab.snapshot["dataId"]);
+    assert!(fresh["readError"].is_null());
+    assert_eq!(fresh["rows"][0][0]["value"], "2");
+    invoke(&main, "mysql_table_close", tab.args(json!({}))).unwrap();
     let peer = Profiles::new(private.path().into());
     let profile = id(target["connectionId"].as_str().unwrap()).unwrap();
     block_on(peer.run(move |r| {

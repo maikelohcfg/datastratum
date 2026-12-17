@@ -1,0 +1,469 @@
+.td-dialog:is(.grid-query-dialog, .grid-insert-dialog) {
+  width: min(960px, calc(100vw - 32px));
+  --control-height: 35px;
+}
+
+:is(.grid-query-dialog, .grid-insert-dialog) > footer button {
+  min-height: 33px;
+  padding-inline: 15px;
+}
+
+.td-dialog:is(.grid-query-dialog, .grid-insert-dialog) :is(input:not([type=checkbox]), select, textarea) {
+  min-height: var(--control-height);
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+/* WebKit's native menu button ignores the shared control height. Keep the
+   system indicator in forced colors, where gradients may be suppressed. */
+@media not (forced-colors: active) {
+  .td-dialog:is(.grid-query-dialog, .grid-insert-dialog) .td-dialog-content select {
+    -webkit-appearance: none;
+    appearance: none;
+    height: var(--control-height);
+    padding-right: 30px;
+    background-image:
+      linear-gradient(45deg, transparent 40%, var(--sub) 40% 60%, transparent 60%),
+      linear-gradient(-45deg, transparent 40%, var(--sub) 40% 60%, transparent 60%);
+    background-position: right 15px center, right 10px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+  }
+}
+
+:is(.grid-query-dialog, .grid-insert-dialog) :is(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:is(.grid-query-dialog, .grid-insert-dialog) :focus-visible {
+  outline: 2px solid var(--rule);
+  outline-offset: 1px;
+  z-index: 1;
+}
+
+.grid-picker-button {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 var(--control-height);
+  height: var(--control-height);
+  border: 1px solid var(--dark-blue-edge, #acbdd3);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--emphasis);
+}
+
+.grid-picker-button:focus-within {
+  outline: 2px solid var(--rule);
+  outline-offset: 1px;
+}
+
+.grid-picker-button:hover {
+  background: var(--soft);
+}
+
+.grid-picker-button:has(:disabled) {
+  color: var(--muted);
+  opacity: .6;
+}
+
+.grid-picker-button > .grid-value-picker {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.grid-query-list {
+  display: grid;
+  gap: 10px;
+}
+
+.grid-query-row {
+  display: grid;
+  align-items: start;
+  gap: 14px;
+  padding: 14px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.grid-query-filter {
+  grid-template-columns: 48px minmax(0, 1fr) 162px minmax(286px, 1.12fr) auto;
+}
+
+.grid-query-sort {
+  grid-template-columns: 30px minmax(0, 1fr) 236px 148px auto;
+}
+
+.grid-query-step {
+  margin-top: 25px;
+  color: var(--emphasis);
+  font: 600 12px/28px var(--mono);
+  text-align: center;
+}
+
+.grid-query-sort .grid-query-step {
+  background: var(--active);
+  border-radius: 50%;
+  width: 28px;
+  font-size: 14px;
+}
+
+.grid-query-field, .grid-query-value {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.grid-query-field > span:first-child {
+  color: var(--sub);
+  font: 600 12px/15px var(--sans);
+  overflow-wrap: anywhere;
+}
+
+.td-dialog.grid-query-dialog .grid-query-field > select {
+  font-family: var(--sans);
+}
+
+.grid-query-actions {
+  grid-column: -2 / -1;
+  display: flex;
+  gap: 4px;
+  margin-top: 21px;
+}
+
+.grid-query-dialog .grid-query-actions button {
+  padding: 0;
+  width: 32px;
+  min-height: var(--control-height);
+  font-size: 16px;
+}
+
+.grid-query-dialog .grid-query-add {
+  justify-self: start;
+  color: var(--action);
+  border-color: var(--tint-line);
+  min-height: 32px;
+}
+
+.grid-query-column {
+  min-width: 0;
+}
+
+.grid-query-dialog :is(.grid-query-column-trigger, .grid-query-column-option) {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  color: var(--ink);
+  font: 600 13px/1.35 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+:is(.grid-query-column, .grid-query-column-current) :is(span, bdi, small), .grid-insert-name :is(bdi, small) {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.grid-query-column small, .grid-query-column-current small, .grid-insert-name small {
+  font: 400 11px/1.45 var(--mono);
+  color: var(--muted);
+}
+
+.grid-query-column-trigger .icon {
+  transform: rotate(90deg);
+}
+
+.grid-query-column-trigger[aria-expanded=true] .icon {
+  transform: rotate(-90deg);
+}
+
+.grid-query-column-popup {
+  margin-top: 5px;
+  min-height: calc(59px + min(250px, 26dvh));
+  padding: 8px;
+  border: 1px solid var(--tint-line);
+  border-radius: 6px;
+  background: var(--paper);
+  box-shadow: 0 4px 12px #132e5b12;
+}
+
+.grid-query-column-options:empty {
+  display: none;
+}
+
+.grid-query-column-options {
+  height: min(250px, 26dvh);
+  margin-top: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+}
+
+.grid-query-column-options .grid-query-column-option {
+  border: 0;
+  padding: 8px;
+  display: flex;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+
+.grid-query-column-current {
+  overflow-wrap: anywhere;
+  font: 600 13px/1.35 var(--mono);
+  padding-top: 4px;
+}
+
+.grid-query-column-option:hover {
+  background: var(--soft);
+}
+
+.grid-query-column-option[aria-selected=true] {
+  background: var(--active);
+  color: var(--emphasis);
+}
+
+.grid-query-column-option[data-active=true] {
+  outline: 2px solid var(--rule);
+  outline-offset: -2px;
+}
+
+.grid-query-segment, .grid-insert-scopes {
+  display: flex;
+}
+
+.td-dialog :is(.grid-query-segment, .grid-insert-scopes) > button {
+  flex: 1;
+  min-height: var(--control-height);
+  white-space: nowrap;
+  border-radius: 0;
+}
+
+:is(.grid-query-segment, .grid-insert-scopes) > button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+:is(.grid-query-segment, .grid-insert-scopes) > button:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+:is(.grid-query-segment, .grid-insert-scopes) > button + button {
+  margin-left: -1px;
+}
+
+:is(.grid-query-dialog, .grid-insert-dialog) button[aria-pressed=true] {
+  position: relative;
+  color: var(--emphasis);
+  border-color: var(--rule);
+  background: var(--tint);
+  z-index: 1;
+}
+
+/* Keep the search field stationary as results narrow on a wide table. */
+.grid-insert-dialog:has(.grid-insert-form[data-wide=true]) {
+  height: min(880px, calc(100dvh - 36px));
+}
+
+.grid-insert-dialog .td-dialog-content {
+  flex: auto;
+  padding-top: 0;
+  scroll-padding-top: 78px;
+}
+
+.grid-insert-tools {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  padding-block: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.grid-insert-tools > :first-child {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.grid-insert-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) 242px;
+  align-items: center;
+  gap: 18px;
+  padding: 11px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.grid-insert-row:focus-within {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--rule);
+}
+
+.grid-insert-fields > .td-help {
+  text-align: center;
+  padding-block: 24px;
+}
+
+.grid-insert-name {
+  color: var(--ink);
+  font: 600 13px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.grid-insert-name span {
+  color: var(--emphasis);
+  font: 600 11px/1.45 var(--sans);
+}
+
+.grid-insert-scopes small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.grid-insert-value {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.grid-insert-modes {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+}
+
+.grid-insert-dialog .grid-insert-modes button {
+  padding: 5px 8px;
+}
+
+.grid-insert-summary {
+  margin-right: auto;
+  color: var(--sub);
+  font: 500 12px/1.5 var(--sans);
+}
+
+.grid-insert-error {
+  color: var(--dark-rose-text, #972e2e);
+  overflow-wrap: anywhere;
+}
+
+.grid-insert-row[data-invalid=true] {
+  box-shadow: inset 3px 0 var(--dark-rose-edge, #ab3838);
+  background: var(--dark-rose-surface, #fff3f3);
+}
+
+@media (min-width: 835px) {
+  /* Extend into the space below adjacent single-line controls. */
+  .grid-query-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .grid-query-column-popup {
+    width: 600px;
+  }
+
+  .grid-query-row:has(.grid-query-value > :nth-child(2)) .grid-query-column-popup {
+    width: calc(100% + 162px);
+  }
+}
+
+@media (min-width: 835px) and (max-width: 935px) {
+  .grid-query-row {
+    gap: 9px;
+    padding-inline: 10px;
+  }
+}
+
+@media (max-width: 834px) {
+  .grid-query-row {
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+  }
+
+  .grid-query-step {
+    grid-area: 1 / 1;
+  }
+
+  .grid-query-step + .grid-query-field {
+    grid-area: 1 / 2 / 2 / -2;
+  }
+
+  .grid-query-actions {
+    grid-area: 1 / -2;
+    justify-self: end;
+  }
+
+  .grid-query-step + .grid-query-field + .grid-query-field {
+    grid-column: 1 / 3;
+  }
+
+  .grid-query-row > :nth-child(4) {
+    grid-column: 3 / -1;
+  }
+
+  .grid-insert-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+    gap: 8px 16px;
+  }
+
+  .grid-insert-modes {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 660px) {
+  .grid-query-row, .grid-insert-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .grid-query-row > :nth-child(4), .grid-insert-modes,
+  .grid-query-step + .grid-query-field,
+  .grid-query-step + .grid-query-field + .grid-query-field {
+    grid-area: auto;
+  }
+
+  .grid-query-step, .grid-query-actions {
+    grid-area: 1 / 1;
+    margin: 0;
+    align-self: center;
+    justify-self: start;
+  }
+
+  .grid-query-actions {
+    justify-self: end;
+  }
+
+  .grid-insert-dialog .td-dialog-content {
+    scroll-padding-top: 122px;
+  }
+
+  .grid-insert-tools {
+    gap: 8px;
+    padding-block: 10px;
+  }
+
+  .grid-insert-scopes {
+    flex: 1;
+  }
+}
+
+@media (max-height: 520px) {
+  .grid-insert-tools {
+    position: static;
+  }
+
+  .grid-insert-dialog .td-dialog-content {
+    scroll-padding-top: 0;
+  }
+}

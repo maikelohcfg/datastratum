@@ -14,7 +14,7 @@ mod pages;
 mod tests;
 pub mod validator;
 
-pub use discovery::discover_databases;
+pub use discovery::{CatalogAuthority, catalog_authority, catalog_databases, discover_databases};
 
 use datastratum_core::{
     Document, MongoCollectionPage, MongoDocumentPage, MongoEqualityFilter, MongoGridQuery,

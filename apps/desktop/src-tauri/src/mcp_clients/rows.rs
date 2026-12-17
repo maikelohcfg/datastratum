@@ -61,6 +61,12 @@ impl Slot {
     pub(super) fn has_grant(&self) -> bool {
         self.grant.is_some()
     }
+
+    pub(super) fn can_discover(&self, clock: &Clock, now: Now) -> bool {
+        self.grant
+            .as_ref()
+            .is_some_and(|grant| clock.remaining(&grant.deadline, now) > 0)
+    }
 }
 
 impl Registry {

@@ -172,6 +172,37 @@ pub struct EditorCancel {
 }
 
 impl EditorCancel {
+    pub(super) fn for_connection(client: &MysqlConnection) -> Self {
+        Self {
+            opts: client.conn.opts().clone(),
+            _forward: client.forward.clone(),
+            report: client.report.clone(),
+            thread: client.conn.id(),
+            slot: Default::default(),
+            control_gate: Default::default(),
+        }
+    }
+
+    pub(super) fn marker(&self, operation: Uuid) -> Option<String> {
+        self.slot()
+            .as_ref()
+            .filter(|active| active.operation == operation)
+            .map(|active| active.marker.clone())
+    }
+
+    pub(super) async fn settle(&self, operation: Uuid) -> (bool, bool) {
+        let _guard = self.control_gate.lock().await;
+        let mut slot = self.slot();
+        if slot
+            .as_ref()
+            .is_some_and(|active| active.operation == operation)
+            && let Some(active) = slot.take()
+        {
+            return (active.kill_unconfirmed, active.kill_sent || active.veto);
+        }
+        (false, false)
+    }
+
     fn slot(&self) -> std::sync::MutexGuard<'_, Option<Active>> {
         self.slot.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -192,7 +223,7 @@ impl EditorCancel {
         Ok(())
     }
 
-    fn dispatch(&self, operation: Uuid) -> Result<(), EditorError> {
+    pub(super) fn dispatch(&self, operation: Uuid) -> Result<(), EditorError> {
         let mut slot = self.slot();
         let active = slot
             .as_mut()
@@ -323,14 +354,7 @@ impl MysqlConnection {
                     .unwrap_or_else(|| EditorError::new(EditorFailure::StateUnavailable)));
             }
         };
-        let cancel = EditorCancel {
-            opts: self.conn.opts().clone(),
-            _forward: self.forward.clone(),
-            report: self.report.clone(),
-            thread: self.conn.id(),
-            slot: Default::default(),
-            control_gate: Default::default(),
-        };
+        let cancel = EditorCancel::for_connection(&self);
         Ok(MysqlEditor {
             client: self,
             state,

@@ -505,12 +505,14 @@ fn table_data_filters_and_sorts_exact_bound_values_in_database_and_parquet() {
         assert_eq!(exact.rows.len(), 1);
         assert_eq!(exact.rows[0][1], Value::Int64("9007199254740993".into()));
         assert!(!exact.has_next);
+        assert_eq!(tab.count(&query, None, &Default::default()).unwrap(), 1);
         query.filters = vec![TableFilter {
             column: 3,
             operator: FilterOperator::Eq,
             value: Some(Value::Text("' OR 1=1 --".into())),
         }];
         assert!(tab.read(&query, 0).unwrap().rows.is_empty());
+        assert_eq!(tab.count(&query, None, &Default::default()).unwrap(), 0);
     }
 }
 
@@ -525,14 +527,16 @@ fn wide_duckdb_and_parquet_table_data_can_read_late_fields() {
     engine
         .execute(&format!("ATTACH {attachment} AS wide"))
         .unwrap();
-    let fields = (0..65)
+    let fields = (0..299)
         .map(|i| format!("c{i} INTEGER"))
         .collect::<Vec<_>>()
         .join(", ");
     engine
         .execute(&format!(
             "CREATE TABLE wide.main.projected({fields}, id BIGINT PRIMARY KEY);
-         INSERT INTO wide.main.projected(c64,id) VALUES(18,9007199254740993),(19,9007199254740994);
+         INSERT INTO wide.main.projected(c298,id) VALUES(18,9007199254740993),(19,9007199254740994);
+         CREATE TABLE wide.main.compact(id BIGINT PRIMARY KEY);
+         INSERT INTO wide.main.compact SELECT i FROM range(1,1106) AS n(i);
          COPY wide.main.projected TO {} (FORMAT PARQUET)",
             literal(path.to_str().unwrap())
         ))
@@ -550,11 +554,11 @@ fn wide_duckdb_and_parquet_table_data_can_read_late_fields() {
         .unwrap();
     let data = database.open_data_for(Some(table), true).unwrap();
     let first = data.read(&query, 0).unwrap();
-    assert_eq!(first.column_options.len(), 66);
-    assert_eq!(first.columns.len(), data::COLUMN_LIMIT);
-    assert_eq!(first.key_columns, [63]);
-    assert!(!first.can_write && first.has_next);
-    let selected = ["c64".into()];
+    assert_eq!(first.column_options.len(), 300);
+    assert_eq!(first.columns.len(), 300);
+    assert_eq!(first.key_columns, [299]);
+    assert!(first.can_write && first.has_next);
+    let selected = ["c298".into()];
     let page = data.read_projected(&query, 1, Some(&selected)).unwrap();
     assert_eq!(
         page.rows,
@@ -565,15 +569,127 @@ fn wide_duckdb_and_parquet_table_data_can_read_late_fields() {
     );
     assert!(!page.can_write);
 
+    let compact = database
+        .tables()
+        .iter()
+        .find(|t| t.name == "compact")
+        .unwrap();
+    let data = database.open_data(Some(compact)).unwrap();
+    for limit in [25, 50, 100, 250, 500, 1000] {
+        let query = TableQuery {
+            limit,
+            ..Default::default()
+        };
+        let first = data.read(&query, 0).unwrap();
+        assert_eq!(first.rows.len(), usize::from(limit));
+        assert!(first.has_next);
+        assert_eq!(
+            data.read(&query, first.rows.len()).unwrap().rows[0][0],
+            Value::Int64((limit + 1).to_string())
+        );
+    }
+
     let parquet = Selection::capture(&path, &f.root.path().join("state"), SourceKind::Parquet)
         .unwrap()
         .open()
         .unwrap();
     let data = parquet.open_data(None).unwrap();
+    let full = data.read(&query, 0).unwrap();
+    assert_eq!(full.columns.len(), 300);
+    assert_eq!(full.rows[0][298], Value::Int64("18".into()));
+    assert!(!full.can_write && full.has_next);
     let page = data.read_projected(&query, 0, Some(&selected)).unwrap();
-    assert_eq!(page.column_options.len(), 66);
+    assert_eq!(page.column_options.len(), 300);
     assert_eq!(page.rows, [vec![Value::Int64("18".into())]]);
     assert!(page.key_columns.is_empty() && !page.can_write);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wide_duckdb_grid_verifies_late_edits_and_retains_actual_page_offsets() {
+    use data::write::{Applied, Change};
+    use datastratum_core::{TableEditAction, TableFieldEdit, TableQuery};
+
+    let (root, path) = writable_fixture();
+    let selected =
+        Selection::capture(&path, &root.path().join("state"), SourceKind::Database).unwrap();
+    let seed = selected.open_writer().unwrap();
+    let fields = (2..=299)
+        .map(|i| format!("c{i} INTEGER"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    seed.engine
+        .execute(&format!(
+            "CREATE TABLE main.wide_edit(c1 BLOB, {fields}, id BIGINT PRIMARY KEY);
+        INSERT INTO main.wide_edit(c299,id) SELECT i,i FROM range(1,451) AS n(i);
+        INSERT INTO main.wide_edit(c1,id) VALUES (repeat('x',40000)::BLOB,451);"
+        ))
+        .unwrap();
+    drop(seed);
+    let source = selected.open().unwrap();
+    let wide = source
+        .data_tables()
+        .iter()
+        .find(|t| t.name == "wide_edit")
+        .unwrap();
+    let data = source.open_data_for(Some(wide), true).unwrap();
+    let query = TableQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let first = data.read(&query, 0).unwrap();
+    assert!(first.can_write && first.has_next && first.rows.len() < 450);
+    let next = data.read(&query, first.rows.len()).unwrap();
+    assert_eq!(
+        next.rows[0][299],
+        Value::Int64((first.rows.len() + 1).to_string())
+    );
+    let jump = data
+        .read_window(&query, first.rows.len(), None, 1, true)
+        .unwrap();
+    assert_eq!(jump.rows[0], next.rows[0]);
+    assert_eq!(jump.rows.len(), 1);
+    assert_eq!(data.count(&query, None, &Default::default()).unwrap(), 451);
+    let oversized = data.read(&query, 450).unwrap();
+    assert!(oversized.limited && oversized.rows.is_empty());
+    let (plan, _) = source
+        .review_grid_relation(
+            "main",
+            "wide_edit",
+            &[Change {
+                id: "wide-edit".into(),
+                action: TableEditAction::Update,
+                original: Some(first.rows[0].clone()),
+                fields: vec![TableFieldEdit {
+                    column: 298,
+                    value: Some("999".into()),
+                }],
+            }],
+        )
+        .unwrap();
+    drop(data);
+    drop(source);
+    let writer = selected.open_writer().unwrap();
+    let applied = writer.apply_grid(&plan).unwrap();
+    assert!(
+        matches!(applied, Applied::Committed),
+        "{}",
+        serde_json::to_string(&applied).unwrap()
+    );
+    drop(writer);
+    let source = selected.open().unwrap();
+    let wide = source
+        .data_tables()
+        .iter()
+        .find(|t| t.name == "wide_edit")
+        .unwrap();
+    let rows = source
+        .open_data(Some(wide))
+        .unwrap()
+        .read(&TableQuery::default(), 0)
+        .unwrap()
+        .rows;
+    assert_eq!(rows[0][298], Value::Int64("999".into()));
 }
 
 #[test]

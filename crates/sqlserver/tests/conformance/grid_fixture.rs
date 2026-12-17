@@ -3,9 +3,9 @@ use datastratum_core::{
     FilterOperator, MovementRowDisposition as Disposition, MovementWriteMode as Mode,
     TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery, TableSort, Value,
 };
-use datastratum_sqlserver::{Session, grid::GridPlan};
-use std::collections::HashMap;
-use tokio::sync::mpsc;
+use datastratum_sqlserver::{Kind, Session, grid::GridPlan};
+use std::{collections::HashMap, time::Duration};
+use tokio::sync::{mpsc, watch};
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
@@ -260,7 +260,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
     let mut editor = Session::connect(fixture()).await.unwrap();
     let mut grid = Session::connect(fixture()).await.unwrap();
     let name = format!("wide_grid_{}", editor.identity().spid);
-    let fields = (1..=256)
+    let fields = (1..=299)
         .map(|i| format!("c{i} INT"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -268,7 +268,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         &mut editor,
         &format!(
             "CREATE TABLE dbo.{name} ({fields}, id BIGINT PRIMARY KEY);
-         INSERT INTO dbo.{name}(c256,id) VALUES(18,9007199254740993),(19,9007199254740994);"
+         INSERT INTO dbo.{name}(c299,id) VALUES(18,9007199254740993),(19,9007199254740994);"
         ),
     )
     .await;
@@ -284,20 +284,39 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         "editor".into(),
         grid.identity().database_user.clone(),
     );
-    assert_eq!(table.column_options().len(), 257);
-    assert_eq!(info.columns.len(), 256);
-    assert_eq!(info.key_columns, [257]);
-    assert!(!info.can_update && !info.can_insert && !info.can_delete);
+    assert_eq!(table.column_options().len(), 300);
+    assert_eq!(info.columns.len(), 300);
+    assert_eq!(info.key_columns, [300]);
+    assert!(info.can_update && info.can_insert && info.can_delete);
     let query = TableQuery {
         limit: 1,
         ..Default::default()
     };
     let first = grid.grid_page(&table, &query, None).await.unwrap();
-    assert_eq!(first.rows[0][255], Value::Int64("9007199254740993".into()));
+    assert_eq!(first.rows[0][299], Value::Int64("9007199254740993".into()));
     assert!(first.next.is_some());
+    let plan = GridPlan::new(
+        &table,
+        &HashMap::from([("wide".into(), first.rows[0].clone())]),
+        &[TableEditRequest::Update {
+            row_id: "wide".into(),
+            fields: vec![TableFieldEdit {
+                column: 299,
+                value: Some("20".into()),
+            }],
+        }],
+    )
+    .unwrap();
+    let receipt = grid.grid_apply(&plan).await;
+    assert_eq!(
+        receipt.state,
+        TableApplyState::Committed,
+        "{:?}",
+        receipt.error
+    );
 
     let selected = grid
-        .grid_table_projected(object.id, Some(&["c256".into()]))
+        .grid_table_projected(object.id, Some(&["c299".into()]))
         .await
         .unwrap();
     assert!(selected.same_catalog(&table));
@@ -305,7 +324,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
     assert_eq!(
         first.rows[0],
         [
-            Value::Int64("18".into()),
+            Value::Int64("20".into()),
             Value::Int64("9007199254740993".into())
         ]
     );
@@ -322,6 +341,210 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
     );
     assert!(second.next.is_none());
     run(&mut editor, &format!("DROP TABLE dbo.{name};")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
+    let mut setup = Session::connect(fixture()).await.unwrap();
+    let mut grid = Session::connect(fixture()).await.unwrap();
+    let name = format!("grid_pages_{}", setup.identity().spid);
+    run(
+        &mut setup,
+        &format!(
+            "CREATE TABLE dbo.{name}(id INT PRIMARY KEY, small VARCHAR(20));
+        WITH n AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM n WHERE i<1105)
+        INSERT INTO dbo.{name} SELECT i,'small' FROM n OPTION (MAXRECURSION 0);"
+        ),
+    )
+    .await;
+    let object = grid
+        .objects_matching(0, 10, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = grid.grid_table(object.id).await.unwrap();
+    for limit in [25, 50, 100, 250, 500, 1000] {
+        let query = TableQuery {
+            limit,
+            ..Default::default()
+        };
+        let first = grid.grid_page(&table, &query, None).await.unwrap();
+        assert_eq!(first.rows.len(), usize::from(limit));
+        let next = grid
+            .grid_page(&table, &query, first.next.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(next.rows[0][0], Value::Int64((limit + 1).to_string()));
+    }
+    run(
+        &mut setup,
+        &format!("ALTER TABLE dbo.{name} ADD payload VARBINARY(8000);"),
+    )
+    .await;
+    run(
+        &mut setup,
+        &format!("UPDATE dbo.{name} SET payload=CONVERT(VARBINARY(8000),REPLICATE('x',8000));"),
+    )
+    .await;
+    let table = grid.grid_table(object.id).await.unwrap();
+    let query = TableQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let mut page = grid.grid_page(&table, &query, None).await.unwrap();
+    assert!(page.rows.len() > 1 && page.rows.len() < 1000);
+    let mut seen = 0;
+    loop {
+        assert!(page.rows.len() <= 1000 - seen % 1000);
+        for row in &page.rows {
+            seen += 1;
+            assert_eq!(row[0], Value::Int64(seen.to_string()));
+        }
+        let Some(cursor) = page.next else { break };
+        assert_eq!(cursor.row_start(), seen);
+        page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
+    }
+    assert_eq!(seen, 1105);
+    let last = grid.grid_seek(&table, &query, 1000).await.unwrap();
+    assert_eq!(last.rows[0][0], Value::Int64("1001".into()));
+    run(&mut setup, &format!("DROP TABLE dbo.{name}")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
+    let mut setup = Session::connect(fixture()).await.unwrap();
+    let mut grid = Session::connect(fixture()).await.unwrap();
+    let name = format!("grid_count_{}", setup.identity().spid);
+    run(
+        &mut setup,
+        &format!(
+        "CREATE TABLE dbo.{name}(id INT PRIMARY KEY, score INT NULL, note NVARCHAR(20) NOT NULL);
+         INSERT INTO dbo.{name} VALUES (11,1,N'match'),(22,1,N'match'),(33,2,N'match'),
+           (44,2,N'match'),(55,NULL,N'match'),(66,3,N'other');"
+    ),
+    )
+    .await;
+    let object = grid
+        .objects_matching(0, 10, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = grid.grid_table(object.id).await.unwrap();
+    let mut query = TableQuery {
+        filters: vec![TableFilter {
+            column: 3,
+            operator: FilterOperator::Contains,
+            value: Some(Value::Text("match".into())),
+        }],
+        order: vec![TableSort {
+            column: 2,
+            descending: false,
+            nulls_first: false,
+        }],
+        limit: 2,
+    };
+    let (_signal, cancel) = watch::channel(false);
+    assert_eq!(
+        grid.grid_count(&table, &query, cancel.clone())
+            .await
+            .unwrap(),
+        "5"
+    );
+    for (descending, expected) in [(false, [11, 22, 33, 44, 55]), (true, [33, 44, 11, 22, 55])] {
+        query.order[0].descending = descending;
+        let mut page = grid.grid_page(&table, &query, None).await.unwrap();
+        for offset in [0, 2, 4] {
+            let seek = grid.grid_seek(&table, &query, offset).await.unwrap();
+            assert_eq!(page.rows, seek.rows);
+            for (row, id) in page.rows.iter().zip(&expected[offset..]) {
+                assert_eq!(row[0], Value::Int64(id.to_string()));
+            }
+            if let Some(cursor) = page.next {
+                assert_eq!(cursor.row_start(), offset + 2);
+                page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
+            } else {
+                assert_eq!(offset, 4);
+                assert_eq!(page.rows.len(), 1);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        grid.grid_seek(&table, &query, 1).await.err().unwrap().kind,
+        Kind::Invalid
+    );
+    assert_eq!(
+        grid.grid_seek(&table, &query, 500_002)
+            .await
+            .err()
+            .unwrap()
+            .kind,
+        Kind::Invalid
+    );
+
+    let identity = grid.identity().clone();
+    run(
+        &mut setup,
+        &format!(
+            "BEGIN TRANSACTION; UPDATE dbo.{name} WITH (TABLOCKX) SET note=N'pending' WHERE id=11;"
+        ),
+    )
+    .await;
+    // Prove that data is locked while catalog validation can still complete,
+    // using only session settings and permissions on the fixture table.
+    run(&mut grid, "SET LOCK_TIMEOUT 250;").await;
+    assert!(
+        grid.grid_table(object.id)
+            .await
+            .unwrap()
+            .same_catalog(&table)
+    );
+    let (_signal, cancel) = watch::channel(false);
+    let blocked = grid.grid_count(&table, &query, cancel).await.unwrap_err();
+    assert_eq!(blocked.number, Some(1222));
+    assert!(!blocked.connection_retired);
+    run(&mut grid, "SET LOCK_TIMEOUT -1;").await;
+
+    let (signal, cancel) = watch::channel(false);
+    let result = {
+        let count = grid.grid_count(&table, &query, cancel);
+        tokio::pin!(count);
+        tokio::select! {
+            result = &mut count => panic!("the exact count finished before cancellation: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(350)) => {}
+        }
+        signal.send(true).unwrap();
+        count.await
+    };
+    run(&mut setup, "ROLLBACK TRANSACTION;").await;
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, Kind::Cancelled);
+    assert!(!error.connection_retired && !error.may_have_effects);
+    assert_eq!(grid.identity(), &identity);
+    assert!(grid.is_open());
+
+    let (_signal, cancel) = watch::channel(false);
+    run(&mut setup, &format!("DELETE FROM dbo.{name} WHERE id=55;")).await;
+    assert_eq!(
+        grid.grid_count(&table, &query, cancel.clone())
+            .await
+            .unwrap(),
+        "4"
+    );
+    assert!(
+        grid.grid_seek(&table, &query, 4)
+            .await
+            .unwrap()
+            .rows
+            .is_empty()
+    );
+    query.filters[0].value = Some(Value::Text("missing".into()));
+    assert_eq!(grid.grid_count(&table, &query, cancel).await.unwrap(), "0");
+    run(&mut setup, &format!("DROP TABLE dbo.{name};")).await;
 }
 
 #[tokio::test]

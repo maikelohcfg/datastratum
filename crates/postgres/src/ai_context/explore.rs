@@ -48,7 +48,7 @@ fn named(names: &[&str]) -> bool {
 
 /// Run one read as the metadata role. If the future is interrupted, or the transaction does not
 /// end idle, the connection is retired so a temporary role can never be reused.
-async fn read<T>(
+pub(super) async fn read<T>(
     s: &mut Session,
     expected: &Identity,
     work: impl AsyncFnOnce(&Client) -> Result<T, String>,
@@ -133,11 +133,56 @@ pub async fn keys(
     table: &str,
     approved: &[String],
 ) -> Result<Keys, String> {
-    let names: Vec<&str> = approved.iter().map(String::as_str).collect();
+    keys_with_scope(s, expected, schema, table, Some(approved), (false, 0, 32)).await
+}
+
+/// For an external scope, do not count keys that reach outside the approved set.
+pub async fn keys_in_scope(
+    s: &mut Session,
+    expected: &Identity,
+    schema: &str,
+    table: &str,
+    approved: &[String],
+) -> Result<Keys, String> {
+    keys_with_scope(s, expected, schema, table, Some(approved), (true, 0, 200)).await
+}
+
+/// Page eligible constraints for the selected table without enumerating all
+/// tables in the schema. An explicit scope is applied to both endpoints.
+pub async fn key_page(
+    s: &mut Session,
+    expected: &Identity,
+    schema: &str,
+    table: &str,
+    approved: Option<&[String]>,
+    offset: usize,
+    limit: usize,
+) -> Result<Keys, String> {
+    if offset > 1600 || !(1..=26).contains(&limit) {
+        return Err(STALE.into());
+    }
+    keys_with_scope(s, expected, schema, table, approved, (true, offset, limit)).await
+}
+
+async fn keys_with_scope(
+    s: &mut Session,
+    expected: &Identity,
+    schema: &str,
+    table: &str,
+    approved: Option<&[String]>,
+    options: (bool, usize, usize),
+) -> Result<Keys, String> {
+    let (only_approved, offset, limit) = options;
+    let names: Vec<&str> = approved
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
     if !named(&[schema, table])
         || !named(&names)
-        || !(1..=64).contains(&approved.len())
-        || !names.contains(&table)
+        || approved.is_some()
+            && (!(1..=if only_approved { 128 } else { 64 }).contains(&names.len())
+                || !names.contains(&table))
     {
         return Err(STALE.into());
     }
@@ -148,7 +193,15 @@ pub async fn keys(
         let rows = c
             .query(
                 include_str!("keys.sql"),
-                &[&schema, &table, &approved, &expected.role_oid],
+                &[
+                    &schema,
+                    &table,
+                    &approved,
+                    &expected.role_oid,
+                    &only_approved,
+                    &(limit as i64),
+                    &(offset as i64),
+                ],
             )
             .await
             .map_err(diagnostic)?;
@@ -172,8 +225,8 @@ pub async fn keys(
             if !named(&parts)
                 || key.columns.len() != key.referenced.len()
                 || !(1..=8).contains(&key.columns.len())
-                || !names.contains(&key.from.as_str())
-                || !names.contains(&key.to.as_str())
+                || approved.is_some()
+                    && (!names.contains(&key.from.as_str()) || !names.contains(&key.to.as_str()))
             {
                 return Err(STALE.into());
             }

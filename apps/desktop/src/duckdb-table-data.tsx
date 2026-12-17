@@ -1,20 +1,21 @@
 import { useDocumentTabId } from "./workspace-documents";
-import {useLayoutEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTableDirection, TableEditRequest} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {sourceProblem} from "./duckdb-source-native";
-import {useGridSelection,type GridEditDirection} from "./grid-edit-controls";
+import {gridValueKind,useGridSelection} from "./grid-edit-controls";
 import {BestEffortPaging,useGridQuery} from "./grid-query-form";
-import {nextGridCell,useGridColumnOrder} from "./grid-column-order";
+import {readTablePageSize,rememberTablePageSize,useGridColumnOrder} from "./grid-column-order";
 import {Icon} from "./icons";
 import {localFilterValue} from "./local-grid-query";
-import {invoke} from "./native";
+import {invoke,useOnScreen} from "./native";
 import {sqlValueText} from "./sql-result-grid";
 import {TableDialog} from "./table-forms";
 import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
-import {SqliteBatchDialog,SqliteInlineEditor,SqliteInsertDialog} from "./sqlite-grid-edit";
+import {SqliteBatchDialog,SqliteInsertDialog} from "./sqlite-grid-edit";
 import {postgresInput,textLabel} from "./table-values";
 import {TableRowGrid, type Position} from "./table-row-grid";
+import {TableCellEditor,TableDataPager} from "./table-data-controls";
 import "./table-workspace.css";
 import "./mysql-table.css";
 import "./sqlite-table.css";
@@ -27,7 +28,7 @@ export function checkedDuckdbData(page: DuckdbDataPage|null, sessionId:string, d
   if(!page || page.sessionId!==sessionId || page.dataId!==dataId || page.tableId!==tableId ||
     !Number.isSafeInteger(page.version) || page.version<1 || !Number.isSafeInteger(page.page) || page.page<1 ||
     !Array.isArray(page.rows) || !Array.isArray(page.columns) || !page.columns.length ||
-    page.rows.length>200 || page.rows.some(row=>!Array.isArray(row) || row.length!==page.columns.length) ||
+    page.rows.length>1000 || page.rows.some(row=>!Array.isArray(row) || row.length!==page.columns.length) ||
     !Array.isArray(page.rowIds) || page.rowIds.length!==page.rows.length || page.rowIds.some(id=>!id) ||
     new Set(page.rowIds).size!==page.rowIds.length || page.columns.some((column,i)=>column.number!==i) ||
     !Array.isArray(page.keyColumns) || page.keyColumns.some(i=>!Number.isInteger(i) || i<0 || i>=page.columns.length) ||
@@ -38,52 +39,61 @@ export function checkedDuckdbData(page: DuckdbDataPage|null, sessionId:string, d
   return page;
 }
 
-export function DuckdbTableData({initial, receipt, name, schema, visible, available, check, update, revealInExplorer}:{
+export function DuckdbTableData({initial, receipt, name, schema, visible, available, check, update, editState, revealInExplorer}:{
   initial:DuckdbDataPage; receipt:DuckdbSourceReceipt; name:string; schema?:string; visible:boolean; available:boolean; check:()=>void;
-  update:(page:DuckdbDataPage)=>void; revealInExplorer?:()=>void;
+  update:(page:DuckdbDataPage)=>void; editState:(id:string,atRisk:boolean,working:boolean)=>void; revealInExplorer?:()=>void;
 }) {
   const documentTabId = useDocumentTabId();
   const [page,setPage]=useState(initial),[position,setPosition]=useState<Position>({row:0,column:0});
   const [pending,setPending]=useState(false),[problem,setProblem]=useState(""),[uncertain,setUncertain]=useState(false);
+  const [counting,setCounting]=useState<string|null>(null);
   const [modal,setModal]=useState<"inspect"|"insert"|"batch"|"columns"|null>(null);
-  const [inline,setInline]=useState<Position|null>(null);
+  const [inline,setInline]=useState<{point:Position;rowId:string;version:number;text:string;isNull:boolean}|null>(null);
+  const [submitted,setSubmitted]=useState("");
+  const shown=useOnScreen() && visible;
+  const activation=useRef(0),isVisible=useRef(shown && available);isVisible.current=shown && available;
   const selection=useGridSelection();
   const alive=useRef(true), busy=useRef(false), root=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
-  useLayoutEffect(()=>{if(!visible || !available){setModal(null);setInline(null);}},[visible,available]);
+  useLayoutEffect(()=>{activation.current++;if(!shown || !available)setModal(null);},[shown,available]);
+  useLayoutEffect(()=>{editState(page.dataId,!!inline || modal==="insert" || uncertain,pending);},[editState,page.dataId,inline,modal,uncertain,pending]);
   const {query, columns, rows, keyColumns, batch, batchReceipt}=page;
-  const columnsOrder=useGridColumnOrder(JSON.stringify(["duckdb",receipt.kind,receipt.path,receipt.databaseName,schema ?? "",name]),
-    columns.map(column=>column.name),!visible || !!inline);
+  const gridSource=JSON.stringify(["duckdb",receipt.kind,receipt.path,receipt.databaseName,schema??"",name]), restoredPageSize=useRef(false);
+  const columnsOrder=useGridColumnOrder(gridSource,
+    columns.map(column=>column.name),!shown || !!inline,keyColumns);
   const point={row:Math.min(position.row,Math.max(0,rows.length-1)),column:Math.min(position.column,columns.length-1)};
   const keys=rows.map((row,index)=>keyColumns.length ? JSON.stringify(keyColumns.map(i=>row[i])) : page.page+"-"+index);
   const unknown=batchReceipt?.state==="commit_unknown",conflict=batchReceipt?.state==="conflict";
+  const awaitingReceipt=!!submitted && !batchReceipt && page.batchReview?.id===submitted;
   const isOpen = available && !uncertain && !unknown;
-  const canWrite=isOpen && page.canWrite && !pending && !conflict;
+  const canWrite=isOpen && page.canWrite && !pending && !conflict && !awaitingReceipt;
   const selectedRows=keys.flatMap((key,i)=>selection.selected.has(key)?[i]:[]);
   const editingColumns=columns.map(c=>({name:c.name,declaredType:c.nativeType,editable:c.updatable,nullable:c.nullable,
     hasDefault:c.hasDefault,insertable:c.insertable}));
   const portableSnapshot={dataId:page.dataId, objectName:name, columns:editingColumns, batch,
     batchReceipt,batchReview:page.batchReview,batchVerification:page.batchVerification};
 
-  async function run(command: DuckdbDataCommand, keyboard=false, after?:(result:DuckdbDataPage)=>void) {
-    if(busy.current || !available)return;
+  const send=(command:DuckdbDataCommand)=>duckdbDataCommand(page.sessionId,page.dataId,command)
+    .then(response=>checkedDuckdbData(response,page.sessionId,page.dataId,page.tableId));
+  async function run(command: DuckdbDataCommand, after?:(result:DuckdbDataPage)=>void,
+    transaction?:()=>Promise<DuckdbDataPage>) {
+    if(busy.current || !isVisible.current)return;
+    const count=command.kind==="page" && typeof command.direction==="object" && "count" in command.direction;
+    const issued=activation.current;
     busy.current=true;setPending(true);setProblem("");
     try {
-      const response=checkedDuckdbData(await duckdbDataCommand(page.sessionId,page.dataId,command),
-        page.sessionId,page.dataId,page.tableId);
+      const response=await (transaction?.() ?? send(command));
       if(!alive.current)return;
       if(response.version<page.version)throw new Error("An earlier native page was returned.");
       setPage(response);update(response);setUncertain(false);
-      if(command.kind==="query" || command.kind==="columns" || command.kind==="open" || command.kind==="page" && !keyColumns.length)selection.clear();
-      if(["query","open","page"].includes(command.kind))setPosition(point=>({...point,row:0}));
-      if(keyboard)requestAnimationFrame(()=>[...(root.current?.querySelectorAll<HTMLElement>('[role="gridcell"][tabindex="0"],.mt-field[aria-pressed=true]')??[])]
-        .find(element=>element.getClientRects().length)?.focus());
-      after?.(response);
+      if(command.kind==="query" || command.kind==="columns" || command.kind==="open" || command.kind==="page" && !count && !keyColumns.length)selection.clear();
+      if(!count && ["query","open","page"].includes(command.kind))setPosition(point=>({...point,row:0}));
+      if(isVisible.current && issued===activation.current)after?.(response);
     } catch(cause) {
       if(!alive.current)return;
       const reason=sourceProblem(cause,receipt.kind);
       setProblem(cause instanceof Error?cause.message:[reason.message,reason.nativeType].filter(Boolean).join(" · "));
-      if(cause instanceof Error || ["stale","missing","replaced","protected","unavailable"].includes(reason.kind)){
+      if(command.kind==="apply" || cause instanceof Error || ["stale","missing","replaced","protected"].includes(reason.kind) || !count && reason.kind==="unavailable"){
         setUncertain(true);
         if(["missing","replaced","protected"].includes(reason.kind))check();
       }
@@ -93,47 +103,139 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     }
   }
 
-  function turn(direction:SqliteTableDirection, keyboard=false) {
-    if(inline || direction==="next"&&!page.hasNext || direction==="previous"&&!page.hasPrevious)return;
-    void run({kind:"page",version:page.version,direction},keyboard);
+  function turn(direction:SqliteTableDirection) {
+    if(inline || awaitingReceipt || direction==="next"&&!page.hasNext || direction==="previous"&&!page.hasPrevious)return;
+    void run({kind:"page",version:page.version,direction});
+  }
+  function countRows() {
+    if(busy.current || !isVisible.current)return;
+    const token=crypto.randomUUID();
+    setCounting(token);
+    void run({kind:"page",version:page.version,direction:{count:token}}).finally(()=>setCounting(null));
+  }
+  function cancelCount(token:string) {
+    void duckdbDataCommand(page.sessionId,page.dataId,{kind:"page",version:page.version,direction:{cancel_count:token}})
+      .catch(cause=>setProblem(sourceProblem(cause,receipt.kind).message));
   }
   const display=(row:number,column:number,full=false)=>sqlValueText(rows[row][column],full,false);
   function captured(row:number) {
     return batch.changes.find(change=>change.original && JSON.stringify(keyColumns.map(i=>change.original![i]))===keys[row]);
   }
   function canEdit(p:Position) {
-    const staged=captured(p.row);
-    return canWrite && !!rows[p.row] && !!columns[p.column]?.updatable && staged?.action!=="delete" &&
-      (!staged?.original || JSON.stringify(staged.original)===JSON.stringify(rows[p.row]));
+    return canWrite && !batch.changes.length && !!rows[p.row] && !!columns[p.column]?.updatable;
   }
   function edit(p:Position) {
-    if(canEdit(p)){setPosition(p);setInline(p);setProblem("");}
+    if(inline || !canEdit(p))return;
+    const original=rows[p.row][p.column];
+    setPosition(p);setProblem("");
+    setInline({point:p,rowId:page.rowIds[p.row],version:page.version,text:postgresInput(original)??"",isNull:original.kind==="null"});
   }
   function stage(changes:TableEditRequest[],after?:()=>void) {
-    if(canWrite)void run({kind:"stage",version:page.version,changes},false,after);
+    if(canWrite && !inline)void run({kind:"stage",version:page.version,changes},after);
+  }
+  function reviewInsert(change: TableEditRequest) {
+    if (!canWrite || inline || change.kind !== "insert") return;
+    const opened = activation.current;
+    const command: DuckdbDataCommand = {kind: "stage", version: page.version, changes: [change]};
+    void run(command, result => { if (result.batchReview) setModal("batch"); }, async () => {
+      const staged = await send(command);
+      if (staged.version !== page.version + 1 || staged.batch.version !== batch.version + 1 || staged.batchReview ||
+          !staged.batch.changes.some(item => item.id === change.changeId && item.action === "insert"))
+        throw new Error("The returned draft does not match this insert. Check staged changes.");
+      if (!alive.current) return staged;
+      setPage(staged); update(staged);
+      if (opened !== activation.current || !isVisible.current) return staged;
+      setModal(null);
+      const reviewed = await send({kind: "review", version: staged.version});
+      if (reviewed.version !== staged.version + 1 || reviewed.batchReview?.tabId !== page.dataId ||
+          reviewed.batchReview.version !== staged.batch.version ||
+          !reviewed.batchReview.statements.some(statement => statement.changeId === change.changeId))
+        throw new Error("The returned review no longer matches this table draft.");
+      return reviewed;
+    });
   }
   function focus(p:Position) {
     setInline(null);setPosition(p);
     requestAnimationFrame(()=>[...(root.current?.querySelectorAll<HTMLElement>(`[data-cell="${p.row}-${p.column}"],[data-field="${p.column}"]`)??[])]
       .find(el=>el.getClientRects().length)?.focus());
   }
-  function move(p:Position,direction:GridEditDirection) {
-    focus(nextGridCell(columnsOrder.order,rows.length,p,direction));
+  const editingColumn=inline && columns[inline.point.column];
+  const original=inline && rows[inline.point.row]?.[inline.point.column];
+  const proposed=inline?.isNull ? null : inline?.text ?? "";
+  const canSave=!!inline && inline.version===page.version && canEdit(inline.point) &&
+    proposed!==(original ? postgresInput(original) : undefined) &&
+    (proposed===null || new TextEncoder().encode(proposed).length<=8192);
+  function saveCell() {
+    if(!inline || !canSave || !isVisible.current || !document.hasFocus() || busy.current)return;
+    const {row,column}=inline.point;
+    if(inline.rowId!==page.rowIds[row])return;
+    const opened=activation.current;
+    const stillHere=()=>alive.current && isVisible.current && activation.current===opened && document.visibilityState==="visible" && document.hasFocus();
+    const matching=(result:DuckdbDataPage)=>{
+      const change=result.batch.changes[0];
+      if(result.batchReceipt || result.batch.changes.length!==1 || change.action!=="update" ||
+        JSON.stringify(change.original)!==JSON.stringify(rows[row]) || change.fields.length!==1 ||
+        change.fields[0].column!==column || change.fields[0].value!==proposed)
+        throw new Error("The native change did not match this cell.");
+      return change;
+    };
+    const command:DuckdbDataCommand={kind:"stage",version:page.version,changes:[
+      {kind:"update",rowId:inline.rowId,fields:[{column,value:proposed}]},
+    ]};
+    void run(command,result=>{
+      focus({row,column});
+      if(["conflict","commit_unknown"].includes(result.batchReceipt?.state??""))setModal("batch");
+    },async()=>{
+      const staged=await send(command);
+      if(staged.version!==page.version+1 || staged.batch.version!==batch.version+1 || staged.batchReview)
+        throw new Error("The native cell edit revision could not be confirmed.");
+      if(!alive.current)return staged;
+      setPage(staged);update(staged);
+      const change=matching(staged);
+      setInline(null);
+      if(!stillHere())return staged;
+      const reviewed=await send({kind:"review",version:staged.version});
+      const review=reviewed.batchReview;
+      if(!review || reviewed.version!==staged.version+1 || review.version!==staged.batch.version ||
+        review.statements.length!==1 || review.statements[0].changeId!==change.id || matching(reviewed).id!==change.id)
+        throw new Error("The reviewed change did not match this cell.");
+      if(!alive.current)return reviewed;
+      setPage(reviewed);update(reviewed);
+      if(!stillHere())return reviewed;
+      setSubmitted(review.id);
+      try{
+        const result=await send({kind:"apply",reviewId:review.id});
+        if(result.batchReceipt?.reviewId!==review.id || result.version<=reviewed.version)
+          throw new Error("The native reply did not confirm this cell save.");
+        return result;
+      }catch{
+        throw new Error("The save reply is unconfirmed. Check table state.");
+      }
+    });
   }
-  function renderInline(row:number,column:number) {
-    if(inline?.row!==row || inline.column!==column || !rows[row])return;
-    return <SqliteInlineEditor engine="DuckDB" column={editingColumns[column]} original={rows[row][column]}
-      staged={captured(row)?.fields.find(field=>field.column===column)?.value} busy={pending}
-      cancel={()=>focus(inline)} unchanged={direction=>move(inline,direction)}
-      stage={(value,direction)=>stage([{kind:"update",rowId:page.rowIds[row],fields:[{column,value}]}],()=>move(inline,direction))}/>;
+  function resizePage(limit:number){
+    if(!isOpen || pending || inline || batch.changes.length || awaitingReceipt)return;
+    const key=keyColumns.length ? keys[point.row] : undefined;
+    void run({kind:"query",version:page.version,query:{...query,limit}},result=>{
+      if(result.query.limit===limit)rememberTablePageSize(gridSource,limit);
+      const row=key ? result.rows.findIndex(candidate=>JSON.stringify(result.keyColumns.map(index=>candidate[index]))===key) : -1;
+      setPosition({...point,row:Math.max(0,row)});
+    });
   }
+  useEffect(()=>{
+    if(!shown || !isOpen || pending || inline || batch.changes.length || awaitingReceipt || busy.current || restoredPageSize.current)return;
+    restoredPageSize.current=true;
+    const limit=readTablePageSize(gridSource);
+    if(limit!==query.limit)resizePage(limit);
+  });
   function review() {
+    if(inline || awaitingReceipt)return;
     if(unknown || conflict){setModal("batch");return;}
-    if(canWrite)void run({kind:"review",version:page.version},false,()=>setModal("batch"));
+    if(canWrite)void run({kind:"review",version:page.version},()=>setModal("batch"));
   }
   const gridQuery=useGridQuery({maxFilters:8, columns:columns.map(c=>({...c, name:catalogText(c.name).text,
     contains:c.nativeType==="VARCHAR",between:c.comparable && !["BLOB","BOOLEAN"].includes(c.nativeType)})),
-    keyColumns, query, active:visible && isOpen, disabled:pending || !!inline,
+    keyColumns, query, active:shown && isOpen, disabled:pending || !!inline || awaitingReceipt,
     parseValue:(column,text)=>localFilterValue(column,text),
     submit:next=>{void run({kind:"query",version:page.version,query:next});},
   });
@@ -150,9 +252,9 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     <header className="mt-heading"><div><small>{receipt.kind==="database"?"DuckDB · Table":"Parquet · File"}</small><h1>{catalogText(name).text}</h1></div>
       {!!keyColumns.length && <span><Icon name="key"/>Primary key · {keyColumns.map(i=>columns[i].name).join(", ")}</span>}</header>
     <div className="mt-tools">
-      <button className="sc-button" disabled={!available || pending || unknown || !!inline} onClick={()=>uncertain?void run({kind:"open",tableId:page.tableId}):turn("refresh")}><Icon name="refresh"/>{uncertain?"Check table state":"Refresh rows"}</button>
-      <button className="sc-button" disabled={!isOpen || pending || !rows.length} onClick={()=>setModal("inspect")}><Icon name="search"/>Inspect value</button>
-      {!!page.columnOptions?.length && <button className="sc-button" disabled={!isOpen || pending || !!inline || !!batch.changes.length}
+      <button className="sc-button" disabled={!available || pending || unknown || !!inline && !uncertain} onClick={()=>uncertain || awaitingReceipt?void run({kind:"open",tableId:page.tableId}):turn("refresh")}><Icon name="refresh"/>{uncertain || awaitingReceipt?"Check table state":"Refresh rows"}</button>
+      <button className="sc-button" disabled={!isOpen || pending || !!inline || !rows.length} onClick={()=>setModal("inspect")}><Icon name="search"/>Inspect value</button>
+      {page.columnOptions?.length>columns.length && <button className="sc-button" disabled={!isOpen || pending || !!inline || !!batch.changes.length}
         onClick={()=>{setProblem("");setModal("columns");}}><Icon name="columns"/>
         {page.columnOptions.length > columns.length ? "Columns ("+columns.length+" of "+page.columnOptions.length+")" : "Columns"}</button>}
       <button className="sc-button" disabled={!isOpen || pending || !!inline} onClick={()=>gridQuery.open("filter")}>Filter rows{query.filters.length?" ("+query.filters.length+")":""}</button>
@@ -170,14 +272,21 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       {!available?"The selected source is unavailable.":problem || (pending?"Working on table data…":batchReceipt?.message ||
         <>{page.limited && "The page reached a capture limit. "}{!page.canWrite && readOnlyReason}</>)}</div>}
     {gridQuery.chips}
+    {shown && inline && editingColumn && <TableCellEditor
+      field={catalogText(editingColumn.name).text} nativeType={editingColumn.nativeType} kind={gridValueKind(editingColumn.nativeType)}
+      rowLabel={keyColumns.map(key=>columns[key].name+" = "+(rows[inline.point.row]?display(inline.point.row,key):"")).join(" · ")}
+      value={inline.text} onChange={text=>setInline({...inline,text,isNull:false})} isNull={inline.isNull}
+      onNullChange={editingColumn.nullable?isNull=>setInline({...inline,isNull}):undefined}
+      canSave={canSave} busy={pending} error={problem}
+      onSave={saveCell} onCancel={()=>{if(!busy.current)focus(inline.point);}}/>}
     {isOpen ? <TableRowGrid columns={columns.map(c=>({name:catalogText(c.name).text,declaration:c.nativeType,key:keyColumns.includes(c.number)}))}
       rowKeys={keys} label={(r,c)=>catalogText(columns[c].name).label+", row "+(r+1)+", "+columns[c].nativeType+" · "+display(r,c)}
       rowName={r=>keyColumns.length ? keyColumns.map(i=>columns[i].name+" = "+display(r,i)).join(" · ") : "Row "+(r+1)}
       display={(r,c,full)=>{const change=captured(r), field=change?.fields.find(f=>f.column===c);
         return field?<><del>{display(r,c,full)}</del><ins>{textLabel(field.value,full)}</ins></>:change?.action==="delete"?<del>{display(r,c,full)}</del>:display(r,c,full);}}
-      position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined} inlineEditor={page.canWrite?renderInline:undefined}
-      inspect={p=>{setPosition(p);setModal("inspect");}} edit={edit} page={direction=>turn(direction,true)}
-      interactions={{order:columnsOrder, query:gridQuery, revision:page.version, active:visible && !pending && !inline,
+      position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined}
+      inspect={p=>{if(!inline){setPosition(p);setModal("inspect");}}} edit={edit} page={turn}
+      interactions={{order:columnsOrder, query:gridQuery, revision:page.version, active:shown && !pending && !inline,
         copy:({row,column})=>{
           const edit=captured(row)?.fields.find(field=>field.column===column);
           return edit ? edit.value ?? "SQL NULL" : postgresInput(rows[row][column]) ?? "SQL NULL";
@@ -188,43 +297,39 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         }] : []}}
       selection={page.canWrite ? {keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">Rows withdrawn.</div>}
-    <div className="mt-pager" role="group" aria-label="Row pages">
-      <span>{query.order.length?"Custom sort":keyColumns.length?"Order by "+keyColumns.map(i=>columns[i].name).join(", "):null}
-        {!keyColumns.length && <>{query.order.length ? " · " : ""}<BestEffortPaging/></>}</span>
-      {isOpen && <span>Page {page.page} · {rows.length} {rows.length===1?"row":"rows"}</span>}
-      <button className="icon-button prev" aria-label="Previous row page" disabled={!isOpen || pending || !!inline || !page.hasPrevious} onClick={()=>turn("previous")}><Icon name="chevron"/></button>
-      <button className="icon-button" aria-label="Next row page" disabled={!isOpen || pending || !!inline || !page.hasNext} onClick={()=>turn("next")}><Icon name="chevron"/></button>
-    </div>
-    {(page.canWrite || !!batch.changes.length) && <section className="mt-stage" aria-label="Staged changes">
-      <header><Icon name="stack"/><h2>{unknown?"Unconfirmed transaction":"Staged changes"}</h2><span>{batch.changes.length}</span>
-        <button className="sc-button primary" disabled={!available || pending || !batch.changes.length || !!inline} onClick={review}>
-          {unknown?"View unknown outcome":conflict?"Compare row":"Review changes"}</button></header>
-      {!batch.changes.length && <p>No staged changes.</p>}
-      {!!batch.changes.length && !unknown && <p><button className="text-action" disabled={pending || !available}
-        onClick={()=>void run({kind:"discard",version:page.version,changeId:null})}>Discard all</button></p>}
-      {batch.changes.map(change=><div className="mt-draft" key={change.id}><strong>{change.action[0].toUpperCase()+change.action.slice(1)} row</strong>
-        <span>{change.original?keyColumns.map(i=>columns[i].name+" = "+sqlValueText(change.original![i],true,false)).join(" · "):"New row"}</span>
-        {!unknown && <button className="text-action" disabled={pending || !available}
-          onClick={()=>void run({kind:"discard",version:page.version,changeId:change.id})}>Discard</button>}</div>)}
-    </section>}
-    {visible && isOpen && modal==="columns" && <TableColumnChooser options={page.columnOptions}
+    <TableDataPager page={page.page} rowCount={rows.length} pageSize={query.limit} disabled={!isOpen || pending || !!inline || awaitingReceipt}
+      pageSizeDisabled={!!batch.changes.length} canPrevious={page.hasPrevious} canNext={page.hasNext}
+      rowStart={page.rowStart} total={page.rowCount} count={countRows} counting={!!counting}
+      cancelCount={counting ? ()=>cancelCount(counting) : undefined} first={()=>turn("first")}
+      seek={keyColumns.length ? offset=>turn({seek:offset}) : undefined} seekLimit={500_000}
+      previous={()=>turn("previous")} next={()=>turn("next")} onPageSize={resizePage}>
+      {query.order.length?"Custom sort":!keyColumns.length?<BestEffortPaging/>:null}
+    </TableDataPager>
+    {!!batch.changes.length && <div className="mt-tools" aria-label="Change actions">
+      <button className="sc-button primary" disabled={!available || pending || !!inline || awaitingReceipt} onClick={review}>
+        {unknown?"View unknown outcome":conflict?"Compare row":"Review changes"}</button>
+      {!unknown && <button className="text-action" disabled={pending || !available || !!inline}
+        onClick={()=>void run({kind:"discard",version:page.version,changeId:null},()=>setSubmitted(""))}>
+        Discard {batch.changes.length===1?"change":"changes"}</button>}
+    </div>}
+    {shown && isOpen && modal==="columns" && <TableColumnChooser options={page.columnOptions}
       current={columns.map(c=>c.name)} required={keyColumns.map(i=>columns[i].name)} limit={page.columnLimit}
       busy={pending} problem={problem} close={()=>{if(!pending)setModal(null);}}
       apply={chosen=>void run({kind:"columns",version:page.version,columns:chosen,
-        query:projectedTableQuery(query,columns.map(c=>c.name),chosen)},false,
+        query:projectedTableQuery(query,columns.map(c=>c.name),chosen)},
         ()=>{setModal(null);setPosition({row:0,column:0});})}/>}
     {gridQuery.dialog}
-    {visible && isOpen && modal==="inspect" && rows[point.row] && <TableDialog compact title="Inspect value"
+    {shown && isOpen && modal==="inspect" && rows[point.row] && <TableDialog compact title="Inspect value"
       subtitle={catalogText(columns[point.column].name).text+" · "+columns[point.column].nativeType}
       close={()=>setModal(null)} footer={<button onClick={()=>setModal(null)}>Done</button>}>
       <pre className="td-code">{display(point.row,point.column,true)}</pre>
     </TableDialog>}
-    {visible && modal==="insert" && <SqliteInsertDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} busy={pending} problem={problem}
-      close={()=>{if(!pending)setModal(null);}} save={change=>stage([change],()=>setModal(null))}/>}
-    {visible && modal==="batch" && <SqliteBatchDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} fileName={receipt.name} busy={pending}
-      close={()=>{if(!pending)setModal(null);}} apply={()=>{if(page.batchReview)void run({kind:"apply",reviewId:page.batchReview.id},false,result=>{
+    {shown && modal==="insert" && <SqliteInsertDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} busy={pending} problem={problem}
+      close={()=>{if(!pending)setModal(null);}} save={reviewInsert}/>}
+    {shown && modal==="batch" && <SqliteBatchDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} fileName={receipt.name} busy={pending}
+      close={()=>{if(!pending)setModal(null);}} apply={()=>{if(page.batchReview && !awaitingReceipt){setSubmitted(page.batchReview.id);void run({kind:"apply",reviewId:page.batchReview.id},result=>{
         if(!["conflict","commit_unknown"].includes(result.batchReceipt?.state ?? ""))setModal(null);
-      });}} verify={()=>{if(batchReceipt)void run({kind:"verify",reviewId:batchReceipt.reviewId});}}
-      discard={changeId=>void run({kind:"discard",version:page.version,changeId},false,()=>setModal(null))}/>}
+      });}}} verify={()=>{if(batchReceipt)void run({kind:"verify",reviewId:batchReceipt.reviewId});}}
+      discard={changeId=>void run({kind:"discard",version:page.version,changeId},()=>setModal(null))}/>}
   </section>;
 }

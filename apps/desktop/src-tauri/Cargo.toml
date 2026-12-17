@@ -48,6 +48,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 tauri = { version = "=2.12.7", features = [] }
 tempfile = "3"
+toml_edit = "0.25.21"
 tokio = { version = "1", features = ["sync", "rt", "time", "process", "net", "io-util"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 

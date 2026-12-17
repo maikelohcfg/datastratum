@@ -43,13 +43,13 @@ fn initial() -> Fixture {
 }
 #[test]
 fn wide_table_projects_later_columns_and_keeps_the_native_key() {
-    let columns = (1..=128)
+    let columns = (1..=512)
         .map(|i| format!("c{i} INTEGER"))
         .collect::<Vec<_>>()
         .join(", ");
     let fixture = Fixture::new(&format!(
         "CREATE TABLE wide({columns}, note TEXT, id INTEGER PRIMARY KEY);
-         INSERT INTO wide(c128,note,id) VALUES (7,'λ',9007199254740993),(8,'',9007199254740994);
+         INSERT INTO wide(c512,note,id) VALUES (7,'λ',9007199254740993),(8,'',9007199254740994);
          CREATE TABLE keyless({columns}, note TEXT);
          INSERT INTO keyless(note) VALUES ('a'),('b'),('b'),('excluded');"
     ));
@@ -57,9 +57,9 @@ fn wide_table_projects_later_columns_and_keeps_the_native_key() {
     let mut wide = table(&mut session, "wide");
     let page = wide.page(None).unwrap();
     assert_eq!(page.columns.len(), TABLE_GRID_COLUMN_LIMIT);
-    assert_eq!(page.column_options.len(), 130);
-    assert_eq!(page.key, [127]);
-    assert_eq!(page.columns[127].name, "id");
+    assert_eq!(page.column_options.len(), 514);
+    assert_eq!(page.key, [511]);
+    assert_eq!(page.columns[511].name, "id");
     assert!(page.read_only.is_some() && !page.can_delete());
     assert!(page.review(0, 0, "9").is_err());
 
@@ -68,7 +68,7 @@ fn wide_table_projects_later_columns_and_keeps_the_native_key() {
         ..Default::default()
     };
     let first = wide
-        .page_with_columns(&query, &["c128".into(), "note".into()])
+        .page_with_columns(&query, &["c512".into(), "note".into()])
         .unwrap();
     assert_eq!(first.key, [2]);
     assert_eq!(
@@ -116,6 +116,69 @@ fn wide_table_projects_later_columns_and_keeps_the_native_key() {
     let last = keyless.page_with(&query, second.next.as_ref()).unwrap();
     assert_eq!(last.rows, [vec![Some(Value::Text("a".into()))]]);
     assert!(last.next.is_none());
+}
+
+#[test]
+fn wide_full_rows_are_editable_and_byte_limited_pages_keep_the_late_key() {
+    use datastratum_core::TableQuery;
+    let mut sql = "CREATE TABLE ordinary(id INTEGER PRIMARY KEY, value INTEGER);\n         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1105)\n         INSERT INTO ordinary SELECT i,i FROM n;".to_owned();
+    for width in [69, 150, 300] {
+        let fields = (1..width)
+            .map(|i| format!("c{i} INTEGER"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sql.push_str(&format!("CREATE TABLE wide_{width}({fields}, id INTEGER PRIMARY KEY);\n             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<150)\n             INSERT INTO wide_{width}(c{},id) SELECT i,i FROM n;", width - 1));
+    }
+    let blobs = (1..=8)
+        .map(|i| format!("blob{i} BLOB"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = ["zeroblob(65000)"; 8].join(", ");
+    sql.push_str(&format!("CREATE TABLE large_row({blobs}, id INTEGER PRIMARY KEY);\n                           INSERT INTO large_row VALUES({values},1),({values},2);"));
+    let fixture = Fixture::new(&sql);
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut ordinary = table(&mut session, "ordinary");
+    let id = |number: usize| Some(Value::Int64(number.to_string()));
+    for limit in [25, 50, 100, 250, 500, 1000] {
+        let query = TableQuery {
+            limit,
+            ..Default::default()
+        };
+        let first = ordinary.page_with(&query, None).unwrap();
+        assert_eq!(first.rows.len(), usize::from(limit));
+        let next = ordinary.page_with(&query, first.next.as_ref()).unwrap();
+        assert_eq!(next.rows[0][0], id(usize::from(limit) + 1));
+    }
+    let query = TableQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    for width in [69, 150, 300] {
+        let mut wide = table(&mut session, &format!("wide_{width}"));
+        let first = wide.page_with(&query, None).unwrap();
+        assert_eq!(first.columns.len(), width);
+        assert_eq!(first.key, [width - 1]);
+        assert!(first.read_only.is_none());
+        let late = width - 2;
+        assert!(first.columns[late].editable);
+        let review = first.review(0, late, "999").unwrap();
+        assert!(matches!(wide.apply(&review).unwrap(), Apply::Committed));
+        assert_eq!(
+            session.verify_table(&review).unwrap().unwrap()[late],
+            Value::Int64("999".into())
+        );
+        if let Some(cursor) = &first.next {
+            let next = wide.page_with(&query, Some(cursor)).unwrap();
+            assert_eq!(next.rows[0][width - 1], id(first.rows.len() + 1));
+        }
+    }
+    let mut large = table(&mut session, "large_row");
+    let first = large.page_with(&query, None).unwrap();
+    assert!(first.limited);
+    assert!(first.rows[0][..8].iter().any(Option::is_none));
+    assert_eq!(first.rows[0][8], id(1));
+    let next = large.page_with(&query, first.next.as_ref()).unwrap();
+    assert_eq!(next.rows[0][8], id(2));
 }
 
 #[test]
@@ -475,6 +538,10 @@ fn native_typed_grid_pager_and_multi_row_transaction_preserve_exact_values() {
     assert_eq!(second.rows[0][0], Some(Value::Int64("1".into())));
     let third = tab.page_with(&query, second.next.as_ref()).unwrap();
     assert_eq!(third.rows[0][0], Some(Value::Int64("2".into())));
+    assert_eq!(
+        tab.page_window(&query, None, Some(1), 1).unwrap().rows,
+        second.rows
+    );
     query.limit = 25;
     query.filters.push(TableFilter {
         column: 2,
@@ -484,6 +551,7 @@ fn native_typed_grid_pager_and_multi_row_transaction_preserve_exact_values() {
     assert!(tab.page_with(&query, second.next.as_ref()).is_err());
     let page = tab.page_with(&query, None).unwrap();
     assert_eq!(page.rows.len(), 2);
+    assert_eq!(tab.count(&query, Default::default()).unwrap(), 2);
     let changes = vec![
         page.change(
             Some(0),

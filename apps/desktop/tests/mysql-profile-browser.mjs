@@ -244,7 +244,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
     await text("workspace-configured","MariaDB");await text("workspace-identity","MariaDB "+mariaRaw[0]);
     await text("workspace-user","report_reader");await text("workspace-tls","reports.example.test");await text("workspace-revision","1");
     await page.waitForFunction(()=>window.mysqlProfiles.calls.some(c=>c.command==="shell_ready" && c.args.sessionId===window.mysqlProfiles.target.sessionId && c.args.firstObject==="database-connection"));
-    assert.ok(await button("Queries").isEnabled());assert.equal(await count("schema_objects"),0);assert.equal(await count("mysql_editor_run"),0);
+    assert.ok(await button("SQL").isEnabled());assert.equal(await count("schema_objects"),0);assert.equal(await count("mysql_editor_run"),0);
     const original=await page.evaluate(()=>window.mysqlProfiles.target);
     await button("Connection profile").click();await text("identity-reported","MariaDB");assert.ok(await host.isDisabled());assert.ok(await test.isDisabled());await close();
 
@@ -340,6 +340,9 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
         await scroller.evaluate(element=>element.scrollTo(0,element.scrollHeight));
         await page.waitForFunction(after=>window.mysqlProfiles.calls.some(call=>call.command==="mysql_catalog_objects" && call.args.after===after), last);
       }
+      // The last page grows the virtual list beyond the previous scroll bottom.
+      await explorer.getByRole("button",{name:"More objects",exact:true}).waitFor({state:"detached"});
+      await scroller.evaluate(element=>element.scrollTo(0,element.scrollHeight));
       await explorer.getByRole("button",{name:"fixture_166",exact:true}).waitFor();
       assert.ok(await objects.locator("[data-object-row]").count()<80,"Explorer keeps the rendered catalog bounded");
       await explorer.getByRole("button",{name:"fixture_166",exact:true}).focus();
@@ -366,8 +369,8 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
       await explorer.getByRole("button",{name:"Database catalog",exact:true}).click();
       await catalog.waitFor();
       assert.equal((await calls("mysql_catalog_objects")).filter(call=>!call.args.purpose).length,before);
-      const actions=explorer.getByLabel("Actions for Warehouse server");
-      const receipt=explorer.getByRole("button",{name:"Server connection",exact:true});
+      const actions=explorer.getByRole("button",{name:"Actions for Warehouse server",exact:true});
+      const receipt=page.getByRole("menuitem",{name:"Server connection",exact:true});
       await actions.click();await receipt.focus();await page.keyboard.press("Escape");
       await receipt.waitFor({state:"hidden"});assert.ok(await actions.evaluate(node=>node===document.activeElement));
       await actions.click();await receipt.click();await receipt.waitFor({state:"hidden"});
@@ -399,8 +402,8 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
       Object.assign(window.mysqlProfiles, {closed:true, target:null, child:null});
       window.dispatchEvent(new Event("focus"));
     });
-    const saved = explorer.getByRole("button", {name:"Open profile Warehouse server", exact:true});
+    const saved = explorer.getByRole("button", {name:"Connect to Warehouse server", exact:true});
     await saved.waitFor();
-    assert.match(await saved.textContent(), /Disconnected/);
+    assert.match(await saved.textContent(), /Connect/);
   } finally { await page.close(); }
 }

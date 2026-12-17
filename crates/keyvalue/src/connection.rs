@@ -10,7 +10,7 @@ use std::{
     io::Read,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -194,6 +194,10 @@ impl Endpoint {
     }
 
     async fn open(&self) -> Result<(Wire, Identity), Error> {
+        self.open_database(self.database).await
+    }
+
+    async fn open_database(&self, database: u32) -> Result<(Wire, Identity), Error> {
         timeout(IO_DEADLINE, async {
             let mut wire = if let Some(route) = &self.route {
                 let channel = route.open().map_err(|_| Error::Connection)?;
@@ -231,8 +235,8 @@ impl Endpoint {
             }
             // Each fresh socket starts in DB 0. Restricted accounts can
             // browse it without SELECT. A rejected selection drops this socket.
-            if self.database != 0 {
-                let index = self.database.to_string();
+            if database != 0 {
+                let index = database.to_string();
                 match wire.reply("SELECT", &[b"SELECT", index.as_bytes()]).await? {
                     Header::Text(text) if text == b"OK" => (),
                     _ => return Err(Error::Protocol),
@@ -372,7 +376,145 @@ pub struct KeyConnection {
     session: Session,
 }
 
+/// A verified logical database with a fixed aggregate-only catalog read.
+#[derive(Clone)]
+pub struct CatalogKeyspace {
+    endpoint: Arc<Endpoint>,
+    identity: Identity,
+    inspector: Weak<tokio::sync::Mutex<Option<Wire>>>,
+    session: Session,
+    database: u32,
+}
+
+impl CatalogKeyspace {
+    /// Native process instance that authenticated this catalog reader.
+    pub fn run_id(&self) -> Option<&str> {
+        self.identity.run_id.as_deref()
+    }
+
+    pub fn database(&self) -> u32 {
+        self.database
+    }
+
+    pub fn for_database(&self, database: u32) -> Result<Self, Error> {
+        if database > i32::MAX as u32 {
+            return Err(Error::Setting("logical database"));
+        }
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        Ok(Self {
+            database,
+            ..self.clone()
+        })
+    }
+
+    pub async fn count(&self) -> Result<u64, Error> {
+        let mut wire = self.verified_wire().await?;
+        let count = keyspace_count(&mut wire).await?;
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        Ok(count)
+    }
+
+    pub async fn confirm(&self) -> Result<(), Error> {
+        let _wire = self.verified_wire().await?;
+        Ok(())
+    }
+
+    /// Confirm that the actual admitted workbench sockets still belong to the
+    /// same running server and account, and that the destination selected its
+    /// reviewed logical database at admission. No socket changes databases.
+    pub async fn confirm_handoff(&self, destination: &Self, database: u32) -> Result<(), Error> {
+        let account = self.endpoint.credentials.as_ref().map(|(user, _)| user);
+        let destination_account = destination
+            .endpoint
+            .credentials
+            .as_ref()
+            .map(|(user, _)| user);
+        if destination.database != database
+            || destination.endpoint.database != database
+            || self.endpoint.engine != destination.endpoint.engine
+            || self.identity != destination.identity
+            || account != destination_account
+        {
+            return Err(Error::IdentityChanged);
+        }
+        self.confirm_inspector().await?;
+        if !Weak::ptr_eq(&self.inspector, &destination.inspector) {
+            destination.confirm_inspector().await?;
+        }
+        Ok(())
+    }
+
+    async fn confirm_inspector(&self) -> Result<(), Error> {
+        let inspector = self.inspector.upgrade().ok_or(Error::SessionEnded)?;
+        let mut socket = timeout(IO_DEADLINE, inspector.lock())
+            .await
+            .map_err(|_| Error::TimedOut)?;
+        let flight = self.session.start()?;
+        let mut wire = socket.take().ok_or(Error::SessionEnded)?;
+        let observed = timeout(IO_DEADLINE, async {
+            let Header::Bulk(bytes) = wire.reply("INFO", &[b"INFO", b"server"]).await? else {
+                return Err(Error::Protocol);
+            };
+            let body = wire.body(bytes, 32 * 1024).await?;
+            if parse_identity(self.endpoint.engine, &body)? != self.identity {
+                return Err(Error::IdentityChanged);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Err(Error::TimedOut));
+        if !observed.as_ref().is_err_and(Error::session_lost) {
+            *socket = Some(wire);
+        }
+        flight.finish(observed)
+    }
+
+    async fn verified_wire(&self) -> Result<Wire, Error> {
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        let (wire, identity) = self.endpoint.open_database(self.database).await?;
+        if identity != self.identity {
+            return Err(Error::IdentityChanged);
+        }
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        Ok(wire)
+    }
+}
+
+async fn keyspace_count(wire: &mut Wire) -> Result<u64, Error> {
+    timeout(IO_DEADLINE, async {
+        match wire.reply("DBSIZE", &[b"DBSIZE"]).await? {
+            Header::Integer(count) if count >= 0 => Ok(count as u64),
+            _ => Err(Error::Protocol),
+        }
+    })
+    .await
+    .map_err(|_| Error::TimedOut)?
+}
+
 impl KeyConnection {
+    pub fn catalog_keyspace(&self) -> Result<CatalogKeyspace, Error> {
+        if self.is_ended() {
+            return Err(Error::SessionEnded);
+        }
+        if self.identity.standalone != Some(true) || self.identity.run_id.is_none() {
+            return Err(Error::IdentityChanged);
+        }
+        Ok(CatalogKeyspace {
+            endpoint: self.endpoint.clone(),
+            identity: self.identity.clone(),
+            inspector: Arc::downgrade(&self.inspector),
+            session: self.session.clone(),
+            database: self.endpoint.database,
+        })
+    }
     /// Open an authenticated standalone endpoint from native saved-profile data.
     /// A private PEM bundle supplies all trust anchors for this profile. Once
     /// validated, its trust configuration is retained for scans and reconnects.

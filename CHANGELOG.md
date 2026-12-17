@@ -6,6 +6,20 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
+
+**Tools → AI integrations** helps you connect Codex, Claude Code, Claude Desktop, Cursor, VS Code or another local MCP client. Verify the connection, choose a database and grant temporary access. The assistant can discover available tools, explain schema and index metadata, and request that you open a table, diagram or unsent SQL draft. Review incoming requests and query results in the workbench. SQLite joins PostgreSQL, MySQL and MariaDB for restricted read-only SQL. Pairing alone shares no database. [Getting started](docs/ai-integrations.md) · [Verification](docs/verification/ai-integrations.md)
+
+Home and Explorer now open a saved connection in one action. The connection menu offers Edit, Rename and Remove. In Transfer data, choose a saved connection and then a database on each side. You can copy between databases on the same server without opening either in Explorer. SQL lists editors and Activity brings together export jobs and transfer receipts. File, Connection, View, Data and Tools menus expose workbench commands.
+
+Table Data shows row positions and offers **Count matching rows** when you need a total. Counting is optional and cancellable. On tables with a stable key, you can jump to a page without counting or go to the last page after counting, within the direct navigation limit. [Desktop guide](apps/desktop/README.md) · [Verification](docs/verification/home-navigation.md)
+
+MySQL and MariaDB now sort wide InnoDB pages once per read when the table has a single integer primary key. Failed reads no longer appear as empty tables. [Verification](docs/verification/home-navigation.md)
+
+Table Data opens wider tables with readable headers and a pinned row key where available. Jump to a column by name, hide columns without changing the query, and choose up to 1,000 rows per page. On keyed InnoDB tables, MySQL and MariaDB can now fill a page across several reads. A short page with more data explains the limit.
+
+Search columns by name or type in **Filter** and **Sort**. Filters offer comparisons and inputs for the selected field. Reorder numbered sort rules and choose how to handle SQL NULLs. **Insert row** puts required fields first and lets you type directly, find a field or check the values you set before review. Editable cells have their own **Save cell** action. [Using Table Data](apps/desktop/README.md#use-table-data) · [Verification](docs/verification/table-data-ux.md)
+
 Reopening a transfer preserves its mappings and review. Explorer remembers its width, ties **New SQL** to the selected database session and indicates when a SQLite search has more objects to check. The disconnected workbench offers a visible connection action, and the MySQL and MariaDB catalog controls wrap in narrow windows. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
 
 SQL editors and the SQLite catalog preserve keyboard focus when a background read finishes. Running a SQL Server batch while autocomplete is reading the catalog now keeps the editor and transaction available. [SQL Server workbench](apps/desktop/README.md#open-the-sql-server-workbench)

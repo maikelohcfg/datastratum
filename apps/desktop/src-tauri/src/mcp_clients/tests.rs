@@ -1,4 +1,5 @@
 use super::*;
+mod remembered;
 
 fn peer(n: u8, independent: Option<u8>) -> Peer {
     Peer {
@@ -509,6 +510,42 @@ fn comparison_review_is_bound_to_one_paired_stdio_session() {
     assert!(!registry.comparisons.contains_key(&original));
     assert_eq!(registry.comparison_session(&owner).unwrap(), second.session);
     assert!(registry.admitted(&second.session).is_ok());
+}
+
+#[test]
+fn context_verification_belongs_to_one_identifiable_bridge() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut registry = Registry::open(directory.path()).unwrap();
+    let clock = Clock::new();
+    let now = clock.now().unwrap();
+    let first = peer(1, Some(22));
+    let (owner, code) = pair(&mut registry, &clock, now, &first);
+    registry.confirm(&owner, &code).unwrap();
+    registry.record_context(&first.session);
+    let first_only = registry.inbox("main").clients.remove(0);
+    assert_eq!(
+        first_only.verification_key,
+        Some(fingerprint(&first.bridge_key))
+    );
+    assert_eq!(first_only.context_requests, 1);
+    let client = registry.clients.get_mut(&owner).unwrap();
+    client.grant = Some(grant(&clock, now));
+    client.view.status = "active".into();
+    let second = peer(2, Some(22));
+    assert!(matches!(
+        registry.opened(&clock, now, &second).unwrap(),
+        Pairing::Resumed
+    ));
+    let ambiguous = registry.inbox("main").clients.remove(0);
+    assert_eq!(ambiguous.verification_key, None);
+    assert_eq!(ambiguous.context_requests, 0);
+    registry.close(&first.session).unwrap();
+    let second_only = registry.inbox("main").clients.remove(0);
+    assert_eq!(
+        second_only.verification_key,
+        Some(fingerprint(&second.bridge_key))
+    );
+    assert_eq!(second_only.context_requests, 0);
 }
 
 #[test]

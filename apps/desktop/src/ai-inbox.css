@@ -1,0 +1,11 @@
+.ai-inbox-announcement { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.ai-inbox-review { box-sizing:border-box; width:min(680px, 94vw); max-width:94vw; max-height:88vh; overflow:auto; color:var(--ink); background:var(--paper); }
+.ai-inbox-review h3 { margin:10px 0 4px; font-size:13px; }
+.ai-inbox-review pre { overflow:auto; max-height:36vh; white-space:pre-wrap; overflow-wrap:anywhere; padding:7px; background:var(--side); border:1px solid var(--line); border-radius:4px; color:var(--ink); }
+.ai-inbox-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; font-size:12px; }
+.ai-inbox-facts dt { color:var(--muted); }
+.ai-inbox-facts dd { margin:2px 0 0; overflow-wrap:anywhere; }
+.ai-live-light { display:inline-block; width:7px; height:7px; margin-inline-start:4px; border-radius:50%; background:#77e6c3; }
+.ai-live-light[data-paused=true] { background:#ffd48a; }
+.ai-decision-help { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.ai-inbox-review .mcp-actions { position:sticky; bottom:0; background:var(--paper); }

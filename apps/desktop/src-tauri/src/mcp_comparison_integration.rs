@@ -213,7 +213,10 @@ fn stock_client_compares_and_opens() {
             json!({"referenceId":reference,"targetId":target,"section":"steps","offset":0}),
         );
         assert_eq!(actual["planFingerprint"], plan["planFingerprint"]);
-        assert_eq!(actual["stepCount"], 3);
+        // The current planner also covers the fixture's changed index and
+        // foreign key. The reviewed plan includes both drop/create pairs.
+        assert_eq!(actual["stepCount"], 7);
+        assert!(!actual["destructiveSteps"].as_array().unwrap().is_empty());
         desktop("mcp_comparison_opened", json!({"requestId":request}));
         assert_eq!(contents(call.join().unwrap()), json!({"opened":true}));
     });

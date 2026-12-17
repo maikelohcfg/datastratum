@@ -7,12 +7,13 @@ export async function verifyTableData(browser, origin, watch) {
   watch(page);
   await page.addInitScript(() => {
     window.isTauri = true;
+    const production = sessionStorage.getItem("test-production") === "true";
     const target = {
       connectionId: "connection",
       connectionRevision: 3,
       sessionId: "catalog",
       connectionName: "Development",
-      environment: "Development",
+      environment: production ? "Production" : "Development",
       database: "commerce",
       schema: "public",
       host: "127.0.0.1",
@@ -97,8 +98,8 @@ export async function verifyTableData(browser, origin, watch) {
         if (command === "table_open") return args.name === "orders" ? table : disabled;
         if (command === "table_page" && args.tabId === disabled.tabId)
           return {
-            rows: Array.from({ length: 100 }, (_, index) => {
-              const n = index + (args.after ? 100 : 0);
+            rows: Array.from({ length: args.query.limit }, (_, index) => {
+              const n = index + (args.after ? args.query.limit : 0);
               return {
                 rowId: "sample-" + n,
                 hasEditIdentity: false,
@@ -108,7 +109,14 @@ export async function verifyTableData(browser, origin, watch) {
             hasMore: !args.after,
             nextCursor: args.after ? null : "view-next",
           };
-        if (command === "table_page") return { rows: [row], hasMore: false, nextCursor: null };
+        if (command === "table_page") {
+          const rows = [{ ...row, values: original }];
+          if (args.query.limit === 1000) {
+            rows.unshift({ ...row, rowId: "neighbor", values: [{ kind: "int64", value: "9007199254740992" }, original[1], original[2]] });
+            rows[1].rowId = "resized-row-handle";
+          }
+          return { rows, hasMore: false, nextCursor: null };
+        }
         if (command === "table_draft")
           return args.tabId === table.tabId ? structuredClone(draft) : { version: 0, changes: [] };
         if (command === "table_stage") {
@@ -117,6 +125,7 @@ export async function verifyTableData(browser, origin, watch) {
             version: draft.version + 1,
             changes: [{ id: row.rowId, action: "update", fields: args.edit.fields, original, defaultValues: false }],
           };
+          if (window.holdCellStage) await new Promise(resolve => { window.releaseCellStage = resolve; });
           return structuredClone(draft);
         }
         if (command === "table_review") {
@@ -129,7 +138,7 @@ export async function verifyTableData(browser, origin, watch) {
                 changeId: row.rowId,
                 sql: 'UPDATE ONLY "public"."orders" SET "status" = $1 WHERE "id" = $2 AND xmin = $3',
                 parameters: [
-                  { label: "status", nativeType: "text", value: draft.changes[0].fields[0].value },
+                  { label: window.wrongReviewField ? "total" : "status", nativeType: "text", value: draft.changes[0].fields[0].value },
                   { label: "original id", nativeType: "bigint", value: original[0].value },
                   { label: "original xmin", nativeType: "xid", value: "721" },
                 ],
@@ -140,6 +149,15 @@ export async function verifyTableData(browser, origin, watch) {
         }
         if (command === "table_apply") {
           if (args.reviewId !== review.id || ++applyCount > 2) throw Error("unexpected dispatch");
+          if (production) {
+            original[1].value = draft.changes[0].fields[0].value;
+            draft = { version: draft.version + 1, changes: [] };
+            return {
+              reviewId: review.id, state: "committed", affectedRows: ["1"], changeId: null, sqlstate: null,
+              originalVersion: null, matchedRows: null, currentRead: false, currentVersion: null,
+              message: null, auditRecorded: true, currentRow: null,
+            };
+          }
           receipt = {
             reviewId: review.id,
             state: applyCount === 1 ? "conflict" : "commit_unknown",
@@ -154,6 +172,7 @@ export async function verifyTableData(browser, origin, watch) {
             auditRecorded: true,
             currentRow: applyCount === 1 ? [original[0], { kind: "text", value: "shipped" }, original[2]] : null,
           };
+          if (applyCount === 1) await new Promise(() => {});
           throw "Original IPC response unavailable";
         }
         if (command === "table_receipt") return receipt;
@@ -191,13 +210,25 @@ export async function verifyTableData(browser, origin, watch) {
     const menuAction = name => page.getByRole("menuitem", { name, exact: true });
     await headingButton("status").focus();
     await page.keyboard.press("Alt+ArrowLeft");
-    await page.waitForFunction(() => document.querySelector('[aria-label="Column actions for status"]').closest('[role=columnheader]').getAttribute("aria-colindex") === "2");
-    await column("total").dragTo(column("status"), { sourcePosition: { x: 12, y: 30 }, targetPosition: { x: 12, y: 30 } });
-    assert.equal(await column("total").getAttribute("aria-colindex"), "2");
+    assert.equal(await column("id").getAttribute("aria-colindex"), "2");
     assert.equal(await column("status").getAttribute("aria-colindex"), "3");
-    await grid.getByText("open", { exact: true }).click();
+    await page.keyboard.press("Alt+ArrowRight");
+    assert.equal(await column("total").getAttribute("aria-colindex"), "3");
+    const dragColumn = async (from, to) => {
+      const a = await column(from).boundingBox(), b = await column(to).boundingBox();
+      await page.mouse.move(a.x + 12, a.y + 32);
+      await page.mouse.down();
+      await page.mouse.move(b.x + 12, b.y + 32, { steps: 8 });
+      await page.mouse.up();
+    };
+    await dragColumn("status", "total");
+    assert.equal(await column("status").getAttribute("aria-colindex"), "3");
+    await dragColumn("total", "status");
+    assert.equal(await column("total").getAttribute("aria-colindex"), "3");
+    assert.equal(await column("status").getAttribute("aria-colindex"), "4");
+    await grid.getByText("68.8100", { exact: true }).click();
     await page.keyboard.press("ArrowRight");
-    assert.equal(await grid.locator('[role=gridcell]:focus').getAttribute("data-cell"), "0-0");
+    assert.equal(await grid.locator('[role=gridcell]:focus').getAttribute("data-cell"), "0-1");
     await grid.getByText("open", { exact: true }).click({ button: "right" });
     await menuAction("Filter by this value…").click();
     let filterDialog = page.getByRole("dialog", { name: "Filter status" });
@@ -225,14 +256,60 @@ export async function verifyTableData(browser, origin, watch) {
     await page.reload();
     await page.getByRole("button", { name: "orders", exact: true }).click();
     await grid.getByText("open", { exact: true }).waitFor();
-    assert.equal(await column("total").getAttribute("aria-colindex"), "2");
+    assert.equal(await column("total").getAttribute("aria-colindex"), "3");
     assert.equal(await page.getByRole("group", { name: "Active filters and sorts" }).count(), 0);
-    await grid.getByText("open", { exact: true }).click();
+    const sizes = page.getByRole("combobox", { name: "Rows per page", exact: true });
+    assert.equal(await sizes.inputValue(), "100");
+    const status = grid.getByText("open", { exact: true });
+    await status.click();
+    await grid.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
+    await sizes.selectOption("1000");
+    await grid.getByText("9007199254740992", { exact: true }).waitFor();
+    assert.equal(await grid.locator('[role=gridcell][aria-selected=true]').getAttribute("data-cell"), "1-1");
+    assert.equal(await grid.getByRole("checkbox", { name: "Select row 2", exact: true }).isChecked(), true);
+    await sizes.selectOption("25");
+    await grid.getByText("9007199254740992", { exact: true }).waitFor({ state: "hidden" });
+    await page.reload();
+    await page.getByRole("button", { name: "orders", exact: true }).click();
+    await status.waitFor();
+    assert.equal(await sizes.inputValue(), "25");
+    const pagePreferences = await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("datastratum.grid-page.v1:")));
+    assert.equal(pagePreferences.length, 1);
+    assert.match(pagePreferences[0], /^datastratum\.grid-page\.v1:[a-z\d]+\.[a-z\d]+$/);
     await page.getByRole("button", { name: "Edit row", exact: true }).click();
     let dialog = page.getByRole("dialog", { name: "Edit row" });
-    await dialog.getByRole("combobox", { name: "Input mode for status" }).selectOption("value");
-    await dialog.getByRole("textbox", { name: "status value" }).fill("paid");
-    await dialog.getByRole("button", { name: "Stage update" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    const cellValue = page.getByRole("textbox", { name: "Value for status" });
+    const writes = () => page.evaluate(() => window.tableCalls.filter(call => call.command === "table_stage" || call.command === "table_apply"));
+    await status.dblclick();
+    await cellValue.fill("preview only");
+    await cellValue.press("Enter");
+    await cellValue.press("Tab");
+    await page.getByRole("button", { name: "order_summary", exact: true }).click();
+    await page.getByRole("tab", { name: "public.orders", exact: true }).click();
+    assert.equal(await cellValue.inputValue(), "preview only\n");
+    await cellValue.press("Escape");
+    await cellValue.waitFor({ state: "hidden" });
+    assert.equal((await writes()).length, 0);
+    await status.click();
+    await page.keyboard.press("F2");
+    await cellValue.fill("paid");
+    await page.getByRole("tab", { name: "Data", exact: true }).focus();
+    await page.keyboard.press("Control+s");
+    await cellValue.focus();
+    for (const modifiers of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { repeat: true }, { isComposing: true }]) {
+      await cellValue.dispatchEvent("keydown", { key: "Enter", ctrlKey: true, ...modifiers });
+    }
+    assert.equal((await writes()).length, 0);
+    await page.evaluate(() => { window.holdCellStage = true; });
+    await cellValue.press("Control+Enter");
+    await page.waitForFunction(() => !!window.releaseCellStage);
+    await page.getByRole("tab", { name: "public.order_summary", exact: true }).click();
+    await page.evaluate(() => { window.holdCellStage = false; window.releaseCellStage(); });
+    await page.getByRole("tab", { name: "public.orders", exact: true }).click();
+    assert.equal((await writes()).length, 1);
+    assert.equal(await cellValue.inputValue(), "paid");
+    await cellValue.press("Meta+s");
     async function apply() {
       await page.getByRole("button", { name: "Review changes", exact: true }).click();
       const review = page.getByRole("dialog", { name: "Review staged changes" });
@@ -240,7 +317,6 @@ export async function verifyTableData(browser, origin, watch) {
       await review.getByText("original xmin", { exact: true }).waitFor();
       await review.getByRole("button", { name: "Apply 1 change" }).click();
     }
-    await apply();
     await page.getByRole("button", { name: "Resolve conflict" }).click();
     dialog = page.getByRole("dialog", { name: "Resolve changed row" });
     await dialog.getByText("shipped", { exact: true }).waitFor();
@@ -267,15 +343,48 @@ export async function verifyTableData(browser, origin, watch) {
     assert.ok((await grid.getByRole("row").count()) < 40);
     assert.ok((await grid.getByRole("columnheader").count()) < 30);
     await page.getByText("Best-effort paging", { exact: true }).waitFor();
-    await page.getByRole("button", { name: "Next page", exact: true }).click();
+    assert.equal(await sizes.inputValue(), "100");
+    await page.getByRole("button", { name: "Next row page", exact: true }).click();
     await grid.getByText("field_0/100", { exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Next page", exact: true }).isEnabled(), false);
-    await page.getByRole("button", { name: "Previous page", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "Next row page", exact: true }).isEnabled(), false);
+    await page.getByRole("button", { name: "Previous row page", exact: true }).click();
     await grid.getByText("field_0/0", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Next row page", exact: true }).click();
+    await grid.getByText("field_0/100", { exact: true }).waitFor();
+    await sizes.selectOption("50");
+    await grid.getByText("field_0/0", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Previous row page", exact: true }).isEnabled(), false);
+    const resized = await page.evaluate(() => window.tableCalls.filter(call => call.command === "table_page").at(-1).args);
+    assert.equal(resized.after, null);
+    assert.equal(resized.query.limit, 50);
     for (const width of [760, 390]) {
       await page.setViewportSize({ width, height: 500 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => sessionStorage.setItem("test-production", "true"));
+    await page.reload();
+    await page.getByRole("button", { name: "orders", exact: true }).click();
+    await status.dblclick();
+    await cellValue.fill("paid");
+    await page.evaluate(() => { window.wrongReviewField = true; });
+    const saveCell = page.getByRole("button", { name: "Review cell change", exact: true });
+    await saveCell.click();
+    await page.getByText("The native review does not match the requested cell.", { exact: true }).waitFor();
+    assert.equal((await writes()).length, 1);
+    await page.evaluate(() => { window.wrongReviewField = false; });
+    await saveCell.click();
+    const productionReview = page.getByRole("dialog", { name: "Review staged changes" });
+    await productionReview.getByText(/Production ·/).waitFor();
+    assert.equal((await writes()).length, 1);
+    await productionReview.getByRole("button", { name: "Back to data" }).click();
+    assert.equal(await cellValue.inputValue(), "paid");
+    await saveCell.click();
+    await productionReview.getByRole("button", { name: "Apply 1 change" }).click();
+    await page.getByText("Saved 1 row.", { exact: true }).waitFor();
+    await grid.getByText("paid", { exact: true }).waitFor();
+    assert.equal((await writes()).length, 2);
+    assert.equal(await page.getByRole("region", { name: "Staged changes" }).count(), 0);
   } finally {
     await page.close();
   }

@@ -74,7 +74,8 @@ class ComparisonSurface(mcp.Surface):
             self.capture("Staging", "orders_staging", secret)
         finally:
             secret[:] = bytes(len(secret))
-        self.press("External clients")
+        self.key_action("Find a command")
+        self.key_action("App access (MCP)")
         config = self.read_config()
         client = mcp.ExternalClient(config)
 
@@ -127,7 +128,8 @@ class ComparisonSurface(mcp.Surface):
                                 and (node.get_name() or "").endswith("· Add column · packing_slot"))
             self.press(packing.get_name())
             self.label("ADD COLUMN")
-            self.press("External clients")
+            self.key_action("Find a command")
+            self.key_action("App access (MCP)")
             self.press("Revoke comparison grant…")
             self.press("Revoke comparison access")
             assert tool("compare_schemas", {"grant": args["grant"]})["isError"]

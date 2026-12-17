@@ -10,6 +10,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
     let clients = app.state::<McpClients>();
     let read = matches!(request, RowTool::Read { .. });
     let pending = clients.access(|r, _| {
+        let epoch = r.activity_epoch(session)?;
         let owner = r.sessions.get(session).ok_or(UNPAIRED)?;
         let grant = match &request {
             RowTool::Discover => {
@@ -44,9 +45,9 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
                 }
             },
         };
-        Ok(Some((grant.id.clone(), grant.review.clone())))
+        Ok(Some((grant.id.clone(), grant.review.clone(), epoch)))
     })?;
-    let Some((id, review)) = pending else {
+    let Some((id, review, epoch)) = pending else {
         return Ok(());
     };
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -60,6 +61,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         review.scope.source.with_authority(
             &app.state::<crate::workspaces::Workspaces>().for_session(review.scope.source.session_id()).await.workbench, &app.state::<Profiles>(), || {
                 clients.access(|r, _| {
+                    r.check_activity(session, epoch)?;
                     let grant = r.row_grant(session, &id)?;
                     if !read {
                         let discovery = serde_json::json!({"grants":[{"grant":id,"operations":["execute_read_query"]}]}).to_string();
@@ -91,7 +93,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
     }.await;
     if checked.is_err() {
         let _ = clients.access(|r, _| {
-            if r.row_grant(session, &id).is_ok() {
+            if r.check_activity(session, epoch).is_ok() && r.row_grant(session, &id).is_ok() {
                 r.end_row(
                     session,
                     &id,

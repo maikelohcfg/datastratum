@@ -1,4 +1,7 @@
 //! Catalog reads run on the already admitted socket and use binary-exact identifiers.
+mod ai_metadata;
+pub use ai_metadata::CatalogAuthority;
+pub(crate) use ai_metadata::observe_authority;
 mod live_diagram;
 use super::{Failure, IO_TIMEOUT, MysqlConnection};
 use mysql_async::{Params, Row, Value, prelude::Queryable};

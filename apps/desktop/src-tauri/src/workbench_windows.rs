@@ -108,11 +108,10 @@ impl<'de, R: Runtime> CommandArg<'de, R> for WindowOwner {
 pub(crate) async fn workbench_window_open<R: Runtime>(
     app: AppHandle<R>,
     caller: WindowOwner,
-    profile_id: String,
+    profile_id: Option<String>,
 ) -> Result<(), String> {
-    let profile = id(&profile_id)?;
+    let profile = profile_id.as_deref().map(id).transpose()?;
     let label = format!("workbench-{}", Uuid::new_v4());
-    let profiles = app.state::<Profiles>();
     let workspaces = app.state::<Workspaces>();
     if !workspaces.is_window(caller.label()) {
         return Err(REFUSED.into());
@@ -120,39 +119,42 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
     let workspace = workspaces.register_window(&label)?;
     let windows = app.state::<WorkbenchWindows>();
 
-    let target_label = label.clone();
-    let draft = match profiles
-        .run(move |r| {
-            r.refresh_storage();
-            r.open_engine_for(&target_label, Some(profile), None)
-        })
-        .await
-    {
-        Ok(draft) => draft,
-        Err(error) => {
-            workspaces.revoke_window(&label);
-            workspaces.close_window(&label).await;
-            return Err(error);
+    if let Some(profile) = profile {
+        let profiles = app.state::<Profiles>();
+        let target_label = label.clone();
+        let draft = match profiles
+            .run(move |r| {
+                r.refresh_storage();
+                r.open_engine_for(&target_label, Some(profile), None)
+            })
+            .await
+        {
+            Ok(draft) => draft,
+            Err(error) => {
+                workspaces.revoke_window(&label);
+                workspaces.close_window(&label).await;
+                return Err(error);
+            }
+        };
+        // The explicit Open in New Window action authorizes a fresh native connection to the
+        // selected saved profile. If it needs attention, open its setup in the new window.
+        let key = id(&draft.draft_id)?;
+        let connected = connect_workspace(
+            &profiles,
+            &workspaces,
+            &workspace,
+            draft.draft_id,
+            draft.fields,
+        )
+        .await;
+        let _ = profiles.run(move |r| r.discard(key)).await;
+        if let Err(diagnostic) = connected {
+            windows
+                .setup
+                .lock()
+                .expect("new workbench setup")
+                .insert(label.clone(), (profile, diagnostic));
         }
-    };
-    // The explicit Open in New Window action authorizes a fresh native connection to the
-    // selected saved profile. If it needs attention, open its setup in the new window.
-    let key = id(&draft.draft_id)?;
-    let connected = connect_workspace(
-        &profiles,
-        &workspaces,
-        &workspace,
-        draft.draft_id,
-        draft.fields,
-    )
-    .await;
-    let _ = profiles.run(move |r| r.discard(key)).await;
-    if let Err(diagnostic) = connected {
-        windows
-            .setup
-            .lock()
-            .expect("new workbench setup")
-            .insert(label.clone(), (profile, diagnostic));
     }
 
     let window = WebviewWindowBuilder::new(&app, &label, Default::default())

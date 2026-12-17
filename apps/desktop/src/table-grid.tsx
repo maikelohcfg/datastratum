@@ -6,6 +6,7 @@ import type {
   TableForeignKeyInfo,
   TableStagedChange,
 } from "../../../packages/contracts/src/index";
+import { GridHeaderName, TableGridTools } from "./table-grid-tools";
 import { Icon } from "./icons";
 import { GridMore, isMenuKey, useGridActions, type GridAction } from "./grid-actions";
 import { GridColumnState, gridAriaSort } from "./grid-query-form";
@@ -14,9 +15,7 @@ import { GridRowCheckbox, type GridRowSelection } from "./grid-edit-controls";
 import { textLabel, valueLabel } from "./table-values";
 
 export type CellIndex = { row: number; col: number };
-const gutter = 58,
-  header = 46,
-  rowHeight = 36;
+const gutter = 56, header = 46;
 const at = (left: number, width: number): CSSProperties => ({ left, width });
 const bounded = (v: number, max: number) => Math.max(0, Math.min(v, max));
 
@@ -64,6 +63,8 @@ export function TableGrid({
 }: GridProps) {
   const {order: columnOrder, query, revision, active: actionsActive, copy, cellActions, rowActions} = interactions;
   const order = columnOrder.order;
+  const rowHeight = columnOrder.compact ? 28 : 36;
+  const [jumpTo, setJumpTo] = useState<number | null>(null);
   const menu = useGridActions<
     { kind: "column"; col: number } | { kind: "row"; row: number } | { kind: "cell"; row: number; col: number }
   >(actionsActive, revision);
@@ -96,38 +97,27 @@ export function TableGrid({
     }
   }, [page]);
   const geometry = useMemo(() => {
-    const widths = table.columns.map(c =>
-      Math.min(
-        310,
-        Math.max(
-          116,
-          c.name.length * 8 + 62,
-          c.nativeType.length * 7 + 25,
-          /timestamp|uuid/.test(c.nativeType)
-            ? 235
-            : /bigint|int8|numeric|decimal|json|text/.test(c.nativeType)
-              ? 176
-              : /bytea/.test(c.nativeType)
-                ? 140
-                : 0
-        )
-      )
-    );
-    const total = widths.reduce((sum, n) => sum + n, gutter);
-    const extra = widths.length ? Math.max(0, viewport.width - total) / widths.length : 0;
     let left = gutter;
     const ranges = order.map((i, position) => {
-      const range = { left, width: widths[i] + extra, i, position };
-      left += range.width;
+      const width = columnOrder.width(i);
+      const range = { left, width, i, position };
+      left += width;
       return range;
     });
-    return { ranges, width: Math.max(left, viewport.width) };
-  }, [table.columns, viewport.width, order]);
+    return {ranges, width: Math.max(left, viewport.width)};
+  }, [columnOrder, order, viewport.width]);
+  function pinned(i: number) {
+    const left = columnOrder.left(i);
+    return left !== undefined && left + columnOrder.width(i) < viewport.width - 90;
+  }
+  function cellStyle(i: number, left: number, width: number): CSSProperties {
+    return pinned(i) ? {left: left + viewport.x, width, zIndex: 1} : at(left, width);
+  }
   const rows = page?.rows ?? [];
   const from = Math.max(0, Math.floor((viewport.y - header) / rowHeight) - 2);
   const until = Math.min(rows.length, Math.ceil((viewport.y + viewport.height) / rowHeight) + 3);
   const visibleCols = geometry.ranges.filter(
-    c => c.left + c.width >= viewport.x - 200 && c.left <= viewport.x + viewport.width + 200
+    c => pinned(c.i) || c.left + c.width >= viewport.x - 200 && c.left <= viewport.x + viewport.width + 200
   );
   const staged = useMemo(() => new Map(drafts.map(d => [d.id, d])), [drafts]);
   const pageKeys = selection ? rows.map((_, r) => selection.rowKey(r)).filter(key => key !== null) : [];
@@ -137,18 +127,27 @@ export function TableGrid({
     row = bounded(row, rows.length - 1);
     col = bounded(col, table.columns.length - 1);
     const elem = box.current,
-      range = geometry.ranges.find(column => column.i === col)!,
+      range = geometry.ranges.find(column => column.i === col),
       top = row * rowHeight;
+    if (!range) return;
     if (top < elem.scrollTop) elem.scrollTop = top;
     else if (top + rowHeight > elem.scrollTop + elem.clientHeight - header)
       elem.scrollTop = top + rowHeight - elem.clientHeight + header;
-    if (range.left < elem.scrollLeft + gutter) elem.scrollLeft = range.left - gutter;
-    else if (range.left + range.width > elem.scrollLeft + elem.clientWidth)
+    const pinnedEnd = gutter + geometry.ranges.reduce((sum, r) => sum + (pinned(r.i) ? r.width : 0), 0);
+    if (!pinned(col) && range.left < elem.scrollLeft + pinnedEnd) elem.scrollLeft = range.left - pinnedEnd;
+    else if (!pinned(col) && range.left + range.width > elem.scrollLeft + elem.clientWidth)
       elem.scrollLeft = range.left + range.width - elem.clientWidth;
     wantsFocus.current = true;
     measure();
     onCell({ row, col });
   }
+  useLayoutEffect(() => {
+    if (jumpTo !== null && order.includes(jumpTo)) {
+      if (rows.length) move(cell.row, jumpTo);
+      else if (box.current) box.current.scrollLeft = geometry.ranges.find(c => c.i === jumpTo)!.left - gutter;
+      setJumpTo(null);
+    } else if (order.length && !order.includes(cell.col)) onCell({...cell, col: order[0]});
+  }, [jumpTo, order, cell]);
   useLayoutEffect(() => {
     if (focusCell) move(focusCell.row, focusCell.col);
   }, [focusCell]);
@@ -230,7 +229,8 @@ export function TableGrid({
       ...cellActions?.({ row, column: target.col }) ?? [],
     ];
   }
-  return (
+  return (<>
+    <TableGridTools columns={table.columns.map(c => c.name)} layout={columnOrder} active={actionsActive} jump={setJumpTo}/>
     <div
       ref={box}
       className="td-grid-scroll"
@@ -239,7 +239,7 @@ export function TableGrid({
       role="grid"
       aria-readonly={!editable}
       aria-rowcount={rows.length + 1}
-      aria-colcount={table.columns.length + 1}
+      aria-colcount={order.length + 1}
       onScroll={measure}
       tabIndex={
         rows.length && cell.row >= from && cell.row < until && visibleCols.some(c => c.i === cell.col) ? -1 : 0
@@ -251,7 +251,7 @@ export function TableGrid({
     >
       <div className="td-grid-canvas" style={{ width: geometry.width, height: header + rowHeight * rows.length }}>
         <div role="row" aria-rowindex={1} className="td-grid-head" style={{ height: header }}>
-          <div role="columnheader" aria-colindex={1} className="td-marker" style={at(0, gutter)}>
+          <div role="columnheader" aria-colindex={1} className="td-marker" style={{left: viewport.x, width: gutter, zIndex: 1}}>
             {selection ? <GridRowCheckbox label="Select current page" disabled={!pageKeys.length}
               checked={!!pageKeys.length && selectedCount === pageKeys.length}
               partial={selectedCount > 0 && selectedCount < pageKeys.length} toggle={selection.togglePage}/> : "#"}
@@ -260,18 +260,18 @@ export function TableGrid({
             const c = table.columns[i];
             return (
               <div role="columnheader" aria-colindex={position + 2} aria-sort={gridAriaSort(query?.query, c.number)}
-                className="grid-column-heading" key={c.number} style={at(left, width)} {...columnOrder.header(i)}
+                aria-label={c.name} title={c.name} className="grid-column-heading" key={c.number} style={cellStyle(i, left, width)} {...columnOrder.header(i)}
                 onContextMenu={event => menu.open(event, { kind: "column", col: i })}
                 onKeyDown={event => {
                   if (isMenuKey(event)) menu.open(event, { kind: "column", col: i });
                   else columnOrder.keydown(event, i);
                 }}>
-                <span className="grid-column-content"><strong><bdi>{c.name}</bdi> {table.keyColumns.includes(c.number) && <Icon name="key" />}</strong>
+                <span className="grid-column-content"><strong><GridHeaderName name={c.name} width={width}/> {table.keyColumns.includes(c.number) && <Icon name="key" />}</strong>
                   <GridColumnState query={query?.query} number={c.number}/>
                   <GridMore label={"Column actions for " + c.name} disabled={!actionsActive}
                     open={event => menu.open(event, { kind: "column", col: i })}/>
                 </span>
-                <small>{c.nativeType}</small>
+                <small>{c.nativeType}</small><span {...columnOrder.resizeHandle(i)}/>
               </div>
             );
           })}
@@ -294,7 +294,7 @@ export function TableGrid({
                 role="rowheader"
                 aria-colindex={1}
                 className="td-marker"
-                style={at(0, gutter)}
+                style={{left: viewport.x, width: gutter, zIndex: 1}}
                 title={change ? "Staged " + change.action : undefined}
                 onContextMenu={event => menu.open(event, { kind: "row", row: r })}
                 onKeyDown={event => { if (isMenuKey(event)) menu.open(event, { kind: "row", row: r }); }}
@@ -331,7 +331,7 @@ export function TableGrid({
                     data-cell={r + "-" + i}
                     data-numeric={["int64", "uint64", "float", "decimal"].includes(value.kind)}
                     className="td-grid-cell grid-cell-actions"
-                    style={at(left, width)}
+                    style={cellStyle(i, left, width)}
                     tabIndex={selected ? 0 : -1}
                     onFocus={event => {
                       if (!selected && event.target === event.currentTarget) onCell({ row: r, col: i });
@@ -383,6 +383,6 @@ export function TableGrid({
       {page && !rows.length && <p className="td-empty">No rows match this query.</p>}
       {menu.render(actions, target => target.kind === "column" ? "Column actions for " + table.columns[target.col].name
         : target.kind === "row" ? "Row actions" : "Cell actions")}
-    </div>
+    </div></>
   );
 }

@@ -232,6 +232,7 @@ fn reopened_receipt_keeps_safe_source_limits_and_redacts_native_diagnostics() {
         message: private.into(),
     };
     let record = MovementHistory {
+        started_at_ms: None,
         mode: MovementMode::Copy,
         source: "Source quality".into(),
         destination: "Target orders_staging".into(),
@@ -319,6 +320,7 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
             .contains("private mapped value")
     );
     let record = MovementHistory {
+        started_at_ms: Some(1_700_000_000_000),
         mode: MovementMode::Copy,
         source: "Source customers".into(),
         destination: "Target archive".into(),

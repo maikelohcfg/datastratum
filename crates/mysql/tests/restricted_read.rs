@@ -584,3 +584,104 @@ async fn hints_and_other_session_reports_are_refused_before_the_server() {
          performance_schema, SHOW ENGINE and binary/relay log events refused before the server"
     );
 }
+
+#[tokio::test]
+#[ignore = "run crates/mysql/tests/restricted_read_fixture.py"]
+async fn approved_privileged_reads_use_native_relation_bindings() {
+    let fixture = Fixture::load();
+    let caps = RestrictedReadCaps::default();
+    let login = "ds_rr_approved";
+    let reviewed = restricted_read::inspect(&mut fixture.login(login).await)
+        .await
+        .unwrap();
+    assert!(reviewed.superuser && reviewed.reads_other_sessions);
+    let sql = "SELECT a.note, COUNT(*) AS total FROM rr_probe a JOIN rr_probe b ON a.id=b.id WHERE a.id > 2 GROUP BY a.note ORDER BY total DESC LIMIT 1";
+    let rows = restricted_read::execute_approved(
+        fixture.login(login).await,
+        sql,
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.row_count, 1);
+    assert_eq!(rows.rows[0][0], Value::Text("shared".into()));
+    let plan = restricted_read::explain_approved(
+        fixture.login(login).await,
+        sql,
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap();
+    assert!(plan.plan_json.contains("query_block"));
+    for sql in [
+        "SELECT 1 FROM rr_approved_view",
+        "SELECT 1 FROM rr_approved_generated",
+        "SELECT 1 FROM rr_approved_memory",
+        "SELECT * FROM mysql.user",
+        "SELECT * FROM sys.processlist",
+        "SELECT * FROM performance_schema.threads",
+        "SELECT LOAD_FILE('a')",
+        "SELECT GET_LOCK('rr_approved_lock', 0)",
+        "SELECT rr_stamp()",
+        "SELECT * FROM rr_probe FOR UPDATE",
+        "SELECT 1 INTO OUTFILE 'rr_approved_denied'",
+        "SELECT /*+ SET_VAR(sql_select_limit=1000) */ 1",
+    ] {
+        let error = restricted_read::execute_approved(
+            fixture.login(login).await,
+            sql,
+            caps,
+            pending(),
+            &reviewed,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.kind,
+            RestrictedReadErrorKind::Unsupported,
+            "{sql}: {error:?}"
+        );
+    }
+    assert_eq!(
+        fixture.run(login, "SELECT 1").await.unwrap_err().kind,
+        RestrictedReadErrorKind::Ineligible
+    );
+    assert_eq!(
+        restricted_read::explain(fixture.login(login).await, "SELECT 1", caps, pending())
+            .await
+            .unwrap_err()
+            .kind,
+        RestrictedReadErrorKind::Ineligible
+    );
+    let mut changed = reviewed.clone();
+    changed.write_privileges.clear();
+    let error = restricted_read::execute_approved(
+        fixture.login(login).await,
+        sql,
+        caps,
+        pending(),
+        &changed,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::SessionChanged);
+    assert!(error.infrastructure);
+    let plain = "ds_rr_approved_plain";
+    let plain_identity = restricted_read::inspect(&mut fixture.login(plain).await)
+        .await
+        .unwrap();
+    let plain_result = restricted_read::execute_approved(
+        fixture.login(plain).await,
+        "SELECT UPPER(note) FROM rr_probe WHERE note IS NOT NULL",
+        caps,
+        pending(),
+        &plain_identity,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plain_result.rows, [vec![Value::Text("SHARED".into())]]);
+}

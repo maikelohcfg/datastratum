@@ -108,7 +108,7 @@ export function McpComparisonWorkspace({client,busy,run,back,notice}: {client:Mc
   useEffect(()=>{if(grant)setHadGrant(true);},[grant]);
   useLayoutEffect(()=>{title.current?.focus();},[grant?.id,hadGrant]);
   return <div className="mcp-scroll"><main className="mcp-layout mcg-layout">
-    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / {text(client.label)}</div>
+    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / {text(client.label)}</div>
     <h1 tabIndex={-1} ref={title}>{grant ? "Schema comparison grant" : hadGrant ? "Comparison grant ended" : "Review schema comparison grant"}</h1>
     {notice && <p role="status" className="mcp-notice">{notice}</p>}
     {grant ? <><p><strong className="mcp-peer">Active</strong> · {text(client.label)} · Current STDIO session · Expires {new Date(grant.expiresAt).toLocaleString()}</p>

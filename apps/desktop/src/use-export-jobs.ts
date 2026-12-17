@@ -32,8 +32,8 @@ function sameJob(p: PendingExport, job: ExportJob) {
   );
 }
 
-export function useExportJobs() {
-  const native = isTauri();
+export function useExportJobs(enabled = true) {
+  const native = enabled && isTauri();
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [pending, setPending] = useState<PendingExport[]>([]);
   const [ready, setReady] = useState(!native),

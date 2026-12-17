@@ -1,6 +1,6 @@
 static void exerciseTemporaryDraft(BOOL restarted, NSString *screenshotPath) {
     step(@"Inspecting private drafts on the TLS environment launcher");
-    press(waitName(@"Queries", nil, NO));
+    press(waitName(@"SQL", nil, NO));
     press(enabledButton(@"Private drafts"));
     waitName(@"Private drafts need a saved profile", nil, NO);
     waitName(@"This environment-launched connection can use temporary SQL editors.", nil, YES);

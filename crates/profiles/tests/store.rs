@@ -432,3 +432,43 @@ fn a_failed_profile_update_rolls_back_retirement_and_preserves_the_reservation()
     assert_eq!(saved.profile.credential, Some(next.reference()));
     assert_eq!(store.pending_native_cleanup(10).unwrap(), [original]);
 }
+
+#[test]
+fn removing_a_saved_profile_requires_its_revision_and_retires_the_native_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private").join("profiles.sqlite");
+    let mut store = ProfileStore::open(&path).unwrap();
+    let reference = native_ref();
+    let profile = store.save(None, fields(), Some(reference)).unwrap().profile;
+    let mut renamed = profile.fields.clone();
+    renamed.name = "Renamed staging".into();
+    let saved = store
+        .save(Some((profile.id, profile.revision)), renamed.clone(), None)
+        .unwrap();
+    assert_eq!(saved.profile.fields, renamed);
+    assert_eq!(saved.profile.credential, Some(reference));
+    assert_eq!(saved.retired_credential, None);
+    assert!(matches!(
+        store.remove((profile.id, profile.revision)),
+        Err(Error::RevisionConflict)
+    ));
+    assert!(store.pending_native_cleanup(10).unwrap().is_empty());
+    assert_eq!(
+        store.remove((profile.id, saved.profile.revision)).unwrap(),
+        Some(reference)
+    );
+    drop(store);
+
+    let mut reopened = ProfileStore::open(&path).unwrap();
+    assert!(matches!(reopened.get(profile.id), Err(Error::NotFound)));
+    assert_eq!(
+        reopened.pending_native_cleanup(10).unwrap(),
+        vec![reference]
+    );
+    reopened.mark_native_removed(reference).unwrap();
+    assert!(reopened.pending_native_cleanup(10).unwrap().is_empty());
+    assert!(matches!(
+        reopened.save(None, fields(), Some(reference)),
+        Err(Error::CredentialInUse)
+    ));
+}

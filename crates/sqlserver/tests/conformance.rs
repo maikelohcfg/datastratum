@@ -145,7 +145,8 @@ async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
         .unwrap();
     assert_eq!(budget.sets[0].rows.len(), 2);
     assert!(budget.sets[0].truncated && budget.sets[1].truncated);
-    let name = format!("ds_driver_probe_{}", id.spid);
+    let name = format!("ds_driver_probe_{}'λ", id.spid);
+    let next = format!("{name}_next");
     // Transactional DDL rolls back if an assertion unwinds or the process dies.
     assert_eq!(
         run(&mut session, "BEGIN TRANSACTION;").await.transaction,
@@ -153,7 +154,10 @@ async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
     );
     run(
         &mut session,
-        &format!("CREATE TABLE dbo.[{name}](id bigint NOT NULL, exact decimal(38,4) NULL);"),
+        &format!(
+            "CREATE TABLE dbo.[{name}](id bigint NOT NULL PRIMARY KEY, exact decimal(38,4) NULL);
+             CREATE TABLE dbo.[{next}](parent_id bigint NOT NULL REFERENCES dbo.[{name}](id));"
+        ),
     )
     .await;
     let mut after = 0;
@@ -179,6 +183,45 @@ async fn verified_tls_native_tsql_catalog_transactions_errors_and_attention() {
         ),
         (&"decimal".to_owned(), 38, 4, true)
     );
+    let exact = session
+        .ai_catalog_objects("dbo", Some(&name), "", None, 1)
+        .await
+        .unwrap();
+    assert_eq!(exact[0].id, obj.id);
+    assert_eq!(exact[0].kind, "table");
+    assert!(
+        session
+            .ai_catalog_objects("dbo", Some(&name.to_uppercase()), "", None, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let search = session
+        .ai_catalog_objects("dbo", None, &name, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        search
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        [name.as_str(), next.as_str()]
+    );
+    let after = session
+        .ai_catalog_objects("dbo", None, "", Some(&name), 1)
+        .await
+        .unwrap();
+    assert_eq!(after[0].name, next);
+    let indexes = session.ai_catalog_indexes(obj.id).await.unwrap();
+    assert_eq!(indexes.len(), 1);
+    assert_eq!(indexes[0]["column"], "id");
+    assert_eq!(indexes[0]["position"], 1);
+    assert_eq!(indexes[0]["primary"], true);
+    let relationships = session.ai_catalog_relationships(obj.id).await.unwrap();
+    assert_eq!(relationships.len(), 1);
+    assert_eq!(relationships[0]["from"]["name"], next);
+    assert_eq!(relationships[0]["to"]["name"], name);
+    assert_eq!(relationships[0]["position"], 1);
     assert_eq!(
         run(&mut session, "ROLLBACK TRANSACTION;").await.transaction,
         Transaction { depth: 0, state: 0 }

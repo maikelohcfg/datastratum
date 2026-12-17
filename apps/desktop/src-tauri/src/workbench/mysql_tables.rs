@@ -12,7 +12,7 @@ use datastratum_core::{
     MysqlTableDirection as Direction, MysqlTableResolution as Resolution,
     MysqlTableSnapshot as Snapshot, TableQuery,
 };
-use datastratum_mysql::{CatalogObject, MysqlConnection, TableError, TableFailure};
+use datastratum_mysql::{CatalogObject, EditorCancel, MysqlConnection, TableError, TableFailure};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -58,7 +58,7 @@ fn diagnostic(e: TableError) -> Error {
         TableFailure::Changed => Kind::Gone,
         TableFailure::Limit => Kind::Limit,
         TableFailure::Connection => Kind::Closed,
-        TableFailure::Invalid | TableFailure::Unavailable => Kind::Read,
+        TableFailure::Invalid | TableFailure::Unavailable | TableFailure::Cancelled => Kind::Read,
     };
     Error {
         kind,
@@ -145,6 +145,7 @@ struct Tab {
     origin: OpenOrigin,
     object: CatalogObject,
     data: Mutex<Data>,
+    count: std::sync::Mutex<Option<(Uuid, u32, EditorCancel)>>,
 }
 #[derive(PartialEq, Eq)]
 enum OpenOrigin {
@@ -233,9 +234,10 @@ impl Workbench {
             }
             OpenOrigin::Fresh(id) => {
                 let old = session.tables.open.get(id).ok_or_else(closed)?;
-                if !old.data.lock().await.uncertain() {
+                let data = old.data.lock().await;
+                if !data.uncertain() && !data.read_replacement_available() {
                     return Err(invalid(
-                        "A fresh replacement requires an uncertain Table Data receipt.",
+                        "This Table Data session is unavailable for replacement.",
                     ));
                 }
                 old.object.clone()
@@ -269,6 +271,7 @@ impl Workbench {
                 origin,
                 object,
                 data: Mutex::new(data),
+                count: std::sync::Mutex::new(None),
             }),
         );
         Ok(snapshot)
@@ -337,11 +340,50 @@ pub(crate) async fn mysql_table_page(
     columns: Option<Vec<String>>,
 ) -> Result<Snapshot> {
     let tab = workbench.mysql_data_tab(&source, &data_id).await?;
+    if let Direction::CancelCount(token) = &direction {
+        tab.owner.current().await?;
+        let token = uuid(token)?;
+        let cancel = tab
+            .count
+            .lock()
+            .map_err(|_| closed())?
+            .as_ref()
+            .filter(|(id, active_version, _)| *id == token && *active_version == version)
+            .map(|(_, _, cancel)| cancel.clone());
+        if let Some(cancel) = cancel {
+            cancel.request(token).await.map_err(|e| Error {
+                kind: Kind::Read,
+                message: e.to_string(),
+                code: e.code,
+                sqlstate: e.sqlstate,
+            })?;
+        }
+    }
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
-    data.read_query(&tab.object, direction, query, columns)
-        .await?;
+    match direction {
+        Direction::Count(token) if query.is_none() && columns.is_none() => {
+            let token = uuid(&token)?;
+            let cancel = data
+                .client
+                .as_ref()
+                .ok_or_else(closed)?
+                .table_count_cancel_handle();
+            cancel
+                .arm(token)
+                .map_err(|_| invalid("The row count could not be started."))?;
+            *tab.count.lock().map_err(|_| closed())? = Some((token, version, cancel.clone()));
+            let result = data.count(&tab.object, &cancel, token).await;
+            *tab.count.lock().map_err(|_| closed())? = None;
+            result?;
+        }
+        Direction::CancelCount(_) => {}
+        direction => {
+            data.read_query(&tab.object, direction, query, columns)
+                .await?
+        }
+    }
     tab.owner.current().await?;
     Ok(data.snapshot.clone())
 }

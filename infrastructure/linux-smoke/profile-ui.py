@@ -243,6 +243,10 @@ class Surface:
             return
         raise RuntimeError(f"Could not activate {name} through {control.get_role_name()} actions {actions}")
 
+    def edit_saved_profile(self, name):
+        self.action("Actions for " + name)
+        self.action("Edit profile…")
+
     def field(self, name, identifier, value):
         # WebKitGTK appends the placeholder or current value to a labelled entry's
         # accessible name. Its stable AT-SPI id also distinguishes Database and Database host.
@@ -681,7 +685,7 @@ class Surface:
     def reopen_private_draft(self, receipts, *, restarted):
         source = PRIVATE_RESUMED if restarted else PRIVATE_EDIT
         before_id, before_version = confirmed_draft(source)
-        self.action("Queries")
+        self.action("SQL")
         self.action("Private drafts")
         self.label("Saved SQL text")
         if restarted and (capture := os.environ.get("DATASTRATUM_DRAFTS_SCREENSHOT")):
@@ -715,7 +719,7 @@ class Surface:
             self.label("Saved on this device")
         self.close_private_editor()
         if restarted:
-            self.action("Queries")
+            self.action("SQL")
             self.action("Private drafts")
             self.key_action("Remove…")
             dialog = self.wait("remove draft review", lambda n: n.get_role_name() == "dialog")
@@ -735,7 +739,7 @@ class Surface:
                  else "Reopened the closed private draft as a fresh unsent editor and updated the original stored identity")
 
     def enable_history(self):
-        self.action("Queries")
+        self.action("SQL")
         self.action("Query history")
         self.label("Query history is off")
         self.action("Set up recording…")
@@ -781,7 +785,7 @@ class Surface:
                 if any(marker in content for marker in markers):
                     raise RuntimeError("A private fixture literal, binding or comment appeared in " + storage)
 
-        self.action("Queries")
+        self.action("SQL")
         self.action("Query history")
         listed = self.wait("restored history list", lambda n: n.get_name() == "History entries")
         for outcome in ("Failed", "Not run"):
@@ -839,7 +843,7 @@ class Surface:
                  "and cleared and disabled recording while preserving all SQL audit receipts")
 
     def disconnect_profile(self):
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         self.action("Disconnect")
         self.label("Session disconnected")
         self.action("Close connection setup")
@@ -881,7 +885,7 @@ class Surface:
         self.disconnect_profile()
         self.stop()
         self.launch()
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         if collection:
             self.label("Credential stored on this device.")
             self.connect_and_open_table()

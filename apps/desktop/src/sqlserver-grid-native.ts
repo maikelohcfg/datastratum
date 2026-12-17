@@ -8,8 +8,12 @@ import { nativeError, problem } from "./sqlserver-native";
 export const sqlServerGrid = {
   open: (sessionId: string, objectId: number, workspaceKey?: string) =>
     invoke<SqlServerGridOpened>("sqlserver_grid_open", { sessionId, objectId, ...(workspaceKey && { workspaceKey }) }, { workspace: workspaceKey }),
-  page: (sessionId: string, version: number, direction: SqlServerGridDirection, query: TableQuery | null, columns?: string[]) =>
-    invoke<SqlServerGridPage>("sqlserver_grid_page", { sessionId, version, direction, query, columns }),
+  page: (sessionId: string, version: number, direction: SqlServerGridDirection, query: TableQuery | null, columns?: string[], offset?: number) =>
+    invoke<SqlServerGridPage>("sqlserver_grid_page", { sessionId, version, direction, query, columns, offset }),
+  count: (sessionId: string, version: number, requestId: string) =>
+    invoke<string | null>("sqlserver_grid_count", { sessionId, version, requestId }),
+  cancelCount: (sessionId: string, requestId: string) =>
+    invoke<void>("sqlserver_grid_cancel_count", { sessionId, requestId }),
   review: (sessionId: string, version: number, changes: TableEditRequest[]) =>
     invoke<TableChangeReview>("sqlserver_grid_review", { sessionId, version, changes }),
   apply: (sessionId: string, reviewId: string) => invoke<SqlServerGridReceipt>("sqlserver_grid_apply", { sessionId, reviewId }),
@@ -56,4 +60,28 @@ export function parseGridValue(type: string, source: string): Value | null {
       return value ? { kind: "temporal", value } : null;
     default: return { kind: "text", value };
   }
+}
+
+export function matchesGridBinding(type: string, nativeType:string, input: string | null, bound: string | null) {
+  if(input===bound)return true;
+  if(input===null || bound===null)return false;
+  const value=parseGridValue(type,input);
+  if(!value)return false;
+  if(value.kind==="bytes")return formatGridValue(value)===bound.toLowerCase();
+  if(value.kind==="int64" || value.kind==="uint64")return BigInt(value.value).toString()===bound;
+  if(value.kind==="decimal"){
+    const normalize=(text:string)=>{
+      const [whole,fraction=""]=text.replace(/^[+-]/,"").split(".");
+      const digits=(whole.replace(/^0+/,"")||"0")+"."+fraction.replace(/0+$/,"");
+      return text.startsWith("-") && digits!=="0." ? "-"+digits : digits;
+    };
+    return /^-?\d+(?:\.\d+)?$/.test(bound) && normalize(value.value)===normalize(bound);
+  }
+  if(value.kind==="float"){
+    const inputNumber=Number(value.value), boundNumber=Number(bound);
+    const lowPrecision=type==="real" || Number(/^float\((\d+)\)$/i.exec(nativeType)?.[1]??53)<=24;
+    return Number.isFinite(inputNumber) && Number.isFinite(boundNumber) &&
+      (lowPrecision?Math.fround(inputNumber)===Math.fround(boundNumber):inputNumber===boundNumber);
+  }
+  return false;
 }

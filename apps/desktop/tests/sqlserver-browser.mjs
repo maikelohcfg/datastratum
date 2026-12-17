@@ -71,7 +71,7 @@ export async function verifySavedSqlserver(browser,origin,watch){
     await page.getByText("SQL Server 16 connected over verified TLS. The test session closed.",{exact:true}).waitFor();
     await button("Save profile").click();
     await button("Connect").click();
-    await page.getByRole("heading",{name:"master",exact:true}).waitFor();
+    await page.getByRole("region",{name:"Connected Home"}).getByRole("heading",{name:"Connected to master",exact:true}).waitFor();
     await page.getByRole("button",{name:/^Reporting SQL Server/}).click();
     await button("finance").click();
     await button("sales.orders").waitFor();
@@ -85,7 +85,7 @@ export async function verifySavedSqlserver(browser,origin,watch){
 
 function host(){
   const previous=window.__TAURI_INTERNALS__.invoke,sessions=new Map(),results=new Map(),jobs=new Map();
-  let gridVersion=0, gridReview=null;
+  let gridVersion=0, gridReview=null, pendingCount=null;
   const fixture=window.sqlserverFixture={calls:[],mode:"",error:{kind:"server",number:2627,state:1,severity:14,line:3,transaction:{depth:1,state:-1},connectionRetired:false,mayHaveEffects:true,completedBatches:1}};
   const outcome=(args,tx,sets=[],n=1)=>{
     const receipt={runId:args.runId ?? "retained-"+args.requestId,sets:sets.map(set=>({batchIndex:set.batchIndex,rows:String(set.rows.length),
@@ -140,8 +140,8 @@ function host(){
     }
     if(cmd==="sqlserver_format"){if(fixture.mode==="format-refusal")throw "T-SQL tokens changed.";return a.sql==="SELECT 2;"?"SELECT\n2;":"select\n  1;";}
     if(cmd.startsWith("sqlserver_grid_")){
-      const sample=(next=false,hasNext=true)=>({version:++gridVersion,hasNext,hasPrevious:next,limited:false,
-        rows:(next?[3]:[0,1,2]).map(n=>({rowId:`grid-row-${gridVersion}-${n}`,hasEditIdentity:true,values:[
+      const sample=(rowStart=0)=>({version:++gridVersion,hasNext:rowStart<200,hasPrevious:rowStart>0,limited:false,rowStart,seekLimit:500000,
+        rows:(rowStart===3?[3]:Array.from({length:rowStart===200?4:3},(_,i)=>rowStart+i)).map(n=>({rowId:`grid-row-${gridVersion}-${n}`,hasEditIdentity:true,values:[
           {kind:"int64",value:String(9007199254740993n+BigInt(n))},{kind:"decimal",value:`${n+1}.0100`},{kind:"bytes",value:[0,0,0,0,0,0,0,n]},
         ]}))});
       if(cmd==="sqlserver_grid_open"){
@@ -155,11 +155,27 @@ function host(){
           valueTypes:["bigint","decimal","timestamp"],page:sample()};
       }
       assertObject(a.sessionId==="tds-grid");
-      if(cmd==="sqlserver_grid_page"){assertObject(a.version===gridVersion);return sample(a.direction==="next",a.direction!=="next");}
+      if(cmd==="sqlserver_grid_page"){
+        assertObject(a.version===gridVersion);
+        if(a.direction==="seek" && a.offset>200)throw "No rows remain at that position. Select First to return to the beginning.";
+        return sample(a.direction==="seek"?a.offset:a.direction==="next"?3:0);
+      }
+      if(cmd==="sqlserver_grid_count"){
+        assertObject(a.version===gridVersion && a.requestId);
+        return fixture.mode==="slow-count"
+          ? new Promise(resolve=>{pendingCount={resolve,requestId:a.requestId};})
+          : "204";
+      }
+      if(cmd==="sqlserver_grid_cancel_count"){
+        assertObject(pendingCount?.requestId===a.requestId);
+        pendingCount.resolve(null);
+        pendingCount=null;
+        return;
+      }
       if(cmd==="sqlserver_grid_review"){
         assertObject(a.version===gridVersion);
         gridReview={id:"tds-grid-review",tabId:a.sessionId,version:a.version,statements:a.changes.map(change=>({
-          changeId:change.rowId ?? change.changeId,sql:`${change.kind.toUpperCase()} [sales].[orders]`,parameters:[],
+          changeId:change.rowId ?? change.changeId,sql:`${change.kind.toUpperCase()} [sales].[orders]`,parameters:(change.fields??[]).map(field=>({label:"amount",nativeType:"decimal(38,4)",value:field.value})),
         }))};
         return gridReview;
       }
@@ -245,28 +261,59 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByRole("menuitem",{name:"Show in diagram",exact:true}).waitFor();
     await p.keyboard.press("Escape");
     assert.equal((await calls("sqlserver_open")).length,1);
-    await b("Next page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
-    await b("Previous page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
-    await b("Filter").click();await b("Add filter").click();
+    await b("Next row page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
+    await b("Previous row page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_count")).length,0);
+    assert.equal(await b("Last row page").isEnabled(),false);
+    const pageNumber=p.getByRole("textbox",{name:"Page number",exact:true});
+    await pageNumber.fill("6");
+    await pageNumber.press("Enter");
+    await p.getByRole("alert").filter({hasText:"No rows remain at that position"}).waitFor();
+    await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
+    await p.evaluate(()=>{window.sqlserverFixture.mode="slow-count";});
+    await b("Count matching rows").click();
+    await b("Cancel count").click();
+    await p.getByRole("alert").filter({hasText:"Count cancelled."}).waitFor();
+    await p.evaluate(()=>{window.sqlserverFixture.mode="";});
+    await b("Count matching rows").click();
+    await p.getByText("1–3 of 204",{exact:true}).waitFor();
+    await b("Last row page").click();
+    await p.getByText("201–204 of 204",{exact:true}).waitFor();
+    await b("First row page").click();
+    await p.getByText("1–3 of 204",{exact:true}).waitFor();
+    await pageNumber.fill("2");
+    await pageNumber.press("Enter");
+    await p.getByText("101–103 of 204",{exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_page")).at(-1).offset,100);
+    await b("First row page").click();
+    await p.getByRole("combobox",{name:"Rows per page",exact:true}).selectOption("1000");
+    assert.equal((await calls("sqlserver_grid_page")).at(-1).query.limit,1000);
+    await b("Count matching rows").waitFor();
+    await b("Filter").click();
     await p.getByRole("textbox",{name:"Filter value 1"}).fill("9007199254740993");await b("Apply filter").click();
     assert.deepEqual((await calls("sqlserver_grid_page")).at(-1).query.filters[0].value,{kind:"int64",value:"9007199254740993"});
-    await b("Sort").click();await b("Add sort column").click();
-    await p.getByRole("combobox",{name:"Sort column 1"}).selectOption("2");await b("Apply sort").click();
+    await b("Sort").click();await b("Sort column 1").click();
+    await p.getByRole("combobox",{name:"Search sort column 1",exact:true}).fill("amount");
+    await p.getByRole("option",{name:/^amount /}).click();await b("Apply sort").click();
     assert.equal((await calls("sqlserver_grid_page")).at(-1).query.order[0].column,2);
     await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
-    const amount=doc().getByRole("textbox",{name:"Edit amount"});
-    await amount.fill("9007199254740993.0100");await amount.press("Tab");
+    const amount=doc().getByRole("textbox",{name:"Value for amount"});
+    await amount.fill("9007199254740993.0100");await amount.press("Enter");await amount.press("Tab");
+    assert.equal((await calls("sqlserver_grid_review")).length,0);
+    await amount.focus();await p.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");
+    await p.getByText("SQL Server committed 1 change.",{exact:true}).waitFor();
+    await b("Next row page").waitFor({state:"visible"});
+    assert.deepEqual((await calls("sqlserver_grid_review")).at(-1).changes[0].fields,[{column:2,value:"9007199254740993.0100"}]);
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740994",exact:true}).click();
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740995",exact:true}).click({modifiers:["Shift"]});
     await b("Delete 2 rows").click();await b("Stage deletion").click();
-    await b("Insert row").click();await p.getByRole("combobox",{name:"Input mode for amount"}).selectOption("value");
-    await p.getByRole("textbox",{name:"amount value",exact:true}).fill("3.3000");await b("Stage insert").click();
-    await b("Review changes").click();await p.getByRole("dialog",{name:"Review staged changes"}).waitFor();
-    assert.equal((await calls("sqlserver_grid_apply")).length,0);
+    await b("Insert row").click();
+    await p.getByRole("textbox",{name:"amount value",exact:true}).fill("3.3000");await b("Review insert").click();
+    await p.getByRole("dialog",{name:"Review staged changes"}).waitFor();
+    assert.equal((await calls("sqlserver_grid_apply")).length,1);
     const gridBatch=(await calls("sqlserver_grid_review")).at(-1);
-    assert.deepEqual(gridBatch.changes.map(change=>change.kind),["update","delete","delete","insert"]);
-    assert.deepEqual(gridBatch.changes[0].fields,[{column:2,value:"9007199254740993.0100"}]);
-    await b("Apply 4 changes").click();await p.getByText("SQL Server committed 4 changes.",{exact:true}).waitFor();
+    assert.deepEqual(gridBatch.changes.map(change=>change.kind),["delete","delete","insert"]);
+    await b("Apply 3 changes").click();await p.getByText("SQL Server committed 3 changes.",{exact:true}).waitFor();
     await p.evaluate(()=>{window.sqlserverFixture.holdGridClose=true;});
     await b("Close sales.orders").click();
     await p.waitForFunction(()=>typeof window.sqlserverFixture.finishGridClose==="function");
@@ -419,8 +466,10 @@ export async function verifySqlserver(browser,origin,watch){
     };
     await command("Transfer data…");
     const transfer=p.getByRole("region",{name:"Transfer data",exact:true});
-    await transfer.getByLabel("Source connection").selectOption({label:"SQL Server source · ds_fixture · SQL Server"});
-    await transfer.getByLabel("Destination connection").selectOption({label:"Destination · target · PostgreSQL"});
+    await transfer.getByLabel("Source connection", { exact: true }).selectOption({label:"SQL Server source · SQL Server"});
+    await transfer.getByLabel("Source database", { exact: true }).selectOption("ds_fixture");
+    await transfer.getByLabel("Destination connection", { exact: true }).selectOption({label:"Destination · PostgreSQL"});
+    await transfer.getByLabel("Destination database", { exact: true }).selectOption("target");
     const destination=await transfer.getByLabel("Destination connection").inputValue();
     await p.getByRole("tab",{name:"Query 1",exact:true}).click();
     await command("Transfer data…");

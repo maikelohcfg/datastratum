@@ -4,7 +4,7 @@ import { checkSqliteEditor, sqliteEditor } from "./sqlite-editor-native";
 import type { SqliteQueryState } from "./sqlite-sql-workspace";
 import { nativeMessage } from "./sql-native";
 
-type Query = SqliteQueryState & {initial:SqliteEditorSnapshot;name:string};
+type Query = SqliteQueryState & {initial:SqliteEditorSnapshot;name:string;initialSql:string};
 function atRisk(doc:Query) {return doc.dirty || doc.busy || doc.snapshot.transaction!=="idle" || !!doc.snapshot.batch;}
 
 export function useSqliteQueryTabs(sessionId:string,access:SqliteFileAccess,available:boolean,retired:boolean) {
@@ -24,8 +24,9 @@ export function useSqliteQueryTabs(sessionId:string,access:SqliteFileAccess,avai
     };
   },[sessionId]);
   function show(next:string) {generation.current++;setPanel(next);}
-  async function open() {
-    if(!current.current || openJob.current) return;
+  async function open(initialSql = "", stillCurrent?: () => boolean) {
+    if(!current.current || openJob.current || stillCurrent?.() === false) return;
+    if(initialSql && openingId.current){setOpenError("Check the earlier query opening before opening an assistant draft.");return;}
     if(latest.current.length>=8){setOpenError("Close a query to open another editor on this connection.");return;}
     openJob.current=true;setOpening(true);setOpenError("");setCloseWarning("");
     const issued=++generation.current, requestId=openingId.current??crypto.randomUUID();
@@ -33,11 +34,11 @@ export function useSqliteQueryTabs(sessionId:string,access:SqliteFileAccess,avai
     try {
       const initial=checkSqliteEditor(await sqliteEditor.open(sessionId,requestId),sessionId,requestId,access);
       openingId.current=null;
-      if(!mounted.current || !current.current || issued!==generation.current || document.querySelector("dialog[open]")){
+      if(!mounted.current || !current.current || issued!==generation.current || stillCurrent?.() === false || document.querySelector("dialog[open]")){
         await sqliteEditor.close({sessionId,editorId:initial.editorId});return;
       }
       if(!latest.current.some(doc=>doc.initial.editorId===initial.editorId)) {
-        const doc={name:"Query "+ ++serial.current,initial,snapshot:initial,busy:false,dirty:false};
+        const doc={name:(initialSql ? "Assistant draft " : "Query ")+ ++serial.current,initial,initialSql,snapshot:initial,busy:false,dirty:!!initialSql};
         setDocs(prev=>[...prev,doc]);
       }
       setPanel(initial.editorId);

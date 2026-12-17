@@ -144,6 +144,14 @@ pub struct MysqlGridObservation {
 #[derive(Clone, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MysqlTableSnapshot {
+    /// Exact filtered count, returned only for an explicit count request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_count: Option<String>,
+    /// Zero-based position of the first row in the filtered order, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_start: Option<u32>,
     pub source: MysqlCatalogSource,
     pub data_id: String,
     pub object_name: String,
@@ -168,9 +176,13 @@ pub struct MysqlTableSnapshot {
     pub read_error: Option<MysqlCatalogError>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, TS)]
+#[derive(Clone, Debug, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum MysqlTableDirection {
+    First,
+    Count(String),
+    CancelCount(String),
+    Seek(u32),
     Refresh,
     Next,
     Previous,

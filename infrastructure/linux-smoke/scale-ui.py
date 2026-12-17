@@ -350,7 +350,7 @@ class ScaleSurface(Surface):
         return {"page": page, "scroll": keyboard}
 
     def browse(self):
-        self.timed("next_keyset_page_first_id_101", lambda: self.action("Next page"), lambda: self.cell(0, 0, "101"))
+        self.timed("next_keyset_page_first_id_101", lambda: self.action("Next row page"), lambda: self.cell(0, 0, "101"))
         first = self.cell(0, 0, "101")
         if not first.grab_focus():
             raise RuntimeError("Could not focus the first order on page two")
@@ -365,20 +365,18 @@ class ScaleSurface(Surface):
                     self.focused_order(101, offset + 10, grid)
 
         self.timed("scroll_40_rows_by_keyboard", scroll, lambda: self.focused_order(101, 40, grid))
-        self.timed("previous_keyset_page_first_id_1", lambda: self.action("Previous page"), lambda: self.cell(0, 0, "1"))
+        self.timed("previous_keyset_page_first_id_1", lambda: self.action("Previous row page"), lambda: self.cell(0, 0, "1"))
         self.action("Filter")
-        self.action("Add filter")
         self.select_with_keys("Filter operator 1", ["Home", *(["Down"] * 5)])
         self.field("Filter value 1", None, "999996")
 
         def filtered():
-            self.label("5 rows shown")
+            self.label("5 rows on this page")
             self.cell(0, 0, "999996")
             self.cell(4, 0, "1000000")
         self.timed("tail_filter_five_order_ids", lambda: self.action("Apply filter"), filtered)
         self.action("Sort")
-        self.action("Add sort column")
-        self.select_with_keys("Sort direction 1", ["End"])
+        self.action("↓ Descending")
 
         def descending():
             self.cell(0, 0, "1000000")
@@ -388,7 +386,7 @@ class ScaleSurface(Surface):
         self.timed("follow_order_to_customer_100000", lambda: self.action("Follow relationship from customer_id", fk),
                    lambda: self.cell(0, 1, "Customer 100000"))
         self.cell(0, 0, "100000")
-        self.label("1 row shown")
+        self.label("1 row on this page")
         self.timed("return_to_source_order_1000000", lambda: self.action("Back to source table"),
                    lambda: self.cell(0, 0, "1000000"))
         self.action("Sort")
@@ -405,7 +403,7 @@ class ScaleSurface(Surface):
         open_orders = self.ready_button("orders")
         def first_page():
             self.cell(0, 0, "1")
-            self.label("100 rows shown")
+            self.label("100 rows on this page")
         self.timed("open_orders_first_100", open_orders, first_page)
         self.start_export(replacing=False)
         sync("export-blocked")
@@ -415,7 +413,7 @@ class ScaleSurface(Surface):
         self.action("Expand", self.jobs())
         self.label("Writing temporary file", self.jobs())
         active = {}
-        next_page = self.ready_button("Next page")
+        next_page = self.ready_button("Next row page")
 
         def release_and_page():
             sync("release-export")
@@ -432,8 +430,8 @@ class ScaleSurface(Surface):
             "streamingPage": active["page"], "streamingScroll": active["scroll"],
             "replacementBeforeCancel": replacement,
             "timing": {
-                "open_orders_first_100": "From activation of the already available Orders control to observing ID 1 and 100 rows shown.",
-                "next_page_during_active_export": "From activation of the prepared Next page control to observing ID 101 and sampling the same growing CSV temporary file.",
+                "open_orders_first_100": "From activation of the already available Orders control to observing ID 1 and 100 rows on this page.",
+                "next_page_during_active_export": "From activation of the prepared Next row page control to observing ID 101 and sampling the same growing CSV temporary file.",
                 "keyboard_scroll_during_active_export": "From the first Down key to observing the correct focused order beyond the initial viewport and sampling the same growing file.",
                 "release_stream_to_published": "From the host release request through the concurrent page transition to the desktop publication confirmation.",
                 "other_measurements": "Include AT-SPI control discovery, input dispatch, and polling for the expected visible result. The 40-row keyboard scroll includes three intermediate focus observations.",

@@ -61,7 +61,7 @@ export async function verifyPortableWorkspace(browser,origin,watch){
   files.push(...["\u{10000}","\ue000"].map((name,i)=>({path:"queries/"+name+".sql",kind:"sql",contents:"SELECT "+i+";\n"})));
   const b=name=>p.getByRole("button",{name,exact:true}),h=name=>p.getByRole("heading",{name,exact:true});
   const scope=p.locator(".port-scroll:visible"),check=p.getByRole("checkbox",{name:"Trust these reviewed workspace files on this device."});
-  const choose=b("Open workspace…"),draft=b("Open as SQL draft"),approve=b("Trust reviewed files");
+  const choose=p.getByRole("region",{name:"Portable workspaces"}).getByRole("button",{name:"Open workspace…",exact:true}),draft=b("Open as SQL draft"),approve=b("Trust reviewed files");
   const mode=str=>p.evaluate(v=>window.portableFixture.mode=v,str);
   const trust=async()=>{await b("Review workspace trust…").click();await check.check();await approve.click();};
   const calls=cmd=>p.evaluate(c=>window.portableFixture.calls.filter(x=>x.cmd===c),cmd);

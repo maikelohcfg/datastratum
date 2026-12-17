@@ -75,7 +75,8 @@ class QuerySurface(paired.Surface):
         assert self.copy_focused_sql() == prior
         receipts = ui.sql_receipts()
         self.press_schema_action("public", "orders")
-        self.press("External clients")
+        self.key_action("Find a command")
+        self.key_action("App access (MCP)")
         client = paired.ExternalClient(self.read_config())
 
         def tool(name, args):
@@ -120,7 +121,8 @@ class QuerySurface(paired.Surface):
             self.action("Close Parameters")
             self.select_prior_editor()
             assert self.editor(1).grab_focus() and self.copy_focused_sql() == prior
-            self.press("External clients")
+            self.key_action("Find a command")
+            self.key_action("App access (MCP)")
             self.label("SQL draft opened")
             assert not grants() and tool("open_in_editor", args)["isError"]
             assert ui.sql_receipts() == receipts

@@ -29,3 +29,6 @@
 .tds-saved.workbench, .connection-shell .tds-saved.workbench { grid-template-columns:minmax(0,1fr); }
 .tds-saved .top-bar, .tds-saved .tds-pane, .tds-saved .status-bar { grid-column:1; }
 .tds-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+
+.tds-diagram-command { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+@media(max-width:520px) { .tds-diagram-command span { display:none; } }

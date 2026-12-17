@@ -3,7 +3,7 @@ use datastratum_core::Value;
 use rusqlite::Connection;
 use std::collections::HashSet;
 
-pub(super) const MAX_COLUMNS: usize = 128;
+pub(super) const MAX_COLUMNS: usize = 512;
 const MAX_CATALOG_COLUMNS: usize = 2000;
 const MAX_KEY: usize = 16;
 pub(super) fn quote(s: &str) -> String {
@@ -166,10 +166,12 @@ fn referenced(db: &Connection, table: &str) -> Result<HashSet<String>> {
         "SELECT DISTINCT fk.\"to\" FROM main.sqlite_schema AS t
          JOIN temp.pragma_foreign_key_list(t.name,'main') AS fk
         WHERE t.type='table' AND fk.\"table\"=?1 COLLATE NOCASE AND fk.on_update IN ('CASCADE','SET NULL','SET DEFAULT')
-        AND fk.\"to\" IS NOT NULL LIMIT 129",
+        AND fk.\"to\" IS NOT NULL LIMIT ?2",
     )?;
     let names = stmt
-        .query_map([table], |r| r.get::<_, String>(0))?
+        .query_map(rusqlite::params![table, MAX_COLUMNS as i64 + 1], |r| {
+            r.get::<_, String>(0)
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if names.len() > MAX_COLUMNS {
         return Err(Failure::Limit.into());

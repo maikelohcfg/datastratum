@@ -11,13 +11,14 @@ import { SqliteFileSheet } from "./sqlite-file-sheet";
 import { Icon } from "./icons";
 import { navigateTabs } from "./layout";
 import { closedProfileMessage, keyFamily, type SessionContext, type Target } from "./native";
-import { engineLabels, initialDatabase, legacyPostgresLogin, profileEngine, useScopedProfileApi } from "./profiles";
+import { engineLabels, initialDatabase, legacyPostgresLogin, profileEngine, savedConnectionIssue, useScopedProfileApi } from "./profiles";
 import "./connection-sheet.css";
 import "./mysql-profile.css";
 
 type SheetProps = {
   profileId: string | null; startSqlite?: boolean; startDuckdb?: DuckdbSourceKind; context: SessionContext; close: () => void; reload: () => Promise<void>;
   accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
+  initialMessage?: string;
 };
 const safeMessage = (error: unknown) => typeof error === "string" ? error : "The native operation could not be completed.";
 const sshScope = (v: ProfileFields) => v.ssh ? JSON.stringify([hostIdentity(v.ssh.host), v.ssh.port, v.ssh.username]) : null;
@@ -170,23 +171,26 @@ export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, c
   </dialog>;
 }
 
-function SheetContents({ initial, context, close, reload, accept, disconnect, select }: {
+function SheetContents({ initial, context, close, reload, accept, disconnect, select, initialMessage }: {
   initial: ProfileDraft; context: SessionContext; close: () => Promise<void>;
   reload: () => Promise<void>; accept: (context: WorkbenchContext) => void; disconnect: (target: Target) => Promise<boolean>;
   select: (id: string | null) => Promise<void>;
+  initialMessage?: string;
 }) {
   const profileApi = useScopedProfileApi();
   const [draft, setDraft] = useState(initial);
   const [fields, setFields] = useState(initial.fields);
   const [savedFields, setSavedFields] = useState(initial.fields);
   const [savedCredential, setSavedCredential] = useState({ attached: initial.credentialAttached, override: initial.credentialSessionOverride });
-  const [tab, setTab] = useState<SettingsTab>("profile");
+  const issue = initialMessage && savedConnectionIssue(initialMessage);
+  const [tab, setTab] = useState<SettingsTab>(issue === "trust" ? "trust" : "profile");
   const [storageOpen, setStorageOpen] = useState(!initial.vaultAvailable && initial.fields.storage === "native");
   const [check, setCheck] = useState<ProfileCheck | null>(null);
   const [observation, setObservation] = useState<ProfileCheck | null>(null);
   const [observedPin, setObservedPin] = useState<{ scope: string | null; fingerprint: string } | null>(null);
   const [expected, setExpected] = useState("");
-  const [note, setNote] = useState<Note | null>(null);
+  const [note, setNote] = useState<Note | null>(() => initialMessage
+    ? routeFailure(initialMessage) ?? { title: "Could not connect", message: initialMessage, tone: "error", action: issue || undefined } : null);
   const [invalidField, setInvalidField] = useState<string>();
   const [busy, setBusy] = useState("");
   const [recoverConnection, setRecoverConnection] = useState(false);
@@ -236,7 +240,9 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   const unconfirmed = draft.credentialOutcomeUnconfirmed;
 
   useLayoutEffect(() => {
-    document.getElementById(initial.fields.mongo || initial.fields.key || initial.fields.mysql || initial.fields.sqlserver ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile")?.focus();
+    const focus = issue === "trust" ? "tab-trust" : issue === "credential" ? "profile-recovery-action"
+      : initial.fields.mongo || initial.fields.key || initial.fields.mysql || initial.fields.sqlserver ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile";
+    document.getElementById(focus)?.focus();
   }, [initial]);
   useLayoutEffect(() => {
     if (confirmation && !confirm.current?.open) confirm.current?.showModal();
@@ -515,13 +521,13 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         <p id="profile-note-message">{feedback?.message ?? (noVault ? "Choose session-only storage in native entry or restore access to the system keychain."
           : "Disconnect the active session before connecting this profile.")}{feedback?.code && <span className="error-code">{feedback.code}</span>}</p></div>
       {stale ? <button className="text-button" disabled={!!busy} onClick={() => setConfirmation("reload")}>Reload revision</button> :
-        feedback?.action && (usesPassword || feedback.action !== "credential") && <button className="text-button" disabled={locked} onClick={() => {
+        feedback?.action && (usesPassword || feedback.action !== "credential") && <button id="profile-recovery-action" className="text-button" disabled={locked} onClick={() => {
           const action = feedback.action;
           if (action === "identity") showMysqlIdentity();
           else if (action === "endpoint" || action === "database") showTab("profile", action === "endpoint" ? "db-host" : "db-name");
           else if (action === "credential" || (mongo || fields.sqlserver) && action === "profile" && usesPassword) credential();
           else if (action) showTab(action, "tab-" + action);
-        }}>{feedback.action === "identity" ? "Identity details" : freshConnect ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
+        }}>{feedback.action === "credential" ? "Open native entry" : feedback.action === "identity" ? "Identity details" : freshConnect ? feedback.action === "trust" ? "Review trust" : feedback.action === "endpoint" ? "Review endpoint"
           : feedback.action === "database" ? "Review database" : feedback.action === "profile" && !fields.sqlserver ? "Review authentication" : "Open native entry"
           : feedback.action === "trust" ? "Inspect transport" : mongo && usesPassword ? "Enter credential" : "Review authentication"}</button>}
     </div>}

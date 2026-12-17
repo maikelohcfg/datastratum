@@ -1,4 +1,5 @@
 pub(crate) mod administration;
+pub(crate) mod ai_catalog;
 pub(crate) mod analytics;
 mod builder;
 #[cfg(all(test, feature = "fixtures"))]
@@ -72,6 +73,7 @@ pub struct Workbench {
     state: StateCell,
     file_choices: Mutex<sqlite_files::Choices>,
     duck_choices: Mutex<duckdb_sources::Choices>,
+    duckdb_count: Arc<std::sync::Mutex<Option<DuckdbCount>>>,
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
@@ -85,6 +87,14 @@ pub struct Workbench {
     /// Set under the state lock by the workspace's final close. A command that was
     /// waiting when the close ran and then opened a session finds it set.
     sealed: std::sync::atomic::AtomicBool,
+}
+
+struct DuckdbCount {
+    session: String,
+    tab: Uuid,
+    version: u32,
+    token: Uuid,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 enum State {
@@ -192,6 +202,7 @@ impl Workbench {
             keys: Default::default(),
             file_choices: Default::default(),
             duck_choices: Default::default(),
+            duckdb_count: Default::default(),
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),

@@ -17,8 +17,8 @@ const text=(value:string)=>catalogText(value).text;
 const cancelledBeforeSubmission = "Execution cancelled before submission.";
 type Action="format"|"catalog"|"columns"|"execute"|"export"|"close";
 type SubmittedSql=Pick<QueryRunSource,"sql"|"start"|"end">;
-export function ServerDocument({opened,name,visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice,transport}:{
-  opened:SqlServerOpened;name:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
+export function ServerDocument({opened,name,initialSql = "",visible,side,closeRequested,keep,remove,newQuery,openGrid,openingGrid,explorerHost,explorerVisible,currentObject,reveal,showInDiagram,transfer,migrate,notice,transport}:{
+  opened:SqlServerOpened;name:string;initialSql?:string;visible:boolean;side:boolean;closeRequested:boolean;keep:()=>void;remove:()=>void;newQuery:()=>void;
   openGrid:(item:SqlServerCatalogObject)=>void;openingGrid:boolean;
   explorerHost:HTMLDivElement|null;explorerVisible:boolean;currentObject:ExplorerObject|null;
   reveal:{object:ExplorerObject;serial:number}|null;showInDiagram:(item:SqlServerCatalogObject)=>void;
@@ -85,11 +85,11 @@ export function ServerDocument({opened,name,visible,side,closeRequested,keep,rem
   useLayoutEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   useLayoutEffect(()=>{
     if(!host.current)return;
-    const made=createEditor(host.current,name,sessionId,"",()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));},
-      "sql",false,undefined,undefined,()=>completion.current);
+    const made=createEditor(host.current,name,sessionId,initialSql,()=>null,setNote,()=>{if(editor.current)setDraft(readDraft(editor.current.view));},
+      "sql",!!initialSql,undefined,undefined,()=>completion.current);
     editor.current=made;setDraft(readDraft(made.view));
     return ()=>{editor.current=null;made.dispose();};
-  },[sessionId,name]);
+  },[sessionId,name,initialSql]);
   useSqlEditorActivation(visible, editor);
   const begin=(next:Action)=>{if(lock.current)return false;lock.current=next;working(next);setIssue("");return true;};
   const end=()=>{lock.current=null;if(live.current)working(null);};

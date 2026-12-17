@@ -12,7 +12,7 @@ function tableHost() {
   function projectWide(s, names) {
     s.columns=names.map(name=>({name,nativeType:"bigint",editable:false,nullable:false,editKind:"int64",
       comparable:true,insertable:false,hasDefault:false,options:[]}));
-    s.rows=[names.map(name=>val("int64",name==="c65"?"9007199254740993":"7"))];
+    s.rows=[names.map(name=>val("int64",name==="c385"?"9007199254740993":"7"))];
     s.readOnlyReason="Editing requires all table columns. This column selection is read-only.";
     s.canInsert=false;s.canDelete=false;
   }
@@ -27,16 +27,26 @@ function tableHost() {
         rows:[row(1),row(2)],page:1,hasNext:!f.sample || f.rich,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"This table has no declared primary key. Row changes are disabled.":null,
         draft:null,receipt:null,readError:null};
       if(f.rich) Object.assign(f.docs[id], {keyColumns:f.sample?[]:[0],canInsert:!f.sample,canDelete:!f.sample,batch:null,
-        query:{filters:[],order:[],limit:25},
+        query:{filters:[],order:[],limit:100},
         columns:f.docs[id].columns.map((field,i)=>({...field, editable:!f.sample && field.editable, comparable:i!==3, insertable:!f.sample && i!==3, hasDefault:i!==0, options:[]}))});
+      if(f.pager) Object.assign(f.docs[id], {rowStart:0,rows:Array.from({length:100},(_,i)=>row(i+1))});
+      if(f.wideEditable){
+        const s=f.docs[id];
+        s.columnLimit=384;
+        s.columnOptions=["id",...Array.from({length:299},(_,index)=>"field_"+(index+1))];
+        s.columns=s.columnOptions.map((name,index)=>({name,nativeType:"bigint",editable:index!==0,nullable:false,editKind:"int64",
+          comparable:true,insertable:true,hasDefault:false,options:[]}));
+        s.rows=[s.columns.map((_,index)=>val("int64",String(index+1)))];
+      }
       if(f.wide) {
         const s=f.docs[id];
-        s.columnOptions=["id",...Array.from({length:65},(_,index)=>"c"+(index+1))];
-        s.columnLimit=64;
+        s.columnOptions=["id",...Array.from({length:385},(_,index)=>"c"+(index+1))];
+        s.columnLimit=384;
         projectWide(s,s.columnOptions.slice(0,s.columnLimit));
       }
     }
     if(f.incomplete) f.docs[id].rows[0][5]=null;
+    if(f.closedRead) Object.assign(f.docs[id],{rows:[],readError:{kind:"closed",message:"Table connection lost."}});
     if(f.noRead) Object.assign(f.docs[id],{rows:[],readOnlyReason:"Read denied",readError:{kind:"denied",message:"Read denied",code:1142,sqlstate:"42000"}});
     return f.docs[id];
   }
@@ -53,10 +63,37 @@ function tableHost() {
       if(args.version!==undefined && args.version!==s.version)throw {message:"Version changed."};
       result=s;
       if(op==="page") {
+        if(f.pager) {
+          const direction=args.direction;
+          if(direction.count) {
+            if(f.countError){f.countError=false;throw {kind:"read",message:"Count timed out."};}
+            if(f.holdCount) {
+              f.holdCount=false;
+              const cancelled=await new Promise(resolve=>{
+                f.stopCount=token=>{if(token===direction.count)resolve(true);};
+                f.finishCount=()=>resolve(false);
+              });
+              f.stopCount=null;f.finishCount=null;
+              if(cancelled)return structuredClone(s);
+            }
+            s.rowCount="205";
+            return structuredClone(s);
+          }
+          if(direction.cancel_count){f.stopCount?.(direction.cancel_count);return structuredClone(s);}
+          if(args.query)s.query=args.query;
+          const size=s.query.limit;
+          const start=direction.seek??(direction==="next"?s.rowStart+s.rows.length:direction==="previous"?Math.max(0,s.rowStart-size):0);
+          if(start>=205)throw {kind:"read",message:"That page is outside the current table rows."};
+          if(direction==="refresh")delete s.rowCount;
+          s.rowStart=start;s.page=1+Math.floor(start/size);s.hasPrevious=start>0;s.hasNext=start+size<205;
+          s.rows=Array.from({length:Math.min(size,205-start)},(_,i)=>row(start+i+1));
+          s.version++;
+          return structuredClone(s);
+        }
         if(args.query) s.query=args.query;
         s.page=args.direction==="next"?2:1;s.hasNext=s.page===1;s.hasPrevious=s.page===2;
         if(f.wide) projectWide(s,args.columns??s.columns.map(field=>field.name));
-        else {s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");}
+        else if(!f.wideEditable){s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");}
       } else if(op==="stage"){
         const before=args.rowIndex===null?s.draft.row:s.rows[args.rowIndex];
         s.draft={row:structuredClone(before),column:args.columnIndex,proposed:structuredClone(args.proposed),reviewId:null,sql:null,bindings:[]};s.receipt=null;
@@ -91,7 +128,7 @@ function tableHost() {
             if(row)for(const field of change.fields)row[field.column]=field.value;
           }
           const affectedRows=s.batch.changes.length;
-          s.receipt={state:"committed",reviewId:args.reviewId,affectedRows,message:"Saved "+affectedRows+" rows."};
+          s.receipt={state:"committed",reviewId:args.reviewId,affectedRows,message:"Saved "+affectedRows+(affectedRows===1?" row.":" rows.")};
           s.batch=null;
         } else {
         if(args.reviewId!==s.draft.reviewId)throw "Stale review.";
@@ -105,7 +142,7 @@ function tableHost() {
       } else if(op==="resolve"){
         if(args.action==="rebase") {s.draft.row=s.receipt.current;s.draft.reviewId=null;s.draft.bindings=[];s.draft.sql=null;s.receipt=null;}
         else if(args.action==="archive") {s.draft=null;s.receipt.state="archived";}
-        else {s.draft=null;s.receipt=null;}
+        else {s.draft=null;s.batch=null;s.receipt=null;}
       } else if(op==="verify") {
         const r=s.receipt;r.verification=f.observation;r.verificationSession="independent-read-session";r.observed=f.observation!=="unavailable";
         r.current=["missing","unavailable"].includes(f.observation)?null:structuredClone(s.draft.row);
@@ -121,6 +158,45 @@ function tableHost() {
   };
 }
 
+async function numberedPager(browser,origin,watch) {
+  const page=await browser.newPage({viewport:{width:1100,height:700}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try {
+    await openMysqlCatalogSession(page,origin,"MariaDB");await page.evaluate(tableHost);
+    await page.evaluate(()=>Object.assign(window.mysqlData,{rich:true,pager:true,holdCount:true}));
+    await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    const pager=page.getByRole("group",{name:"Table pagination",exact:true});
+    const number=pager.getByRole("textbox",{name:"Page number",exact:true});
+    assert.ok(await button("Last row page").isDisabled());
+    await number.fill("2");await number.press("Enter");
+    await pager.getByText("101–200",{exact:true}).waitFor();
+    await button("Count matching rows").click();await button("Cancel count").press("Enter");
+    await button("Count matching rows").waitFor();
+    assert.ok(await number.evaluate(element=>element===document.activeElement),"Focus should move from Cancel count to Page number");
+    assert.ok(await button("Last row page").isDisabled());
+    await page.evaluate(()=>{ window.mysqlData.countError=true; });
+    await button("Count matching rows").press("Enter");
+    await page.getByText("Count timed out.",{exact:true}).waitFor();
+    assert.ok(await button("Count matching rows").evaluate(element=>element===document.activeElement),"A failed count should keep the retry button focused");
+    await button("Count matching rows").press("Enter");await pager.getByText("101–200 of 205",{exact:true}).waitFor();
+    assert.ok(await number.evaluate(element=>element===document.activeElement),"Focus should move from Count matching rows to Page number");
+    await button("Last row page").click();await pager.getByText("201–205 of 205",{exact:true}).waitFor();
+    await button("First row page").click();await pager.getByText("1–100 of 205",{exact:true}).waitFor();
+    await number.fill("4");await button("Go to page").click();
+    await pager.getByRole("alert").getByText("That page is past the counted rows.").waitFor();
+    await button("Refresh rows").click();await button("Count matching rows").waitFor();
+    await page.evaluate(()=>{ window.mysqlData.holdCount=true; });
+    await button("Count matching rows").press("Enter");await button("Counting rows…").waitFor();
+    await page.waitForFunction(()=>typeof window.mysqlData.finishCount==="function");
+    const inspect=button("Inspect value");
+    await inspect.focus();
+    await page.evaluate(()=>window.mysqlData.finishCount());
+    await pager.getByText("1–100 of 205",{exact:true}).waitFor();
+    assert.ok(await inspect.evaluate(element=>element===document.activeElement),"Completing a count should respect focus moved outside the pager");
+    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.filter(c=>c.args.direction?.seek).map(c=>c.args.direction.seek)),[100,200]);
+  } finally {await page.close();}
+}
+
 async function wideColumns(browser,origin,watch) {
   const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
   const button=name=>page.getByRole("button",{name,exact:true});
@@ -131,17 +207,73 @@ async function wideColumns(browser,origin,watch) {
     await button("Browse objects").click();
     await button("Inspect table fixture_type_samples").click();
     await button("Open Table Data").click();
-    await button("Columns (64 of 66)").click();
+    await button("Columns (384 of 386)").click();
     const dialog=page.getByRole("dialog",{name:"Choose columns",exact:true});
     assert.ok(await dialog.getByRole("checkbox",{name:"id",exact:true}).isDisabled());
     await dialog.getByRole("button",{name:"Clear selection",exact:true}).click();
-    await dialog.getByRole("searchbox",{name:"Search columns",exact:true}).fill("c65");
-    await dialog.getByRole("checkbox",{name:"c65",exact:true}).check();
+    await dialog.getByRole("searchbox",{name:"Search columns",exact:true}).fill("c385");
+    await dialog.getByRole("checkbox",{name:"c385",exact:true}).check();
     await dialog.getByRole("button",{name:"Apply columns",exact:true}).click();
-    await button("Columns (2 of 66)").waitFor();
-    await page.getByRole("gridcell",{name:/^c65, row 1, .*9007199254740993/}).waitFor();
+    await button("Columns (2 of 386)").waitFor();
+    await page.getByRole("gridcell",{name:/^c385, row 1, .*9007199254740993/}).waitFor();
     assert.ok(await button("Edit value").isDisabled());
-    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="page").at(-1).args.columns),["id","c65"]);
+    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="page").at(-1).args.columns),["id","c385"]);
+  } finally {await page.close();}
+}
+
+async function wideEditableColumns(browser,origin,watch) {
+  const page=await browser.newPage({viewport:{width:1440,height:900}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try {
+    await openMysqlCatalogSession(page,origin,"MariaDB","ds_table_writer","production");
+    await page.evaluate(tableHost);
+    await page.evaluate(()=>Object.assign(window.mysqlData,{rich:true,wideEditable:true}));
+    await button("Browse objects").click();
+    await button("Inspect table fixture_type_samples").click();
+    await button("Open Table Data").click();
+    const key=page.getByRole("gridcell",{name:"id, row 1, 1",exact:true});
+    const before=await key.boundingBox();
+    assert(before);
+    const jump=page.getByLabel("Jump to column",{exact:true});
+    await jump.fill("field_299");await button("Go").click();
+    const late=page.getByRole("gridcell",{name:"field_299, row 1, 300",exact:true});
+    await late.waitFor();
+    assert.equal(await key.getAttribute("data-pinned"),"true");
+    const after=await key.boundingBox();
+    assert(after && Math.abs(before.x-after.x)<=2,"Primary key moved while jumping across the column window");
+    assert.equal(await page.getByRole("grid",{name:"Table data rows"}).getAttribute("aria-colcount"),"301");
+    const width=page.getByRole("separator",{name:"Resize field_299",exact:true});
+    const startingWidth=Number(await width.getAttribute("aria-valuenow"));
+    await width.press("ArrowRight");
+    assert.equal(Number(await width.getAttribute("aria-valuenow")),startingWidth+16);
+    await button("Column actions for field_299").click();
+    await page.getByRole("menuitem",{name:"Pin column",exact:true}).click();
+    assert.equal(await late.getAttribute("data-pinned"),"true");
+    await late.dblclick();const input=page.getByRole("textbox",{name:"Value for field_299",exact:true});
+    await input.fill("9007199254740993");
+    await input.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+s":"Control+s");
+    const review=page.getByRole("dialog",{name:"Review staged changes",exact:true});
+    await review.getByText("9007199254740993",{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="apply").length),0);
+    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.find(call=>call.op==="grid_stage").args.edit.field),
+      {column:299,value:{kind:"int64",value:"9007199254740993"}});
+    await review.getByRole("button",{name:"Save 1 row",exact:true}).click();
+    await page.getByRole("gridcell",{name:"field_299, row 1, 9007199254740993",exact:true}).waitFor();
+    await button("Insert row").click();
+    const insert=page.getByRole("dialog",{name:"Insert row",exact:true});
+    const find=insert.getByRole("searchbox",{name:"Find an insert field",exact:true});
+    await find.fill("field_299");
+    await find.press("Enter");
+    const lateField=insert.getByRole("textbox",{name:"field_299 value",exact:true});
+    assert(await lateField.evaluate(input=>input===document.activeElement));
+    await lateField.fill("9007199254740993");
+    await insert.getByRole("button",{name:/^Set /}).click();
+    await find.clear();
+    assert.equal(await insert.getByRole("textbox",{name:"field_299 value",exact:true}).inputValue(),"9007199254740993");
+    await insert.getByRole("button",{name:"Review insert",exact:true}).click();
+    await insert.getByText("Enter a value for id.",{exact:true}).waitFor();
+    await insert.getByRole("button",{name:"Cancel",exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.args.edit?.kind==="insert").length),0);
   } finally {await page.close();}
 }
 
@@ -154,38 +286,127 @@ async function gridBatch(browser,origin,watch,family) {
     await page.evaluate(tableHost);
     await page.evaluate(()=>window.mysqlData.rich=true);
     await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    const count=op=>page.evaluate(op=>window.mysqlData.calls.filter(call=>call.op===op).length,op);
+    const size=page.getByRole("combobox",{name:"Rows per page",exact:true});
+    assert.equal(await size.inputValue(),"100");
+    await size.selectOption("500");
+    await page.waitForFunction(()=>window.mysqlData.calls.some(call=>call.args.query?.limit===500));
+    const connectionTab=page.getByRole("tab",{name:"Connection",exact:true});
+    const firstKey=page.getByRole("gridcell",{name:"id, row 1, 1",exact:true});
+    await page.evaluate(()=>window.mysqlData.hold="page");
+    await firstKey.press("PageDown");
+    await page.waitForFunction(()=>typeof window.mysqlData.release==="function");
+    await connectionTab.focus();
+    await page.evaluate(()=>window.mysqlData.release());
+    const nextKey=page.getByRole("gridcell",{name:"id, row 1, 3",exact:true});
+    await nextKey.waitFor();
+    assert(await connectionTab.evaluate(tab=>tab===document.activeElement));
+    await nextKey.press("PageUp");
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="id, row 1, 1");
     await cell("local_time",1).press("F2");
-    const timestamp=page.getByRole("textbox",{name:"Edit local_time",exact:true});
+    const timestamp=page.getByRole("textbox",{name:"Value for local_time",exact:true});
     await timestamp.fill("2026-12-05 01:02:03.123456");
     await timestamp.press("Enter");
-    await page.waitForFunction(()=>document.activeElement?.getAttribute("data-cell")==="1-4");
-    await cell("notes",2).dblclick();
-    const text=page.getByRole("textbox",{name:"Edit notes",exact:true});
-    await text.fill("line 1\nline 2");await text.press("Tab");
-    await button("Save 2 rows").waitFor();
-    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="grid_stage").at(-1).args.edit.field.value.value),"line 1\nline 2");
-    await button("Review changes").click();
-    const review=page.getByRole("dialog",{name:"Review staged changes"});
-    await review.getByText("2026-12-05 01:02:03.123456",{exact:true}).waitFor();
-    await review.getByRole("button",{name:"Back to data"}).click();
-    await page.evaluate(()=>window.mysqlData.drop="apply");
-    await button("Save 2 rows").click();
-    await button("Check change status").click();
-    await page.getByRole("status").getByText("Saved 2 rows.",{exact:true}).waitFor();
-    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="apply").length),1);
+    await timestamp.press("Tab");
+    assert.equal(await count("grid_stage"),0);
+    assert.equal(await count("apply"),0);
+    assert(await button("Refresh rows").isDisabled());
+    const dataTab=page.getByRole("tab",{name:"Table Data",exact:true});
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();
+    await dataTab.click();
+    assert.equal(await timestamp.inputValue(),"2026-12-05 01:02:03.123456");
+    await button("Save cell").click();
+    await page.getByText("Saved 1 row.",{exact:true}).waitFor();
+    assert.equal(await count("apply"),1);
+    assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
 
+    await cell("notes",2).dblclick();
+    const text=page.getByRole("textbox",{name:"Value for notes",exact:true});
+    await text.fill("line 1\nline 2");
+    await dataTab.focus();
+    await page.keyboard.press("Control+s");
+    await text.focus();
+    for(const modifiers of [{shiftKey:true},{altKey:true},{metaKey:true},{repeat:true},{isComposing:true}]){
+      await text.dispatchEvent("keydown",{key:"s",ctrlKey:true,...modifiers});
+    }
+    await page.evaluate(()=>Object.defineProperty(document,"hasFocus",{value:()=>false,configurable:true}));
+    try {
+      await text.dispatchEvent("keydown",{key:"Enter",ctrlKey:true});
+    } finally {
+      await page.evaluate(()=>delete document.hasFocus);
+    }
+    assert.equal(await count("grid_stage"),1);
+    assert.equal(await count("apply"),1);
+    await page.evaluate(()=>window.mysqlData.drop="apply");
+    await text.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+s":"Control+s");
+    await button("Check change status").click();
+    await page.getByText("Saved 1 row.",{exact:true}).waitFor();
+    assert.equal(await count("apply"),2);
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="grid_stage").at(-1).args.edit.field.value.value),"line 1\nline 2");
+
+    await cell("notes",1).click();
+    await button("Delete row").click();
+    const deletion=page.getByRole("dialog",{name:"Stage row deletion?",exact:true});
+    await deletion.getByText("datastratum_fixture.fixture_type_samples · id = 1",{exact:true}).waitFor();
+    await deletion.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByRole("checkbox",{name:"Select current page",exact:true}).check();
     await button("Delete selected (2)").click();
     await button("Stage deletion").click();
-    await page.getByRole("button",{name:"Undo deletion",exact:true}).first().click();
-    await button("Save 1 row").waitFor();
-    await button("Filter").click();await button("Add filter").click();
-    await page.getByRole("combobox",{name:"Filter column 1"}).selectOption("5");
+    await button("Review changes").click();
+    const review=page.getByRole("dialog",{name:"Review staged changes"});
+    await review.getByRole("button",{name:"Save 2 rows"}).waitFor();
+    assert.equal(await count("apply"),2);
+    await review.getByRole("button",{name:"Back to data"}).click();
+    await button("Discard changes").click();
+
+    await cell("notes",2).dblclick();
+    await text.fill("retain the verified capture");
+    await page.evaluate(()=>window.mysqlData.hold="review");
+    await button("Save cell").click();
+    await page.waitForFunction(()=>typeof window.mysqlData.release==="function");
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();
+    await page.evaluate(()=>window.mysqlData.release());
+    await dataTab.click();
+    await button("Review changes").waitFor();
+    assert.equal(await count("apply"),2);
+    await button("Discard change").click();
+
+    const beforeInsert=await count("apply");
+    const insert=page.getByRole("dialog",{name:"Insert row",exact:true});
+    await button("Insert row").click();
+    await insert.getByRole("textbox",{name:"id value",exact:true}).fill("10");
+    await insert.getByRole("textbox",{name:"unsigned_value value",exact:true}).fill("18446744073709551615");
+    await insert.getByRole("textbox",{name:"exact_value value",exact:true}).fill("12345678901234567890.123456789012345679");
+    await insert.getByRole("textbox",{name:"local_time value",exact:true}).fill("2026-12-10 16:45:01.123456");
+    const notes=insert.getByRole("group",{name:"Input mode for notes",exact:true});
+    await notes.getByRole("button",{name:"SQL NULL",exact:true}).click();
+    await notes.getByRole("button",{name:"Empty text",exact:true}).click();
+    await insert.getByRole("button",{name:"Review insert",exact:true}).click();
+    await review.getByRole("button",{name:"Save 1 row",exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.mysqlData.calls.findLast(call=>call.args.edit?.kind==="insert").args.edit.fields),[
+      {column:0,value:{kind:"int64",value:"10"}},
+      {column:1,value:{kind:"uint64",value:"18446744073709551615"}},
+      {column:2,value:{kind:"decimal",value:"12345678901234567890.123456789012345679"}},
+      {column:4,value:{kind:"temporal",value:"2026-12-10 16:45:01.123456"}},
+      {column:5,value:{kind:"text",value:""}},
+    ]);
+    assert.equal(await count("apply"),beforeInsert);
+    await review.getByRole("button",{name:"Back to data",exact:true}).click();
+    await button("Discard change").click();
+
+    await button("Filter").click();
+    await button("Filter column 1").click();
+    const columnSearch=page.getByRole("combobox",{name:"Search filter column 1",exact:true});
+    await columnSearch.fill("notes");await columnSearch.press("Enter");
     await page.getByRole("combobox",{name:"Filter operator 1"}).selectOption("contains");
     await page.getByRole("textbox",{name:"Filter value 1"}).fill("%_");
     await button("Apply filter").click();
     await page.waitForFunction(()=>window.mysqlData.calls.some(call=>call.args.query?.filters[0]?.operator==="contains"));
     assert.equal(await page.evaluate(()=>window.mysqlData.calls.find(call=>call.args.query?.filters[0]?.operator==="contains").args.query.filters[0].value.value),"%_");
+    await button("Close Table Data").click();
+    await page.getByRole("tab",{name:"Database catalog",exact:true}).click();
+    await button("Open Table Data").click();
+    await page.waitForFunction(()=>document.querySelector(".table-data-pager select")?.value==="500");
   } finally {await page.close();}
 }
 
@@ -307,33 +528,50 @@ async function readScopes(browser,origin,watch) {
     await open({incomplete:false,sample:true,rich:true});
     await page.getByText("Best-effort paging",{exact:true}).waitFor();
     await page.getByText("This table has no declared primary key. Row changes are disabled.",{exact:true}).waitFor();
-    await page.getByRole("group",{name:"2 rows · Page 1",exact:true}).waitFor();
+    await page.getByRole("group",{name:"Table pagination",exact:true}).getByText("Page 1",{exact:true}).waitFor();
     for(const label of ["Edit value","Insert row","Delete row"]) assert.ok(await button(label).isDisabled());
     assert.equal(await page.getByRole("checkbox",{name:"Select current page",exact:true}).count(),0);
     await button("Next row page").click();
-    await page.getByRole("group",{name:"1 row · Page 2",exact:true}).waitFor();
+    await page.getByRole("group",{name:"Table pagination",exact:true}).getByText("Page 2",{exact:true}).waitFor();
     await button("Previous row page").click();
-    await page.getByRole("group",{name:"2 rows · Page 1",exact:true}).waitFor();
-    await button("Filter").click();await button("Add filter").click();
-    await page.getByRole("combobox",{name:"Filter column 1"}).selectOption("5");
+    await page.getByRole("group",{name:"Table pagination",exact:true}).getByText("Page 1",{exact:true}).waitFor();
+    await button("Filter").click();
+    await button("Filter column 1").click();
+    const columnSearch=page.getByRole("combobox",{name:"Search filter column 1",exact:true});
+    await columnSearch.fill("notes");await columnSearch.press("Enter");
     await page.getByRole("combobox",{name:"Filter operator 1"}).selectOption("contains");
     await page.getByRole("textbox",{name:"Filter value 1"}).fill("%_");
     await button("Apply filter").click();
-    await button("Sort").click();await button("Add sort column").click();
-    await page.getByRole("combobox",{name:"Sort column 1"}).selectOption("2");
-    await page.getByRole("combobox",{name:"Sort direction 1"}).selectOption("desc");
+    await button("Sort").click();
+    await button("Sort column 1").click();
+    await page.getByRole("combobox",{name:"Search sort column 1",exact:true}).fill("exact_value");
+    await page.getByRole("option",{name:/^exact_value /}).click();
+    await button("↓ Descending").click();
     await button("Apply sort").click();
     const query=await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="page").at(-1).args.query);
     assert.equal(query.filters[0].value.value,"%_");
     assert.equal(query.order[0].descending,true);
     await button("Close Table Data").click();await open({sample:false,rich:false,noRead:true});await page.getByText("Read denied · 1142 · SQLSTATE 42000",{exact:true}).waitFor();
     assert.equal(await page.getByRole("gridcell").count(),0);assert.ok(await button("Edit value").isDisabled());
+    assert.equal(await page.locator(".mt-pager:visible").count(),0);
+    await button("Close Table Data").click();
+    await open({rich:true,noRead:false,closedRead:true});
+    await page.getByText("Table connection lost.",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("group",{name:"Table pagination"}).count(),0);
+    for(const action of ["Refresh rows","Sort","Filter","Insert row"]) assert.ok(await button(action).isDisabled());
+    await set({closedRead:false});
+    await button("Open fresh Table Data").click();
+    await page.getByRole("group",{name:"Table pagination",exact:true}).waitFor();
+    await page.getByRole("gridcell",{name:/^id, row 1,/}).waitFor();
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="fresh").length),1);
   } finally {await page.close();}
 }
 export async function verifyMysqlTable(browser,origin,watch,capture) {
   for(const family of ["MySQL","MariaDB"]) await exercise(browser,origin,watch,family,capture);
   for(const family of ["MySQL","MariaDB"]) await gridBatch(browser,origin,watch,family);
   await wideColumns(browser,origin,watch);
+  await wideEditableColumns(browser,origin,watch);
   await readScopes(browser,origin,watch);
-  console.log("MySQL and MariaDB Table Data passed · normal catalog entry, precision, stage, conflict, reviewed writes, independent verification, late replies and seven viewport sizes");
+  await numberedPager(browser,origin,watch);
+  console.log("MySQL and MariaDB Table Data passed · catalog entry, exact cell saves, guarded review, 300-column production-labeled grid, paging preferences, conflict and independent verification");
 }

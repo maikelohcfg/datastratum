@@ -119,9 +119,42 @@ impl Slot {
             ) || g.can_open()
         })
     }
+
+    pub(super) fn available_operation(&self, clock: &Clock, now: Now) -> Option<&'static str> {
+        let grant = self.grant.as_ref()?;
+        if grant.review.is_none() || clock.remaining(&grant.deadline, now) == 0 {
+            return None;
+        }
+        if grant.view.status == "active" {
+            Some("explain_query")
+        } else if grant.can_open() {
+            Some("open_in_editor")
+        } else {
+            None
+        }
+    }
 }
 
 impl Registry {
+    pub(super) fn pause_query(&mut self, session: &str) {
+        let pending = self
+            .queries
+            .get(session)
+            .and_then(|slot| slot.grant.as_ref())
+            .filter(|grant| grant.open.is_some())
+            .map(|grant| grant.view.id.clone());
+        if let Some(id) = pending {
+            self.receipt_warning |= self
+                .end_query(
+                    session,
+                    &id,
+                    "changed",
+                    "Unsent editor handoff withdrawn on assistant pause",
+                )
+                .is_err();
+        }
+    }
+
     pub(super) fn query_view(&self, owner: &str) -> Option<McpQueryGrant> {
         self.sessions
             .iter()

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { multiHost } from "./multi-connection-browser.mjs";
 
+async function chooseDatabase(workspace, side, label, database) {
+  await workspace.getByLabel(`${side} connection`, { exact: true }).selectOption({ label });
+  await workspace.getByLabel(`${side} database`, { exact: true }).selectOption(database);
+}
+
 function movementHost() {
   const original = window.__TAURI_INTERNALS__.invoke;
   const calls = window.movementCalls = [];
@@ -202,7 +207,7 @@ function movementHost() {
 
 async function checkSavedSetup(page, copy, button) {
   await page.reload();
-  await button("Transfer data…").click();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   await copy.getByLabel("Saved setup").selectOption({ label: "Refresh orders_staging · 4 tables" });
   const source = copy.getByLabel(/Setup source connection/);
   const destination = copy.getByLabel(/Setup destination connection/);
@@ -272,9 +277,9 @@ async function checkSavedSetup(page, copy, button) {
 async function checkTwentyTableSetup(page, copy, button) {
   await page.evaluate(() => sessionStorage.setItem("twenty-table-fixture", "1"));
   await page.reload();
-  await button("Transfer data…").click();
-  await copy.getByLabel("Source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
-  await copy.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
+  await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
+  await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
   await button("Select matching", copy).click();
   await copy.getByLabel("Default write mode").selectOption("insert_missing");
   for (const name of ["quality_19", "quality_20"]) {
@@ -290,7 +295,7 @@ async function checkTwentyTableSetup(page, copy, button) {
   await button("Save setup", copy).click();
   await copy.getByText("Saved “Refresh orders_staging”.").waitFor();
   await page.reload();
-  await button("Transfer data…").click();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   await copy.getByLabel("Saved setup").selectOption({ label: "Refresh orders_staging · 20 tables" });
   await button("Load setup", copy).click();
   await copy.getByText("20 selected", { exact: true }).waitFor();
@@ -330,7 +335,7 @@ async function checkTwentyTableSetup(page, copy, button) {
 
   await page.evaluate(() => sessionStorage.setItem("repair-reconnect", "1"));
   await page.reload();
-  await button("Transfer data…").click();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   await copy.getByRole("region", { name: "Recent operation receipts" }).getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).last().click();
   await button(repairName, tableReceipts).click();
   await repair.getByLabel("Resume source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
@@ -362,9 +367,9 @@ async function checkTwentyTableSetup(page, copy, button) {
 
 async function checkTransferWarnings(page, copy, button) {
   await page.reload();
-  await button("Transfer data…").click();
-  await copy.getByLabel("Source connection").selectOption({ label: "Warehouse · warehouse · MySQL" });
-  await copy.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
+  await chooseDatabase(copy, "Source", "Warehouse · MySQL", "warehouse");
+  await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
   await copy.getByRole("checkbox", { name: "warehouse.quality_01", exact: true }).check();
   await button("Review transfer", copy).click();
   const reviewFailure = `Source table metadata exceeds the review limit for ${["database", "schema", "table", "constraint"].map(name => name.padEnd(128, "_")).join(".")}. Review a narrower source table.`;
@@ -381,7 +386,7 @@ async function checkTransferWarnings(page, copy, button) {
   await copy.getByRole("heading", { name: "Failed", exact: true }).waitFor();
   await copy.getByRole("table", { name: "Table receipts" }).getByText(message, { exact: true }).waitFor();
   await page.reload();
-  await button("Transfer data…").click();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   await copy.getByRole("button", { name: /Warehouse → Orders prod.*Failed/ }).click();
   await copy.getByRole("heading", { name: "Failed", exact: true }).waitFor();
   await copy.locator("p").filter({ hasText: message }).waitFor();
@@ -396,11 +401,11 @@ export async function verifyDataMovement(browser, origin, watch) {
   const button = (name, within = page) => within.getByRole("button", { name, exact: true });
   const copy = page.getByRole("region", { name: "Transfer data", exact: true });
   const count = command => page.evaluate(command => window.movementCalls.filter(call => call.command === command).length, command);
-  const openCopy = () => button("Transfer data…").click();
+  const openCopy = () => page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
   try {
     await page.goto(origin);
     await openCopy();
-    await copy.getByLabel("Source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
+    await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
     const search = copy.getByLabel("Search source tables");
     const checkbox = name => copy.getByRole("checkbox", { name, exact: true });
     const pair = name => button(`Mapping for ${name}`, copy);
@@ -417,7 +422,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     assert.equal(await copy.getByText("4 selected", { exact: true }).count(), 1);
     const parquet = copy.getByLabel("Destination connection").locator("option").filter({ hasText: "Parquet is a read-only source." });
     assert.equal(await parquet.evaluate(option => option.disabled), true);
-    await copy.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+    await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
     await copy.getByLabel("Default write mode").selectOption("upsert");
     await pair("public.invoices").click();
     await copy.getByLabel("Destination action").selectOption("copy");
@@ -552,8 +557,8 @@ export async function verifyDataMovement(browser, origin, watch) {
       { label: "Cache", database: "0", engine: "Redis", object: "0.keys", wording: /Replace the entire value and absolute expiry/ },
     ]) {
       await openCopy();
-      await copy.getByLabel("Source connection").selectOption({ label: `${fixture.label} Development · ${fixture.database} · ${fixture.engine}` });
-      await copy.getByLabel("Destination connection").selectOption({ label: `${fixture.label} Staging · ${fixture.database} · ${fixture.engine}` });
+      await chooseDatabase(copy, "Source", `${fixture.label} Development · ${fixture.engine}`, fixture.database);
+      await chooseDatabase(copy, "Destination", `${fixture.label} Staging · ${fixture.engine}`, fixture.database);
       await checkbox(fixture.object).check();
       await copy.getByLabel("Default write mode").selectOption("upsert");
       await button("Review transfer", copy).click();
@@ -573,7 +578,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     const migration = page.getByRole("region", { name: "Migrate schema and data", exact: true });
     await migration.getByLabel("Add a source object").selectOption({ label: "public.items" });
     assert.match(await migration.getByLabel("Source connection").locator("option:checked").innerText(), /Orders dev/);
-    await migration.getByLabel("Destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+    await chooseDatabase(migration, "Destination", "Orders prod · PostgreSQL", "orders");
     await migration.getByLabel("Destination namespace").fill("archive");
     await button("Review migration", migration).click();
     await migration.getByText("Create table archive.items", { exact: true }).click();
@@ -582,5 +587,176 @@ export async function verifyDataMovement(browser, origin, watch) {
     await checkTwentyTableSetup(page, copy, button);
     await checkTransferWarnings(page, copy, button);
   } finally { await page.close(); }
+  await verifyLiveTransferConnections(browser, origin, watch);
+  await verifyDatabasePicker(browser, origin, watch);
   console.log("Data movement renderer passed · catalog search, write policies, alternative match keys, approval focus, dark layout, native effects, partial receipts, resume and schema migration.");
+}
+
+async function verifyDatabasePicker(browser, origin, watch) {
+  const page = await browser.newPage();
+  watch(page);
+  await page.addInitScript({ content: `window.hostBlankFixture = true; window.hostTransferMariaDb = true; (${multiHost.toString()})();` });
+  try {
+    await page.goto(origin);
+    const explorer = page.getByRole("complementary", { name: "Explorer", exact: true });
+    await explorer.getByRole("button", { name: "Transfer data…", exact: true }).click();
+    const copy = page.getByRole("region", { name: "Transfer data", exact: true });
+    const source = copy.getByLabel("Source connection", { exact: true });
+    const destination = copy.getByLabel("Destination connection", { exact: true });
+    const sourceDatabase = copy.getByLabel("Source database", { exact: true });
+    const destinationDatabase = copy.getByLabel("Destination database", { exact: true });
+    const calls = command => page.evaluate(command => window.host.calls.filter(call => call.cmd === command), command);
+    const saved = { label: "Quality-local · MariaDB" };
+    await source.locator("option", { hasText: saved.label }).waitFor({ state: "attached" });
+    assert.equal((await calls("profile_connect_saved")).length, 0);
+    assert.equal(await sourceDatabase.isDisabled(), true);
+    assert.equal(await destinationDatabase.isDisabled(), true);
+    await source.selectOption(saved);
+    await destination.selectOption(saved);
+    await page.waitForFunction(() => typeof window.host.releaseSavedConnection === "function");
+    await copy.getByText("Opening connection…", { exact: true }).nth(1).waitFor();
+    assert.equal((await calls("profile_connect_saved")).length, 1);
+    await page.evaluate(() => window.host.releaseSavedConnection());
+    await sourceDatabase.locator("option[value=quality]").waitFor({ state: "attached" });
+    assert.equal(await sourceDatabase.inputValue(), "");
+    assert.equal((await calls("workspace_open_database")).length, 0);
+    assert.equal((await calls("data_movement_objects")).length, 0, "the server-only receipt cannot be used as a database catalog");
+
+    await sourceDatabase.selectOption("slow");
+    await page.waitForFunction(() => typeof window.releaseSlow === "function");
+    await sourceDatabase.selectOption("quality");
+    await copy.getByRole("checkbox", { name: "quality.items", exact: true }).check();
+    await page.evaluate(() => window.releaseSlow());
+    await sourceDatabase.locator("option[value=slow]").waitFor({ state: "attached" });
+    assert.equal(await sourceDatabase.inputValue(), "quality");
+    assert.equal(await source.locator("option", { hasText: saved.label }).count(), 1, "child sessions share one connection choice");
+    assert.equal(await destinationDatabase.inputValue(), "");
+    const destinationPanel = copy.locator(".xf-origin.to");
+    await destinationPanel.getByText("This login cannot list every database.", { exact: true }).waitFor();
+    await destinationPanel.getByRole("button", { name: "Enter database name…", exact: true }).click();
+    await destinationPanel.getByLabel("Destination database name", { exact: true }).fill("archive_quality");
+    await destinationPanel.getByRole("button", { name: "Use database", exact: true }).click();
+    await copy.getByRole("button", { name: "Mapping for quality.items", exact: true }).waitFor();
+    assert.equal(await destinationDatabase.inputValue(), "archive_quality");
+    assert.equal(await copy.getByRole("checkbox", { name: "quality.items", exact: true }).isChecked(), true);
+    assert.equal((await calls("profile_connect_saved")).length, 1);
+    const sessions = await page.evaluate(() => Object.fromEntries([...window.host.spaces].map(([workspace, entry]) => [entry.current.target?.database,
+      { workspaceId: workspace, sessionId: entry.current.target?.sessionId }])));
+    const catalogs = (await calls("data_movement_objects")).map(call => call.args.endpoint);
+    assert.ok(catalogs.some(endpoint => endpoint.sessionId === sessions.quality.sessionId));
+    assert.ok(catalogs.some(endpoint => endpoint.sessionId === sessions.archive_quality.sessionId));
+    assert.ok(catalogs.every(endpoint => [sessions.quality.sessionId, sessions.archive_quality.sessionId].includes(endpoint.sessionId)));
+    assert.equal((await calls("data_movement_start")).length, 0);
+  } finally { await page.close(); }
+}
+
+async function verifyLiveTransferConnections(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  await page.addInitScript({ content: `window.hostSavedFixture = true; (${multiHost.toString()})();` });
+  try {
+    const explorer = page.getByRole("complementary", { name: "Explorer", exact: true });
+    const copy = page.getByRole("region", { name: "Transfer data", exact: true });
+    const actions = name => explorer.getByRole("button", { name: "Actions for " + name, exact: true });
+    const menu = name => page.getByRole("menuitem", { name, exact: true });
+    const calls = command => page.evaluate(command => window.host.calls.filter(call => call.cmd === command), command);
+    await page.goto(origin);
+    const saved = explorer.getByRole("button", { name: "Connect to Archive", exact: true });
+    await saved.focus();
+    assert.equal((await calls("profile_connect_saved")).length, 0);
+    await saved.press("Shift+F10");
+    await menu("Rename…").click();
+    const rename = page.getByRole("dialog", { name: "Rename connection" });
+    await rename.getByLabel("Connection name").fill("Archive copy");
+    await rename.getByRole("button", { name: "Rename", exact: true }).click();
+    await explorer.getByRole("button", { name: "Connect to Archive copy", exact: true }).waitFor();
+    assert.equal((await calls("profile_rename")).at(-1).args.revision, 1);
+
+    await explorer.getByRole("button", { name: "Transfer data…", exact: true }).click();
+    const source = copy.getByLabel("Source connection");
+    const destination = copy.getByLabel("Destination connection");
+    const sourceTable = copy.getByRole("checkbox", { name: "public.items", exact: true });
+    assert.equal(await copy.getByLabel("Source database", { exact: true }).isDisabled(), true);
+    assert.equal((await calls("data_movement_objects")).length, 0);
+    await chooseDatabase(copy, "Source", "Orders dev · PostgreSQL", "orders");
+    await sourceTable.check();
+    await chooseDatabase(copy, "Destination", "Orders prod · PostgreSQL", "orders");
+    await copy.getByLabel("Default write mode").selectOption("insert_missing");
+    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    await copy.getByLabel("Destination action").selectOption("create");
+    await copy.getByLabel("New table name").fill("selected_items");
+    await destination.selectOption({ label: "Archive copy · PostgreSQL" });
+    const destinationDatabase = copy.getByLabel("Destination database", { exact: true });
+    await destinationDatabase.locator("option", { hasText: "archive" }).waitFor({ state: "attached" });
+    assert.equal(await destinationDatabase.inputValue(), "");
+    assert.equal((await calls("profile_connect_saved")).length, 1);
+    assert.equal((await calls("profile_connect_saved"))[0].args.revision, 2);
+    assert.equal(await sourceTable.isChecked(), true);
+    assert.equal((await calls("data_movement_objects")).some(call => call.args.endpoint.sessionId.startsWith("saved-session-")), false);
+    await destination.selectOption({ label: "Orders prod · PostgreSQL" });
+    await destinationDatabase.selectOption("orders");
+    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    assert.equal(await copy.getByLabel("New table name").inputValue(), "selected_items");
+    await actions("Archive copy").click();
+    assert.equal(await page.getByRole("menuitem", { name: /Remove saved connection/ }).getAttribute("aria-disabled"), "true");
+    await page.keyboard.press("Escape");
+
+    await page.evaluate(() => {
+      window.host.holdClose = true;
+      window.host.holdEndpointRead = true;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await page.waitForFunction(() => typeof window.host.releaseEndpointRead === "function");
+    const readsBeforeClose = (await calls("data_movement_endpoints")).length;
+    await actions("Orders prod").click();
+    await menu("Disconnect").click();
+    await page.getByRole("dialog", { name: "Disconnect Orders prod?" }).getByRole("button", { name: "Disconnect", exact: true }).click();
+    await page.waitForFunction(() => typeof window.host.releaseClose === "function");
+    const review = copy.getByRole("button", { name: "Review transfer", exact: true });
+    assert.equal(await review.isDisabled(), true);
+    assert.equal(await copy.getByRole("button", { name: "Refresh connections", exact: true }).isDisabled(), true);
+    assert.equal((await calls("data_movement_endpoints")).length, readsBeforeClose);
+
+    await page.evaluate(() => window.host.releaseClose());
+    await copy.getByText(/The selected destination disconnected/).waitFor();
+    assert.ok((await calls("data_movement_endpoints")).length > readsBeforeClose);
+    await page.evaluate(() => window.host.releaseEndpointRead());
+    await page.waitForFunction(() => window.host.staleEndpointsReturned);
+    assert.match(await destination.locator("option:checked").innerText(), /Orders prod/);
+    assert.equal(await destination.locator("option", { hasText: "Orders prod" }).count(), 1);
+    assert.equal(await destinationDatabase.inputValue(), "");
+    assert.equal(await review.isDisabled(), true);
+
+    await copy.getByRole("button", { name: "Reconnect", exact: true }).click();
+    await destinationDatabase.locator("option[value=orders]").waitFor({ state: "attached" });
+    await page.getByText("Disconnected Orders prod.", { exact: false }).waitFor({ state: "hidden" });
+    assert.equal(await destinationDatabase.inputValue(), "");
+    assert.equal(await review.isDisabled(), true);
+    await destinationDatabase.selectOption("orders");
+    await copy.getByRole("button", { name: "Mapping for public.items" }).click();
+    assert.equal(await sourceTable.isChecked(), true);
+    assert.equal(await copy.getByLabel("New table name").inputValue(), "selected_items");
+    assert.equal(await copy.getByLabel("Default write mode").inputValue(), "insert_missing");
+    assert.equal((await calls("data_movement_start")).length, 0);
+
+    await source.selectOption({ label: "Credential required · PostgreSQL" });
+    await copy.getByRole("alert").filter({ hasText: "Use native entry to attach a credential for this target." }).waitFor();
+    await copy.getByRole("button", { name: "Edit profile…", exact: true }).click();
+    const edit = page.getByRole("dialog", { name: "Edit connection" });
+    await edit.getByText("Use native entry to attach a credential for this target.", { exact: true }).waitFor();
+    assert.equal((await calls("profile_credential")).length, 0);
+    await edit.getByRole("button", { name: "Close connection setup" }).click();
+    await copy.waitFor();
+    await actions("Credential required").click();
+    await menu("Remove saved connection…").click();
+    const remove = page.getByRole("dialog", { name: "Remove saved connection?" });
+    await remove.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal((await calls("profile_remove")).length, 0);
+    await actions("Credential required").click();
+    await menu("Remove saved connection…").click();
+    await remove.getByRole("button", { name: "Remove saved connection", exact: true }).click();
+    await explorer.getByRole("button", { name: "Connect to Credential required", exact: true }).waitFor({ state: "detached" });
+    assert.equal((await calls("profile_remove")).length, 1);
+    assert.equal((await calls("workspace_close")).length, 1);
+  } finally { await page.close(); }
 }

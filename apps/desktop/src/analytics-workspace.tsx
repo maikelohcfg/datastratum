@@ -1,5 +1,5 @@
-import { RailBrand } from "./brand";
-import {ShortcutPreferences,shortcutAria,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import { useLocalNavigation } from "./workbench-navigation";
+import {shortcutAria,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import {useCallback,useContext,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from "react";
 import { WorkspaceKey } from "./native";
 import {analytics,analyticsError,type AnalyticsConfig,type AnalyticsDataset,type AnalyticsDefinition,type AnalyticsReview,
@@ -155,20 +155,18 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
   const restored=snapshot?.definition;
   const showDetail=(dataset:AnalyticsDataset)=>{setDialog({kind:"detail",dataset});if(isCompact())setSide(false);};
   const closeDialog=()=>{if(!pending){setDialog(null);setModalError("");}};
-  const title=workspaceId?"Local analytics":"Analytics";
+  const title="Join DuckDB & Parquet";
   const completedCopy=job?.operation==="copy" && job.state==="completed"?snapshot?.datasets.find(d=>d.kind===job.kind):null;
   const jobNote=job?.message || (completedCopy?`Copied ${completedCopy.rows} rows into ${completedCopy.alias}. The source file was released.`:
     job?.state==="cancelled"?"Operation cancelled.":job?.state==="failed"?"The operation failed.":null);
+  const localNav = useLocalNavigation(!shared, side, setSide, { unavailable: "Configure the join in this workspace or open a separate SQL connection." });
   return <>{!documentOpen && !shared && <div className="window-workspace-empty"><h2>Local analytics</h2><button className="text-action" onClick={reopen}>Open local analytics</button></div>}
-    <div className="workbench analytics-shell" hidden={!documentOpen} data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
-    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
-      <button className="rail-button" aria-pressed={side} aria-controls="analytics-nav" onClick={showSide}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    <ShortcutPreferences/></nav>
+    <div ref={localNav.root} className="workbench analytics-shell" hidden={!documentOpen} data-shared-explorer={!!shared && !side} style={{"--side-width":side?"214px":"0px"} as CSSProperties}>
+    {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/> Local workspace</span><div className="header-actions">
-        <button className="icon-button" aria-label="Toggle Explorer" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="analytics-nav" aria-expanded={side} onClick={showSide}><Icon name="side"/></button></div></header>
-    <aside className="side-panel" id="analytics-nav" hidden={!side} aria-label="Workspace navigation">
+        <button className="icon-button" aria-label="Toggle Explorer" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="analytics-nav" aria-expanded={shared?.explorerOpen ?? side} onClick={shared ? shared.toggleExplorer : showSide}><Icon name="side"/></button></div></header>
+    <aside className="side-panel" id="analytics-nav" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <>
       <div className="side-heading"><h1>Explorer</h1></div><h2 className="side-section">Analytics</h2>
       <div className="an-project"><span className="server-icon"><Icon name="workspace"/></span><div><b>Local analytics</b><small>DuckDB · In memory</small></div></div>
       {workspaceId ? snapshot?.datasets.length?snapshot.datasets.map(d=><button key={d.kind} className="tree-item an-nav-copy" onClick={()=>showDetail(d)} disabled={!!unconfirmed}>
@@ -178,13 +176,13 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
       {!definitions.length && !listError && <p className="an-side-note">None saved</p>}
       {definitions.map(d=><button key={d.id} className="tree-item" disabled={pending || !!workspaceId} onClick={()=>open(d.id)}><Icon name="code"/><bdi>{d.name}</bdi></button>)}
       {listError && <p className="an-side-note" role="alert">{listError} <button className="text-action" onClick={()=>void loadDefinitions()}>Retry definitions</button></p>}
-    </aside>
-    <main className="workspace-main" aria-label="DuckDB local analytics">{documentOpen && <DocumentTabs label="Documents"><div className="table-doc-tab">
+    </>}</aside>
+    <main className="workspace-main" aria-label="DuckDB local analytics">{localNav.notice}{documentOpen && <DocumentTabs label="Documents"><div className="table-doc-tab">
       <button id="analytics-tab" className="editor-tab an-tab" role="tab" aria-selected tabIndex={0}><Icon name="activity"/>Local analytics</button>
       {(shared || workspaceId) && <button className="table-close-tab" data-keep-workspace aria-label="Close local analytics" disabled={pending} onClick={exit}><Icon name="close"/></button>}
       </div></DocumentTabs>}
       <div className="an-body">
-        <header className="an-header"><div><p className="an-crumb">Local workspace <span>/</span> Analytics</p><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
+        <header className="an-header"><div><p className="an-crumb">Local workspace</p><h1 ref={heading} tabIndex={-1}>{title}</h1><p>Join local copies and chart grouped totals.</p></div>
           <div className="an-actions">{workspaceId?<><button className="an-button" disabled={busy||!output} onClick={()=>{setModalError("");setDialog({kind:"save"});}}>Save definition</button>
             <button className="an-button quiet" disabled={pending || active} onClick={()=>setDialog({kind:"close"})}>Close workspace</button></>:
             <button className="an-button quiet" disabled={pending} onClick={exit}>Back to Explorer</button>}</div>

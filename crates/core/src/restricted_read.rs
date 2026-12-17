@@ -7,6 +7,8 @@ use crate::{Column, Row};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+pub mod approved;
+
 /// Foundation §5.2: AI results return at most 200 rows within 30 seconds.
 pub const RESTRICTED_READ_MAX_ROWS: u32 = 200;
 pub const RESTRICTED_READ_MAX_SECONDS: u32 = 30;
@@ -97,8 +99,8 @@ pub struct RestrictedIdentity {
     /// outside the read-only transaction (bounded sample in `write_privileges`).
     pub can_write: bool,
     pub write_privileges: Vec<String>,
-    /// Other roles this login may assume. A statement can switch to them, so
-    /// their privileges are part of the effective authority.
+    /// Other roles this login may assume. Reviewed elevated reads disable
+    /// role changes and use a restricted SELECT grammar.
     pub assumable_roles: Vec<String>,
     /// Submitted SQL could cancel or end other sessions of the same login
     /// (PostgreSQL `pg_cancel_backend`/`pg_terminate_backend` are executable).
@@ -108,8 +110,8 @@ pub struct RestrictedIdentity {
     /// replication and binlog monitoring privileges, or SELECT on all
     /// databases or on `mysql`, `sys` or `performance_schema`; PostgreSQL
     /// `pg_read_all_stats`, `pg_monitor`, or SELECT on `pg_authid`,
-    /// `pg_shadow` or `pg_user_mapping`, as `pg_read_all_data` grants). Such
-    /// a login cannot run restricted reads.
+    /// `pg_shadow` or `pg_user_mapping`, as `pg_read_all_data` grants).
+    /// Such a login needs explicit approval and restricted SELECT.
     pub reads_other_sessions: bool,
 }
 

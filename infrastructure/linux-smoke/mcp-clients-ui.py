@@ -155,7 +155,8 @@ class Surface(transfer.TransferSurface):
         finally:
             secret[:] = bytes(len(secret))
         self.press("orders")
-        self.press("External clients")
+        self.key_action("Find a command")
+        self.key_action("App access (MCP)")
 
         config = self.read_config()
         client = ExternalClient(config)

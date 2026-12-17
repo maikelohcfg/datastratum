@@ -1,6 +1,8 @@
 pub(crate) mod tree;
 
-use crate::{Session, ToSql, TransactionStatus, Transport, cancel_backend};
+use crate::{
+    Session, ToSql, TransactionStatus, Transport, acknowledged_user_cancel, cancel_backend,
+};
 use datastratum_core::EditorPlanNode;
 use datastratum_sql_text::Statement;
 use std::future::Future;
@@ -124,10 +126,7 @@ async fn cancellable<T>(
     );
     if signal.is_ok()
         && let Ok(Err(error)) = reply
-        && let Some(db) = error.as_db_error()
-        && db.code().code() == "57014"
-        && db.routine() == Some("ProcessInterrupts")
-        && db.message() == "canceling statement due to user request"
+        && acknowledged_user_cancel(&error)
     {
         return Err(EstimateError::Cancelled(Some("57014".into())));
     }

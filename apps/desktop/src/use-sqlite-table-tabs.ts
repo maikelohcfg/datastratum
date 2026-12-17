@@ -28,7 +28,7 @@ export function useSqliteTableTabs(file:FileReceipt, available:boolean, retired:
       return list.map(d=>d===existing?{snapshot:s,atRisk,busy:working}:d);
     });
   },[]);
-  async function open(selection:TableSelection, explorer=false) {
+  async function open(selection:TableSelection, explorer=false, stillCurrent?:()=>boolean) {
     if(gate.current || !available || !explorer && (panel!=="catalog" || selected.current?.objectId!==selection.objectId)) return;
     const existing=docs.find(d=>d.snapshot.objectName===selection.name && d.snapshot.schemaVersion===selection.schemaVersion &&
       d.snapshot.receipt?.state!=="outcome_unknown" && !["closed","changed"].includes(d.snapshot.readError?.kind??""));
@@ -39,7 +39,7 @@ export function useSqliteTableTabs(file:FileReceipt, available:boolean, retired:
     try {
       const s=checkedData(await sqliteTable.open(file.sessionId,selection,job.id),{sessionId:file.sessionId,requestId:job.id,
         access:file.access,objectName:selection.name,objectKind:selection.kind,schemaVersion:selection.schemaVersion});
-      if(!mounted.current || issued!==generation.current || !current.current.available || !explorer && (selected.current?.pageId!==selection.pageId || selected.current.objectId!==selection.objectId) || document.querySelector("dialog[open]")) {
+      if(!mounted.current || issued!==generation.current || stillCurrent?.() === false || !current.current.available || !explorer && (selected.current?.pageId!==selection.pageId || selected.current.objectId!==selection.objectId) || document.querySelector("dialog[open]")) {
         await sqliteTable.close({sessionId:file.sessionId,dataId:s.dataId});return;
       }
       setDocs(prev=>prev.some(d=>d.snapshot.dataId===s.dataId) ? prev : [...prev,{snapshot:s,atRisk:false,busy:false}]);
@@ -60,7 +60,7 @@ export function useSqliteTableTabs(file:FileReceipt, available:boolean, retired:
       if(mounted.current){setError(tableError(cause));if((cause as Partial<EditorCloseError>|null)?.kind==="released")remove();}
     } finally {gate.current=false;if(mounted.current)setBusy(false);}
   }
-  return {docs,busy,error,review,selectionChanged,update,open,openExplorer:(s:TableSelection)=>open(s,true),close,cancelClose:()=>setReview(null),
+  return {docs,busy,error,review,selectionChanged,update,open,openExplorer:(s:TableSelection, stillCurrent?:()=>boolean)=>open(s,true,stillCurrent),close,cancelClose:()=>setReview(null),
     askClose:(doc:DataTab)=>{if(!gate.current && !doc.busy){if(doc.atRisk)setReview(doc);else void close(doc);}},
     atRisk:docs.some(d=>d.atRisk)};
 }

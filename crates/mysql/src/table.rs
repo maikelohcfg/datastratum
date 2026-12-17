@@ -6,15 +6,18 @@ mod movement;
 mod rows;
 mod schema;
 
-use super::{CatalogObject, Error, Failure, Family, IO_TIMEOUT, MysqlConnection, Report};
+use super::{
+    CatalogObject, EditorCancel, EditorFailure, Error, Failure, Family, IO_TIMEOUT,
+    MysqlConnection, Report,
+};
 pub use batch::{TableGridApply, TableGridBatch, TableGridEvidence};
 use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
-pub use grid::TableGridCursor;
+pub use grid::{TABLE_GRID_SEEK_LIMIT, TableGridCursor};
 pub use movement::{
     INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey, MovementIndex,
     MovementTable, MovementWrite,
 };
-pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_COLUMNS;
+pub const TABLE_GRID_COLUMN_LIMIT: usize = schema::MAX_GRID_COLUMNS;
 use mysql_async::{Conn, prelude::Queryable};
 use rows::rows;
 use schema::{Shape, quoted};
@@ -25,6 +28,7 @@ use tokio::time::timeout;
 pub enum TableFailure {
     Invalid,
     Denied,
+    Cancelled,
     Changed,
     Limit,
     Connection,
@@ -37,6 +41,7 @@ pub struct TableError {
     pub code: Option<u16>,
     pub sqlstate: Option<String>,
     movement_read_limit: Option<MovementReadLimit>,
+    read_deadline: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +71,7 @@ impl From<TableFailure> for TableError {
             code: None,
             sqlstate: None,
             movement_read_limit: None,
+            read_deadline: false,
         }
     }
 }
@@ -83,11 +89,17 @@ impl From<mysql_async::Error> for TableError {
             code: safe.code,
             sqlstate: safe.sqlstate,
             movement_read_limit: None,
+            read_deadline: false,
         }
     }
 }
 impl fmt::Display for TableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.read_deadline {
+            return f.write_str(
+                "The row read exceeded the response deadline. The Table Data session ended.",
+            );
+        }
         if let Some(limit) = &self.movement_read_limit {
             return match limit {
                 MovementReadLimit::Cell { column, bytes } => {
@@ -112,6 +124,7 @@ impl fmt::Display for TableError {
                 "The selected row, field, cursor or proposed value is invalid."
             }
             TableFailure::Denied => "The account lacks the required table privilege.",
+            TableFailure::Cancelled => "The database interrupted the table read.",
             TableFailure::Changed => "The table definition, connection or saved target changed.",
             TableFailure::Limit => "The table data exceeds the supported metadata or value budget.",
             TableFailure::Connection => {
@@ -305,12 +318,24 @@ impl MysqlConnection {
             .ok_or_else(|| TableFailure::Changed.into())
     }
     async fn table_begin(&mut self, write: bool) -> Res<()> {
+        self.table_begin_with_snapshot(write, false).await
+    }
+    async fn table_begin_with_snapshot(&mut self, write: bool, consistent_page: bool) -> Res<()> {
         if !self.usable {
             return Err(TableFailure::Connection.into());
         }
         // An interrupted future leaves the socket quarantined, even before its pending await resumes.
         self.usable = false;
         command(&mut self.conn, "SET SESSION time_zone='+00:00'").await?;
+        if consistent_page {
+            // Applies only to the next transaction, so guarded writes and
+            // legacy reads retain their original session isolation.
+            command(
+                &mut self.conn,
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            )
+            .await?;
+        }
         let sql = if write {
             "START TRANSACTION READ WRITE"
         } else {
@@ -368,17 +393,110 @@ impl MysqlConnection {
         after: Option<&TableGridCursor>,
         columns: Option<&[String]>,
     ) -> Res<TablePage> {
+        self.table_grid_window(object, query, after, None, columns, query.limit.into())
+            .await
+    }
+
+    pub async fn table_grid_count(
+        &mut self,
+        object: &CatalogObject,
+        query: &TableQuery,
+        columns: Option<&[String]>,
+        cancellation: Option<(&EditorCancel, uuid::Uuid)>,
+    ) -> Res<u64> {
         if columns.is_some_and(|columns| columns.len() > TABLE_GRID_COLUMN_LIMIT) {
             return Err(TableFailure::Invalid.into());
         }
         let db = self.table_database()?.to_owned();
-        let source = self.table_source();
         self.table_begin(false).await?;
+        let mut prepared = None;
         let result = bounded(async {
+            let (shape, _) =
+                Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
+            let (sql, parameters) = grid::count_statement(&shape, query)?;
+            if let Some((cancel, operation)) = cancellation {
+                let marker = cancel.marker(operation).ok_or(TableFailure::Invalid)?;
+                prepared = Some(self.conn.prep(format!("{marker}{sql}")).await?);
+                cancel.dispatch(operation).map_err(|err| {
+                    if err.kind == EditorFailure::Interrupted {
+                        TableFailure::Cancelled
+                    } else {
+                        TableFailure::Invalid
+                    }
+                })?;
+            }
+            let value = if let Some(statement) = prepared.as_ref() {
+                self.conn.exec_first(statement, parameters).await?
+            } else {
+                self.conn.exec_first(sql, parameters).await?
+            };
+            value.ok_or_else(|| TableFailure::Unavailable.into())
+        })
+        .await;
+        let (unconfirmed, cancelled) = if let Some((cancel, operation)) = cancellation {
+            cancel.settle(operation).await
+        } else {
+            (false, false)
+        };
+        if unconfirmed
+            || result
+                .as_ref()
+                .is_err_and(|err| err.kind == TableFailure::Connection)
+        {
+            return Err(TableFailure::Connection.into());
+        }
+        if let Some(statement) = prepared {
+            bounded(async { self.conn.close(statement).await.map_err(Into::into) }).await?;
+        }
+        self.table_rollback().await.map_err(|mut err| {
+            err.kind = TableFailure::Connection;
+            err
+        })?;
+        result.map_err(|mut err| {
+            if cancelled && err.code == Some(1317) {
+                err.kind = TableFailure::Cancelled;
+            }
+            err
+        })
+    }
+
+    pub fn table_count_cancel_handle(&self) -> EditorCancel {
+        EditorCancel::for_connection(self)
+    }
+
+    pub async fn table_grid_window(
+        &mut self,
+        object: &CatalogObject,
+        query: &TableQuery,
+        after: Option<&TableGridCursor>,
+        seek: Option<usize>,
+        columns: Option<&[String]>,
+        remaining_rows: usize,
+    ) -> Res<TablePage> {
+        if columns.is_some_and(|columns| columns.len() > TABLE_GRID_COLUMN_LIMIT)
+            || remaining_rows == 0
+            || remaining_rows > usize::from(query.limit)
+            || (seek.is_some() && after.is_some())
+        {
+            return Err(TableFailure::Invalid.into());
+        }
+        let db = self.table_database()?.to_owned();
+        let source = self.table_source();
+        self.table_begin_with_snapshot(false, object.engine.as_deref() == Some("InnoDB"))
+            .await?;
+        let result = timeout(IO_TIMEOUT, async {
             let (shape, column_options) =
                 Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
-            let (rows, grid_next) =
-                grid::page(&mut self.conn, &source, &shape, query, after).await?;
+            let (rows, grid_next) = grid::page(
+                &mut self.conn,
+                &source,
+                &shape,
+                query,
+                after,
+                seek,
+                remaining_rows,
+            )
+            .await?;
             Ok(TablePage {
                 columns: shape.grid_columns(),
                 column_options,
@@ -391,8 +509,29 @@ impl MysqlConnection {
                 source,
             })
         })
-        .await;
-        self.table_rollback().await?;
+        .await
+        .unwrap_or_else(|_| {
+            Err(TableError {
+                read_deadline: true,
+                ..TableFailure::Connection.into()
+            })
+        });
+        // A dropped request can leave a response pending on the wire. Do not
+        // send another command on a socket whose protocol state is uncertain.
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind == TableFailure::Connection)
+        {
+            return result;
+        }
+        if let Err(rollback) = self.table_rollback().await {
+            let mut error = result
+                .err()
+                .filter(|error| error.code.is_some())
+                .unwrap_or(rollback);
+            error.kind = TableFailure::Connection;
+            return Err(error);
+        }
         result
     }
 
@@ -422,13 +561,8 @@ impl MysqlConnection {
     ) -> Res<Option<Vec<Option<Value>>>> {
         self.table_begin(false).await?;
         let result = bounded(async {
-            let shape = Shape::load(
-                &mut self.conn,
-                &review.shape.db,
-                &review.shape.object,
-                self.report.family,
-            )
-            .await?;
+            let shape =
+                Shape::reload_grid_edit(&mut self.conn, &review.shape, self.report.family).await?;
             if !shape.same_definition(&review.shape) {
                 return Err(TableFailure::Changed.into());
             }
@@ -458,13 +592,8 @@ impl MysqlConnection {
         }
         self.table_begin(true).await?;
         let changed = bounded(async {
-            let shape = Shape::load(
-                &mut self.conn,
-                &review.shape.db,
-                &review.shape.object,
-                self.report.family,
-            )
-            .await?;
+            let shape =
+                Shape::reload_grid_edit(&mut self.conn, &review.shape, self.report.family).await?;
             if !shape.same_definition(&review.shape) {
                 return Err(TableFailure::Changed.into());
             }

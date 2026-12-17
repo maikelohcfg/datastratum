@@ -1,61 +1,26 @@
-import { useState } from "react";
 import type { MysqlGridChange, MysqlGridFieldEdit, MysqlTableResolution, MysqlTableSnapshot } from "../../../packages/contracts/src/index";
-import { GridValueInput } from "./grid-edit-controls";
+import { GridInsertForm } from "./grid-insert-form";
 import { dataValue, mysqlGridKind, typedTableInput } from "./mysql-table-native";
 import { rowTitle } from "./mysql-table-sheets";
 import type { Target } from "./native";
 import { TableDialog } from "./table-forms";
 
-export function MysqlGridInsert({snapshot, busy, problem, close, stage}: {
+export function MysqlGridInsert({snapshot, busy, problem, close, stage, database}: {
   snapshot: MysqlTableSnapshot; busy: boolean; problem: string; close: () => void;
-  stage: (fields: MysqlGridFieldEdit[]) => void;
+  stage: (fields: MysqlGridFieldEdit[]) => void; database: string;
 }) {
-  const [values, setValues] = useState<Record<number, { mode: "omit" | "value" | "null"; text: string }>>({});
-  const [validation, setValidation] = useState("");
-  const fields = snapshot.columns.map((field, column) => ({ field, column })).filter(({ field }) => field.insertable);
-  function handleInsert() {
-    const proposed: MysqlGridFieldEdit[] = [];
-    for (const { field, column } of fields) {
-      const value = values[column];
-      if (!value || value.mode === "omit") {
-        if (field.nullable || field.hasDefault) continue;
-        setValidation("Enter a value for " + field.name + ".");
-        return;
-      }
-      const typed = typedTableInput(field, value.text, value.mode === "null");
-      if (!typed) {
-        setValidation("Enter a valid " + field.nativeType + " value for " + field.name + ".");
-        return;
-      }
-      proposed.push({ column, value: typed });
-    }
-    stage(proposed);
-  }
-  return <TableDialog title="Insert row" subtitle={snapshot.objectName} close={close} className="mt-sheet" footer={<>
-    <button className="mc-button" disabled={busy} onClick={close}>Cancel</button>
-    <button className="mc-button primary" disabled={busy} onClick={handleInsert}>Stage insert</button>
-  </>}>
-    <div className="td-fields">{fields.map(({ field, column }) => {
-      const value = values[column] ?? { mode: "omit", text: "" };
-      return <div className="td-field" key={column}>
-        <strong>{field.name} <small>{field.nativeType}</small></strong>
-        <select aria-label={"Input mode for " + field.name} value={value.mode} disabled={busy}
-          onChange={event => {
-            const mode = event.target.value as typeof value.mode;
-            setValues({ ...values, [column]: { ...value, mode } });
-            setValidation("");
-          }}>
-          <option value="omit">{field.hasDefault ? "Use database default" : "Omit field"}</option>
-          <option value="value">Value</option>
-          {field.nullable && <option value="null">SQL NULL</option>}
-        </select>
-        {value.mode === "value" && <GridValueInput label={field.name + " value"} nativeType={field.nativeType}
-          kind={mysqlGridKind(field)} options={field.options} value={value.text} disabled={busy}
-          onChange={text => { setValues({ ...values, [column]: { ...value, text } }); setValidation(""); }}/>}
-      </div>;
-    })}</div>
-    {(validation || problem) && <p role="alert" className="mt-problem">{validation || problem}</p>}
-  </TableDialog>;
+  const columns = snapshot.columns.flatMap((field, number) => field.insertable ? [{
+    ...field, number, kind: mysqlGridKind(field), emptyText: field.editKind === "text" ||
+      field.editKind === "enum" && field.options.includes(""),
+    accepts: (text: string) => typedTableInput(field, text, false) !== null,
+  }] : []);
+  return <GridInsertForm columns={columns} subtitle={database + "." + snapshot.objectName} busy={busy} problem={problem}
+    close={close} save={fields => {
+      const typed = fields.map(({column, value}) => ({
+        column, value: typedTableInput(snapshot.columns[column], value ?? "", value === null),
+      }));
+      if (typed.every((field): field is MysqlGridFieldEdit => field.value !== null)) stage(typed);
+    }}/>;
 }
 
 const observationLabel = {
@@ -83,9 +48,10 @@ function ChangeValues({snapshot, change, current}: {
   </table></div>;
 }
 
-export function MysqlGridReview({snapshot, target, outcome, busy, problem, close, apply, resolve, verify}: {
+export function MysqlGridReview({snapshot, target, outcome, busy, problem, close, apply, resolve, verify, remove}: {
   snapshot: MysqlTableSnapshot; target: Target; outcome: boolean; busy: boolean; problem: string;
   close: () => void; apply: () => void; resolve: (action: MysqlTableResolution) => void; verify: () => void;
+  remove: (change: MysqlGridChange) => void;
 }) {
   const batch = snapshot.batch, receipt = snapshot.receipt;
   if (!batch || outcome && !receipt) return null;
@@ -121,6 +87,8 @@ export function MysqlGridReview({snapshot, target, outcome, busy, problem, close
         {!!observed && <p>{observationLabel[observed.state]}</p>}
         {!change.fields.length && change.action === "insert" ? <p>Use database defaults.</p>
           : <ChangeValues snapshot={snapshot} change={change} current={(conflicted ? receipt?.current : observed?.current) ?? undefined}/>}
+        {!outcome && <button className="text-action" disabled={busy} onClick={()=>remove(change)}>
+          {change.action==="delete"?"Undo deletion":"Remove change"}</button>}
         {!outcome && change.sql && <details><summary>Statement and bound values</summary><pre>{change.sql}</pre>
           <ol className="mt-bindings">{change.bindings.map((binding, index) => <li key={index}>{dataValue(binding,true)}</li>)}</ol>
         </details>}

@@ -24,7 +24,13 @@ const PENDING: &str = "3b5e4c9f-2d0e-4f70-9b8c-6d4e3f2a1b0c";
 fn large_sql_result() -> String {
     let cell = "x".repeat(1000);
     let rows: Vec<Value> = (0..250)
-        .map(|i| json!([{"kind":"text","value":format!("{i}{cell}")}]))
+        .map(|i| {
+            json!([
+                {"kind":"text","value":format!("{i}{cell}")},
+                {"kind":"int64","value":"9007199254740993"},
+                {"kind":"decimal","value":"12345678901234567890.123456789012345678"}
+            ])
+        })
         .collect();
     json!({"result":RESULT,"status":"released","rows":rows}).to_string()
 }
@@ -58,6 +64,8 @@ struct Fixture {
     pending: Notify,
     release: Notify,
     sql_receipts: Mutex<Vec<String>>,
+    sql_discovery_calls: Mutex<Vec<(Option<String>, Option<u16>)>>,
+    assistant_calls: Mutex<Vec<Value>>,
 }
 impl Default for Fixture {
     fn default() -> Self {
@@ -75,6 +83,8 @@ impl Default for Fixture {
             pending: Notify::new(),
             release: Notify::new(),
             sql_receipts: Mutex::default(),
+            sql_discovery_calls: Mutex::default(),
+            assistant_calls: Mutex::default(),
         }
     }
 }
@@ -96,15 +106,113 @@ impl Broker for Fixture {
     }
     async fn catalog(
         &self,
-        _: &str,
+        session: &str,
         tool: CatalogTool,
         send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> Result<(), Denial> {
-        if matches!(tool, CatalogTool::Connections) && send("{\"connections\":[]}") {
-            Ok(())
-        } else {
-            Err(Denial::new("permission_denied"))
+        self.check_session(session)?;
+        let body = match tool {
+            CatalogTool::Connections => r#"{"connections":[]}"#.to_owned(),
+            CatalogTool::Capabilities { connection }
+            | CatalogTool::Objects { connection }
+            | CatalogTool::Relationships { connection }
+                if connection == GRANT =>
+            {
+                r#"{"route":"legacy_catalog"}"#.to_owned()
+            }
+            _ => return Err(Denial::new("permission_denied")),
+        };
+        send(&body)
+            .then_some(())
+            .ok_or(Denial::new("delivery_failed"))
+    }
+    async fn assistant(
+        &self,
+        session: &str,
+        tool: AssistantTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        self.check_session(session)?;
+        if tool
+            .connection()
+            .is_some_and(|connection| connection != GRANT)
+        {
+            return Err(Denial::new("permission_denied"));
         }
+        let name = tool.name();
+        self.assistant_calls
+            .lock()
+            .unwrap()
+            .push(serde_json::to_value(&tool).unwrap());
+        let body = match tool {
+            AssistantTool::GetSessionContext { after, limit } => {
+                if after.as_deref().is_some_and(|id| id != GRANT) {
+                    return Err(Denial::new("scope_changed"));
+                }
+                let mut body = json!({
+                    "connections":[{
+                        "connection":if after.is_some() { RESULT } else { GRANT },
+                        "operations":["list_objects","propose_index"],
+                        "catalogScope":{"policy":"selectedObjects","namespaces":["sample"]},"sqlGrant":null
+                    }],
+                    "sqlGrants":[{"grant":RESULT,"database":"reporting"}],
+                    "legacyDiscovery":["list_row_read_grants","list_query_grants","list_comparison_grants","list_change_grants"],
+                    "legacyOperations":["describe_object","execute_read_query","explain_query","compare_schemas","propose_data_changes"]
+                });
+                if after.is_none() && limit == Some(1) {
+                    body["nextAfter"] = json!(GRANT);
+                    body["truncated"] = json!(true);
+                }
+                body.to_string()
+            }
+            AssistantTool::ListDatabases { connection, after, limit } => {
+                if after.as_deref().is_some_and(|id| id != GRANT) {
+                    return Err(Denial::new("scope_changed"));
+                }
+                let mut body = json!({
+                    "operation":name,
+                    "databases":[{"connection":if after.is_some() { RESULT } else { GRANT }}]
+                });
+                if connection.is_none() && after.is_none() && limit == Some(1) {
+                    body["nextAfter"] = json!(GRANT);
+                    body["truncated"] = json!(true);
+                }
+                body.to_string()
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "oversized" => {
+                json!({"items":["A".repeat(MAX_ASSISTANT_RESPONSE)]}).to_string()
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "stale" => {
+                return Err(Denial::new("scope_changed"));
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "paused" => {
+                return Err(Denial::new("client_paused"));
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "different-window" => {
+                return Err(Denial::new("approval_wrong_window"));
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "large-page" => {
+                return Err(Denial::new("result_too_large"));
+            }
+            AssistantTool::SearchSchema { query, .. } if query == "unsupported" => {
+                return Err(Denial::new("operation_unsupported"));
+            }
+            AssistantTool::ListObjects { .. } => {
+                r#"{"items":[{"namespace":"sample","name":"order.é","kind":"table","estimatedRows":"18446744073709551615"}],"nextAfter":"next-fixture"}"#.into()
+            }
+            AssistantTool::ProposeIndex { .. }
+            | AssistantTool::ProposeMigration(_)
+            | AssistantTool::ProposeDataChanges(_)
+            | AssistantTool::OpenInEditor(_)
+            | AssistantTool::OpenTable(_)
+            | AssistantTool::OpenDiagram { .. } => {
+                json!({"request":PENDING,"status":"pending","operation":name}).to_string()
+            }
+            _ => json!({"operation":name}).to_string(),
+        };
+        send(&body)
+            .then_some(())
+            .ok_or(Denial::new("delivery_failed"))
     }
     async fn describe(&self, _: &str, request: Describe) -> Result<Pending, Denial> {
         if request.object != "\"odd.schema\".records"
@@ -216,6 +324,20 @@ impl Broker for Fixture {
         self.check_session(session)?;
         Ok(match request {
             SqlTool::Discover => json!({"grants":[{"grant":GRANT,"engine":"postgresql"}]}).to_string(),
+            SqlTool::DiscoverPage { after, limit } => {
+                self.sql_discovery_calls.lock().unwrap().push((after.clone(), limit));
+                if after.as_deref().is_some_and(|id| id != GRANT) {
+                    return Err(Denial::new("scope_changed"));
+                }
+                let mut body = json!({
+                    "grants":[{"grant":if after.is_some() { RESULT } else { GRANT },"engine":"postgresql"}]
+                });
+                if after.is_none() && limit == Some(1) {
+                    body["nextAfter"] = json!(GRANT);
+                    body["truncated"] = json!(true);
+                }
+                body.to_string()
+            }
             SqlTool::Execute { grant, sql } if grant == GRANT && sql == "SELECT large" => {
                 large_sql_result()
             }
@@ -411,8 +533,23 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     client.rpc("tools/list", json!({}), 2).await;
     let tools = client.read().await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
     for name in [
+        "describe_object",
+        "list_comparison_grants",
+        "compare_schemas",
+        "propose_migration",
+        "list_row_read_grants",
+        "execute_read_query",
+        "list_query_grants",
+        "explain_query",
+        "list_sql_grants",
+        "get_query_result",
+        "open_in_editor",
+        "list_change_grants",
+        "propose_data_changes",
+        "request_execution",
+        "get_approval_status",
+        "get_job_status",
         "list_connections",
         "get_connection_capabilities",
         "list_objects",
@@ -420,7 +557,6 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     ] {
         assert!(tools.iter().any(|t| t["name"] == name));
     }
-    assert_eq!(tools[0]["name"], "describe_object");
     let catalog = client.tool("list_connections", json!({})).await;
     assert_eq!(catalog["content"][0]["text"], "{\"connections\":[]}");
     assert_eq!(
@@ -1081,6 +1217,395 @@ async fn proposal_tools_only_forward_typed_values_and_opaque_receipts() {
             reply
         );
     }
+    client.close().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn assistant_discovery_navigation_and_approval_boundaries_over_stdio() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+
+    let init = client.initialize(json!({})).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    for required in [
+        "get_session_context",
+        "{grant, sql}",
+        "get_query_result",
+        "pending_approval",
+        "get_approval_status",
+        "pending_review",
+        "identical arguments once",
+        "human decision",
+        "default database",
+        "queryMode",
+        "restrictedSelect",
+        "rediscover handles on reconnect",
+        "legacyDiscovery",
+    ] {
+        assert!(instructions.contains(required));
+    }
+    client.initialized().await;
+    client.rpc("tools/list", json!({}), 2).await;
+    let listed = client.read().await;
+    let listed = listed["result"]["tools"].as_array().unwrap();
+    let tools: std::collections::BTreeSet<_> = listed
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools.len(), listed.len());
+    assert!(!tools.contains("approve") && !tools.contains("approve_request"));
+    assert!(listed.iter().all(|tool| {
+        tool["inputSchema"]["type"] == "object"
+            && tool["inputSchema"]["additionalProperties"] == false
+            && tool["annotations"]["readOnlyHint"].is_boolean()
+    }));
+
+    let context = client.tool("get_session_context", json!({})).await;
+    assert_eq!(
+        context["structuredContent"]["connections"][0]["connection"],
+        GRANT
+    );
+    assert!(context["structuredContent"]["connections"][0]["sqlGrant"].is_null());
+    assert_eq!(
+        context["structuredContent"]["connections"][0]["catalogScope"]["namespaces"],
+        json!(["sample"])
+    );
+    assert_eq!(
+        context["structuredContent"]["sqlGrants"][0]["grant"],
+        RESULT
+    );
+    assert_eq!(
+        context["structuredContent"]["sqlGrants"][0]["database"],
+        "reporting"
+    );
+    assert_eq!(
+        context["structuredContent"]["legacyDiscovery"][0],
+        "list_row_read_grants"
+    );
+    assert_eq!(
+        context["structuredContent"]["legacyOperations"][0],
+        "describe_object"
+    );
+
+    for legacy in [
+        "get_connection_capabilities",
+        "list_objects",
+        "get_relationships",
+    ] {
+        let response = client.tool(legacy, json!({"connection":GRANT})).await;
+        assert_eq!(response["structuredContent"]["route"], "legacy_catalog");
+        assert_eq!(
+            response["content"][0]["text"],
+            r#"{"route":"legacy_catalog"}"#
+        );
+    }
+    let page = client
+        .tool(
+            "list_objects",
+            json!({"connection":GRANT,"namespace":"sample","limit":25}),
+        )
+        .await;
+    assert_eq!(
+        page["structuredContent"]["items"][0]["estimatedRows"],
+        "18446744073709551615"
+    );
+    assert_eq!(page["structuredContent"]["nextAfter"], "next-fixture");
+    let next = client
+        .tool(
+            "list_objects",
+            json!({"connection":GRANT,"namespace":"sample","limit":25,"after":"next-fixture"}),
+        )
+        .await;
+    assert!(next["structuredContent"]["items"].is_array());
+
+    let object = json!({"namespace":"sample","name":"order.é","kind":"table"});
+    let target = json!({"connection":GRANT,"object":object});
+    for (name, arguments) in [
+        ("list_databases", json!({})),
+        ("describe_object", target.clone()),
+        ("get_indexes", target.clone()),
+        ("get_relationships", target.clone()),
+        ("get_index_usage", target.clone()),
+        ("get_table_statistics", target.clone()),
+        (
+            "get_object_ddl",
+            json!({"connection":GRANT,"object":object,"limit":3,"after":"2"}),
+        ),
+        ("get_table_health", target.clone()),
+        (
+            "get_active_queries",
+            json!({"connection":GRANT,"limit":null}),
+        ),
+        ("get_lock_waits", json!({"connection":GRANT,"limit":1})),
+        (
+            "search_schema",
+            json!({"connection":GRANT,"query":"order."}),
+        ),
+        (
+            "compare_schemas",
+            json!({"connection":GRANT,"reference":RESULT,"referenceNamespace":"other","object":object}),
+        ),
+    ] {
+        assert!(tools.contains(name));
+        let result = client.tool(name, arguments).await;
+        assert_eq!(
+            result["structuredContent"]["operation"], name,
+            "{name}: {result}"
+        );
+    }
+
+    let draft =
+        json!({"connection":GRANT,"sql":"SELECT 9007199254740993","reason":"Operator review"});
+    for (name, arguments) in [
+        ("open_table", target.clone()),
+        ("open_diagram", target.clone()),
+        ("open_in_editor", draft.clone()),
+        ("propose_migration", draft.clone()),
+        ("propose_data_changes", draft),
+        (
+            "propose_index",
+            json!({"connection":GRANT,"object":object,"name":"sample_index","columns":["id"],"reason":"Operator review"}),
+        ),
+    ] {
+        assert!(tools.contains(name));
+        let result = client.tool(name, arguments).await;
+        assert_eq!(
+            result["structuredContent"]["request"], PENDING,
+            "{name}: {result}"
+        );
+        assert_eq!(result["structuredContent"]["status"], "pending");
+        assert_eq!(result["structuredContent"]["operation"], name);
+    }
+    let approval = client
+        .tool("get_approval_status", json!({"approval":GRANT}))
+        .await;
+    assert!(
+        approval["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("approved")
+    );
+
+    let calls = broker.assistant_calls.lock().unwrap().len();
+    for (name, args) in [
+        ("get_session_context", json!({"client":"other"})),
+        ("list_objects", json!({"connection":GRANT,"limit":26})),
+        (
+            "list_objects",
+            json!({"connection":GRANT,"workspace":"other"}),
+        ),
+        (
+            "describe_object",
+            json!({"connection":GRANT,"object":object,"columns":["id"]}),
+        ),
+        (
+            "get_relationships",
+            json!({"connection":GRANT,"after":"missing_object"}),
+        ),
+        (
+            "compare_schemas",
+            json!({"connection":GRANT,"reference":GRANT}),
+        ),
+        (
+            "compare_schemas",
+            json!({"grant":GRANT,"connection":GRANT,"reference":RESULT}),
+        ),
+        (
+            "open_in_editor",
+            json!({"grant":GRANT,"connection":GRANT,"sql":"SELECT 1","reason":"draft"}),
+        ),
+        (
+            "propose_migration",
+            json!({"connection":GRANT,"sql":"SELECT 1","reason":"draft","approve":true}),
+        ),
+        (
+            "propose_data_changes",
+            json!({"grant":GRANT,"replacement":{"type":"text","value":""},"connection":GRANT}),
+        ),
+        (
+            "open_table",
+            json!({"connection":GRANT,"object":{"namespace":"sample","name":"orders","kind":"table","catalog":"other"}}),
+        ),
+    ] {
+        let result = client.tool(name, args).await;
+        assert_eq!(result["isError"], true, "{name}: {result}");
+        assert_eq!(result["structuredContent"]["code"], "invalid_arguments");
+        assert!(
+            result["structuredContent"]["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("tools/list")
+        );
+    }
+    assert_eq!(broker.assistant_calls.lock().unwrap().len(), calls);
+    let oversized = client
+        .tool(
+            "search_schema",
+            json!({"connection":GRANT,"query":"oversized"}),
+        )
+        .await;
+    assert_eq!(oversized["isError"], true);
+    assert_eq!(oversized["content"][0]["text"], "delivery_failed");
+    for (query, code, next_step) in [
+        ("stale", "scope_changed", "get_session_context"),
+        ("paused", "client_paused", "resume this assistant"),
+        (
+            "different-window",
+            "approval_wrong_window",
+            "same DataStratum window",
+        ),
+        ("large-page", "result_too_large", "smaller limit"),
+        (
+            "unsupported",
+            "operation_unsupported",
+            "get_connection_capabilities",
+        ),
+    ] {
+        let failure = client
+            .tool("search_schema", json!({"connection":GRANT,"query":query}))
+            .await;
+        assert_eq!(failure["content"][0]["text"], code);
+        assert!(
+            failure["structuredContent"]["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains(next_step)
+        );
+    }
+    assert!(client.tool("get_session_context", json!({})).await["structuredContent"].is_object());
+    client.close().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn discovery_pages_keep_legacy_defaults_and_reject_invalid_arguments() {
+    let path = state_path();
+    let broker = Arc::new(Fixture::default());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut client = Stdio::open(&path);
+
+    let init = client.initialize(json!({})).await;
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("first page of unfiltered list_databases"));
+    assert!(instructions.contains("explicitly consented"));
+    client.initialized().await;
+    client.rpc("tools/list", json!({}), 2).await;
+    let registration = client.read().await;
+    let tools = registration["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 33);
+    let tool_info = |name| tools.iter().find(|t| t["name"] == name).unwrap();
+    let schema = |name| &tool_info(name)["inputSchema"];
+    assert_eq!(
+        tool_info("get_session_context")["annotations"]["readOnlyHint"],
+        false
+    );
+    assert_eq!(
+        tool_info("list_databases")["annotations"]["readOnlyHint"],
+        false
+    );
+    assert_eq!(
+        tool_info("list_sql_grants")["annotations"]["readOnlyHint"],
+        true
+    );
+
+    for (tool, items, id) in [
+        ("get_session_context", "connections", "connection"),
+        ("list_databases", "databases", "connection"),
+        ("list_sql_grants", "grants", "grant"),
+    ] {
+        let input = schema(tool);
+        assert_eq!(input["additionalProperties"], false);
+        assert_eq!(input["required"], json!([]));
+        assert_eq!(input["properties"]["after"]["anyOf"][0]["format"], "uuid");
+        assert_eq!(input["properties"]["limit"]["anyOf"][0]["minimum"], 1);
+        assert_eq!(input["properties"]["limit"]["anyOf"][0]["maximum"], 25);
+        let full = client.tool(tool, json!({})).await;
+        assert_eq!(full["structuredContent"][items][0][id], GRANT);
+        assert!(full["structuredContent"].get("nextAfter").is_none());
+        assert!(full["structuredContent"].get("truncated").is_none());
+
+        let first = client.tool(tool, json!({"limit":1})).await;
+        let page = &first["structuredContent"];
+        assert_eq!(page[items][0][id], GRANT);
+        assert_eq!(page["nextAfter"], GRANT);
+        assert_eq!(page["truncated"], true);
+        assert_eq!(
+            serde_json::from_str::<Value>(first["content"][0]["text"].as_str().unwrap()).unwrap(),
+            *page,
+        );
+        let continuation = client
+            .tool(tool, json!({"after":page["nextAfter"],"limit":1}))
+            .await;
+        assert_eq!(continuation["structuredContent"][items][0][id], RESULT);
+        let bad_anchor = client.tool(tool, json!({"after":PENDING})).await;
+        assert_eq!(bad_anchor["structuredContent"]["code"], "scope_changed");
+
+        let before = (
+            broker.assistant_calls.lock().unwrap().len(),
+            broker.sql_discovery_calls.lock().unwrap().len(),
+        );
+        for arguments in [
+            json!({"after":"not-a-uuid"}),
+            json!({"after":GRANT.to_uppercase()}),
+            json!({"after":4}),
+            json!({"limit":0}),
+            json!({"limit":26}),
+            json!({"limit":-1}),
+            json!({"limit":1.5}),
+            json!({"limit":"1"}),
+            json!({"includeFuture":true}),
+        ] {
+            let denied = client.tool(tool, arguments).await;
+            assert_eq!(denied["isError"], true, "{tool}: {denied}");
+            assert_eq!(denied["structuredContent"]["code"], "invalid_arguments");
+        }
+        assert_eq!(
+            (
+                broker.assistant_calls.lock().unwrap().len(),
+                broker.sql_discovery_calls.lock().unwrap().len(),
+            ),
+            before,
+        );
+    }
+    let filtered = client
+        .tool(
+            "list_databases",
+            json!({"connection":GRANT,"after":null,"limit":25}),
+        )
+        .await;
+    assert_eq!(
+        filtered["structuredContent"]["databases"][0]["connection"],
+        GRANT
+    );
+    assert!(filtered["structuredContent"].get("nextAfter").is_none());
+    let default_sql_page = client
+        .tool("list_sql_grants", json!({"after":null,"limit":null}))
+        .await;
+    assert_eq!(
+        default_sql_page["structuredContent"]["grants"][0]["grant"],
+        GRANT
+    );
+    assert_eq!(
+        *broker.sql_discovery_calls.lock().unwrap(),
+        vec![
+            (None, Some(1)),
+            (Some(GRANT.into()), Some(1)),
+            (Some(PENDING.into()), None),
+            (None, None)
+        ],
+    );
+    assert_eq!(schema("list_connections")["properties"], json!({}));
+    assert_eq!(
+        client.tool("list_connections", json!({"limit":1})).await["isError"],
+        true
+    );
     client.close().await;
     server.abort();
 }

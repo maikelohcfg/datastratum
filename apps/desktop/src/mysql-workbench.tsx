@@ -1,10 +1,11 @@
+import { ConnectedHome } from "./workbench-home";
+import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import type { DiagramObjectRef } from "../../../packages/contracts/src/index";
 import { networkObject } from "./explorer-identity";
-import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
-import { RailBrand } from "./brand";
 import { CommandPalette } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
@@ -107,6 +108,19 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if (action.kind === "receipt") { showPanel("connection"); return true; }
     if (action.kind === "query" && action.sessionId !== target.sessionId) return true;
     if (!active || !hasDatabase) return false;
+    if (action.kind === "ai-handoff") {
+      if (!action.available()) return true;
+      const { sql, object, scope } = action.approval;
+      if (action.sessionId !== target.sessionId || scope.database !== target.database) return true;
+      if (sql !== null) {
+        if (!canOpen) action.fail("Finish opening the current editor before opening an assistant draft.");
+        else void queries.open(sql, action.available);
+      } else if (object && object.namespace === target.database) {
+        onBrowse();
+        void tables.openReviewed(object.name, object.kind === "view" ? "VIEW" : "BASE TABLE", action.available);
+      }
+      return true;
+    }
     if (action.kind === "catalog") { showPanel("catalog"); return true; }
     if (action.kind === "diagram") { showPanel("diagram"); return true; }
     if (action.kind === "diagram-object") {
@@ -117,19 +131,16 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     if (action.kind === "mysql-object") { onBrowse(); void tables.openExplorer(action.after, action.name, action.search); return true; }
     return false;
   });
-  return <div className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
-      <button className="rail-button" aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled={!queries.docs.length && !canOpen}
-        onClick={()=>queries.docs.length ? showPanel(queries.docs.at(-1)!.initial.editorId) : newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    <ShortcutPreferences/></nav>
+  const localNav = useLocalNavigation(!shared, side, setSide, { label: target.connectionName + " / " + target.database, newSql: canOpen ? newQuery : undefined, palette: () => setPalette(true), unavailable: "Open a database to start a SQL editor." });
+  return <div ref={localNav.root} className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>
+    {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} aria-haspopup="dialog" onClick={() => setPalette(true)}>
         <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
         <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="side"/></button></div>
     </header>
-    <aside id="mysql-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
+    <aside id="mysql-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>{localNav.panel || <>
       <SideHeading name="Explorer"><NewConnection profiles={profiles}/></SideHeading><h2 className="side-section">Connections</h2>
       <button className="tree-line connection-line" aria-controls="mysql-tree" aria-expanded={branch} onClick={() => setBranch(value => !value)}>
         <Icon name="chevron" className="branch-arrow"/><span className="server-icon"><Icon name="database"/></span>
@@ -144,8 +155,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         {hasDatabase && <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button>}
       </div>
       <SavedProfiles profiles={profiles} activeId={active ? target.connectionId : undefined}/>
-    </aside>
-    <main className="workspace-main" aria-label="Database workspace">
+    </>}</aside>
+    <main className="workspace-main" aria-label="Database workspace">{localNav.notice}
       <DocumentTabs label="Open documents" explorerObjects={new Map(tables.documents.map(({ snapshot }) => ["mysql-tab-" + snapshot.dataId, objectIdentity(snapshot.objectName)]))}>
         {receiptOpen && <span className="mysql-query-tab"><button className="editor-tab" id="tab-connection" role="tab" aria-selected={panel === "connection"} aria-controls="mysql-connection" tabIndex={panel === "connection" ? 0 : -1}
           onClick={() => showPanel("connection")}><Icon name="plug"/>Connection</button>
@@ -161,10 +172,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           return <span className="mysql-query-tab" key={dataId}><button className="editor-tab" id={"mysql-tab-"+dataId} role="tab"
             title={objectName} aria-selected={panel===dataId} aria-controls={"mysql-data-"+dataId} tabIndex={panel===dataId?0:-1}
             onClick={()=>showPanel(dataId)}><Icon name="table"/>{label}</button>
-            <button className="icon-button" aria-label={"Close "+label} disabled={tables.busy} onClick={()=>tables.askClose(doc)}><Icon name="close"/></button></span>;
+            <button className="icon-button" aria-label={"Close "+label} disabled={tables.busy || doc.busy} onClick={()=>tables.askClose(doc)}><Icon name="close"/></button></span>;
         })}
         {queries.docs.map(doc=><span className="mysql-query-tab" key={doc.initial.editorId}>
-          <button className="editor-tab" id={"mysql-tab-"+doc.initial.editorId} role="tab" aria-label={doc.name} aria-selected={panel===doc.initial.editorId}
+          <button className="editor-tab" id={"mysql-tab-"+doc.initial.editorId} data-sql-editor={doc.name} role="tab" aria-label={doc.name} aria-selected={panel===doc.initial.editorId}
             aria-controls={"mysql-query-"+doc.initial.editorId} tabIndex={panel===doc.initial.editorId?0:-1} onClick={()=>showPanel(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
           <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
         {hasDatabase && <button className="mysql-new-tab" aria-label="New query tab" title="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
@@ -174,7 +185,11 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
           queries.openError && queries.openingId && active && <button className="text-action" onClick={newQuery}>Check query opening</button>}</div>}
       {(tables.busy || tables.error) && <div className="mysql-query-notice" role="status">
         {tables.error || "Updating Table Data session…"}{tables.retry && active && <button className="text-action" onClick={tables.retry}>Check Table Data opening</button>}</div>}
-      {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
+      {panel==="none" && (active ? <ConnectedHome connection={{
+        name: target.connectionName, database: target.database, engine: target.engine, environment,
+        browse: hasDatabase ? () => showPanel("catalog") : undefined, newSql: canOpen ? newQuery : undefined,
+        transfer: shared && hasDatabase ? () => shared.openMovement("copy", target.sessionId) : undefined,
+      }}/> : <div className="window-workspace-empty"><Icon name="workspace"/><h2>Session unavailable</h2></div>)}
       <section id="mysql-connection" className="mysql-space" role="tabpanel" aria-labelledby={documentTabId("tab-connection")} hidden={panel !== "connection"}>
       <section className="mysql-receipt" aria-labelledby="workspace-title">
         <header className="mysql-receipt-head"><span className="mysql-glyph"><Icon name="database"/></span><div>
@@ -212,7 +227,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         <MysqlTableWorkspace revealInExplorer={revealExplorer ? () => revealExplorer(objectIdentity(snapshot.objectName)) : undefined} initial={snapshot} target={target} name="Table Data" status={catalog.status} visible={panel===snapshot.dataId}
           update={tables.update} fresh={tables.fresh} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
       {engine && queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={panel===doc.initial.editorId ? <div className="mysql-query-notice" role="status">Opening SQL editor…</div>:null}>
-        <MysqlSqlWorkspace initial={doc.initial} target={target} environment={environment} family={engine} status={catalog.status} visible={panel===doc.initial.editorId}
+        <MysqlSqlWorkspace initial={doc.initial} initialSql={doc.initialSql} target={target} environment={environment} family={engine} status={catalog.status} visible={panel===doc.initial.editorId}
           closing={queries.closing===doc.initial.editorId} name={doc.name} update={queries.update} newQuery={newQuery} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
     </main>
     {selectedTable ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"Table Data session · "+selectedTable.snapshot.dataId+" · Profile revision "+target.connectionRevision}>
@@ -224,13 +239,13 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
       <strong className="mysql-editor-tx">{active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable"}</strong></footer> :
       <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/><strong>{active ? "Connected" : catalog.status === "unconfirmed" ? "Unconfirmed" : "Disconnected"}</strong></span>
       <span>{engine && engineLabels[engine]}</span><span className="mc-revision">{active ? "Profile revision " : "Previous revision "}{target.connectionRevision}</span></footer>}
-    {palette && <CommandPalette dismiss={() => setPalette(false)} commands={[
+    {palette && <CommandPalette dismiss={() => setPalette(false)} commands={mergeCommands([
       { label: "Connection profile", run: open }, { label: "New connection", run: () => profiles.open(null) },
       { label: hasDatabase ? "Database connection" : "Server connection", run: () => showPanel("connection") }, ...(active && hasDatabase ? [{label:"Browse objects",run:() => showPanel("catalog")},{label:"Database diagram",run:() => showPanel("diagram")},{label:"New query",run:newQuery}] : []),
       { label: "Toggle side panel", run: () => setSide(value => !value) },
-    ]}/>}
+    ], shared?.windowCommands)}/>}
     {tables.toClose && <CloseReview title="Close Table Data?" action="Close Table Data"
-      body="Closing releases this Data session and its captured rows and staged change. Verify an uncertain commit before closing."
+      body="Closing releases this Data session and discards unsaved cell input, staged changes and retained receipts. Verify any unconfirmed commit first."
       apply={()=>void tables.close(tables.toClose!)} dismiss={tables.cancelClose}/>}
     {queries.review && <CloseReview title={"Close "+queries.review.name+"?"} action="Close query"
       body="Closing releases this editor’s session, temporary SQL and stored results. An open transaction may roll back. Verify any change whose acknowledgement is unavailable."

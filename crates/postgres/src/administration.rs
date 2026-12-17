@@ -8,7 +8,7 @@ use datastratum_core::{
 };
 use serde::Serialize;
 use std::time::Duration;
-use tokio_postgres::{Client, Row};
+use tokio_postgres::{Client, GenericClient, Row};
 
 pub const SESSION_LIMIT: usize = 64;
 pub const SCOPE_LIMIT: usize = 128;
@@ -25,6 +25,12 @@ pub struct Identity {
     pub role_oid: u32,
     pub role: String,
     pub server_start: String,
+}
+
+pub struct CatalogDatabase {
+    pub name: String,
+    pub oid: u32,
+    pub is_template: bool,
 }
 
 fn error(kind: Kind, message: &str) -> AdminError {
@@ -120,7 +126,7 @@ async fn read<T>(s: &mut Session, work: impl AsyncFnOnce(&Client) -> Result<T>) 
     result
 }
 
-pub(crate) async fn current(c: &Client) -> Result<Identity> {
+pub(crate) async fn current(c: &impl GenericClient) -> Result<Identity> {
     let row = c.query_one(catalog::IDENTITY, &[]).await.map_err(native)?;
     Ok(Identity {
         database_oid: row.get(0),
@@ -136,6 +142,45 @@ pub(crate) async fn current(c: &Client) -> Result<Identity> {
 /// Read the identity on the original Explorer session before opening a dedicated connection.
 pub async fn identity(s: &mut Session) -> Result<Identity> {
     read(s, current).await
+}
+
+/// Bounded observations on the existing physical server session. An exact
+/// lookup is independent of the listing limit and uses the same snapshot as
+/// the original database and principal fingerprint.
+pub async fn catalog_databases(
+    s: &mut Session,
+    exact: Option<&str>,
+) -> Result<(Identity, Vec<CatalogDatabase>)> {
+    if exact.is_some_and(|name| name.is_empty() || name.len() > 63 || name.contains('\0')) {
+        return Err(error(
+            Kind::Unavailable,
+            "The PostgreSQL database name is invalid.",
+        ));
+    }
+    read(s, async |c| {
+        let identity = current(c).await?;
+        let rows = c
+            .query(
+                r#"SELECT d.datname::text,d.oid,d.datistemplate FROM pg_catalog.pg_database d
+               WHERE d.datallowconn AND pg_catalog.has_database_privilege(d.oid,'CONNECT')
+                 AND ($1::text IS NULL OR d.datname::text COLLATE pg_catalog."C"=$1)
+               ORDER BY d.datname::text COLLATE pg_catalog."C" LIMIT 1025"#,
+                &[&exact],
+            )
+            .await
+            .map_err(native)?;
+        Ok((
+            identity,
+            rows.iter()
+                .map(|row| CatalogDatabase {
+                    name: row.get(0),
+                    oid: row.get(1),
+                    is_template: row.get(2),
+                })
+                .collect(),
+        ))
+    })
+    .await
 }
 
 fn bounded<T: Serialize>(

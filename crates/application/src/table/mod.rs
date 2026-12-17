@@ -42,6 +42,8 @@ pub enum TableDataError {
     Busy,
     #[error("This page, row, draft or review has changed. Refresh it before continuing.")]
     Stale,
+    #[error("That page is outside the current table rows. Refresh to check its current size.")]
+    PageUnavailable,
     #[error("The query builder catalog has expired. Reload its fields and relationships.")]
     BuilderExpired,
     #[error("This field or change is unavailable for the current table.")]
@@ -325,9 +327,22 @@ impl TableTab {
         query: TableQuery,
         after: Option<Uuid>,
     ) -> Result<TableDataPage, TableDataError> {
+        let remaining = query.limit;
+        self.page_window(request, query, after, None, remaining)
+            .await
+    }
+
+    pub async fn page_window(
+        self: &Arc<Self>,
+        request: Uuid,
+        query: TableQuery,
+        after: Option<Uuid>,
+        seek: Option<usize>,
+        remaining: u16,
+    ) -> Result<TableDataPage, TableDataError> {
         let active = Active::begin(&self.progress, request)?;
         let me = self.clone();
-        tokio::spawn(async move { me.read_page(active, query, after).await })
+        tokio::spawn(async move { me.read_page(active, query, after, seek, remaining).await })
             .await
             .map_err(|_| TableDataError::Worker)?
     }
@@ -337,6 +352,8 @@ impl TableTab {
         mut active: Active,
         query: TableQuery,
         after: Option<Uuid>,
+        seek: Option<usize>,
+        remaining: u16,
     ) -> Result<TableDataPage, TableDataError> {
         let mut inner = self.inner.lock().await;
         self.owner.check().await?;
@@ -357,7 +374,7 @@ impl TableTab {
         self.audit_start(active.id, Action::TableBrowse).await?;
         let result = tokio::select! { biased;
             _ = active.stop.wait_for(|v| *v) => Err(TableDataError::Interrupted),
-            page = tokio::time::timeout(Duration::from_secs(60), self.table.page(native, &query, cursor)) => match page {
+            page = tokio::time::timeout(Duration::from_secs(60), self.table.page_window(native, &query, cursor, seek, remaining)) => match page {
                 Ok(result) => result.map_err(TableDataError::from), Err(_) => Err(TableDataError::Interrupted) },
         };
         let state = match &result {
@@ -382,6 +399,9 @@ impl TableTab {
         self.flush(&mut inner).await?;
         self.owner.check().await?;
         let page = result?;
+        if seek.is_some_and(|offset| offset > 0) && page.rows.is_empty() {
+            return Err(TableDataError::PageUnavailable);
+        }
         inner.rows.clear();
         let mut rows = Vec::with_capacity(page.rows.len());
         for row in page.rows {
@@ -425,9 +445,78 @@ impl TableTab {
             id.to_string()
         });
         Ok(TableDataPage {
+            row_count: None,
             rows,
             has_more: page.has_more,
             next_cursor,
+        })
+    }
+
+    pub async fn count(
+        self: &Arc<Self>,
+        request: Uuid,
+        query: TableQuery,
+    ) -> Result<TableDataPage, TableDataError> {
+        let active = Active::begin(&self.progress, request)?;
+        let me = self.clone();
+        tokio::spawn(async move { me.read_count(active, query).await })
+            .await
+            .map_err(|_| TableDataError::Worker)?
+    }
+
+    async fn read_count(
+        &self,
+        active: Active,
+        query: TableQuery,
+    ) -> Result<TableDataPage, TableDataError> {
+        let mut inner = self.inner.lock().await;
+        self.owner.check().await?;
+        self.flush(&mut inner).await?;
+        let native = inner.native.as_mut().ok_or(TableDataError::Closed)?;
+        self.audit_start(active.id, Action::TableBrowse).await?;
+        let count = tokio::time::timeout(
+            Duration::from_secs(40),
+            self.table.count(native, &query, active.stop.clone()),
+        )
+        .await
+        .map_err(|_| TableDataError::Closed)
+        .and_then(|result| result.map_err(TableDataError::from));
+        let closed = native.transaction_status() != TransactionStatus::Idle
+            || matches!(count, Err(TableDataError::Closed));
+        if closed {
+            inner.retire_native(self.closing());
+            inner.review = None;
+            inner.cursors.clear();
+            inner.rows.clear();
+        }
+        let cancelled = matches!(&count, Err(TableDataError::Driver(TableError::Native(error)))
+            if error.operation_state() == OperationState::Cancelled);
+        let state = if cancelled {
+            OperationState::Cancelled
+        } else if count.is_ok() && !closed {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        inner.pending = Some(ObservedTerminal {
+            id: active.id,
+            state,
+            affected: None,
+        });
+        self.flush(&mut inner).await?;
+        self.owner.check().await?;
+        if closed {
+            return Err(count.err().unwrap_or(TableDataError::Closed));
+        }
+        Ok(TableDataPage {
+            row_count: if cancelled {
+                None
+            } else {
+                Some(count?.to_string())
+            },
+            rows: vec![],
+            has_more: false,
+            next_cursor: None,
         })
     }
 

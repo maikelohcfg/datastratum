@@ -2,7 +2,7 @@ import { cloneElement, useLayoutEffect, useRef, useState, type KeyboardEvent, ty
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./icons";
 
-export type ExplorerMenuItem = { label: string; icon: IconName; run: () => void };
+export type ExplorerMenuItem = { label: string; icon: IconName; run: () => void; disabledReason?: string };
 
 type Anchor = {
   "aria-keyshortcuts"?: string;
@@ -74,7 +74,9 @@ export function ExplorerActionMenu({ anchor, label, items, trigger = true }: {
         event.stopPropagation();
       }}>
       {items.map(item => <button key={item.label} type="button" role="menuitem" tabIndex={-1}
-        onClick={() => { dismiss(); item.run(); }}><Icon name={item.icon}/>{item.label}</button>)}
+        aria-disabled={item.disabledReason ? true : undefined}
+        onClick={() => { if (!item.disabledReason) { dismiss(); item.run(); } }}>
+        <Icon name={item.icon}/><span>{item.label}{item.disabledReason && <small className="explorer-menu-reason">{item.disabledReason}</small>}</span></button>)}
     </div>, document.body)}
   </>;
 }

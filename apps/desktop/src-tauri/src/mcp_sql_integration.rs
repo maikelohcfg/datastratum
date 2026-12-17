@@ -72,9 +72,86 @@ impl Companion {
 fn text(result: &Value) -> String {
     result["content"][0]["text"].as_str().unwrap().to_owned()
 }
+#[track_caller]
 fn payload(result: &Value) -> Value {
     assert_ne!(result["isError"], true, "{result}");
     serde_json::from_str(&text(result)).unwrap()
+}
+
+#[track_caller]
+fn assert_ended(mcp: &mut Companion, grant: &str) {
+    let denied = mcp.tool(
+        "execute_read_query",
+        json!({"grant":grant,"sql":"SELECT 1"}),
+    );
+    assert_eq!(denied["isError"], true, "{denied}");
+    assert_eq!(text(&denied), "permission_denied");
+    assert!(denied["structuredContent"]["nextStep"].is_string());
+    assert!(!denied.to_string().contains("Open this saved connection"));
+    let listed = payload(&mcp.tool("list_sql_grants", json!({})));
+    assert!(
+        listed["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["grant"] != grant)
+    );
+}
+
+#[track_caller]
+fn grant_on(state: &Value, connection: Uuid, status: &str) -> Value {
+    state["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["connectionId"] == connection.to_string() && grant["status"] == status)
+        .unwrap()
+        .clone()
+}
+
+fn reviewed_privileged_reader(
+    desktop: &impl Fn(&str, Value) -> Value,
+    mcp: &mut Companion,
+    client: &str,
+    connection: Uuid,
+    state: Value,
+) {
+    let original = grant_on(&state, connection, "active");
+    assert_eq!(original["duration"], 15);
+    assert!(original["expiresAt"].is_string());
+    let grant = original["id"].as_str().unwrap();
+    let changed = desktop(
+        "mcp_sql_duration",
+        json!({"clientId":client,"grantId":grant,"minutes":"session"}),
+    );
+    let session_bound = grant_on(&changed, connection, "active");
+    assert_eq!(session_bound["id"], grant);
+    assert_eq!(session_bound["duration"], "session");
+    assert_eq!(session_bound["expiresAt"], Value::Null);
+    let visible = payload(&mcp.tool("list_sql_grants", json!({})));
+    let reported = visible["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["grant"] == grant)
+        .unwrap();
+    assert_eq!(reported["queryMode"], "restrictedSelect");
+    assert_eq!(reported["duration"], "session");
+    assert_eq!(reported["expiresAt"], Value::Null);
+    let query = if original["engine"] == "postgresql" {
+        "SELECT id FROM public.orders ORDER BY id LIMIT 1"
+    } else {
+        "SELECT id FROM acc_orders ORDER BY id LIMIT 1"
+    };
+    let pending = payload(&mcp.tool("execute_read_query", json!({"grant":grant,"sql":query})));
+    assert_eq!(pending["status"], "pending_review");
+    assert!(pending.get("rows").is_none());
+    let result = pending["result"].as_str().unwrap();
+    desktop("mcp_sql_release", json!({"resultId":result}));
+    let rows = payload(&mcp.tool("get_query_result", json!({"result":result})));
+    assert_eq!(rows["rowCount"], 1);
+    desktop("mcp_sql_revoke", json!({"grantId":grant}));
+    assert_ended(mcp, grant);
 }
 
 async fn save_profile(p: &Profiles, fields: ProfileFields, secret: String) -> Uuid {
@@ -133,6 +210,7 @@ fn host(
             mcp_sql_inspect,
             mcp_sql_grant,
             mcp_sql_revoke,
+            mcp_sql_duration,
             mcp_sql_release,
             mcp_sql_decline,
             mcp_sql_resume,
@@ -292,7 +370,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         connect(profile, &registry.open().unwrap());
     }
 
-    // The review states the native login and refuses superusers.
+    // The native role warning needs explicit consent before even a restricted read.
     let review = |connection: Uuid| {
         desktop(
             "mcp_sql_inspect",
@@ -301,7 +379,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     };
     let owner_review = review(owner);
     assert_eq!(owner_review["identity"]["superuser"], true);
-    assert_eq!(owner_review["grantable"], false);
+    assert_eq!(owner_review["grantable"], true);
     assert!(
         owner_review["warnings"][0]
             .as_str()
@@ -317,9 +395,16 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         test_invoke(
             &window,
             "mcp_sql_grant",
-            grant_args(&owner_review, false, true)
+            grant_args(&owner_review, false, false)
         )
         .is_err()
+    );
+    reviewed_privileged_reader(
+        &desktop,
+        &mut mcp,
+        &client,
+        owner,
+        desktop("mcp_sql_grant", grant_args(&owner_review, false, true)),
     );
 
     let writer_review = review(writer);
@@ -351,8 +436,9 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     no_consent["consent"] = json!(false);
     assert!(test_invoke(&window, "mcp_sql_grant", no_consent).is_err());
     let state = desktop("mcp_sql_grant", grant_args(&reader_review, false, false));
-    let grant = state["grants"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(state["grants"][0]["role"], "ds_shell_reader");
+    let reader_grant = grant_on(&state, reader, "active");
+    let grant = reader_grant["id"].as_str().unwrap().to_owned();
+    assert_eq!(reader_grant["role"], "ds_shell_reader");
 
     let listed = payload(&mcp.tool("list_sql_grants", json!({})));
     assert_eq!(listed["grants"][0]["grant"], grant.as_str());
@@ -447,7 +533,7 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         failures += 1;
         if failures % 8 == 0 {
             let state = desktop("mcp_sql_state", json!({}));
-            assert_eq!(state["grants"][0]["status"], "suspended", "{state}");
+            assert_eq!(grant_on(&state, reader, "suspended")["id"], grant);
             assert_eq!(
                 mcp.tool(
                     "execute_read_query",
@@ -633,8 +719,8 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     assert_eq!(direct["status"], "released");
     assert_eq!(direct["rows"][0][0], json!({"kind":"int64","value":"2"}));
 
-    // Connection A (reader) closes while B (writer) stays open: A's grant fails closed
-    // and never reaches B. Reopening the same revision makes it usable again.
+    // Closing A must end its exact-session authority even if B stays open.
+    // Neither B nor reconnecting the same profile can revive the old handle.
     block_on(crate::profile_commands::profile_disconnect(
         app.state(),
         app.state(),
@@ -644,27 +730,14 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
         reader_session.clone(),
     ))
     .unwrap();
-    // The client receives only the error kind; the explanation stays with the operator.
-    let refused = payload(&mcp.tool(
-        "execute_read_query",
-        json!({"grant":auto_grant,"sql":"SELECT current_user"}),
-    ));
-    assert_eq!(refused["status"], "failed", "{refused}");
-    assert_eq!(refused["error"]["code"], "unavailable", "{refused}");
-    assert!(!refused.to_string().contains("Open this saved connection"));
+    assert_ended(&mut mcp, &auto_grant);
     let state = desktop("mcp_sql_state", json!({}));
-    let closed = state["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == refused["result"])
-        .unwrap();
     assert!(
-        closed["error"]["message"]
-            .as_str()
+        state["grants"]
+            .as_array()
             .unwrap()
-            .contains("Open this saved connection"),
-        "{closed}"
+            .iter()
+            .any(|g| g["id"] == auto_grant.as_str() && g["status"] == "ended")
     );
     assert!(matches!(
         block_on(writer_space.workbench.context(false)),
@@ -672,6 +745,19 @@ fn external_client_sql_is_reviewed_and_natively_restricted() {
     ));
     reader_session = connect(reader, &reader_space);
     assert!(!reader_session.is_empty());
+    assert_ended(&mut mcp, &auto_grant);
+    let state = desktop("mcp_sql_grant", grant_args(&review(reader), true, false));
+    let fresh = state["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["status"] == "active" && g["connectionId"] == reader.to_string())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(fresh, auto_grant);
+    let auto_grant = fresh;
     let reopened = payload(&mcp.tool(
         "execute_read_query",
         json!({"grant":auto_grant,"sql":"SELECT current_user"}),
@@ -809,7 +895,12 @@ async fn save_mysql(
                 SelectedCa::read(&root.join("ca.crt")).unwrap(),
             )?
             .fields;
-        let mut secret = fs::read(root.join("reader")).unwrap();
+        let path = if fields.username == "root" {
+            "server/owner"
+        } else {
+            "reader"
+        };
+        let mut secret = fs::read(root.join(path)).unwrap();
         assert_eq!(secret.pop(), Some(b'\n'));
         r.accept_entry(
             draft_id,
@@ -913,7 +1004,7 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         connect(profile, &registry.open().unwrap());
     }
 
-    // The review states the native account and refuses administrative ones.
+    // The administrator and elevated reader may execute only after role warning consent.
     let review = |connection: Uuid| {
         desktop(
             "mcp_sql_inspect",
@@ -927,29 +1018,67 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     };
     // The one active grant on a connection.
     let newest = |state: &Value, connection: Uuid| {
-        state["grants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|g| g["status"] == "active" && g["connectionId"] == connection.to_string())
-            .unwrap()["id"]
+        grant_on(state, connection, "active")["id"]
             .as_str()
             .unwrap()
             .to_owned()
     };
+    // Use the fixture's own MariaDB administrator with no session deadline,
+    // automatic disclosure and the same explicit acknowledgement as the UI.
+    if mariadb {
+        let owner = save("Fixture root", "root", ProfileEnvironment::Development);
+        connect(owner, &registry.open().unwrap());
+        let observed = review(owner);
+        assert!(
+            observed["identity"]["login"]
+                .as_str()
+                .unwrap()
+                .starts_with("root@")
+        );
+        assert_eq!(observed["identity"]["superuser"], true);
+        let mut args = grant_args(&observed, true, true);
+        args["minutes"] = json!("session");
+        let state = desktop("mcp_sql_grant", args);
+        let grant = newest(&state, owner);
+        let result = payload(&mcp.tool(
+            "execute_read_query",
+            json!({
+                "grant":grant, "sql":"SELECT label FROM acc_orders ORDER BY id LIMIT 1"
+            }),
+        ));
+        assert_eq!(result["status"], "released");
+        assert_eq!(result["rowCount"], 1);
+        let refused = payload(&mcp.tool(
+            "execute_read_query",
+            json!({
+                "grant":grant, "sql":"UPDATE acc_orders SET label = 'changed'"
+            }),
+        ));
+        assert_eq!(refused["error"]["code"], "unsupported");
+        desktop("mcp_sql_revoke", json!({"grantId":grant}));
+        assert_ended(&mut mcp, &grant);
+    }
     let admin_review = review(admin);
     assert_eq!(
         admin_review["identity"]["superuser"], true,
         "{admin_review}"
     );
-    assert_eq!(admin_review["grantable"], false);
+    assert_eq!(admin_review["grantable"], true);
     assert!(
         test_invoke(
             &window,
             "mcp_sql_grant",
-            grant_args(&admin_review, false, true)
+            grant_args(&admin_review, false, false)
         )
         .is_err()
+    );
+    assert!(admin_review["warnings"].to_string().contains("superuser"));
+    reviewed_privileged_reader(
+        &desktop,
+        &mut mcp,
+        &client,
+        admin,
+        desktop("mcp_sql_grant", grant_args(&admin_review, false, true)),
     );
     // PROCESS, and SELECT on all databases (through `sys` and `mysql.user`),
     // read other accounts' statements or password hashes.
@@ -961,7 +1090,7 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
                 monitor_review["identity"]["superuser"].clone(),
                 monitor_review["grantable"].clone(),
             ),
-            (json!(true), json!(false), json!(false)),
+            (json!(true), json!(false), json!(true)),
             "{monitor_review}"
         );
         assert!(
@@ -973,10 +1102,17 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         let refused = test_invoke(
             &window,
             "mcp_sql_grant",
-            grant_args(&monitor_review, false, true),
+            grant_args(&monitor_review, false, false),
         )
         .unwrap_err();
-        assert!(refused.to_string().contains("account table"), "{refused}");
+        assert!(refused.to_string().contains("Acknowledge"), "{refused}");
+        reviewed_privileged_reader(
+            &desktop,
+            &mut mcp,
+            &client,
+            account,
+            desktop("mcp_sql_grant", grant_args(&monitor_review, false, true)),
+        );
     }
     let writer_review = review(writer);
     assert_eq!(
@@ -1098,16 +1234,11 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         );
         refusals.push(format!("{sql} -> {}", failed["error"]));
     };
-    // The writer holds INSERT, UPDATE, DELETE, CREATE and EXECUTE. Statements
-    // that pass the keyword screen are refused by the read-only transaction
-    // rather than by missing privileges; the rest never reach the server.
+    // Explicitly approved writers receive the stricter SELECT grammar.
     let writer_grant = newest(
         &desktop("mcp_sql_grant", grant_args(&review(writer), false, true)),
         writer,
     );
-    for sql in ["SELECT id FROM acc_orders FOR UPDATE", "SELECT acc_stamp()"] {
-        native(&mut mcp, &writer_grant, sql, &[1792]);
-    }
     native(&mut mcp, &grant, "SELECT secret FROM acc_private", &[1142]);
     native(
         &mut mcp,
@@ -1127,6 +1258,8 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         refusals.push(format!("{sql} -> {}", failed["error"]));
     };
     for sql in [
+        "SELECT id FROM acc_orders FOR UPDATE",
+        "SELECT acc_stamp()",
         "INSERT INTO acc_orders(id) VALUES (7)",
         "UPDATE acc_orders SET label = 'changed'",
         "DELETE FROM acc_orders",
@@ -1226,8 +1359,8 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
     assert_eq!(declined["status"], "declined");
     assert!(!declined.to_string().contains("sql-shared-sentinel"));
 
-    // A closed desktop connection is an infrastructure failure: held, but it
-    // never spends the client's failure budget.
+    // Disconnecting ends the grant. Calls after closure cannot run, queue
+    // a disclosure or consume the failure budget.
     let spent = |state: &Value| {
         state["grants"]
             .as_array()
@@ -1247,23 +1380,30 @@ fn mysql_family_client_sql_is_reviewed_and_natively_restricted() {
         reader_session,
     ))
     .unwrap();
+    let closed = desktop("mcp_sql_state", json!({}));
     for _ in 0..10 {
-        let closed = run(&mut mcp, &grant, "SELECT 1");
-        assert_eq!(closed["error"]["code"], "held_for_review", "{closed}");
-        desktop("mcp_sql_decline", json!({"resultId":closed["result"]}));
+        assert_ended(&mut mcp, &grant);
     }
     let state = desktop("mcp_sql_state", json!({}));
     assert_eq!(spent(&state), before, "{state}");
-    let unavailable = state["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["error"]["kind"] == "unavailable")
-        .count();
-    assert_eq!(unavailable, 10, "{state}");
+    assert_eq!(state["results"], closed["results"]);
+    assert!(
+        state["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["id"] == grant.as_str() && g["status"] == "ended")
+    );
     connect(reader, &reader_space);
+    assert_ended(&mut mcp, &grant);
+    let fresh = newest(
+        &desktop("mcp_sql_grant", grant_args(&review(reader), false, false)),
+        reader,
+    );
+    assert_ne!(fresh, grant);
+    let grant = fresh;
     refusals.push(format!(
-        "10 calls with the connection closed -> held as unavailable; failures stayed at {before}"
+        "10 calls after closure refused, failures stayed at {before}. Reconnect required a fresh grant."
     ));
 
     // Revocation cancels a running statement and stops its delivery.

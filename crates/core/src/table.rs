@@ -118,6 +118,10 @@ pub struct TableDataRow {
 #[derive(Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TableDataPage {
+    /// Exact filtered count, returned only for an explicit count request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_count: Option<String>,
     pub rows: Vec<TableDataRow>,
     pub has_more: bool,
     pub next_cursor: Option<String>,

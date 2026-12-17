@@ -1,24 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import type {
   TableDataInfo,
+  TableDataPage,
+  TableDataRow,
   TableEditRequest,
   TableFieldEdit,
   TableForeignKeyInfo,
   TableQuery,
   TableStagedChange,
 } from "../../../packages/contracts/src/index";
-import type { Target } from "./native";
+import { useOnScreen, type Target } from "./native";
 import { proposalCell, type ProposalCell } from "./mcp-change-native";
 import { Icon } from "./icons";
 import type { ExportSource } from "./export-formats";
 import { useTableController } from "./table-controller";
 import { BestEffortPaging, useGridQuery } from "./grid-query-form";
-import { connectedGridSource, nextGridCell, useGridColumnOrder } from "./grid-column-order";
-import { GridValueInput, gridEditKey, gridValueKind, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
+import { connectedGridSource, rememberTablePageSize, tablePageSizes, useGridColumnOrder } from "./grid-column-order";
+import { gridValueKind, useGridSelection } from "./grid-edit-controls";
+import { TableCellEditor, TableDataPager } from "./table-data-controls";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableGrid, type CellIndex } from "./table-grid";
 import { ConflictDialog, ReviewDialog, VerificationDialog } from "./table-review";
-import { actionNames, changeSummary, identityLabel, postgresInput, tableError, valueLabel } from "./table-values";
+import { identityLabel, postgresInput, tableError, valueLabel } from "./table-values";
 import "./table-workspace.css";
 
 type Props = {
@@ -42,12 +45,18 @@ type Props = {
   onSessionState?: (state: string) => void;
   revealInExplorer?: () => void;
 };
-type Panel = "row" | "delete" | "review" | "conflict" | "verify" | "inspect" | "foreign" | null;
+type Panel = "row" | "delete" | "discard" | "review" | "conflict" | "verify" | "inspect" | "foreign" | null;
+type InlineEdit = {
+  point: CellIndex;
+  capture: { page: TableDataPage; row: TableDataRow; field: TableDataInfo["columns"][number]; version: number };
+  text: string;
+  sqlNull: boolean;
+};
 
 export function TableWorkspace(props: Props) {
   return (
     <TableDocument
-      key={props.target.sessionId + ":" + props.target.connectionRevision + ":" + props.table.tabId}
+      key={JSON.stringify([props.target.connectionId, props.target.sessionId, props.target.connectionRevision, props.table.tabId])}
       {...props}
     />
   );
@@ -58,7 +67,7 @@ function TableDocument({
   table,
   initialQuery,
   importRefresh,
-  active,
+  active: documentActive,
   onFollow,
   onBack,
   onReopen,
@@ -74,15 +83,10 @@ function TableDocument({
   onSessionState,
   revealInExplorer,
 }: Props) {
+  const active = useOnScreen() && documentActive;
   const controller = useTableController(table, target, initialQuery);
   const { draft, page, watch, review, problem, reading, working, pending, lost, conflict, locked } = controller;
   const changes = draft?.changes ?? [];
-  const rowCount = page?.rows.length;
-  const pageSummary = reading
-    ? "Reading…"
-    : rowCount === undefined
-      ? "No page loaded"
-      : `${rowCount} ${rowCount === 1 ? "row" : "rows"} shown`;
   const [panel, setPanel] = useState<Panel>(null),
     [view, setView] = useState<"Data" | "Structure">("Data");
   const [cell, setCell] = useState<CellIndex>({ row: 0, col: 0 }),
@@ -90,21 +94,40 @@ function TableDocument({
   const [foreign, setForeign] = useState<{ row: string; keys: TableForeignKeyInfo[] } | null>(null),
     [following, setFollowing] = useState(false);
   const [localNote, setLocalNote] = useState("");
-  const [inline, setInline] = useState<{ point: CellIndex; text: string; sqlNull: boolean } | null>(null);
+  const [inline, setInline] = useState<InlineEdit | null>(null);
   const [focusCell, setFocusCell] = useState<CellIndex | null>(null);
   const [deleteRow, setDeleteRow] = useState<string | null>(null);
   const beforeDelete = useRef(new Map<string, TableFieldEdit[]>());
   const selectedRows = useGridSelection();
-  const activeNow = useRef(active);
-  activeNow.current = active;
+  const dataVisible = active && view === "Data";
+  const visibility = useRef({ active: dataVisible, epoch: 0 });
+  if (visibility.current.active !== dataVisible)
+    visibility.current = { active: dataVisible, epoch: visibility.current.epoch + 1 };
+  const inlineNow = useRef(inline);
+  inlineNow.current = inline;
   const followGate = useRef(false),
     restoreGrid = useRef(false),
     root = useRef<HTMLElement>(null);
   const gridPageFocus = useRef(false);
+  const retainSelection = useRef<{ focused: string | null; checked: Set<string> } | null>(null);
+  const keyIndices = table.keyColumns.map(number => table.columns.findIndex(field => field.number === number)).filter(i => i >= 0);
+  function selectionKey(item: TableDataRow | undefined) {
+    return item?.hasEditIdentity && keyIndices.length ? JSON.stringify(keyIndices.map(i => item.values[i])) : null;
+  }
   useEffect(() => {
-    setInline(null);
     selectedRows.clear();
-    setCell(old => (old.row === 0 ? old : { row: 0, col: old.col }));
+    const keep = retainSelection.current;
+    retainSelection.current = null;
+    const focused = keep?.focused ? page?.rows.findIndex(item => selectionKey(item) === keep.focused) ?? -1 : -1;
+    setCell(old => ({ row: Math.max(focused, 0), col: old.col }));
+    if (focused > 0 && dataVisible) setFocusCell({ row: focused, col: cell.col });
+    if (keep?.checked.size && page) {
+      const retained = page.rows.filter(item => {
+        const key = selectionKey(item);
+        return key !== null && keep.checked.has(key);
+      }).map(item => item.rowId);
+      selectedRows.togglePage(retained);
+    }
     if (gridPageFocus.current) {
       gridPageFocus.current = false;
       const frame = requestAnimationFrame(() =>
@@ -133,8 +156,8 @@ function TableDocument({
     if (receipt?.state === "committed" || controller.archived) beforeDelete.current.clear();
   }, [receipt?.state, controller.archived]);
   const busy = working || reading || following;
-  const columnsOrder = useGridColumnOrder(connectedGridSource(target, table.schema, table.name),
-    table.columns.map(column => column.name), !active || !!inline);
+  const gridSource = connectedGridSource(target, table.schema, table.name);
+  const columnsOrder = useGridColumnOrder(gridSource, table.columns.map(column => column.name), !dataVisible || !!inline, keyIndices);
   const readOnly = !!table.readOnlyReason || !table.keyColumns.length;
   const canStage =
     !!draft && !controller.draftRisk && !readOnly && !locked && !conflict && !busy && !controller.pageProblem;
@@ -148,7 +171,8 @@ function TableDocument({
       !!inline ||
       panel === "row" ||
       panel === "delete" ||
-      panel === "review");
+      panel === "review" ||
+      panel === "discard");
   const sessionState = pending
     ? watch?.missing
       ? "Outcome unknown"
@@ -195,7 +219,7 @@ function TableDocument({
     setForm(null);
   }
   function edit(existing?: TableStagedChange) {
-    if (!canStage || (!existing && !row?.hasEditIdentity)) return;
+    if (!dataVisible || inline || !canStage || (!existing && !row?.hasEditIdentity)) return;
     const d = existing ?? staged;
     if (
       d?.action === "delete" ||
@@ -212,7 +236,7 @@ function TableDocument({
     setPanel("row");
   }
   function insert() {
-    if (canStage && table.canInsert) {
+    if (dataVisible && !inline && canStage && table.canInsert) {
       setForm({ kind: "insert", id: crypto.randomUUID(), original: null });
       setPanel("row");
     }
@@ -230,8 +254,10 @@ function TableDocument({
     return [{ label: "Stage row deletion…", run: () => { setDeleteRow(item.rowId); setPanel("delete"); } }];
   }
   async function save(request: TableEditRequest) {
-    if (await controller.stage(request)) {
-      setPanel(null);
+    const shown = visibility.current;
+    const reviewHere = () => visibility.current === shown;
+    if (await controller.stage(request, request.kind === "insert" ? reviewHere : undefined) && reviewHere()) {
+      setPanel(request.kind === "insert" ? "review" : null);
       setForm(null);
       setLocalNote("");
     }
@@ -258,73 +284,57 @@ function TableDocument({
     }
   }
   async function openReview() {
-    if (active && !inline && !busy && !locked && !conflict && !controller.pageProblem && (await controller.prepare()))
-      setPanel("review");
-  }
-  async function saveChanges() {
-    if (!active || !canStage || inline) return;
-    const next = await controller.prepare();
-    if (next && activeNow.current) await controller.apply(next);
+    if (!dataVisible || inline || busy || locked || conflict || controller.pageProblem) return;
+    const shown = visibility.current;
+    if (await controller.prepare() && visibility.current === shown) setPanel("review");
   }
   function canEditCell(point: CellIndex) {
     const current = page?.rows[point.row], field = table.columns[point.col];
-    return !!(active && canStage && !inline && table.canUpdate && field?.updatable && current?.hasEditIdentity &&
-      !changes.some(change => change.id === current.rowId && change.action === "delete"));
+    return !!(dataVisible && canStage && !panel && !inline && !changes.length &&
+      table.canUpdate && field?.updatable && current?.hasEditIdentity);
   }
   function editCell(point: CellIndex) {
-    if (!canEditCell(point)) return;
-    const current = page!.rows[point.row], field = table.columns[point.col];
-    const draftRow = changes.find(change => change.id === current.rowId);
-    const stagedField = draftRow?.fields.find(edit => edit.column === field.number);
-    const input = stagedField ? stagedField.value : postgresInput(current.values[point.col]);
+    if (!canEditCell(point) || !page || !draft) return;
+    const current = page.rows[point.row], field = table.columns[point.col];
+    const input = postgresInput(current.values[point.col]);
     setCell(point);
-    setInline({ point, text: input ?? "", sqlNull: input === null });
+    setInline({ point, capture: { page, row: current, field, version: draft.version },
+      text: input ?? "", sqlNull: input === null });
   }
   function finishEdit(point: CellIndex) {
+    inlineNow.current = null;
     setInline(null);
     setCell(point);
     setFocusCell({ ...point });
   }
-  async function acceptEdit(direction?: GridEditDirection) {
-    if (!inline || !canStage || !page || !draft) return;
-    const { point, text, sqlNull } = inline;
-    const current = page.rows[point.row], field = table.columns[point.col];
-    const draftRow = changes.find(change => change.id === current.rowId);
-    const before = postgresInput(current.values[point.col]);
-    const next = sqlNull ? null : text;
-    const oldFields = draftRow?.fields ?? [];
-    const previousField = oldFields.find(edit => edit.column === field.number);
-    if ((previousField ? previousField.value : before) !== next) {
-      const fields = oldFields.filter(edit => edit.column !== field.number);
-      if (next !== before) fields.push({ column: field.number, value: next });
-      const changed = fields.length
-        ? await controller.stage({ kind: "update", rowId: current.rowId, fields })
-        : await controller.discard(current.rowId);
-      if (!changed) return;
-    }
-    const moved = nextGridCell(columnsOrder.order, page.rows.length, { row: point.row, column: point.col }, direction, true);
-    finishEdit({ row: moved.row, col: moved.column });
+  const nextValue = inline?.sqlNull ? null : inline?.text;
+  const canSaveCell = !!(inline && canStage && dataVisible && page === inline.capture.page &&
+    (!changes.length || controller.ownsCellDraft(inline.capture)) &&
+    nextValue !== postgresInput(inline.capture.row.values[inline.point.col]));
+  async function acceptEdit() {
+    if (!inline || !canSaveCell || panel || nextValue === undefined || !document.hasFocus()) return;
+    const shown = visibility.current;
+    const current = () => visibility.current === shown && inlineNow.current === inline && document.hasFocus();
+    const result = await controller.saveCell(inline.capture, nextValue, current, () => finishEdit(inline.point));
+    if (result === "review" && current()) setPanel("review");
   }
-  function cellEditor(point: CellIndex) {
-    if (!inline || inline.point.row !== point.row || inline.point.col !== point.col) return null;
-    const field = table.columns[point.col];
-    return <div className="grid-inline-editor" onKeyDown={event => {
-      if (event.altKey && event.key.toLowerCase() === "n" && field.nullable) {
-        event.preventDefault();
-        setInline({ ...inline, sqlNull: !inline.sqlNull });
-        return;
-      }
-      gridEditKey(event, { cancel: () => { if (!working) finishEdit(point); }, accept: direction => void acceptEdit(direction) });
-    }}>
-      <GridValueInput label={"Edit " + field.name} nativeType={field.nativeType} value={inline.text}
-        kind={field.enumOptions ? "enum" : undefined} options={field.enumOptions}
-        onChange={text => setInline({ ...inline, text, sqlNull: false })} disabled={working} autoFocus/>
-      {field.nullable && <label title="SQL NULL (Alt+N)">
-        <input type="checkbox" checked={inline.sqlNull} disabled={working}
-          onChange={event => setInline({ ...inline, sqlNull: event.target.checked })}/> NULL
-      </label>}
-      <button type="button" disabled={working} onClick={() => void acceptEdit()}>Stage</button>
-    </div>;
+  async function cancelEdit() {
+    if (!inline || working) return;
+    if (controller.ownsCellDraft(inline.capture) && !await controller.discardCell(inline.capture)) return;
+    finishEdit(inline.point);
+  }
+  async function changePageSize(size: number) {
+    if (!dataVisible || inline || busy || locked || !tablePageSizes.includes(size) || size === query.limit) return;
+    const keep = {
+      focused: selectionKey(row),
+      checked: new Set(page?.rows.flatMap(item => {
+        const key = selectionKey(item);
+        return key !== null && selectedRows.selected.has(item.rowId) ? [key] : [];
+      })),
+    };
+    retainSelection.current = keep;
+    if (await controller.first({ ...query, limit: size })) rememberTablePageSize(gridSource, size);
+    else if (retainSelection.current === keep) retainSelection.current = null;
   }
   async function follow(rowId: string, id: number) {
     if (followGate.current || locked || reading || controller.pageProblem) return;
@@ -389,6 +399,7 @@ function TableDocument({
       className="td-workspace"
       aria-label={table.schema + "." + table.name + " Data workspace"}
       onKeyDown={e => {
+        if (!dataVisible || e.nativeEvent.isComposing) return;
         if (!panel && !gridQuery.dialog && e.altKey && (e.code === "KeyR" || e.key.toLowerCase() === "r")) {
           e.preventDefault();
           void openReview();
@@ -547,7 +558,7 @@ function TableDocument({
               )}
             </div>
           )}
-          {notice && (
+          {notice && (!inline || controller.draftRisk || controller.pageProblem) && (
             <div className="td-notice td-warning" role="status">
               <Icon name="info" />
               <span>{notice}</span>
@@ -578,7 +589,7 @@ function TableDocument({
                 <Icon name="format" />
                 Sort
               </button>
-              {(reading || pending) && (
+              {(reading && !controller.counting || pending) && (
                 <button disabled={controller.cancelling} onClick={() => void controller.cancel()}>
                   <Icon name="stop" />
                   Cancel
@@ -606,11 +617,22 @@ function TableDocument({
                 {selectedIds.length ? "Delete selected (" + deleteIds.length + ")" : "Delete row"}
               </button>
               {!!selectedIds.length && <span role="status">{selectedIds.length} selected</span>}
+              {!!changes.length && !controller.archived && !inline && <>
+                <button disabled={!canStage} aria-keyshortcuts="Alt+R" onClick={() => void openReview()}>
+                  Review changes
+                </button>
+                {changes.length === 1 && !staged && changes[0].action !== "delete" &&
+                  <button disabled={!canStage} onClick={() => edit(changes[0])}>Edit draft</button>}
+                {staged?.action === "delete" && <button disabled={busy || controller.draftRisk || !controller.localDiscard && (locked || !!conflict)}
+                  onClick={() => void discardChange(staged)}>Undo deletion</button>}
+                <button disabled={busy || controller.draftRisk || !controller.localDiscard && (locked || !!conflict)}
+                  onClick={() => setPanel("discard")}>Discard {changes.length === 1 ? "draft" : "drafts"}</button>
+              </>}
               {table.kind === "table" && <button disabled={!active || !!target.environmentLaunched}
                 title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined}
                 onClick={onAi}><Icon name="schema"/>Configure one turn</button>}
               {!target.environmentLaunched && target.environment==="Staging" && table.kind==="table" && <button
-                disabled={!active || busy || locked || !!staged || controller.pageProblem || !selectedProposal}
+                disabled={!active || busy || locked || !!inline || !!staged || controller.pageProblem || !selectedProposal}
                 title="Select a non-nullable text cell in a table with a bigint primary key"
                 onClick={()=>{if(selectedProposal)onProposal(selectedProposal);}}>Allow a row change proposal…</button>}
               <button id={"table-builder-"+table.tabId} disabled={!active || busy || locked} onClick={onBuilder}>
@@ -632,9 +654,9 @@ function TableDocument({
             page={page}
             drafts={changes}
             cell={selection}
-            onCell={setCell}
+            onCell={point => { if (!inline) setCell(point); }}
             active={active}
-            editable={canStage}
+            editable={canStage && !inline}
             canEdit={canEditCell}
             interactions={{ order: columnsOrder, query: gridQuery, revision: page, active: active && !busy && !inline && !locked,
               copy: ({row, column}) => {
@@ -645,9 +667,8 @@ function TableDocument({
               },
               cellActions: ({row, column}) => gridQuery.filterCell(table.columns[column].number, page?.rows[row]?.values[column]),
               rowActions }}
-            follows={!locked && !busy && !controller.pageProblem}
+            follows={!inline && !locked && !busy && !controller.pageProblem}
             onEdit={editCell}
-            inlineEditor={cellEditor}
             focusCell={focusCell}
             selection={table.keyColumns.length ? {
               keys: selectedRows.selected,
@@ -655,100 +676,42 @@ function TableDocument({
               toggle: (key, range) => { if (!inline && !busy) selectedRows.toggle(key, selectableIds, range); },
               togglePage: () => { if (!inline && !busy) selectedRows.togglePage(selectableIds); },
             } : undefined}
-            onInspect={point => { setCell(point); setPanel("inspect"); }}
+            onInspect={point => { if (!inline) { setCell(point); setPanel("inspect"); } }}
             onDelete={remove}
             onInsert={insert}
             onForeign={chooseForeign}
             onPage={forward => {
-              if (inline || busy || locked || (forward ? !page?.nextCursor : !controller.navigation.previous.length)) return;
+              if (inline || busy || locked || (forward ? !page?.nextCursor : !controller.canPrevious)) return;
               gridPageFocus.current = true;
               if (forward) controller.next();
               else controller.previous();
             }}
           />
-          <div className="td-pager">
-            <span>
-              <Icon name={table.keyColumns.length ? "key" : "lock"} />
-              {table.keyColumns.length
-                ? "Reliable key · " +
-                  table.keyColumns.map(n => table.columns.find(c => c.number === n)?.name).join(", ")
-                : "No reliable row key"}
-            </span>
-            <span className="td-cursor">
-              {table.keyColumns.length
-                ? "Keyset pagination"
-                : <BestEffortPaging/>}
-              {!table.keyColumns.length && page?.hasMore && !page.nextCursor && " · Browse limit reached"}
-            </span>
-            <div>
-              <button disabled={!value} onClick={() => setPanel("inspect")}>
-                Inspect value
-              </button>
-              <span role="status" aria-label={pageSummary}>
-                {pageSummary}
-              </span>
-              <button
-                disabled={!!inline || busy || locked || !controller.navigation.previous.length}
-                aria-label="Previous page"
-                onClick={controller.previous}
-              >
-                ‹
-              </button>
-              <button disabled={!!inline || busy || locked || !page?.nextCursor} aria-label="Next page" onClick={controller.next}>
-                ›
-              </button>
+          {dataVisible && inline && <TableCellEditor field={inline.capture.field.name}
+            rowLabel={identityLabel(table, inline.capture.row.values)}
+            nativeType={inline.capture.field.nativeType} options={inline.capture.field.enumOptions}
+            kind={inline.capture.field.enumOptions ? "enum" : undefined}
+            value={inline.text} onChange={text => setInline({ ...inline, text, sqlNull: false })}
+            onSave={() => void acceptEdit()} onCancel={() => void cancelEdit()}
+            canSave={canSaveCell} saveLabel={target.environment === "Production" ? "Review cell change" : "Save cell"}
+            busy={working} isNull={inline.sqlNull}
+            onNullChange={inline.capture.field.nullable ? sqlNull => setInline({ ...inline, sqlNull }) : undefined}
+            error={page === inline.capture.page ? problem : "The page changed. Reopen the cell before saving."}/>}
+          <TableDataPager page={controller.navigation.number} rowCount={page?.rows.length ?? 0}
+            pageSize={query.limit} onPageSize={size => void changePageSize(size)}
+            rowStart={controller.navigation.start} total={controller.total} count={controller.countRows}
+            counting={controller.counting} cancelCount={()=>void controller.cancel()}
+            navigationProblem={controller.navigationProblem}
+            first={controller.firstPage} seek={table.keyColumns.length ? controller.seek : undefined} seekLimit={controller.seekLimit}
+            previous={controller.previous} next={controller.next}
+            canPrevious={controller.canPrevious} canNext={!!page?.nextCursor}
+            disabled={!dataVisible || !!inline || busy || locked}>
+            <div className="td-paging-context">
+              {!table.keyColumns.length && <BestEffortPaging/>}
+              {!table.keyColumns.length && page?.hasMore && !page.nextCursor && <span>Browse limit reached</span>}
+              <button disabled={!value || !!inline} onClick={() => setPanel("inspect")}>Inspect value</button>
             </div>
-          </div>
-          {(!readOnly || !!changes.length) && (
-            <section className="td-staged" aria-label="Staged changes">
-              <header>
-                <h3>Staged changes</h3>
-                <span className="td-count">{controller.archived ? 0 : changes.length}</span>
-                <button
-                  disabled={!canStage || !!inline || !changes.length}
-                  aria-keyshortcuts="Alt+R"
-                  onClick={() => void openReview()}
-                >
-                  Review changes <Icon name="chevron" />
-                </button>
-                <button className="td-primary" disabled={!canStage || !!inline || !changes.length}
-                  onClick={() => void saveChanges()}>
-                  Save {changes.length} {changes.length === 1 ? "row" : "rows"}
-                </button>
-              </header>
-              {controller.archived || !changes.length ? (
-                <p className="td-empty">No staged changes.</p>
-              ) : (
-                changes.map(d => (
-                  <div className="td-draft" key={d.id}>
-                    <strong>{actionNames[d.action]}</strong>
-                    <span>{identityLabel(table, d.original, d.fields)}</span>
-                    <span>{changeSummary(table, d)}</span>
-                    <div>
-                      {d.action !== "delete" && (
-                        <button
-                          disabled={!canStage}
-                          aria-label={"Edit staged " + d.action + " " + identityLabel(table, d.original, d.fields)}
-                          onClick={() => edit(d)}
-                        >
-                          Edit
-                        </button>
-                      )}
-                      <button
-                        disabled={
-                          busy || controller.draftRisk || (controller.localDiscard ? false : locked || !!conflict)
-                        }
-                        aria-label={"Discard staged " + d.action + " " + identityLabel(table, d.original, d.fields)}
-                        onClick={() => void discardChange(d)}
-                      >
-                        {d.action === "delete" ? "Undo deletion" : "Discard"}
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </section>
-          )}
+          </TableDataPager>
         </>
       )}
       {gridQuery.dialog}
@@ -776,11 +739,27 @@ function TableDocument({
             </>
           }
         >
-          <p>The deletion takes effect when you save the staged changes.</p>
+          <p>Confirm the deletion in Review changes before applying it.</p>
           {problem && <p role="alert">{problem}</p>}
         </TableDialog>
       )}
-      {active && panel === "review" && review && draft && !locked && !controller.draftRisk && (
+      {dataVisible && panel === "discard" && !!changes.length && (
+        <TableDialog compact title={changes.length === 1 ? "Discard draft?" : "Discard drafts?"}
+          subtitle={table.schema + "." + table.name} close={close}
+          footer={<>
+            <button disabled={working} onClick={close}>Cancel</button>
+            <button disabled={working} onClick={async () => {
+              if (await controller.discard(null)) {
+                beforeDelete.current.clear();
+                setPanel(null);
+              }
+            }}>Discard {changes.length === 1 ? "draft" : "drafts"}</button>
+          </>}>
+          <p>{changes.length === 1 ? "Remove the prepared change from this table." : "Remove all prepared changes from this table."}</p>
+          {problem && <p role="alert">{problem}</p>}
+        </TableDialog>
+      )}
+      {dataVisible && panel === "review" && review && draft && !locked && !controller.draftRisk && (
         <ReviewDialog
           target={target}
           table={table}
@@ -788,8 +767,12 @@ function TableDocument({
           review={review}
           close={close}
           apply={() => {
-            setPanel(null);
-            void controller.apply();
+            void controller.apply(review,
+              () => visibility.current.active && (!inline || controller.ownsCellDraft(inline.capture) && inlineNow.current === inline),
+              () => {
+                setPanel(null);
+                if (inline) finishEdit(inline.point);
+              });
           }}
         />
       )}

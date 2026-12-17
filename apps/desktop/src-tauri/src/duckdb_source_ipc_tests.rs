@@ -479,6 +479,10 @@ fn table_data_is_a_native_grant_with_exact_filtering_and_a_read_only_boundary() 
         assert_eq!(page["tableId"], table);
         assert_eq!(page["canWrite"], false);
         assert!(!page["rows"].as_array().unwrap().is_empty());
+        let count = run(json!({"kind":"page","version":page["version"],"direction":{"count":Uuid::new_v4().to_string()}})).unwrap();
+        assert_eq!(count["version"], page["version"]);
+        assert_eq!(count["rows"], page["rows"]);
+        assert!(count["rowCount"].as_str().unwrap().parse::<u64>().unwrap() > 0);
         let decimals = page["columns"]
             .as_array()
             .unwrap()

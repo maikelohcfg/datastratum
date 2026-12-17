@@ -18,6 +18,8 @@ use mongodb::{
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, future::Future, ops::Deref, time::Duration};
 
+mod ai_catalog;
+
 const METADATA_BYTES: usize = 64 * 1024;
 // Movement keeps a BSON document and its separately encoded _id together. The
 // document is inserted and read back as one native record.
@@ -69,6 +71,10 @@ pub struct Independent(Session);
 impl Independent {
     pub fn new(database: GuardedDatabase) -> Self {
         Self(Session::new(&database))
+    }
+
+    pub async fn catalog_authority(&self) -> Result<crate::CatalogAuthority, Error> {
+        crate::catalog_authority(&self.0.db).await
     }
 
     pub async fn close(self) -> Result<(), Error> {

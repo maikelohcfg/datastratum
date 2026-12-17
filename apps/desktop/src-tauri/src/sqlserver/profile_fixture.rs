@@ -114,6 +114,7 @@ fn sqlserver_saved_profile_reuses_login_for_databases_and_windows() {
             profile_commands::profile_save,
             profile_commands::profile_test,
             profile_commands::profile_connect,
+            profile_commands::profile_connect_saved,
             profile_commands::profile_disconnect,
             profile_commands::workspace_open_database,
             database_discovery::connection_databases,
@@ -227,7 +228,13 @@ fn sqlserver_saved_profile_reuses_login_for_databases_and_windows() {
     stale["sequence"] = json!(2);
     stale["requestId"] = json!(Uuid::new_v4());
     assert!(invoke(&main, child_key, "sqlserver_execute", stale).is_err());
-    let reconnected = call("profile_connect", args).unwrap();
+    let reconnect = json!({"profileId": saved["profileId"], "revision": saved["revision"]});
+    let reconnected = call("profile_connect_saved", reconnect.clone()).unwrap();
+    assert!(call("profile_connect_saved", reconnect).is_err());
+    assert_eq!(
+        reconnected["target"]["connectionRevision"],
+        saved["revision"]
+    );
     assert_eq!(reconnected["target"]["connectionId"], saved["profileId"]);
     assert_ne!(reconnected["target"]["sessionId"], *catalog);
     if env::var("DS_SQLSERVER_FIXTURE_EXPECT_PLAIN").as_deref() == Ok("1") {

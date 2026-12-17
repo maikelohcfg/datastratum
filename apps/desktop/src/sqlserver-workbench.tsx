@@ -1,4 +1,5 @@
-import { RailBrand } from "./brand";
+import { ConnectedHome } from "./workbench-home";
+import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import {lazy,Suspense,useContext,useEffect,useRef,useState} from "react";
 import type {CSSProperties} from "react";
 import type {DiagramObjectRef,MovementMode,SqlServerCatalogObject,SqlServerGridOpened,SqlServerOpened,WorkspaceList} from "../../../packages/contracts/src/index";
@@ -11,7 +12,7 @@ import {ExplorerActionMenu} from "./explorer-action-menu";
 import type {ExplorerObject} from "./explorer-identity";
 import {liveDiagram} from "./live-diagram-native";
 import {invoke,signalReady,WorkspaceKey,type Target} from "./native";
-import {ShortcutPreferences,useWorkbenchShortcuts,shortcutAria,shortcutText} from "./workbench-shortcuts";
+import {useWorkbenchShortcuts,shortcutAria,shortcutText} from "./workbench-shortcuts";
 import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import {useMovementDocument} from "./movement-document";
 const ServerDocument=lazy(()=>import("./sqlserver-document").then(m=>({default:m.ServerDocument})));
@@ -21,7 +22,7 @@ import "./sql-workspace.css";
 import "./table-workspace.css";
 import "./sqlserver-workbench.css";
 
-type Doc={kind:"query";id:string;opened:SqlServerOpened;name:string}
+type Doc={kind:"query";id:string;opened:SqlServerOpened;name:string;initialSql?:string}
   |{kind:"diagram";id:string;opened:SqlServerOpened;name:string;owned:boolean}
   |{kind:"data";id:string;opened:SqlServerGridOpened;name:string;objectId:number};
 export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspace?:string; target:Target};editorRisk?:{current:boolean}} = {}){
@@ -76,6 +77,22 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
   },[saved?.workspace]);
   useExplorerAction(action=>{
     if(!saved) return false;
+    if(action.kind==="ai-handoff") {
+      if (!workspace || !action.available() || action.sessionId !== saved.target.sessionId || action.approval.scope.database !== saved.target.database) return true;
+      if (pending.current) { action.fail("Finish opening the current SQL Server document before opening the assistant request."); return true; }
+      const { sql, object } = action.approval;
+      if (sql !== null) void open("query", undefined, sql, action.available);
+      else if (object) {
+        const session = saved.target.sessionId;
+        void server.catalogObjects(workspace, session, 0, object.name, object.namespace, true).then(page => {
+          if (!action.available()) return;
+          const table = page.items.find(item => item.name === object.name && item.schema === object.namespace && item.kind === object.kind);
+          if (table) return openGrid(session, table, action.available);
+          action.fail("The reviewed SQL Server object is no longer available.");
+        }).catch(() => action.fail("The reviewed SQL Server object could not be located in its original database."));
+      }
+      return true;
+    }
     if(action.kind==="query" && action.sessionId!==saved.target.sessionId) return true;
     if(pending.current) return false;
     if(action.kind==="query") { void open(); return true; }
@@ -86,8 +103,8 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
     }
     return false;
   });
-  async function open(kind: "query" | "diagram" = "query", focus?: DiagramObjectRef){
-    if(pending.current)return;
+  async function open(kind: "query" | "diagram" = "query", focus?: DiagramObjectRef, initialSql?: string, stillCurrent?: () => boolean){
+    if(pending.current || stillCurrent?.() === false)return;
     const diagram = kind === "diagram" && docs.find(doc => doc.kind === "diagram" && doc.owned);
     if (diagram && diagram.kind==="diagram") {
       if(focus) setDiagramFocus({object:focus,request:++request.current,sessionId:diagram.opened.sessionId});
@@ -97,17 +114,17 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
     try{
       if(saved && !workspace) throw "The SQL Server workspace is unavailable.";
       const opened=await server.open(saved ? workspace! : undefined,saved?.target.sessionId);
-      if(!live.current){await server.close(opened.sessionId,false);return;}
+      if(!live.current || stillCurrent?.() === false || initialSql && opened.identity?.database !== saved?.target.database){await server.close(opened.sessionId,false);return;}
       if(!opened.sessionId || !opened.identity || !Number.isInteger(opened.identity.spid))throw Error("Invalid session receipt.");
-      const name=kind === "diagram" ? "Database diagram" : "Query "+(++count.current);
-      const doc:Doc=kind==="diagram" ? {kind,id:opened.sessionId,name,opened,owned:true} : {kind,id:opened.sessionId,name,opened};
+      const name=kind === "diagram" ? "Database diagram" : (initialSql ? "Assistant draft " : "Query ")+(++count.current);
+      const doc:Doc=kind==="diagram" ? {kind,id:opened.sessionId,name,opened,owned:true} : {kind,id:opened.sessionId,name,opened,initialSql};
       if(focus) setDiagramFocus({object:focus,request:++request.current,sessionId:opened.sessionId});
       setDocs(previous=>[...previous,doc]);movement.deactivate();setReveal(null);select(opened.sessionId);
     }catch(e){if(live.current)setIssue(problem(e,"Could not confirm a new SQL Server session."));}
     finally{pending.current=false;if(live.current)setOpening(false);}
   }
-  async function openGrid(sessionId:string,item:SqlServerCatalogObject){
-    if(pending.current)return;
+  async function openGrid(sessionId:string,item:SqlServerCatalogObject,stillCurrent?:()=>boolean){
+    if(pending.current || stillCurrent?.() === false)return;
     const source=saved?.target.sessionId ?? sessionId;
     const prior=docs.find(doc=>doc.kind==="data" && doc.objectId===item.id && doc.opened.table.connectionId===source);
     if(prior){movement.deactivate();setReveal(null);select(prior.id);return;}
@@ -115,7 +132,7 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
     try{
       if(saved && !workspace) throw "The SQL Server workspace is unavailable.";
       const opened=await sqlServerGrid.open(source,item.id,saved ? workspace! : undefined),id=opened.table.tabId;
-      if(!live.current){await sqlServerGrid.close(id);return;}
+      if(!live.current || stillCurrent?.() === false){await sqlServerGrid.close(id);return;}
       if(!id || opened.table.connectionId!==source || opened.table.schema!==item.schema || opened.table.name!==item.name ||
         opened.table.columns.length!==opened.valueTypes.length){if(id)await sqlServerGrid.close(id);throw Error("Invalid Table Data receipt.");}
       const name=catalogText(item.schema).text+"."+catalogText(item.name).text;
@@ -136,53 +153,58 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
     catch (reason) { setIssue(problem(reason, "Could not close the diagram session.")); }
     finally { pending.current = false; setClosing(""); }
   }
+  const localNav = useLocalNavigation(!saved, side, setSide, {
+    label: "SQL Server", newSql: opening ? undefined : () => void open(), palette: () => setPalette(true),
+    transfer: mode => move(mode, owner), rootNotice: setIssue,
+  });
   const tabs=<>{saved && <button className="editor-tab" role="tab" id="tab-connection" aria-selected={!active} onClick={()=>{movement.deactivate();select("");}}><Icon name="database"/>Connection</button>}{docs.map(doc=>{
       const {kind,id,name}=doc;
       const object=doc.kind==="data" ? sqlServerObject(doc.opened.table.connectionId,doc.opened.identity.database,doc.opened.table) : null;
-      const anchor=<button className="editor-tab" role="tab" id={"tds-tab-"+id} aria-selected={!movement.active && active===id} tabIndex={!movement.active && active===id?0:-1}
+      const anchor=<button className="editor-tab" role="tab" id={"tds-tab-"+id} data-sql-editor={kind === "query" ? name : undefined} aria-selected={!movement.active && active===id} tabIndex={!movement.active && active===id?0:-1}
         title={object ? [object.database,object.schema,object.name].map(part=>catalogText(part).text).join(".") : undefined}
         onClick={()=>{movement.deactivate();setReveal(null);select(id);}} onKeyDown={event => { if (event.key === "Delete" && kind === "diagram") { event.preventDefault(); void closeDiagram(id); } }}><Icon name={kind==="data"?"table":kind==="diagram"?"schema":"code"}/>{name}</button>;
       return <div className="sql-doc-tab" key={id}>
       {!saved && object ? <ExplorerActionMenu anchor={anchor} label={"Actions for " + name} trigger={false}
         items={[{label:"Reveal in Explorer",icon:"side",run:()=>revealObject(object)}]}/> : anchor}
       <button className="sql-close-tab" aria-label={"Close "+name} onClick={()=>{if (kind === "diagram") void closeDiagram(id); else { movement.deactivate();select(id);setClosing(id); }}}><Icon name="close"/></button></div>;})}
-      {movement.content && <div className="sql-doc-tab"><button className="editor-tab" role="tab" aria-selected={movement.active}
+      {movement.isOpen && <div className="sql-doc-tab"><button className="editor-tab" role="tab" aria-selected={movement.active}
         tabIndex={movement.active ? 0 : -1} aria-controls="tds-movement" id="tds-movement-tab" onClick={movement.activate}
         onKeyDown={event=>{if(event.key==="Delete"){event.preventDefault();movement.close();}}}>
         <Icon name="activity"/>{movement.label}</button>
         <button className="sql-close-tab" aria-label="Close data movement" onClick={movement.close}><Icon name="close"/></button></div>}
     </>;
   const explorerObjects=new Map(docs.flatMap(doc=>doc.kind==="data" ? [["tds-tab-"+doc.id,sqlServerObject(doc.opened.table.connectionId,doc.opened.identity.database,doc.opened.table)] as const] : []));
-  return <WorkspaceKey.Provider value={workspace}><div className={`workbench tds-shell${saved ? " tds-saved" : ""}`} data-side={!saved && side} style={{"--side-width":side?"238px":"0px"} as CSSProperties}>
-    {!saved && <nav className="rail" aria-label="Workbench areas"><RailBrand/>
-      <button className="rail-button" aria-pressed={side} onClick={()=>setSide(v=>!v)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled={opening} onClick={()=>void open("diagram")}><Icon name="schema"/>Database diagram</button>
-      <button className="rail-button" disabled={opening} onClick={()=>void open()}><Icon name="plus"/>New query</button><ShortcutPreferences/></nav>}
+  return <WorkspaceKey.Provider value={workspace}><div ref={localNav.root} className={`workbench tds-shell${saved ? " tds-saved" : ""}`} data-side={!saved && side} style={{"--side-width":side?"238px":"0px"} as CSSProperties}>
+    {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/><span className="workspace-name">{saved ? catalogText(saved.target.connectionName).text : "SQL Server"}</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}>
         <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      {!saved && <button className="sql-button tds-diagram-command" aria-label="Database diagram" title="Database diagram"
+        disabled={opening} onClick={()=>void open("diagram")}><Icon name="schema"/><span>Diagram</span></button>}
       <button className="icon-button" aria-label="Toggle side panel" aria-pressed={saved ? presentation?.explorerOpen : side} aria-keyshortcuts={shortcutAria(keys.side)} onClick={toggleSide}><Icon name="side"/></button></div></header>
     {saved ? <DocumentTabs label="SQL Server editors" explorerObjects={explorerObjects}>{tabs}</DocumentTabs> :
       <div className="editor-tabs tds-tabs" role="tablist" aria-label="SQL Server editors" onKeyDown={navigateTabs}>{tabs}
         <button className="icon-button" aria-label="New SQL editor" disabled={opening} onClick={()=>void open()}><Icon name="plus"/></button></div>}
     <div className="tds-explorer-host" ref={setExplorerHost}/>
-    {saved && !active && !movement.active && <><main className="tds-pane empty-workspace"><Icon name="database"/>
-      <h2 id="workspace-title" tabIndex={-1}>{catalogText(saved.target.database).text}</h2><p>{catalogText(saved.target.engine).text}</p>
-      <div className="tds-actions"><button className="sql-button sql-primary" disabled={opening} onClick={()=>void open()}>New SQL editor</button>
-        <button className="sql-button" disabled={opening} onClick={()=>void open("diagram")}>Database diagram</button>
-        <button className="sql-button" onClick={()=>move("copy",saved.target.sessionId)}>Transfer data…</button></div></main>
+    {!saved && localNav.panel && <aside className="side-panel" hidden={!side} aria-label="Workspace navigation">{localNav.panel}</aside>}
+    {saved && !active && !movement.active && <><main className="tds-pane workspace-main"><ConnectedHome connection={{
+      name: saved.target.connectionName, database: saved.target.database, engine: "SQL Server", environment: saved.target.environment,
+      browse: presentation?.browse ? () => presentation.browse?.(saved.target.sessionId) : undefined,
+      newSql: opening ? undefined : () => void open(),
+      transfer: () => move("copy", saved.target.sessionId),
+    }}/></main>
       <footer className="status-bar">{catalogText(saved.target.connectionName).text}</footer></>}
-    {!saved && !docs.length && !movement.active && <><aside className="side-panel" hidden={!side} aria-label="Workspace navigation"><div className="side-heading"><h1>Explorer</h1></div>
-      <p className="side-note">Open an editor session to browse the database.</p></aside>
+    {!saved && !docs.length && !movement.active && <>{!localNav.panel && <aside className="side-panel" hidden={!side} aria-label="Workspace navigation"><div className="side-heading"><h1>Explorer</h1></div>
+      <p className="side-note">Open an editor session to browse the database.</p></aside>}
       <main className="tds-pane empty-workspace"><Icon name="database"/><h2>SQL Server workbench</h2><p>Each query tab opens a verified connection to the configured server.</p>
       <button className="sql-button sql-primary" disabled={opening} onClick={()=>void open()}>{opening?"Opening session…":"Open SQL Server session"}</button></main>
       <footer className="status-bar">SQL Server · No open session</footer></>}
     {docs.map(doc=>{
-      const {id}=doc,controls={visible:!movement.active && active===id,side:!saved && side,closeRequested:closing===id,keep:()=>setClosing(""),remove:()=>remove(id),newQuery:()=>void open()};
+      const {id}=doc,controls={visible:!movement.active && active===id,side:!saved && side && !localNav.panel,closeRequested:closing===id,keep:()=>setClosing(""),remove:()=>remove(id),newQuery:()=>void open()};
       if (doc.kind === "diagram") return <div className="tds-document" key={id}>
         {doc.owned && <Suspense><ServerDocument {...controls} visible={false} opened={doc.opened} name={doc.name} transport={transport}
           openGrid={item=>void openGrid(doc.opened.sessionId,item)} openingGrid={opening}
-          explorerHost={explorerHost} explorerVisible={!movement.active && explorerOwner===doc.opened.sessionId}
+          explorerHost={explorerHost} explorerVisible={!localNav.panel && !movement.active && explorerOwner===doc.opened.sessionId}
           currentObject={currentObject?.sessionId===doc.opened.sessionId ? currentObject : null}
           reveal={reveal} showInDiagram={object=>{setDiagramFocus({object,request:++request.current,sessionId:doc.opened.sessionId});setReveal(null);select(id);}}
           transfer={item=>move("copy",doc.opened.sessionId,item)} migrate={()=>move("migrate",doc.opened.sessionId)} notice={setIssue}/></Suspense>}
@@ -198,21 +220,21 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
           load={page => liveDiagram({ engine: "sqlserver", sessionId: doc.opened.sessionId }, page)}/></Suspense>
         </div></div>;
       return <Suspense key={id} fallback={active===id?<div className="tds-pane empty-workspace" role="status">Opening {doc.kind==="data"?"Table Data":"editor"}…</div>:null}>
-        {doc.kind==="query"?<ServerDocument {...controls} opened={doc.opened} name={doc.name} transport={transport} openGrid={item=>void openGrid(id,item)} openingGrid={opening}
-          explorerHost={explorerHost} explorerVisible={!movement.active && explorerOwner===id}
+        {doc.kind==="query"?<ServerDocument {...controls} opened={doc.opened} name={doc.name} initialSql={doc.initialSql} transport={transport} openGrid={item=>void openGrid(id,item)} openingGrid={opening}
+          explorerHost={explorerHost} explorerVisible={!localNav.panel && !movement.active && explorerOwner===id}
           currentObject={currentObject?.sessionId===id ? currentObject : null} reveal={reveal} showInDiagram={item=>showInDiagram(doc.opened,item)}
           transfer={item=>move("copy",id,item)} migrate={()=>move("migrate",id)} notice={setIssue}/>
-          :<ServerGrid {...controls} side={false} opened={doc.opened} transport={transport} revealInExplorer={()=>revealObject(sqlServerObject(doc.opened.table.connectionId,doc.opened.identity.database,doc.opened.table))}/>}
+          :<ServerGrid {...controls} side={false} opened={doc.opened} transport={transport} standalone={!saved} environment={saved?.target.environment} revealInExplorer={()=>revealObject(sqlServerObject(doc.opened.table.connectionId,doc.opened.identity.database,doc.opened.table))}/>}
       </Suspense>;
     })}
-    {movement.content && <div className="tds-pane" id="tds-movement" role="tabpanel" aria-labelledby="tds-movement-tab" hidden={!movement.active} inert={!movement.active}>
-      {movement.content}
+    {movement.isOpen && <div className="tds-pane" id="tds-movement" role="tabpanel" aria-labelledby="tds-movement-tab" hidden={!movement.active} inert={!movement.active}>
+      {movement.content({ sessions: JSON.stringify(docs.map(doc => doc.id)), active: movement.active, disconnecting: !!closing })}
     </div>}
     {movement.review}
     {issue && <div className="tds-open-issue" role="status">{issue}<button className="text-action" onClick={()=>setIssue("")}>Dismiss</button></div>}
-    {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={[{label:"New SQL editor",run:()=>void open()},{label:"Database diagram",run:()=>void open("diagram")},{label:"Toggle side panel",run:toggleSide,shortcut:shortcutText(keys.side)},
+    {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={mergeCommands([{label:"New SQL editor",run:()=>void open()},{label:"Database diagram",run:()=>void open("diagram")},{label:"Toggle side panel",run:toggleSide,shortcut:shortcutText(keys.side)},
       {label:"Transfer data…",run:()=>move("copy",saved?.target.sessionId)},...((saved || owner) ? [{label:"Migrate schema and data…",run:()=>move("migrate",saved?.target.sessionId ?? owner)}] : []),
-      ...(currentObject ? [{label:"Reveal in Explorer",run:()=>revealObject(currentObject)}] : [])]}/>}
+      ...(currentObject ? [{label:"Reveal in Explorer",run:()=>revealObject(currentObject)}] : [])], presentation?.windowCommands)}/>}
   </div></WorkspaceKey.Provider>;
 }
 

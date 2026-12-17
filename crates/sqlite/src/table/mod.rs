@@ -19,7 +19,10 @@ use rusqlite::{
 use schema::{Shape, quote};
 use std::{
     fmt,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -284,13 +287,20 @@ fn setup(file: &mut Session) -> Result<()> {
 }
 const MAX_TIME: Duration = Duration::from_millis(750);
 fn budget(db: &mut Connection) -> Result<Instant> {
+    cancellable_budget(db, None)
+}
+fn cancellable_budget(db: &mut Connection, cancel: Option<Arc<AtomicBool>>) -> Result<Instant> {
     let started = Instant::now();
     let mut intervals = 0;
     db.progress_handler(
         1000,
         Some(move || {
             intervals += 1;
-            intervals >= 1000 || started.elapsed() >= MAX_TIME
+            intervals >= 1000
+                || started.elapsed() >= MAX_TIME
+                || cancel
+                    .as_ref()
+                    .is_some_and(|signal| signal.load(Ordering::Acquire))
         }),
     )?;
     Ok(started)
@@ -310,11 +320,18 @@ fn rollback(db: &Connection) -> Result<()> {
     }
 }
 fn read<T>(file: &mut Session, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    cancellable_read(file, None, op)
+}
+fn cancellable_read<T>(
+    file: &mut Session,
+    cancel: Option<Arc<AtomicBool>>,
+    op: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
     file.status()?;
     if !file.db.is_autocommit() {
         return Err(Failure::Unavailable.into());
     }
-    let started = budget(&mut file.db)?;
+    let started = cancellable_budget(&mut file.db, cancel)?;
     let result = (|| {
         file.db.execute_batch("BEGIN")?;
         op(&file.db)
@@ -408,7 +425,7 @@ impl Table {
                 shape,
                 access: self.owner.access,
             });
-            rows::page(db, &owner, Some(query), None)
+            rows::page(db, &owner, Some(query), None, None, None)
         })
     }
     pub fn use_projection(&mut self, page: &Page) -> Result<()> {
@@ -428,13 +445,45 @@ impl Table {
         query: Option<&datastratum_core::TableQuery>,
         after: Option<&Cursor>,
     ) -> Result<Page> {
+        self.read_window(query, after, None, None)
+    }
+    pub fn page_window(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        after: Option<&Cursor>,
+        seek: Option<usize>,
+        remaining: usize,
+    ) -> Result<Page> {
+        if remaining == 0 || remaining > usize::from(query.limit) {
+            return Err(Failure::Invalid.into());
+        }
+        self.read_window(Some(query), after, seek, Some(remaining))
+    }
+    pub fn count(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<u64> {
+        self.active()?;
+        cancellable_read(&mut self.file, Some(cancel), |db| {
+            self.owner.shape.validate(db)?;
+            rows::count(db, &self.owner.shape, query)
+        })
+    }
+    fn read_window(
+        &mut self,
+        query: Option<&datastratum_core::TableQuery>,
+        after: Option<&Cursor>,
+        seek: Option<usize>,
+        remaining: Option<usize>,
+    ) -> Result<Page> {
         self.active()?;
         if after.is_some_and(|c| !Arc::ptr_eq(&self.owner, &c.owner) || c.query.as_ref() != query) {
             return Err(Failure::Invalid.into());
         }
         read(&mut self.file, |db| {
             self.owner.shape.validate(db)?;
-            rows::page(db, &self.owner, query, after)
+            rows::page(db, &self.owner, query, after, seek, remaining)
         })
     }
     pub fn close(self) -> Result<()> {

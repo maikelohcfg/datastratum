@@ -23,6 +23,7 @@ pub struct Profiles {
     directory: PathBuf,
     state: Arc<Mutex<Option<Registry>>>,
     login_workspace: Option<Weak<Workspace>>,
+    lease_only: bool,
     pub actions: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
     fixture_ca: Option<Arc<[u8]>>,
@@ -35,6 +36,7 @@ pub struct Registry {
     drafts: HashMap<Uuid, Draft>,
     overrides: HashMap<Uuid, (u32, SecretValue)>,
     login: Option<Arc<ServerLogin>>,
+    lease_only: bool,
 }
 
 /// An authenticated server workspace owns this lease. The profile worker may
@@ -111,6 +113,7 @@ impl Profiles {
             directory,
             state: Arc::new(Mutex::new(None)),
             login_workspace: None,
+            lease_only: false,
             actions: Arc::new(tokio::sync::Mutex::new(())),
             #[cfg(test)]
             fixture_ca: None,
@@ -205,6 +208,12 @@ impl Profiles {
         }
     }
 
+    /// A remembered assistant may only borrow an established workspace login.
+    /// A lost lease must never silently turn into a fresh vault lookup.
+    pub(crate) fn require_established_login(&mut self) {
+        self.lease_only = true;
+    }
+
     pub async fn run<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Registry) -> Result<T, String> + Send + 'static,
@@ -212,6 +221,7 @@ impl Profiles {
         let state = self.state.clone();
         let directory = self.directory.clone();
         let login_workspace = self.login_workspace.clone();
+        let lease_only = self.lease_only;
         tokio::task::spawn_blocking(move || {
             let mut state = state
                 .lock()
@@ -235,6 +245,7 @@ impl Profiles {
                     drafts: HashMap::new(),
                     overrides: HashMap::new(),
                     login: None,
+                    lease_only: false,
                 };
                 registry.cleanup();
                 *state = Some(registry);
@@ -243,8 +254,10 @@ impl Profiles {
             registry.login = login_workspace
                 .and_then(|workspace| workspace.upgrade())
                 .and_then(|workspace| workspace.server_login());
+            registry.lease_only = lease_only;
             let result = action(registry);
             registry.login = None;
+            registry.lease_only = false;
             result
         })
         .await
@@ -354,6 +367,76 @@ impl Registry {
                         .is_some_and(|(r, _)| *r == p.revision),
             })
             .collect())
+    }
+
+    fn check_confirmed(&self, profile: Uuid) -> Result<(), String> {
+        if self.drafts.values().any(|draft| {
+            draft.base.as_ref().is_some_and(|base| base.id == profile)
+                && draft.unconfirmed.is_some()
+        }) {
+            return Err(
+                "Check the previous credential operation in Edit profile before continuing.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rename(&mut self, owner: (Uuid, u32), name: String) -> Result<(), String> {
+        self.check_confirmed(owner.0)?;
+        let mut fields = self.store.get(owner.0).map_err(|e| e.to_string())?.fields;
+        fields.name = name;
+        let saved = self
+            .store
+            .save(Some(owner), fields, None)
+            .map_err(|e| e.to_string())?;
+        if let Some((revision, _)) = self.overrides.get_mut(&owner.0)
+            && *revision == owner.1
+        {
+            *revision = saved.profile.revision;
+        }
+        Ok(())
+    }
+
+    /// True means the detached native credential still needs OS cleanup.
+    pub(crate) fn remove(&mut self, owner: (Uuid, u32)) -> Result<bool, String> {
+        self.check_confirmed(owner.0)?;
+        let retired = self.store.remove(owner).map_err(|e| e.to_string())?;
+        self.overrides.remove(&owner.0);
+        self.drafts
+            .retain(|_, draft| draft.base.as_ref().is_none_or(|base| base.id != owner.0));
+        if self.native.is_none()
+            && retired.is_some_and(|reference| {
+                reference.storage() == datastratum_credentials::CredentialStorage::Native
+            })
+        {
+            self.refresh_storage();
+        }
+        Ok(self.retire_credential(retired))
+    }
+
+    pub(crate) fn material_to_connect(&mut self, owner: (Uuid, u32)) -> Result<Material, String> {
+        self.check_confirmed(owner.0)?;
+        self.refresh_storage();
+        self.saved_material(owner)
+    }
+
+    fn retire_credential(&mut self, reference: Option<CredentialRef>) -> bool {
+        let Some(reference) = reference else {
+            return false;
+        };
+        match reference.storage() {
+            datastratum_credentials::CredentialStorage::SessionOnly => {
+                let _ = self.session.remove(reference);
+                false
+            }
+            datastratum_credentials::CredentialStorage::Native => {
+                !self
+                    .native
+                    .as_ref()
+                    .is_some_and(|vault| vault.remove(reference).is_ok())
+                    || self.store.mark_native_removed(reference).is_err()
+            }
+        }
     }
     #[cfg(test)]
     pub fn open(&mut self, profile: Option<Uuid>) -> Result<ProfileDraft, String> {
@@ -725,6 +808,11 @@ impl Registry {
             validate(&saved.fields).map_err(|e| e.to_string())?;
         }
         let login = self.login.as_ref().filter(|login| login.owner == owner);
+        if self.lease_only && login.is_none() && saved.fields.uses_password() {
+            return Err(
+                "Open the original workspace connection before restoring assistant access.".into(),
+            );
+        }
         if let Some(login) = login
             && (!same_credential_target(&login.fields, &saved.fields)
                 || login.pinned != self.pinned(&saved.fields)?)
@@ -1061,19 +1149,7 @@ impl Registry {
         } else {
             self.overrides.remove(&saved.profile.id);
         }
-        if let Some(reference) = saved.retired_credential {
-            let storage = match reference.storage() {
-                datastratum_credentials::CredentialStorage::Native => ProfileStorage::Native,
-                datastratum_credentials::CredentialStorage::SessionOnly => ProfileStorage::Session,
-            };
-            if self
-                .vault(storage)
-                .is_ok_and(|v| v.remove(reference).is_ok())
-                && storage == ProfileStorage::Native
-            {
-                let _ = self.store.mark_native_removed(reference);
-            }
-        }
+        self.retire_credential(saved.retired_credential);
         self.drafts.insert(
             id,
             Draft {

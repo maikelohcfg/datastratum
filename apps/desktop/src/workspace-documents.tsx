@@ -1,7 +1,8 @@
 import { Children, cloneElement, createContext, Fragment, isValidElement, useContext, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { DiagramObjectRef, MovementMode, ObjectSummary } from "../../../packages/contracts/src/index";
-import { navigateTabs } from "./layout";
+import type { DiagramObjectRef, McpRequestReview, MovementMode, ObjectSummary } from "../../../packages/contracts/src/index";
+import type { AiInboxPresentation } from "./ai-inbox";
+import { navigateTabs, type Command } from "./layout";
 import { WorkspaceKey } from "./native";
 import { catalogText } from "./catalog-identifier";
 import { Icon } from "./icons";
@@ -10,6 +11,7 @@ import { explorerObjectKey, explorerObjectName, type ExplorerObject, type Scoped
 import type { TableSelection } from "./sqlite-table-native";
 
 export type ExplorerAction =
+  | { kind: "ai-handoff"; approval: McpRequestReview; sessionId: string; available: () => boolean; fail: (message: string) => void }
   | { kind: "query"; sessionId: string }
   | { kind: "object"; schema: string; object: ObjectSummary }
   | { kind: "mysql-object"; after: string | null; name: string; search: string }
@@ -23,9 +25,9 @@ export type ExplorerAction =
   | { kind: "schema"; schema: string }
   | { kind: "new-table"; schema: string }
   | { kind: "collection" | "key-object"; name: string }
-  | { kind: "receipt" | "catalog" | "diagram" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "activity" | "history" | "drafts" };
+  | { kind: "receipt" | "catalog" | "diagram" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "history" | "drafts" };
 
-type Request = { serial: number; action: ExplorerAction };
+type Request = { serial: number; action: ExplorerAction; available?: () => boolean };
 export const WorkspacePresentation = createContext<{
   tabHost: HTMLElement | null;
   active: boolean;
@@ -36,6 +38,11 @@ export const WorkspacePresentation = createContext<{
   dismiss: () => void;
   explorerOpen: boolean;
   canOpenConnection: boolean;
+  home?: ReactNode;
+  browse?: (sessionId: string) => void;
+  windowCommands?: Command[];
+  aiInbox?: AiInboxPresentation;
+  openAiIntegrations?: () => void;
   openMovement: (mode: MovementMode, sessionId: string, object?: DiagramObjectRef) => void;
   toggleExplorer: () => void;
   setExplorerObject: (workspace: string, object: ExplorerObject | null) => void;
@@ -47,7 +54,7 @@ export function useExplorerAction(handle: (action: ExplorerAction) => boolean) {
   const issued = useRef<number | null>(null);
   useLayoutEffect(() => {
     const request = presentation?.request;
-    if (request && request.serial !== issued.current && handle(request.action)) {
+    if (request && request.serial !== issued.current && (request.available?.() === false || handle(request.action))) {
       issued.current = request.serial;
       presentation.clear();
     }
@@ -117,6 +124,8 @@ type TabProps = {
   "aria-label"?: string;
   "aria-selected"?: boolean;
   "data-workspace-selection"?: string;
+  "data-sql-editor"?: string;
+  "data-sql-target"?: string;
   "data-keep-workspace"?: boolean;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -166,6 +175,7 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
     const tab = cloneElement(node, {
       id: id && tabId(workspace!, id), tabIndex: selected ? 0 : -1, title: description,
       "aria-controls": "workspace-pane-" + workspace, "aria-selected": selected,
+      "data-sql-target": node.props["data-sql-editor"] ? target : undefined,
       "data-workspace-selection": node.props["aria-selected"] ? workspace! : undefined,
       "aria-label": object || node.props["aria-label"] ? description : undefined,
       onClick: event => { presentation!.activate(); node.props.onClick?.(event); },

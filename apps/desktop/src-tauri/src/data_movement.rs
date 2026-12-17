@@ -955,6 +955,7 @@ pub(crate) fn data_movement_start(
         }
     }
     let history = MovementHistory {
+        started_at_ms: Some(datastratum_export_jobs::now_ms()),
         mode: draft.mode,
         source: draft.source.clone(),
         destination: draft.destination.clone(),

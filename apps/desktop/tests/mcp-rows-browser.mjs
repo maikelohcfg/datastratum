@@ -57,9 +57,9 @@ export async function verifyMcpRows(browser,origin,watch) {
   const calls=cmd=>p.evaluate(cmd=>window.rowFixture.calls.filter(args=>args.cmd===cmd),cmd);
   try {
     await p.addInitScript({content:[aiContextBridge,rowBridge].map(fn=>"("+fn.toString()+")();").join("\n")});
-    await p.goto(origin);await b("External clients").click();await chooseClient();await b("Review row-read grant").click();
+    await p.goto(origin);await b("AI integrations").click();await chooseClient();await b("Review row-read grant").click();
     await p.getByText(/Select a base table in a saved PostgreSQL connection/).waitFor();assert.equal((await calls("mcp_row_scope")).length,0);
-    await b("Close external clients").click();await b("orders").click();await b("External clients").click();await chooseClient();await b("Review row-read grant").click();await scope();
+    await b("Close AI integrations").click();await b("orders").click();await b("AI integrations").click();await chooseClient();await b("Review row-read grant").click();await scope();
     assert(await c(/primary key, included/).isChecked());assert(await c(/primary key, included/).isDisabled());
     await after.fill("9223372036854775808");await preview.click();await p.getByRole("alert").getByText(/signed 64-bit/).waitFor();assert.equal((await calls("mcp_row_review")).length,0);
     await after.fill("-9223372036854775808");await c(/status · text/).check();await c(/visible · boolean/).check();assert(await c(/other · bigint/).isDisabled());

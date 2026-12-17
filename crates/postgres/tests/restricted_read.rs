@@ -5,7 +5,7 @@
 use datastratum_core::{
     RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedTruncation, Value,
 };
-use datastratum_postgres::{Config, Session, restricted_read};
+use datastratum_postgres::{Config, Session, administration, restricted_read};
 use std::{
     fs,
     future::pending,
@@ -14,7 +14,10 @@ use std::{
 };
 
 fn local(name: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/.local");
+    let path = std::env::var_os("DS_RR_PG_FIXTURE_ROOT").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/.local"),
+        PathBuf::from,
+    );
     if name == "port" {
         let env = fs::read_to_string(path.join("compose.env")).expect("initialized fixture");
         return env
@@ -30,6 +33,10 @@ fn local(name: &str) -> String {
 }
 
 async fn login(user: &str, password: &str) -> Session {
+    login_with_options(user, password, None).await
+}
+
+async fn login_with_options(user: &str, password: &str, options: Option<&str>) -> Session {
     let mut config = Config::new();
     config
         .host("127.0.0.1")
@@ -38,6 +45,9 @@ async fn login(user: &str, password: &str) -> Session {
         .user(user)
         .password(password)
         .connect_timeout(Duration::from_secs(5));
+    if let Some(options) = options {
+        config.options(options);
+    }
     Session::connect_loopback_fixture(config).await.unwrap()
 }
 async fn owner() -> tokio_postgres::Client {
@@ -78,6 +88,47 @@ fn refused(result: Result<impl std::fmt::Debug, RestrictedReadError>, sqlstate: 
     assert_eq!(e.kind, RestrictedReadErrorKind::Refused, "{case}: {e:?}");
     assert_eq!(e.sqlstate.as_deref(), Some(sqlstate), "{case}: {e:?}");
     println!("{case}: refused natively [SQLSTATE {sqlstate}]");
+}
+
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn restricted_reads_check_the_reviewed_native_origin_in_the_transaction() {
+    let mut original = reader().await;
+    let identity = administration::identity(&mut original).await.unwrap();
+
+    let mut matching = reader().await;
+    restricted_read::bind_origin(&mut matching, identity.clone());
+    assert_eq!(
+        restricted_read::inspect(&mut matching).await.unwrap().login,
+        identity.login
+    );
+    assert_eq!(run(matching, "SELECT 1").await.unwrap().row_count, 1);
+
+    let mut wrong_login = writer().await;
+    restricted_read::bind_origin(&mut wrong_login, identity.clone());
+    let error = restricted_read::inspect(&mut wrong_login)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::SessionChanged);
+    assert!(error.infrastructure);
+
+    // Same database and login names on a replacement instance are insufficient.
+    let mut wrong_instance = identity;
+    wrong_instance.server_start = "2000-01-01T00:00:00.000000Z".into();
+    let mut routed = reader().await;
+    restricted_read::bind_origin(&mut routed, wrong_instance.clone());
+    let error = run(routed, "SELECT 1").await.unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::SessionChanged);
+    assert!(error.infrastructure);
+
+    let mut routed = reader().await;
+    restricted_read::bind_origin(&mut routed, wrong_instance);
+    let error =
+        restricted_read::explain(routed, "SELECT 1", RestrictedReadCaps::default(), pending())
+            .await
+            .unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::SessionChanged);
+    assert!(error.infrastructure);
 }
 
 #[tokio::test]
@@ -796,4 +847,182 @@ async fn session_signals_prepared_transactions_and_dblink_are_refused() {
         .batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn approved_superuser_reads_use_native_relation_bindings() {
+    let admin = owner().await;
+    admin
+        .batch_execute(
+            "CREATE TABLE public.rr_approved_items (id bigint PRIMARY KEY, category text);
+         INSERT INTO public.rr_approved_items VALUES (1, 'alpha'), (2, 'beta'), (3, 'alpha');
+         CREATE VIEW public.rr_approved_view AS SELECT * FROM public.rr_approved_items;
+         CREATE TABLE public.rr_approved_policy (id int);
+         ALTER TABLE public.rr_approved_policy ENABLE ROW LEVEL SECURITY;
+         CREATE TABLE public.rr_approved_parent (id int);
+         CREATE TABLE public.rr_approved_child () INHERITS (public.rr_approved_parent);
+         INSERT INTO public.rr_approved_parent VALUES (1);
+         INSERT INTO public.rr_approved_child VALUES (2);
+         CREATE DOMAIN public.rr_approved_custom AS integer;
+         CREATE TABLE public.rr_approved_custom_table (id public.rr_approved_custom);
+         CREATE SCHEMA rr_approved_scope;
+         CREATE TABLE rr_approved_scope.rr_approved_items (category text);
+         INSERT INTO rr_approved_scope.rr_approved_items VALUES ('custom search path');
+         CREATE FUNCTION public.rr_approved_add(bigint, numeric) RETURNS numeric
+           LANGUAGE SQL IMMUTABLE AS 'SELECT 77::numeric';
+         CREATE OPERATOR public.+ (LEFTARG=bigint, RIGHTARG=numeric, FUNCTION=public.rr_approved_add);",
+        )
+        .await
+        .unwrap();
+    let connect = || async { login("ds_fixture", &local("dev-owner")).await };
+    let reviewed = restricted_read::inspect(&mut connect().await)
+        .await
+        .unwrap();
+    assert!(reviewed.superuser);
+    let caps = RestrictedReadCaps::default();
+    let sql = "SELECT a.category, COUNT(*) AS total FROM rr_approved_items a JOIN public.rr_approved_items b ON a.id=b.id WHERE a.id >= 1 GROUP BY a.category ORDER BY total DESC LIMIT 1";
+    let rows = restricted_read::execute_approved(connect().await, sql, caps, pending(), &reviewed)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        [vec![Value::Text("alpha".into()), Value::Int64("2".into())]]
+    );
+    let plan = restricted_read::explain_approved(connect().await, sql, caps, pending(), &reviewed)
+        .await
+        .unwrap();
+    assert!(plan.plan_json.contains("Plan"));
+    let inherited_sql = "SELECT id FROM public.rr_approved_parent ORDER BY id";
+    assert_eq!(
+        run(reader().await, inherited_sql).await.unwrap().rows,
+        [
+            vec![Value::Int64("1".into())],
+            vec![Value::Int64("2".into())]
+        ]
+    );
+    let inherited_read = restricted_read::execute_approved(
+        connect().await,
+        inherited_sql,
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap_err();
+    let inherited_plan = restricted_read::explain_approved(
+        connect().await,
+        inherited_sql,
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(inherited_read.kind, RestrictedReadErrorKind::Unsupported);
+    assert_eq!(inherited_plan.kind, RestrictedReadErrorKind::Unsupported);
+    let shadowed: String = admin
+        .query_one(
+            "SELECT (id + 0.5)::text FROM public.rr_approved_items WHERE id = 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(shadowed, "77");
+    let native = restricted_read::execute_approved(
+        connect().await,
+        "SELECT id + 0.5 FROM rr_approved_items WHERE id = 1",
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(native.rows, [vec![Value::Decimal("1.5".into())]]);
+    let scoped_connect = || async {
+        login_with_options(
+            "ds_fixture",
+            &local("dev-owner"),
+            Some("-c search_path=rr_approved_scope,public"),
+        )
+        .await
+    };
+    let scoped_identity = restricted_read::inspect(&mut scoped_connect().await)
+        .await
+        .unwrap();
+    let scoped = restricted_read::execute_approved(
+        scoped_connect().await,
+        "SELECT category FROM rr_approved_items",
+        caps,
+        pending(),
+        &scoped_identity,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scoped.rows,
+        [vec![Value::Text("custom search path".into())]]
+    );
+    for sql in [
+        "SELECT * FROM public.rr_approved_view",
+        "SELECT 1 FROM public.rr_approved_policy",
+        "SELECT 1 FROM public.rr_approved_custom_table",
+        "SELECT * FROM pg_catalog.pg_authid",
+        "SELECT pg_terminate_backend(1)",
+        "SELECT pg_advisory_lock(1)",
+        "SELECT pg_stat_get_activity(1)",
+        "SELECT pg_catalog.pg_read_file('a')",
+        "SELECT * FROM rr_approved_items FOR UPDATE",
+        "SELECT * INTO rr_approved_changed FROM rr_approved_items",
+    ] {
+        let error =
+            restricted_read::execute_approved(connect().await, sql, caps, pending(), &reviewed)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            error.kind,
+            RestrictedReadErrorKind::Unsupported,
+            "{sql}: {error:?}"
+        );
+    }
+    assert_eq!(
+        run(connect().await, "SELECT 1").await.unwrap_err().kind,
+        RestrictedReadErrorKind::Ineligible
+    );
+    assert_eq!(
+        restricted_read::explain(connect().await, "SELECT 1", caps, pending())
+            .await
+            .unwrap_err()
+            .kind,
+        RestrictedReadErrorKind::Ineligible
+    );
+    let mut changed = reviewed.clone();
+    changed.write_privileges.clear();
+    let error = restricted_read::execute_approved(connect().await, sql, caps, pending(), &changed)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, RestrictedReadErrorKind::SessionChanged);
+    assert!(error.infrastructure);
+    let reader_identity = restricted_read::inspect(&mut reader().await).await.unwrap();
+    let reader_result = restricted_read::execute_approved(
+        reader().await,
+        "SELECT generate_series(1, 2)",
+        caps,
+        pending(),
+        &reader_identity,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reader_result.row_count, 2);
+    admin.batch_execute(
+        "DROP OPERATOR public.+ (bigint, numeric);
+         DROP FUNCTION public.rr_approved_add(bigint, numeric);
+         DROP VIEW public.rr_approved_view;
+         DROP TABLE public.rr_approved_child, public.rr_approved_parent;
+         DROP TABLE public.rr_approved_items, public.rr_approved_policy, public.rr_approved_custom_table;
+         DROP TABLE rr_approved_scope.rr_approved_items;
+         DROP SCHEMA rr_approved_scope;
+         DROP DOMAIN public.rr_approved_custom;"
+    ).await.unwrap();
 }

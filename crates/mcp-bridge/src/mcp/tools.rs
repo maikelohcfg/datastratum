@@ -1,6 +1,6 @@
 use super::denied;
 use datastratum_mcp_bridge::{
-    CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt, MAX_SQL_TEXT,
+    AssistantTool, CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt,
     QueryTool, Replacement, RowTool, SqlTool,
 };
 use rmcp::model::*;
@@ -8,145 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io;
 
-pub(super) fn catalog() -> Vec<Tool> {
-    fn tool(
-        name: &'static str,
-        description: &'static str,
-        properties: Value,
-        required: &[&str],
-    ) -> Tool {
-        let schema = json!({"type":"object","additionalProperties":false,"required":required,"properties":properties});
-        Tool::new(name, description, schema.as_object().unwrap().clone())
-    }
+mod catalog;
 
-    let grant = json!({"type":"string","format":"uuid","description":"Opaque handle returned by list_comparison_grants"});
-    vec![
-        tool(
-            "describe_object",
-            "Return the approved column names, PostgreSQL types and nullability.",
-            json!({
-            "object":{"type":"string","minLength":1,"maxLength":259,"description":"Qualified object name shown in the approved desktop grant"},
-            "columns":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":63}}}),
-            &["object", "columns"],
-        ),
-        tool(
-            "list_comparison_grants",
-            "List the opaque comparison grants and permitted operations for this paired session.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "compare_schemas",
-            "Read the exact reviewed comparison for this grant. Its SHA-256 identity is in the response metadata under io.datastratum/comparison.",
-            json!({"grant":grant}),
-            &["grant"],
-        ),
-        tool(
-            "propose_migration",
-            "Open the corresponding migration proposal for review in DataStratum.",
-            json!({
-            "grant":grant,"comparison":{"type":"string","pattern":"^[0-9a-f]{64}$","description":"Identity of the comparison received from compare_schemas"}}),
-            &["grant", "comparison"],
-        ),
-        tool(
-            "list_row_read_grants",
-            "List opaque one-use PostgreSQL row-read grants for this paired session.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "execute_read_query",
-            "With only grant: read the exact PostgreSQL page reviewed on the desktop once. With grant and sql: run one read-only statement under an SQL query grant from list_sql_grants. The database enforces read-only execution natively; results are capped by rows, bytes and time and, unless the grant allows automatic release, wait for the operator's review (poll get_query_result).",
-            json!({"grant":{"type":"string","format":"uuid","description":"Handle from list_row_read_grants, or from list_sql_grants when sql is present"},
-                   "sql":{"type":"string","minLength":1,"maxLength":MAX_SQL_TEXT,"description":"Exactly one statement without bind parameters (only with an SQL query grant)"}}),
-            &["grant"],
-        ),
-        tool(
-            "list_query_grants",
-            "List this paired session’s reviewed PostgreSQL estimates and permitted editor handoffs.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "explain_query",
-            "With only grant: receive one reviewed estimate as structural PostgreSQL plan nodes. With grant and sql: return the engine's estimated plan for one statement under an SQL query grant. The statement is never executed.",
-            json!({"grant":{"type":"string","format":"uuid","description":"Handle from list_query_grants, or from list_sql_grants when sql is present"},
-                   "sql":{"type":"string","minLength":1,"maxLength":MAX_SQL_TEXT,"description":"Exactly one statement to estimate (only with an SQL query grant)"}}),
-            &["grant"],
-        ),
-        tool(
-            "list_sql_grants",
-            "List this paired session’s SQL query grants: engine, database role, caps, expiry and release mode.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "get_query_result",
-            "Read the status of a submitted statement, and its result or failure codes once the operator releases them. A released result is delivered once.",
-            json!({"result":{"type":"string","format":"uuid","description":"Handle returned by execute_read_query or explain_query"}}),
-            &["result"],
-        ),
-        tool(
-            "open_in_editor",
-            "After delivery of a reviewed estimate, open the corresponding unsent desktop SQL once if explicitly permitted.",
-            json!({"grant":{"type":"string","format":"uuid","description":"Opaque handle returned by list_query_grants"}}),
-            &["grant"],
-        ),
-        tool(
-            "list_change_grants",
-            "List the current paired session’s opaque staging proposal scopes.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "propose_data_changes",
-            "Seal one typed replacement for a cell selected in DataStratum. This tool does not perform a write.",
-            json!({"grant":{"type":"string","format":"uuid"},"replacement":{"type":"object","additionalProperties":false,"properties":{"type":{"const":"text"},"value":{"type":"string","maxLength":256,"description":"At most 256 UTF-8 bytes"}},"required":["type","value"]}}),
-            &["grant", "replacement"],
-        ),
-        tool(
-            "request_execution",
-            "Request a human decision in the desktop for the sealed proposal.",
-            json!({"proposal":{"type":"string","format":"uuid"}}),
-            &["proposal"],
-        ),
-        tool(
-            "get_approval_status",
-            "Read the decision phase for an approval owned by this session.",
-            json!({"approval":{"type":"string","format":"uuid"}}),
-            &["approval"],
-        ),
-        tool(
-            "get_job_status",
-            "Read the coarse status of this session’s approved staging job.",
-            json!({"job":{"type":"string","format":"uuid"}}),
-            &["job"],
-        ),
-        tool(
-            "list_connections",
-            "List opaque connection handles explicitly granted for catalog discovery to this paired session.",
-            json!({}),
-            &[],
-        ),
-        tool(
-            "get_connection_capabilities",
-            "List operations authorized for this catalog handle.",
-            json!({"connection":{"type":"string","format":"uuid"}}),
-            &["connection"],
-        ),
-        tool(
-            "list_objects",
-            "List only the reviewed endpoints of this session’s physical relationship grant.",
-            json!({"connection":{"type":"string","format":"uuid"}}),
-            &["connection"],
-        ),
-        tool(
-            "get_relationships",
-            "Return the exact reviewed physical foreign key and ordered source/target column pairs.",
-            json!({"connection":{"type":"string","format":"uuid"}}),
-            &["connection"],
-        ),
-    ]
+pub(super) fn catalog() -> Vec<Tool> {
+    catalog::catalog()
 }
 
 #[derive(Deserialize)]
@@ -161,11 +26,34 @@ struct Propose {
     comparison: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SqlDiscoveryArgs {
+    after: Option<String>,
+    limit: Option<u16>,
+}
+
 pub(super) async fn call(
     client: &mut Client,
     params: CallToolRequestParams,
 ) -> io::Result<CallToolResponse> {
     let args = Value::Object(params.arguments.unwrap_or_default());
+    if params.name == "list_sql_grants" {
+        let request = if args.as_object().is_some_and(|args| args.is_empty()) {
+            Some(SqlTool::Discover)
+        } else {
+            serde_json::from_value::<SqlDiscoveryArgs>(args)
+                .ok()
+                .map(|page| SqlTool::DiscoverPage {
+                    after: page.after,
+                    limit: page.limit,
+                })
+        };
+        let Some(request) = request.filter(SqlTool::valid) else {
+            return Ok(denied("invalid_arguments"));
+        };
+        return Ok(structured_result(client.sql(request).await?));
+    }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ChangeArgs {
@@ -187,9 +75,6 @@ pub(super) async fn call(
     }
     let submitted = args.as_object().is_some_and(|a| a.contains_key("sql"));
     let sql = match params.name.as_ref() {
-        "list_sql_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
-            Some(SqlTool::Discover)
-        }
         "execute_read_query" | "explain_query" if submitted => {
             serde_json::from_value::<SqlArgs>(args.clone())
                 .ok()
@@ -221,7 +106,9 @@ pub(super) async fn call(
         });
         return Ok(reviewed_result(answer, receipt));
     }
-    if submitted || params.name == "get_query_result" || params.name == "list_sql_grants" {
+    if submitted && matches!(params.name.as_ref(), "execute_read_query" | "explain_query")
+        || params.name == "get_query_result"
+    {
         return Ok(denied("permission_denied"));
     }
     let catalog = match params.name.as_ref() {
@@ -240,7 +127,7 @@ pub(super) async fn call(
         _ => None,
     };
     if let Some(op) = catalog.filter(CatalogTool::valid) {
-        return Ok(reviewed_result(client.catalog(op).await?, None));
+        return Ok(structured_result(client.catalog(op).await?));
     }
     let change = match params.name.as_ref() {
         "list_change_grants" if args.as_object().is_some_and(|a| a.is_empty()) => {
@@ -338,6 +225,15 @@ pub(super) async fn call(
             Err(code) => denied(&code),
         });
     }
+    let name = params.name.as_ref();
+    if let Ok(op) = serde_json::from_value::<AssistantTool>(json!({(name): args.clone()}))
+        && op.valid()
+    {
+        return Ok(structured_result(client.assistant(op).await?));
+    }
+    if catalog::assistant_arguments(name, &args) {
+        return Ok(denied("invalid_arguments"));
+    }
     let describe = (params.name == "describe_object")
         .then(|| serde_json::from_value::<Describe>(args).ok())
         .flatten();
@@ -348,6 +244,20 @@ pub(super) async fn call(
         .into(),
         Err(code) => denied(&code),
     })
+}
+
+fn structured_result(answer: Result<String, String>) -> CallToolResponse {
+    match answer {
+        Ok(payload) => {
+            let Ok(data @ Value::Object(_)) = serde_json::from_str(&payload) else {
+                return denied("invalid_response");
+            };
+            let mut result = CallToolResult::success(vec![ContentBlock::text(payload)]);
+            result.structured_content = Some(data);
+            result.into()
+        }
+        Err(code) => denied(&code),
+    }
 }
 
 fn reviewed_result(

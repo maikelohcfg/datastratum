@@ -5,7 +5,7 @@ import {catalogHost} from "./sqlite-catalog-browser.mjs";
 function tableHost(){
   const upstream=window.__TAURI_INTERNALS__.invoke,files=new Map(),opens=new Map(),copy=structuredClone;
   const f=window.tableFixture={calls:[],mode:"committed",verify:"proposed",lose:false,hold:null,release:null,stale:false,bytesKey:false,verifyClosed:false};
-  const i=value=>({kind:"int64",value}),t=value=>({kind:"text",value}),nil={kind:"null"};
+  const i=value=>({kind:"int64",value}),i64=value=>i(String(value)),t=value=>({kind:"text",value}),nil={kind:"null"};
   const capture=[[t("north"),i("1"),i("9007199254740993"),nil,{kind:"bytes",value:[]}],
     [t("south"),i("2"),{kind:"float",value:"3.5"},t(""),{kind:"native_binary",value:[192,255]}],
     [t("west"),i("3"),i("12"),null,{kind:"bytes",value:[0,255]}]];
@@ -26,6 +26,9 @@ function tableHost(){
         schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,
         columns,keyColumns:view?[]:[0,1],rows:rows(db,1),hasNext:!view,hasPrevious:false,limited:false,readOnlyReason:view?"Views expose an unordered sample.":null,
         readError:null,draft:null,receipt:null};
+      if(f.rich)Object.assign(s,{query:{filters:[],order:[],limit:100},columnOptions:columns.map(c=>c.name),columnLimit:64,
+        canDelete:!view,batch:{version:0,changes:[]},batchReview:null,batchReceipt:null});
+      if(f.pager)Object.assign(s,{rowStart:0,rows:Array.from({length:100},(_,i)=>({...rows(db,1)[0],values:[t("north"),i64(i+1),i64(i+1),nil,nil]}))});
       const handle={s,db};files.set(s.dataId,handle);opens.set(a.requestId,handle);return copy(s);
     }
     const h=files.get(a.dataId);if(!h || h.s.sessionId!==a.sessionId)throw "Unknown table session.";
@@ -38,8 +41,54 @@ function tableHost(){
     }
     if(s.receipt?.state==="outcome_unknown" && op!=="verify")throw "Session retired.";
     if(op==="page"){
+      if(f.pager){
+        const d=a.direction;
+        if(d.count){
+          if(f.holdCount){
+            f.holdCount=false;
+            const cancelled=await new Promise(resolve=>{f.stopCount=token=>{if(token===d.count)resolve(true);};});
+            if(cancelled)return copy(s);
+          }
+          s.rowCount="255";return copy(s);
+        }
+        if(d.cancel_count){f.stopCount?.(d.cancel_count);return copy(s);}
+        const size=s.query.limit;
+        const start=d.seek??(d==="next"?s.rowStart+s.rows.length:d==="previous"?Math.max(0,s.rowStart-size):0);
+        s.rowStart=start;s.page=1+Math.floor(start/size);s.hasPrevious=start>0;s.hasNext=start+size<255;
+        s.rows=Array.from({length:Math.min(size,255-start)},(_,index)=>({rowId:"pager-"+ ++seq,values:[t("north"),i64(start+index+1),i64(start+index+1),nil,nil]}));
+        if(d==="refresh")delete s.rowCount;
+        s.version++;return copy(s);
+      }
       s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rows=rows(db,s.page);
       s.hasNext=s.page===1 && !!s.keyColumns.length;s.hasPrevious=s.page===2;
+    }else if(op==="grid"){
+      const cmd=a.command;
+      if(cmd.kind==="query"){
+        s.query=cmd.query;s.page=1;s.rows=rows(db,1);s.hasNext=true;s.hasPrevious=false;
+      }else if(cmd.kind==="stage"){
+        const edit=cmd.changes[0],record=s.rows.find(row=>row.rowId===edit.rowId);
+        s.batch={version:s.batch.version+1,changes:[{id:"row-change",action:edit.kind,fields:edit.fields??[],
+          original:copy(record.values),defaultValues:false}]};s.batchReview=null;s.batchReceipt=null;
+      }else if(cmd.kind==="review"){
+        const change=s.batch.changes[0];
+        s.batchReview={id:"batch-"+ ++seq,tabId:s.dataId,version:s.batch.version,statements:[{changeId:change.id,
+          sql:"UPDATE orders SET sequence = ?1 WHERE warehouse = ?2 AND id = ?3",
+          parameters:change.fields.map(field=>({label:"sequence",nativeType:"INTEGER",value:field.value}))}]};
+        s.batchReceipt=null;
+      }else if(cmd.kind==="apply"){
+        if(cmd.reviewId!==s.batchReview?.id)throw "Obsolete batch review.";
+        s.batchReceipt={reviewId:cmd.reviewId,state:f.mode,affectedRows:f.mode==="committed"?["1"]:[],
+          message:f.mode==="committed"?"SQLite committed this cell.":"The captured row changed.",
+          changeId:s.batch.changes[0].id,sqlstate:null,currentRead:f.mode==="conflict",currentRow:f.mode==="conflict"?copy(db[0]):null,
+          currentVersion:null,originalVersion:null,matchedRows:null,auditRecorded:true};
+        if(f.mode==="committed"){
+          db[0][2]=i(s.batch.changes[0].fields[0].value);
+          s.batch={version:s.batch.version+1,changes:[]};s.batchReview=null;s.rows=rows(db,s.page);
+        }
+        if(f.lose){f.lose=false;s.version++;throw "The Table Data reply was lost.";}
+      }else if(cmd.kind==="discard"){
+        s.batch={version:s.batch.version+1,changes:[]};s.batchReview=null;s.batchReceipt=null;s.rows=rows(db,s.page);
+      }else throw "Unexpected rich command "+cmd.kind;
     }else if(op==="stage"){
       const row=s.rows.find(r=>r.rowId===a.rowId);if(!row || row.values[a.column].kind!=="int64")throw "Wrong row or column.";
       s.draft={row:copy(row.values),column:a.column,integer:a.integer,reviewId:null,sql:null,bindings:[]};s.receipt=null;
@@ -157,6 +206,49 @@ export async function verifySqliteTable(browser,origin,watch){
     assert((await calls("open")).every(a=>Object.keys(a).sort().join()==="objectId,pageId,requestId,sessionId"));
     assert((await calls("stage")).every(a=>Object.keys(a).sort().join()==="column,dataId,integer,rowId,sessionId,version" && typeof a.integer==="string"));
     assert((await calls("apply")).every(a=>Object.keys(a).sort().join()==="dataId,reviewId,sessionId"));
-    console.log("SQLite Table Data passed · catalog entry, native cell classes, seven layouts, keyed pages, staged exact integers, conflict, rollback, lost receipt, fresh verification and read-only files.");
+    await b("Close Table Data").click();await tab("Connection").click();await b("Disconnect").click();
+    await set({rich:true,mode:"committed",bytesKey:false});await start(true);await open();
+    const pageSize=page.getByRole("combobox",{name:"Rows per page",exact:true});
+    assert.equal(await pageSize.inputValue(),"100");
+    await cell("sequence",2).click();
+    await pageSize.selectOption("250");
+    await page.waitForFunction(()=>window.tableFixture.calls.some(call=>call.args.command?.query?.limit===250) &&
+      document.querySelector(".table-data-pager select")?.value==="250" &&
+      document.querySelector('[data-cell="1-2"]')?.getAttribute("aria-selected")==="true");
+    assert(await cell("sequence",2).isVisible());
+    await cell("sequence").press("F2");
+    const value=page.getByRole("textbox",{name:"Value for sequence",exact:true});
+    await value.fill("9223372036854775806");await value.press("Enter");await value.press("Tab");
+    const gridCalls=async kind=>(await calls("grid")).filter(call=>call.command.kind===kind);
+    assert.equal((await gridCalls("stage")).length,0);
+    assert(await b("Refresh rows").isDisabled());
+    await tab("Connection").click();await tab("Table Data").click();
+    assert.equal(await value.inputValue(),"9223372036854775806");
+    await set({lose:true});await b("Save cell").click();
+    await b("Check change status").click();await text("SQLite committed this cell.").waitFor();
+    assert.equal((await gridCalls("apply")).length,1);
+    assert.deepEqual((await gridCalls("stage"))[0].command.changes[0].fields,[{column:2,value:"9223372036854775806"}]);
+    assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
+    await cell("sequence").press("F2");await value.fill("9223372036854775805");
+    await set({mode:"conflict"});await value.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");await dialog("Compare conflicting row").waitFor();
+    await b("Discard conflicting change").click();
+    assert.equal((await gridCalls("apply")).length,2);
+    await b("Close Table Data").click();await b("Browse data").click();
+    await page.waitForFunction(()=>document.querySelector(".table-data-pager select")?.value==="250");
+    await b("Close Table Data").click();await set({pager:true,holdCount:true});await b("Browse data").click();
+    await cell("warehouse").waitFor();
+    await b("Count matching rows").click();await b("Cancel count").click();
+    await b("Count matching rows").waitFor();
+    assert.ok(await b("Last row page").isDisabled());
+    await b("Count matching rows").click();
+    const pager=page.getByRole("group",{name:"Table pagination",exact:true});
+    await pager.getByText("of 2",{exact:true}).waitFor();
+    const number=pager.getByRole("textbox",{name:"Page number",exact:true});
+    await number.fill("2");await number.press("Enter");
+    await pager.getByText("251–255 of 255",{exact:true}).waitFor();
+    assert.ok(await b("Last row page").isDisabled());
+    await b("First row page").click();await pager.getByText("1–250 of 255",{exact:true}).waitFor();
+    await b("Last row page").click();await pager.getByText("251–255 of 255",{exact:true}).waitFor();
+    console.log("SQLite Table Data passed · catalog entry, native cell classes, seven layouts, remembered page sizes, direct exact saves, conflict, rollback, lost receipt, fresh verification and read-only files.");
   }finally{await page.close();}
 }

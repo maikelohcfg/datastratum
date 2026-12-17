@@ -117,7 +117,7 @@ export function McpCatalogWorkspace({client,target,preferred,back}:{client:McpCl
   }
   const receipt=grant && (grant.status==="active" || grant.id!==ignored) ? grant : null;
   return <div className="mcp-scroll"><main className="mcp-layout mcg-layout mr-layout">
-    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / {text(client.label)}</div>
+    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / {text(client.label)}</div>
     {issue && <p className="mcp-notice" role="status">{issue}</p>}
     {grant===undefined ? <><Heading title="Checking catalog grant" description="Reading the current permission from the local bridge."/><button disabled={busy} onClick={()=>void refresh()}>Refresh catalog status</button></> :
     receipt ? <><Heading title={statuses[receipt.status][0]} description={statuses[receipt.status][1]}/>

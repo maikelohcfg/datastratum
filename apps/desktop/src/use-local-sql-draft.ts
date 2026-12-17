@@ -17,12 +17,12 @@ type DraftBridge={
   format:(owner:EditorKey,sql:string,start:number,end:number)=>Promise<string>;
 };
 type DraftOptions={
-  id:string; name:string; engine:"sqlite"|"duckdb"; starter:string; visible:boolean; available:boolean; closing:boolean;
+  id:string; name:string; engine:"sqlite"|"duckdb"; starter:string; preserveSource?:boolean; visible:boolean; available:boolean; closing:boolean;
   busy:boolean; lost:boolean; uncertain:boolean; owner:EditorKey; bridge:DraftBridge;
   catalog:CatalogCompletion;
   start:(input:LocalSqlInput,stillSelected:()=>boolean)=>Promise<void>;
 };
-export function useLocalSqlDraft({id,name,engine,starter,visible,available,closing,busy,lost,uncertain,owner,bridge,start,catalog}:DraftOptions) {
+export function useLocalSqlDraft({id,name,engine,starter,preserveSource=false,visible,available,closing,busy,lost,uncertain,owner,bridge,start,catalog}:DraftOptions) {
   const host=useRef<HTMLDivElement>(null);
   const queryId=engine+"-query-"+id, tabId=useDocumentTabId()(engine+"-tab-"+id);
   const editor=useRef<ReturnType<typeof createEditor>|null>(null);
@@ -55,7 +55,7 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
     if(!host.current) return;
     const instance=createEditor(host.current,name,id,starter,()=>null,setNote,()=>{
       if(editor.current) setDraft(readDraft(editor.current.view));
-    },engine,false,undefined,undefined,()=>completion.current);
+    },engine,preserveSource,undefined,undefined,()=>completion.current);
     editor.current=instance; setDraft(readDraft(instance.view));
     const history=instance.view.getModel()!.onDidChangeContent(event=>{
       const previous=undo.current;
@@ -65,7 +65,7 @@ export function useLocalSqlDraft({id,name,engine,starter,visible,available,closi
       }
     });
     return ()=>{formatJob.current?.abort();history.dispose();editor.current=null;instance.dispose();};
-  },[id,name,starter,engine]);
+  },[id,name,starter,engine,preserveSource]);
   useLayoutEffect(()=>{editor.current?.view.updateOptions({readOnly:closing});},[closing]);
   useSqlEditorActivation(visible && onScreen, editor);
   useEffect(()=>{

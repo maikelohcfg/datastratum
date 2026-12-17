@@ -22,6 +22,8 @@ import { verifyPortableWorkspace } from "../tests/portable-workspace-browser.mjs
 import { verifyMcpChange } from "../tests/mcp-change-browser.mjs";
 import { verifyMcpQuery } from "../tests/mcp-query-browser.mjs";
 import { verifyMcpRows } from "../tests/mcp-rows-browser.mjs";
+import { verifyAiAccess, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines } from "../tests/ai-access-browser.mjs";
+import { verifyAiDatabaseSets } from "../tests/ai-database-sets-browser.mjs";
 import { verifyMcpClients } from "../tests/mcp-clients-browser.mjs";
 import { verifyMcpSql } from "../tests/mcp-sql-browser.mjs";
 import { verifyIndexProposal } from "../tests/index-proposal-browser.mjs";
@@ -70,6 +72,7 @@ import { verifyProfiles } from "./connection-profile-browser.mjs";
 import { verifySshRoutes } from "../tests/ssh-route-browser.mjs";
 import { verifyMultiConnection } from "../tests/multi-connection-browser.mjs";
 import { verifyMultiConnectionReview } from "../tests/multi-connection-review-browser.mjs";
+import { verifyWorkbenchNavigation } from "../tests/workbench-navigation-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
@@ -81,13 +84,13 @@ const suites = [
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyDataMovement, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyLiveDiagram, verifyLiveDiagramSchema, verifyPostgresAdmin,
-  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyMcpClients,
+  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyAiAccess, verifyAiDatabaseSets, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines, verifyMcpClients,
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifySavedSqlserver, verifyWorkbenchShortcuts,
   verifyLargeResult, verifyQueryExport, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
-  verifyMultiConnection, verifyMultiConnectionReview,
+  verifyMultiConnection, verifyMultiConnectionReview, verifyWorkbenchNavigation,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
@@ -134,17 +137,18 @@ async function verifyShell() {
   await page.keyboard.press("Escape");
   assert.ok(await find.evaluate(element => element === document.activeElement));
   await find.click();
-  await page.getByRole("textbox", { name: "Search commands" }).fill("saved queries");
+  await page.getByRole("textbox", { name: "Search commands" }).fill("show sql");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
-  await page.getByRole("heading", { name: "Queries", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "SQL", exact: true }).waitFor();
   await page.getByRole("button", { name: "Activity", exact: true }).click();
   await page.getByText("No session activity to display.").waitFor();
   await page.getByRole("button", { name: "Explorer", exact: true }).click();
   const side = page.getByRole("separator", { name: "Side panel width" });
   const result = page.getByRole("separator", { name: "Results panel height" });
   const startWidth = Number(await side.getAttribute("aria-valuenow"));
-  const startHeight = Number(await result.getAttribute("aria-valuenow"));
+  assert.equal(await result.count(), 0);
+  await page.getByRole("region", { name: "Home", exact: true }).waitFor();
   await side.focus();
   await page.keyboard.press("ArrowRight");
   assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 16);
@@ -154,20 +158,8 @@ async function verifyShell() {
   await page.mouse.move(box.x + box.width / 2 + 30, box.y + 50, { steps: 4 });
   await page.mouse.up();
   assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 46);
-  await result.focus();
-  await page.keyboard.press("ArrowUp");
-  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 16);
-  const lower = await result.boundingBox();
-  await page.mouse.move(lower.x + 60, lower.y + lower.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(lower.x + 60, lower.y + lower.height / 2 - 20, { steps: 4 });
-  await page.mouse.up();
-  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 36);
-  await page.getByRole("tab", { name: "Results", exact: true }).focus();
-  await page.keyboard.press("ArrowRight");
-  await page.getByRole("tabpanel", { name: "Messages", exact: true }).waitFor();
-  await page.keyboard.press("Control+j");
-  await result.waitFor({ state: "hidden" });
+  await page.keyboard.press(modifier + "+j");
+  assert.equal(await result.count(), 0);
   await page.keyboard.press("Control+b");
   await side.waitFor({ state: "hidden" });
   await page.reload();
@@ -175,9 +167,8 @@ async function verifyShell() {
   assert.equal(await side.count(), 0);
   assert.equal(await result.count(), 0);
   await page.getByRole("button", { name: "Explorer", exact: true }).click();
-  await page.keyboard.press("Control+j");
   assert.equal(Number(await side.getAttribute("aria-valuenow")), startWidth + 46);
-  assert.equal(Number(await result.getAttribute("aria-valuenow")), startHeight + 36);
+  assert.equal(await result.count(), 0);
   await page.setViewportSize({ width: 760, height: 500 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await page.close();

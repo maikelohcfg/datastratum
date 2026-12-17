@@ -8,6 +8,11 @@ static id mongoControl(NSString *label) {
     });
 }
 
+static void editSavedProfile(NSString *name) {
+    press(mongoControl([@"Actions for " stringByAppendingString:name]));
+    press(waitName(@"Edit profile…", nil, NO));
+}
+
 static void mongoOpen(NSString *collection) {
     NSString *label = [NSString stringWithFormat:@"Open %@ collection", collection];
     if (!lookup(label, @"AXButton", NO)) press(mongoControl(@"Collections"));

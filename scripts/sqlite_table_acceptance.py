@@ -37,7 +37,7 @@ def prepare(root):
             (1045, "gateway-08", 184, bytes.fromhex("02"), None),
             (1046, "gateway-11", 184.5, bytes.fromhex("F0"), "Legacy reading"),
         ]
-        rows.extend((1042 + i, "gateway-12", i, b"", None) for i in range(5, 30))
+        rows.extend((1042 + i, "gateway-12", i, b"", None) for i in range(5, 105))
         db.executemany("INSERT INTO device_events VALUES(?,?,?,?,?)", rows)
         db.commit()
     return path
@@ -68,8 +68,7 @@ def recipe(path):
     def edit():
         return [
             ["edit", first[1]],
-            ["input", "Edit sequence", str(BASE + 1)],
-            press("Stage cell edit"),
+            ["input", "Value for sequence", str(BASE + 1)],
         ]
 
     def disconnect():
@@ -89,7 +88,7 @@ def recipe(path):
         press("Done"),
         ["disabled", "Edit cell"],
         press("Next row page"),
-        cell("id", 1, "INTEGER", "1067"),
+        cell("id", 1, "INTEGER", "1142"),
         press("Previous row page"),
         first,
         ["observe", "readonly"],
@@ -98,19 +97,17 @@ def recipe(path):
         *connect(True),
         *edit(),
         ["observe", "staged"],
-        press("Review changes"),
-        ["text", "Review staged changes"],
+        ["text", "Save cell"],
         ["screenshot"],
         ["observe", "compete"],
-        press("Apply 1 change"),
+        press("Save cell"),
         ["conflict"],
         ["text", "Compare conflicting row"],
         ["observe", "conflict"],
         press("Discard conflicting change"),
         *edit(),
-        press("Review changes"),
         ["observe", "hold_reader"],
-        press("Apply 1 change"),
+        press("Save cell"),
         ["rolledback"],
         ["observe", "release_reader"],
         press("Review changes"),
@@ -175,7 +172,7 @@ def exercise(binary, root, runner, screenshot):
                 assert observer.execute(READ).fetchone() == expected, (phase, expected)
                 assert observer.execute(
                     "SELECT count(*) FROM device_events"
-                ).fetchone() == (30,)
+                ).fetchone() == (105,)
                 if phase == "release_reader":
                     observer.rollback()
                     assert observer.execute(READ).fetchone() == expected

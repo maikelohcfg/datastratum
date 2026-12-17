@@ -227,13 +227,35 @@ pub async fn run(
     cancel: impl Future<Output = ()>,
     audit: &dyn RestrictedReadAuditSink,
 ) -> RestrictedRun {
+    run_verified(target, request, cancel, audit, None).await
+}
+
+/// Run with the identity explicitly approved by the operator and record the
+/// same statement audit as the normal restricted path.
+pub async fn run_guided(
+    target: RestrictedTarget,
+    request: &RestrictedReadRequest,
+    cancel: impl Future<Output = ()>,
+    audit: &dyn RestrictedReadAuditSink,
+    expected: &RestrictedIdentity,
+) -> RestrictedRun {
+    run_verified(target, request, cancel, audit, Some(expected)).await
+}
+
+async fn run_verified(
+    target: RestrictedTarget,
+    request: &RestrictedReadRequest,
+    cancel: impl Future<Output = ()>,
+    audit: &dyn RestrictedReadAuditSink,
+    expected: Option<&RestrictedIdentity>,
+) -> RestrictedRun {
     let statement_digest = statement_digest(&request.sql);
     let result = match request
         .caps
         .checked()
         .and_then(|_| admit(target.dialect(), &request.sql))
     {
-        Ok(()) => dispatch(target, request, cancel).await,
+        Ok(()) => dispatch(target, request, cancel, expected).await,
         Err(e) => {
             target.close();
             Err(e)
@@ -277,30 +299,55 @@ async fn dispatch(
     target: RestrictedTarget,
     request: &RestrictedReadRequest,
     cancel: impl Future<Output = ()>,
+    expected: Option<&RestrictedIdentity>,
 ) -> Result<RestrictedOutput, RestrictedReadError> {
     let (sql, caps) = (request.sql.as_str(), request.caps);
     match (target, request.operation) {
         (RestrictedTarget::Postgresql(s), RestrictedOperation::Execute) => {
-            datastratum_postgres::restricted_read::execute(s, sql, caps, cancel)
-                .await
-                .map(RestrictedOutput::Rows)
+            use datastratum_postgres::restricted_read;
+            match expected {
+                Some(expected) => {
+                    restricted_read::execute_approved(s, sql, caps, cancel, expected).await
+                }
+                None => restricted_read::execute(s, sql, caps, cancel).await,
+            }
+            .map(RestrictedOutput::Rows)
         }
         (RestrictedTarget::Postgresql(s), RestrictedOperation::Explain) => {
-            datastratum_postgres::restricted_read::explain(s, sql, caps, cancel)
-                .await
-                .map(RestrictedOutput::Plan)
+            use datastratum_postgres::restricted_read;
+            match expected {
+                Some(expected) => {
+                    restricted_read::explain_approved(s, sql, caps, cancel, expected).await
+                }
+                None => restricted_read::explain(s, sql, caps, cancel).await,
+            }
+            .map(RestrictedOutput::Plan)
         }
         (RestrictedTarget::Mysql(c), RestrictedOperation::Execute) => {
-            datastratum_mysql::restricted_read::execute(c, sql, caps, cancel)
-                .await
-                .map(RestrictedOutput::Rows)
+            use datastratum_mysql::restricted_read;
+            match expected {
+                Some(expected) => {
+                    restricted_read::execute_approved(c, sql, caps, cancel, expected).await
+                }
+                None => restricted_read::execute(c, sql, caps, cancel).await,
+            }
+            .map(RestrictedOutput::Rows)
         }
         (RestrictedTarget::Mysql(c), RestrictedOperation::Explain) => {
-            datastratum_mysql::restricted_read::explain(c, sql, caps, cancel)
-                .await
-                .map(RestrictedOutput::Plan)
+            use datastratum_mysql::restricted_read;
+            match expected {
+                Some(expected) => {
+                    restricted_read::explain_approved(c, sql, caps, cancel, expected).await
+                }
+                None => restricted_read::explain(c, sql, caps, cancel).await,
+            }
+            .map(RestrictedOutput::Plan)
         }
         (RestrictedTarget::Sqlite(s), operation) => {
+            if let Some(expected) = expected {
+                let observed = datastratum_sqlite::restricted_read::inspect(&s)?;
+                datastratum_core::approved::verify(expected, &observed)?;
+            }
             sqlite(s, sql.to_owned(), caps, operation, cancel).await
         }
     }

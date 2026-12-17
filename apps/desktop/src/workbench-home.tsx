@@ -1,0 +1,82 @@
+import type { ReactNode } from "react";
+import type { ProfileSummary } from "../../../packages/contracts/src/index";
+import { catalogText } from "./catalog-identifier";
+import { ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
+import { Icon, type IconName } from "./icons";
+import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
+import "./workbench-navigation.css";
+
+export type HomeConnection = {
+  name: string;
+  database: string;
+  engine: string;
+  environment?: string;
+  icon?: IconName;
+  browse?: () => void;
+  newSql?: () => void;
+  transfer?: () => void;
+};
+
+export function ConnectedHome({ connection }: { connection: HomeConnection }) {
+  const { name, database, engine, environment, icon = "database", browse, newSql, transfer } = connection;
+  return <section className="workbench-home" aria-label="Connected Home">
+    <div className="home-inner">
+      <span className="home-symbol"><Icon name={icon}/></span>
+      <h2>Connected to {catalogText(database || name).text}</h2>
+      <p className="home-target">{[name === database ? "" : name, engine, environment].filter(Boolean).map(value => catalogText(value!).text).join(" · ")}</p>
+      <div className="home-actions">
+        {browse && <button className="sql-button sql-primary" onClick={browse}><Icon name={icon}/>{icon === "collection" ? "Browse collections" : icon === "keys" ? "Browse keys" : icon === "file" ? "Browse data" : "Browse tables"}</button>}
+        {newSql && <button className="sql-button" onClick={newSql}><Icon name="code"/>New SQL</button>}
+        {transfer && <button className="sql-button" onClick={transfer}><Icon name="activity"/>Transfer data…</button>}
+      </div>
+    </div>
+  </section>;
+}
+
+export function ProfilesHome({ profiles, create, openWorkspace, connected, busy, failure, open, actions, fallback }: {
+  profiles: ExplorerProfiles;
+  create?: () => void;
+  openWorkspace?: () => void;
+  connected?: (profile: ProfileSummary) => boolean;
+  busy?: (profile: ProfileSummary) => boolean;
+  failure?: (profile: ProfileSummary) => string | undefined;
+  open?: (profile: ProfileSummary) => void;
+  actions?: (profile: ProfileSummary) => ExplorerMenuItem[];
+  fallback?: ReactNode;
+}) {
+  const { list, loading, failed } = profiles;
+  const saved = list.length > 0;
+  return <section className="workbench-home" aria-label="Home">
+    <div className="home-inner">
+      <span className="home-symbol"><Icon name="workspace"/></span>
+      <h2>{saved ? "Connect to a database" : loading || failed || !profiles.available ? "Local workspace" : "Set up your first connection"}</h2>
+      {loading && !saved && <p role="status">Loading saved connections…</p>}
+      {!saved && !loading && !failed && (fallback ?? <p>Add a database to browse its objects and work with its data.</p>)}
+      {failed && <p role="status">Couldn’t load saved connections. <button className="text-action" disabled={loading} onClick={() => void profiles.reload()}>Reload profiles</button></p>}
+      {saved && <ul className="home-profiles" aria-label="Saved connections">{list.map(profile => {
+        const engine = profileEngine(profile.fields);
+        const current = connected?.(profile) ?? false;
+        const pending = busy?.(profile) ?? false;
+        const message = failure?.(profile);
+        const label = pending ? "Connecting…" : current ? "Open" : message ? "Retry" : open ? "Connect" : "Edit profile";
+        const entry = <button className="home-profile" disabled={pending}
+          aria-label={label + " " + profile.fields.name}
+          aria-describedby={message ? "home-error-" + profile.id : undefined}
+          onClick={() => open ? open(profile) : profiles.open(profile.id)}>
+          <Icon name={profile.fields.key ? "keys" : profile.fields.mongo ? "collection" : "database"}/>
+          <span><strong>{profile.fields.name}</strong><small>{engineLabels[engine]} · {environmentLabels[profile.fields.environment]} · {current ? "Connected" : "Disconnected"}</small></span>
+          <span className="home-profile-action">{label}</span>
+        </button>;
+        return <li key={profile.id}>
+          <div className="home-profile-line">{actions ? <ExplorerActionMenu anchor={entry} label={"Actions for " + profile.fields.name} items={actions(profile)}/> : entry}</div>
+          {message && <p className="home-profile-error" id={"home-error-" + profile.id} role="status">{message} <button className="text-action" onClick={() => profiles.open(profile.id)}>Edit profile</button></p>}
+        </li>;
+      })}</ul>}
+      <div className="home-actions">
+        {create && <button className={"sql-button" + (saved ? "" : " sql-primary")} onClick={create}><Icon name="plus"/>{saved ? "Add another connection" : "Create a connection"}</button>}
+        {openWorkspace && <button className="sql-button" onClick={openWorkspace}><Icon name="folder"/>Open workspace…</button>}
+        {profiles.after && <button className="sql-button" disabled={loading} onClick={profiles.more}>Load more profiles</button>}
+      </div>
+    </div>
+  </section>;
+}

@@ -72,6 +72,14 @@ pub struct SqliteTableReceipt {
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SqliteTableSnapshot {
+    /// Exact filtered count, returned only for an explicit count request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_count: Option<String>,
+    /// Zero-based position of the first row in the filtered order, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_start: Option<u32>,
     pub session_id: String,
     pub request_id: String,
     pub data_id: String,
@@ -131,9 +139,13 @@ pub enum SqliteGridCommand {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SqliteTableDirection {
+    First,
+    Count(String),
+    CancelCount(String),
+    Seek(u32),
     Refresh,
     Next,
     Previous,

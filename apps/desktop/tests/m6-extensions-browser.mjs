@@ -85,7 +85,8 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await explorer.getByRole("button",{name:"New SQL for selected database"}).click();
     await tabs.getByRole("tab",{name:/query-1.sql.*Orders prod/}).waitFor();
     const scope=await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls");
-    await explorer.getByRole("button",{name:"Open workspace…",exact:true}).click();
+    await page.getByRole("button",{name:"Find a command",exact:true}).click();
+    await page.getByRole("dialog",{name:"Command palette"}).getByRole("button",{name:"Open workspace…",exact:true}).click();
     const portal=page.locator(".connection-pane:not([hidden])").getByRole("tabpanel",{name:/Workspace/});
     await portal.getByRole("heading",{name:"Ecommerce",exact:true}).waitFor();
     assert.equal(await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls"),scope);
@@ -121,7 +122,7 @@ export async function verifyM6Extensions(browser,origin,watch){
   const capture=async name=>{if(process.env.DATASTRATUM_CAPTURE_PLUGINS!=="1")return;await p.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await p.screenshot({path:fileURLToPath(new URL("../../../docs/design/local-export-plugins-v1/"+name,import.meta.url)),animations:"disabled"});};
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture].map(fn=>"("+fn.toString()+")();").join("")+"("+extensionsBridge.toString()+")("+JSON.stringify(def)+");"});
-    await p.goto(origin);await b("Open workspace…").click();await h("Ecommerce").waitFor();await b("Jobs and schedules").click();await h("Daily development backup").waitFor();
+    await p.goto(origin);await p.getByRole("region",{name:"Portable workspaces"}).getByRole("button",{name:"Open workspace…",exact:true}).click();await h("Ecommerce").waitFor();await b("Jobs and schedules").click();await h("Daily development backup").waitFor();
     const choices=p.getByRole("combobox",{name:"Workspace job",exact:true});
     await choices.selectOption("retired");await h("Retired daily backup").waitFor();assert.equal(await b("Review activation…").count(),0);
     await b("View receipt").click();await p.getByText("Saved original name",{exact:true}).waitFor();
@@ -141,7 +142,7 @@ export async function verifyM6Extensions(browser,origin,watch){
     await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",null));await b("Keep desktop open").click();assert.equal((await calls("schedule_shutdown")).at(-1).mode,"keep_open");
     await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",null);});
     await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="workbench_window_close"));assert.equal(await b("Keep desktop open").count(),0);
-    await b("Export plugins").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
+    await b("Export formatters").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
     await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await capture("installation.png");
     await trust.check();await b("Install formatter").click();await b("Disable formatter").click();await b("Enable formatter").click();await b("Remove formatter…").click();await b("Keep formatter").click();
     await b("New SQL editor").click();const editor=p.locator(".sql-document:visible textarea.inputarea").first();await editor.focus();await p.keyboard.insertText("SELECT 1;");
@@ -157,7 +158,7 @@ export async function verifyM6Extensions(browser,origin,watch){
       if(width===390)await capture("compact.png");
     }
     await p.evaluate(()=>window.extensionsFixture.mode="lost-start");await b("Export reviewed page").click();await b("Cancel export").click();await p.getByText("Cancelled",{exact:true}).last().waitFor();await b("Close receipt").click();
-    await p.setViewportSize({width:1440,height:900});await p.getByRole("tab",{name:"Export plugins",exact:true}).click();await h("Plugin exports").waitFor();
+    await p.setViewportSize({width:1440,height:900});await p.getByRole("tab",{name:"Export formatters",exact:true}).click();await h("Plugin exports").waitFor();
     assert.equal((await calls("plugin_start")).length,1);const dest=(await calls("plugin_destination")).at(-1);
     assert.deepEqual(Object.keys(dest).sort(),["cmd","id","fingerprint","sessionId","editorId","runId","statement","index","pageSize"].sort());
     assert.equal(dest.pageSize,250);

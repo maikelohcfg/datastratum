@@ -48,7 +48,7 @@ export default function ExportPlugins({active}:{active:boolean}){
   };
   const current=items.find(i=>i.plugin.id===selected) ?? items[0],info=candidate?.plugin ?? current?.plugin;
   return <div className="port-scroll"><div className="port-surface"><div className="port-crumb">Workspace / Extensions</div>
-    <header className="port-title"><h1>Export plugins</h1></header><p className="port-lead">Install a local formatter, then choose it from a PostgreSQL SQL result page.</p>
+    <header className="port-title"><h1>Export formatters</h1></header><p className="port-lead">Install a local formatter, then choose it from a PostgreSQL SQL result page.</p>
     {issue && <p className="port-note" role="status">{issue} <button className="port-button" onClick={()=>void refresh()}>Refresh installed plugins</button></p>}
     <div className="port-layout"><section className="port-card"><header><h2>Installed formatters</h2><p>This device</p></header>
       <div className="port-files">{items.map(i=><button key={i.plugin.id} aria-pressed={!candidate && current?.plugin.id===i.plugin.id} disabled={busy} onClick={()=>{setCandidate(null);select(i.plugin.id);}}>

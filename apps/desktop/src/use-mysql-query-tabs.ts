@@ -5,7 +5,7 @@ import { checkedMysqlEditor, mysqlEditor } from "./mysql-sql-native";
 import type { MysqlQueryState } from "./mysql-sql-workspace";
 import { nativeMessage } from "./sql-native";
 
-type Query = MysqlQueryState & {initial:MysqlEditorSnapshot;name:string};
+type Query = MysqlQueryState & {initial:MysqlEditorSnapshot;name:string;initialSql:string};
 function atRisk(doc:Query) {return doc.dirty || doc.busy || doc.snapshot.transaction!=="idle" || !!doc.snapshot.batch?.active;}
 
 export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,retain:()=>void) {
@@ -26,8 +26,9 @@ export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,
     };
   },[source]);
   function show(next:string) {generation.current++;setPanel(next);}
-  async function open() {
-    if(!current.current || openJob.current) return;
+  async function open(initialSql = "", stillCurrent?: () => boolean) {
+    if(!current.current || openJob.current || stillCurrent?.() === false) return;
+    if(initialSql && openingId.current){setOpenError("Check the earlier query opening before opening an assistant draft.");return;}
     if(latest.current.length>=8){setOpenError("Close a query to open another editor on this connection.");return;}
     retain();openJob.current=true;setOpening(true);setOpenError("");setCloseWarning("");
     const issued=++generation.current, requestId=openingId.current??crypto.randomUUID();
@@ -35,11 +36,11 @@ export function useMysqlQueryTabs(source:MysqlCatalogSource,status:SourceStatus,
     try {
       const initial=checkedMysqlEditor(await mysqlEditor.open(source,requestId),source);
       openingId.current=null;
-      if(!mounted.current || !current.current || issued!==generation.current || document.querySelector("dialog[open]")){
+      if(!mounted.current || !current.current || issued!==generation.current || stillCurrent?.() === false || document.querySelector("dialog[open]")){
         await mysqlEditor.close({source,editorId:initial.editorId});return;
       }
       if(!latest.current.some(doc=>doc.initial.editorId===initial.editorId)) {
-        const doc={name:"Query "+ ++serial.current,initial,snapshot:initial,busy:false,dirty:false};
+        const doc={name:(initialSql ? "Assistant draft " : "Query ")+ ++serial.current,initial,initialSql,snapshot:initial,busy:false,dirty:!!initialSql};
         setDocs(prev=>[...prev,doc]);
       }
       setPanel(initial.editorId);

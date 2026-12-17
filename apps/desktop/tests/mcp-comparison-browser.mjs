@@ -53,7 +53,7 @@ export async function verifyMcpComparison(browser,origin,watch) {
     const b=name=>p.getByRole("button",{name,exact:true}), h=name=>p.getByRole("heading",{name,exact:true});
     const check=name=>p.getByRole("checkbox",{name,exact:true}), pick=p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/});
     const entry=async(label)=>{await pick.click();await b(label).click();};
-    await b("External clients").click();await entry("Review comparison grant");
+    await b("AI integrations").click();await entry("Review comparison grant");
     await b("Load more captures").click();await b("Load more captures").click();await p.getByLabel("Target capture").selectOption("restricted");
     await b("Review selected captures").click();
     const open=check("Allow the client to open a migration proposal in DataStratum");
@@ -87,7 +87,7 @@ export async function verifyMcpComparison(browser,origin,watch) {
     // A changed native plan fingerprint must never produce an opened receipt.
     await p.evaluate(()=>window.grantTest.open("changed",true));
     await p.waitForFunction(()=>window.grantTest.calls.some(c=>c.args.requestId==="changed"));
-    await p.getByRole("tab",{name:"External clients"}).click();
+    await p.getByRole("tab",{name:"AI integrations"}).click();
     assert(!(await p.evaluate(()=>window.grantTest.calls.some(c=>c.cmd==="mcp_comparison_opened" && c.args.requestId==="changed"))));
     for(const id of ["first","again"]){
       await p.evaluate(id=>{window.grantTest.ackFails=false;window.grantTest.open(id);},id);
@@ -95,7 +95,7 @@ export async function verifyMcpComparison(browser,origin,watch) {
       await p.waitForFunction(id=>window.grantTest.calls.some(c=>c.cmd==="mcp_comparison_opened" && c.args.requestId===id),id);
       assert.equal(await p.getByRole("tab",{name:"Migration plan · Staging"}).count(),1);
       assert.equal(await p.getByRole("tab",{name:"Migration plan · Staging"}).getAttribute("aria-selected"),"true");
-      await p.getByRole("tab",{name:"External clients"}).click();
+      await p.getByRole("tab",{name:"AI integrations"}).click();
     }
     await h("Schema comparison grant").waitFor();await b("Revoke comparison grant…").click();
     assert.equal(await p.evaluate(()=>document.activeElement?.textContent),"Cancel");

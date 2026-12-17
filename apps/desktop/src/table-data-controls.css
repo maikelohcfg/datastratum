@@ -1,0 +1,55 @@
+.table-data-pager,.table-page-controls,.table-editor-actions,.table-editor-title,.table-grid-toolbar {display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.table-data-pager,.table-grid-toolbar,.table-cell-editor {box-sizing:border-box;flex:none;min-width:0;background:var(--paper);color:var(--ink);border-block-end:1px solid var(--line);padding:6px 12px;font:12px/1.45 var(--sans)}
+.table-data-pager {border-top:1px solid var(--line);color:var(--sub);container-type:inline-size;font-variant-numeric:tabular-nums}
+.table-data-pager:focus-visible {outline:2px solid var(--action);outline-offset:-2px}
+.table-data-pager button[aria-disabled=true] {opacity:.6;cursor:default}
+.table-page-limit {display:grid;min-width:0;gap:1px}
+.table-page-limit strong {font-weight:600;color:var(--emphasis)}
+.table-page-controls {min-width:0;margin-inline-start:0;justify-content:flex-start}
+.table-page-controls form,.table-page-controls label,.table-page-action {display:inline-flex;align-items:center;gap:5px}
+.table-page-controls input {width:calc(6ch + 14px)}
+.table-page-problem {flex-basis:100%;text-align:start;overflow-wrap:anywhere;color:var(--dark-rose-text,#913c30)}
+.table-data-pager select,.table-page-controls input,.table-grid-toolbar input,.table-grid-toolbar select {box-sizing:border-box;height:29px;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink);font:inherit;padding:3px 6px}
+.table-cell-editor {display:grid;gap:6px;padding-block:10px;border-top:2px solid var(--tint-line);max-height:50%;overflow:auto}
+.table-editor-title h2 {margin:0;font:600 14px var(--mono);overflow-wrap:anywhere}
+.table-editor-title span,.table-editor-actions small {color:var(--sub)}
+.table-editor-title .text-action {margin-inline-start:auto}
+.table-cell-editor :is(textarea,input:not([type=checkbox]),select) {box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink);padding:6px 8px;font:13px/1.45 var(--mono)}
+.table-cell-editor textarea {height:64px;resize:vertical;min-height:42px;max-height:35vh}
+.table-cell-editor[data-expanded=true] textarea {height:24vh}
+.table-cell-editor p[role=alert] {color:var(--dark-rose-text,#913c30)}
+.table-editor-actions label {display:inline-flex;align-items:center;gap:4px}
+.table-cell-editor .mc-button.primary:enabled {background:var(--action);border-color:var(--action);color:white}
+.table-grid-toolbar form,.table-grid-toolbar label {display:inline-flex;align-items:center;gap:6px}
+.table-grid-toolbar input {width:clamp(110px,18vw,190px)}
+.table-column-resize {position:absolute;inset-block:0;inset-inline-end:0;width:8px;cursor:col-resize;touch-action:none;z-index:2}
+.table-column-resize:hover,.table-column-resize:focus-visible {border-inline-end:3px solid var(--action)}
+.grid-column-content .table-column-name {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;overflow-wrap:normal}
+.table-relational-grid .mt-grid-clip {background:var(--paper)}
+.table-relational-grid .mt-grid-clip table {min-width:0;table-layout:fixed}
+.table-relational-grid .mt-grid-clip :is(th,td) {box-sizing:border-box;min-width:0;padding:3px 8px}
+.table-relational-grid .mt-grid-clip th {height:49px;background:var(--soft);z-index:3}
+.table-relational-grid .mt-grid-clip th small {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.table-relational-grid .mt-grid-clip td {height:var(--data-row-height);padding-block:0}
+.table-relational-grid .mt-grid-clip .grid-row-check {position:sticky;left:0;width:56px;padding:0 4px;z-index:2;background:var(--paper)}
+.table-relational-grid .mt-grid-clip td[data-pinned] {z-index:1;background:var(--paper)}
+.table-relational-grid .mt-grid-clip th[data-pinned],.table-relational-grid .mt-grid-clip th.grid-row-check {z-index:4;background:var(--soft)}
+.table-relational-grid .mt-grid-clip [data-pinned][aria-selected=true] {background:var(--tint)}
+.table-relational-grid .mt-grid-clip .table-virtual-gap {padding:0;border:0}
+.table-cell-preview {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-height:calc(var(--data-row-height) - 2px)}
+.table-relational-grid .table-cell-preview :is(span,bdi) {white-space:nowrap;overflow-wrap:normal}
+.td-grid-head > .grid-column-heading {background:var(--soft)}
+.td-grid-head .grid-column-content strong {display:inline-flex;align-items:center;gap:3px}
+
+.table-data-pager :is(input,select):focus-visible {outline:2px solid var(--rule);outline-offset:1px}
+.table-page-controls form {flex-wrap:wrap}
+.table-page-action {white-space:nowrap}
+@container (max-width: 680px) {
+  .table-page-controls {display:contents}
+  /* Keep navigation on its own line even when the count button disappears. */
+  .table-page-controls::before {content:"";flex-basis:100%;margin-block:-3px;order:1}
+  .table-page-controls > :not(label),.table-page-problem {order:2}
+  .table-page-controls > label {margin-inline-start:auto}
+  .table-page-controls .mc-button {padding-inline:6px}
+  .table-page-controls .table-page-action {gap:2px}
+}

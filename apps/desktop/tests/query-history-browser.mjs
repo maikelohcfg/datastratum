@@ -198,11 +198,9 @@ const requests = (page, command) =>
     command,
   );
 
-async function enterHistory(page, compact = false) {
-  await button(page, "Queries").click();
-  if (!compact) {
-    await button(page, "Query history").click();
-  }
+async function enterHistory(page) {
+  await button(page, "SQL").click();
+  await button(page, "Query history").click();
   await historyTab(page).waitFor();
 }
 

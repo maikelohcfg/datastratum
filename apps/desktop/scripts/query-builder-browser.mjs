@@ -86,6 +86,7 @@ function installFixture({ firstSql, finalSql }) {
     for (const [id, request] of requests) if (request.id === editorId) released.add(id);
   }
   window.__TAURI_INTERNALS__ = { async invoke(command, args = {}) {
+    if (command === "mcp_inbox") return { paired: 0, pending: 0, clients: [] };
     f.calls.push({ command, args: clone(args) });
     if (command === "sqlserver_launcher") return false;
     if (command === "workbench_context") return f.current ? { state: "connected", target: clone(f.current) } : { state: "disconnected" };

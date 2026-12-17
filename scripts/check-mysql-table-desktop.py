@@ -64,6 +64,7 @@ def exercise(fixture, binary, forwarding):
                 "original",
                 "different",
                 "missing",
+                "read_socket_lost",
                 "closed",
             ):
                 wait_for(child, (root / phase).is_file, phase)
@@ -99,6 +100,10 @@ def exercise(fixture, binary, forwarding):
                     fixture._admin(f"UPDATE {TABLE} SET exact_value=0 WHERE id=1")
                 elif phase == "missing":
                     fixture._admin(f"DELETE FROM {TABLE} WHERE id=1")
+                elif phase == "read_socket_lost":
+                    catalog, data = fixture.sessions(WRITER)
+                    assert catalog < data
+                    fixture._admin(f"KILL CONNECTION {data}")
                 else:
                     assert (
                         updates() == 3

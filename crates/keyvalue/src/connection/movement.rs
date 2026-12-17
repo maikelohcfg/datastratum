@@ -345,14 +345,7 @@ async fn check_destination(wire: &mut Wire) -> Result<(), Error> {
 
 impl KeyMovementReader {
     pub async fn count(&mut self) -> Result<u64, Error> {
-        timeout(IO_DEADLINE, async {
-            match self.0.reply("DBSIZE", &[b"DBSIZE"]).await? {
-                Header::Integer(count) if count >= 0 => Ok(count as u64),
-                _ => Err(Error::Protocol),
-            }
-        })
-        .await
-        .map_err(|_| Error::TimedOut)?
+        super::keyspace_count(&mut self.0).await
     }
 
     pub async fn image(&mut self, key: &[u8]) -> Result<Option<KeyImage>, Error> {

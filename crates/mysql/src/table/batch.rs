@@ -529,7 +529,7 @@ impl MysqlConnection {
             .map(|change| change.key.clone())
             .collect();
         let result = bounded(async {
-            let shape = Shape::load(&mut self.conn, &batch.shape.db, &batch.shape.object, self.report.family).await?;
+            let shape = Shape::reload_grid_edit(&mut self.conn, &batch.shape, self.report.family).await?;
             if !shape.same_definition(&batch.shape) { return Err(TableFailure::Changed.into()); }
             // Prevent a permissive server mode from coercing invalid input or
             // filling omitted required values while still reporting a success.
@@ -616,13 +616,8 @@ impl MysqlConnection {
     ) -> Res<Vec<MysqlGridObservation>> {
         self.table_begin(false).await?;
         let result = bounded(async {
-            let shape = Shape::load(
-                &mut self.conn,
-                &batch.shape.db,
-                &batch.shape.object,
-                self.report.family,
-            )
-            .await?;
+            let shape =
+                Shape::reload_grid_edit(&mut self.conn, &batch.shape, self.report.family).await?;
             if !shape.same_definition(&batch.shape) {
                 return Err(TableFailure::Changed.into());
             }

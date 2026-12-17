@@ -1,5 +1,7 @@
+import { ConnectedHome } from "./workbench-home";
+import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { localObject } from "./explorer-identity";
-import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { DiagramObjectRef, DuckdbDataPage, DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
@@ -10,7 +12,6 @@ import { DuckdbPreview } from "./duckdb-preview";
 import { checkedDuckdbData, duckdbDataCommand, DuckdbTableData } from "./duckdb-table-data";
 import { duckdbDataRelations, duckdbSource, sameSource, sourceLabel, sourceProblem } from "./duckdb-source-native";
 import { Icon } from "./icons";
-import { RailBrand } from "./brand";
 import {CommandPalette} from "./layout";
 import {DocumentTabs,useActiveExplorerObject,useExplorerAction,useRevealExplorerObject,WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import {CloseReview} from "./workbench";
@@ -48,6 +49,13 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const [disconnectReview,setDisconnectReview]=useState(false);
   const [palette,setPalette]=useState(false);
   const [dataDocs,setDataDocs]=useState<DuckdbDataPage[]>([]);
+  const [dataEditing,setDataEditing]=useState<Record<string,{atRisk:boolean;working:boolean}>>({});
+  const updateDataEditing=useCallback((id:string,atRisk:boolean,working:boolean)=>{
+    setDataEditing(current=>current[id]?.atRisk===atRisk && current[id]?.working===working
+      ? current : {...current,[id]:{atRisk,working}});
+  },[]);
+  const dataWorking=dataDocs.some(doc=>dataEditing[doc.dataId]?.working);
+  const dataAtRisk=dataDocs.some(doc=>doc.batch.changes.length || dataEditing[doc.dataId]?.atRisk);
   const [dataCloseReview,setDataCloseReview]=useState<DuckdbDataPage|null>(null);
   const [dataPending,setDataPending]=useState(false),[dataProblem,setDataProblem]=useState("");
   const dataGate=useRef(false),dataOpening=useRef<{id:string;tableId:string|null}|null>(null);
@@ -109,7 +117,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     };
   }, [check,live]);
   async function disconnect() {
-    if (!live || working.current) return;
+    if (!live || working.current || dataWorking) return;
     working.current = true; checkGeneration.current++; setClosing(true); setMessage(""); setChecking(false);
     try {
       let next: WorkbenchContext;
@@ -190,12 +198,13 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     }
   }
   async function closeData(doc:DuckdbDataPage) {
-    if(dataGate.current)return;
+    if(dataGate.current || dataEditing[doc.dataId]?.working)return;
     dataGate.current=true;setDataPending(true);setDataProblem("");
     try {
       if(!retired)await duckdbDataCommand(receipt.sessionId,doc.dataId,{kind:"close"},workspace);
       if(!mounted.current)return;
       setDataDocs(old=>old.filter(item=>item.dataId!==doc.dataId));
+      setDataEditing(current=>Object.fromEntries(Object.entries(current).filter(([id])=>id!==doc.dataId)));
       if(panel===doc.dataId){
         const fallback=dataDocs.filter(item=>item.dataId!==doc.dataId).at(-1)?.dataId ?? queries.docs.at(-1)?.initial.editorId;
         if(fallback)visit(fallback);
@@ -222,16 +231,14 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     if (action.kind === "duck-data" && live) { void browseData(action.tableId); return true; }
     return false;
   });
-  return <div className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
-      <button className="rail-button" aria-controls="duck-explorer" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled={!canOpen&&!queries.docs.length} onClick={()=>queries.docs.length?visit(queries.docs.at(-1)!.initial.editorId):newQuery()}><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button>
-    <ShortcutPreferences/></nav>
+  const localNav = useLocalNavigation(!shared, side, setSide, { label: title, newSql: canOpen ? newQuery : undefined, palette: () => setPalette(true), unavailable: "Open a read-only DuckDB database or Parquet source to use SQL." });
+  return <div ref={localNav.root} className="workbench sqlite-shell duck-shell" data-side={side} data-shared-explorer={!!shared}>
+    {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
       <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
       <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="side"/></button></div></header>
-    <aside className="side-panel" id="duck-explorer" hidden={!side} aria-label="Workspace navigation">
+    <aside className="side-panel" id="duck-explorer" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <>
       <SideHeading name="Explorer"><button className="icon-button" aria-label="New connection" disabled><Icon name="plus"/></button></SideHeading>
       <h2 className="side-section">Connections</h2><div className="duck-tree"><Icon name={database ? "database" : "table"}/><b>{title}</b></div>
       <div className="branch-children"><button className="tree-item" aria-current={queries.panel==="connection"?"page":undefined} onClick={focusReceipt}><Icon name="plug"/>Connection</button>
@@ -240,8 +247,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           : relations.map(table=><button className="tree-item" key={table.tableId} disabled={!live || dataPending}
             onClick={()=>void browseData(table.tableId)}><Icon name="table"/>{relationName(table.tableId)}</button>)}
         <button className="tree-item" aria-label="New query from Explorer" disabled={!canOpen} onClick={newQuery}><Icon name="code"/>New query</button></div>
-    </aside>
-    <main className="workspace-main" aria-label="DuckDB workspace"><DocumentTabs label="Documents" explorerObjects={new Map(dataDocs.flatMap(doc => {
+    </>}</aside>
+    <main className="workspace-main" aria-label="DuckDB workspace">{localNav.notice}<DocumentTabs label="Documents" explorerObjects={new Map(dataDocs.flatMap(doc => {
       const object = objectIdentity(doc.tableId);
       return object ? [["duck-data-tab-" + doc.dataId, object]] : [];
     }))}>
@@ -251,25 +258,29 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
         onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeDiagram(); } }}><Icon name="schema"/>{database?"Database diagram":"File diagram"}</button>
         <button className="icon-button" data-keep-workspace aria-label={database?"Close database diagram":"Close file diagram"} onClick={closeDiagram}><Icon name="close"/></button></span>}
       {queries.docs.map(doc=><span key={doc.initial.editorId} className="sqlite-query-tab">
-        <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} aria-controls={"duckdb-query-"+doc.initial.editorId}
+        <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} data-sql-editor={doc.name} aria-controls={"duckdb-query-"+doc.initial.editorId}
           aria-selected={queries.panel===doc.initial.editorId} tabIndex={queries.panel===doc.initial.editorId?0:-1} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
         <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing||closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
       {dataDocs.map(doc=><span key={doc.dataId} className="sqlite-query-tab">
         <button className="editor-tab" role="tab" id={"duck-data-tab-"+doc.dataId} aria-controls={"duck-data-"+doc.dataId}
           aria-selected={panel===doc.dataId} tabIndex={panel===doc.dataId?0:-1} onClick={()=>visit(doc.dataId)}><Icon name="table"/>Table Data · {relationName(doc.tableId)}</button>
-        <button className="icon-button" aria-label={"Close Table Data · "+relationName(doc.tableId)} disabled={dataPending||closing}
-          onClick={()=>{if(doc.batch.changes.length)setDataCloseReview(doc);else void closeData(doc);}}><Icon name="close"/></button>
+        <button className="icon-button" aria-label={"Close Table Data · "+relationName(doc.tableId)} disabled={dataPending||closing||dataEditing[doc.dataId]?.working}
+          onClick={()=>{if(doc.batch.changes.length || dataEditing[doc.dataId]?.atRisk)setDataCloseReview(doc);else void closeData(doc);}}><Icon name="close"/></button>
       </span>)}
       {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
       {(dataPending||dataProblem) && <p className="sqlite-query-notice" role="status">{dataProblem||"Opening table data…"}</p>}
-      {panel==="none" && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
+      {panel==="none" && (live ? <ConnectedHome connection={{
+        name: title, database: receipt.databaseName, engine: "DuckDB", environment: "Local file",
+        icon: database ? "database" : "file", browse: database && shared?.browse ? () => shared.browse?.(receipt.sessionId) : () => void browseData(),
+        newSql: canOpen ? newQuery : undefined, transfer: shared ? () => shared.openMovement("copy", receipt.sessionId) : undefined,
+      }}/> : <div className="window-workspace-empty"><Icon name="workspace"/><h2>Session unavailable</h2></div>)}
       <div hidden={panel!=="connection"} id="duck-document" className="sqlite-document" role="tabpanel" aria-labelledby={documentTabId("duck-tab")}>
         <section className="duck-receipt" aria-label="DuckDB connection receipt">
           <header className="duck-head"><span className="duck-badge"><Icon name={database ? "database" : "table"}/></span>
             <div><small>DuckDB · {sourceLabel[receipt.kind]}</small><h1 ref={heading} tabIndex={-1}>{title}</h1></div>
             {retired ? <button className="duck-button primary" onClick={reselect}>Choose file again</button> :
-              live ? <button className="duck-button" disabled={closing} onClick={()=>queries.docs.length||queries.opening||dataDocs.some(doc=>doc.batch.changes.length)?setDisconnectReview(true):void disconnect()}>Disconnect</button> :
+              live ? <button className="duck-button" disabled={closing || dataWorking} onClick={()=>queries.docs.length||queries.opening||dataAtRisk?setDisconnectReview(true):void disconnect()}>Disconnect</button> :
                 <button className="duck-button" disabled={checking} onClick={check}>Check source session</button>}
           </header>
           {problem && <div className="sqlite-issue" role="alert"><strong>{problem.title}</strong><p>{problem.message}</p>{problem.nativeType && <code>{problem.nativeType}</code>}</div>}
@@ -308,19 +319,19 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
         const relation=relations.find(table=>table.tableId===doc.tableId);
         const object = objectIdentity(doc.tableId);
         return <DuckdbTableData revealInExplorer={revealExplorer && object ? () => revealExplorer(object) : undefined} key={doc.dataId} initial={doc} receipt={receipt} name={relation?.name ?? title} schema={relation?.schema}
-          visible={panel===doc.dataId} available={live&&!closing} check={check}
+          visible={panel===doc.dataId} available={live&&!closing} check={check} editState={updateDataEditing}
           update={next=>setDataDocs(old=>old.map(item=>item.dataId===next.dataId?next:item))}/>;
       })}
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="plug"/>{status}</span>
       <span className="status-field session-status"><span className="session-id">{receipt.sessionId}</span> · DuckDB</span></footer>
-    {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={[
+    {palette && <CommandPalette dismiss={()=>setPalette(false)} commands={mergeCommands([
       ...(live || diagramOpen ? [{label:database?"Database diagram":"File diagram",run:openDiagram}] : []),
       ...(canOpen?[{label:"New query",run:newQuery}]:[]),{label:"Open connection receipt",run:focusReceipt},{label:"Toggle side panel",run:()=>setSide(old=>!old)},
-    ]}/>}
+    ], shared?.windowCommands)}/>}
     {queries.review && <CloseReview title="Close SQL editor?" body={"Closing "+queries.review.name+" discards its draft and retained results."}
       action="Close editor" dismiss={queries.dismiss} apply={()=>void queries.close(queries.review!)}/>}
-    {dataCloseReview && <CloseReview title="Close Table Data?" body="Closing this tab discards its staged changes and displayed verification."
+    {dataCloseReview && <CloseReview title="Close Table Data?" body="Closing discards the cell editor input, staged changes and displayed verification in this tab."
       action="Close Table Data" dismiss={()=>setDataCloseReview(null)} apply={()=>{const doc=dataCloseReview;setDataCloseReview(null);void closeData(doc);}}/>}
     {disconnectReview && <CloseReview title="Disconnect this source?" body="Disconnecting ends this source session and discards its drafts, staged changes and retained results."
       action="Disconnect" dismiss={()=>setDisconnectReview(false)} apply={()=>{setDisconnectReview(false);void disconnect();}}/>}

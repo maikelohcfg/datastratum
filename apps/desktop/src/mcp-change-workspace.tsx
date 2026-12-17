@@ -122,7 +122,7 @@ export function McpChangeWorkspace({cell,usedCells,clients,initialClient,receipt
   const pendingCell=cell && grant && ["unknown","conflict"].includes(grant.phase) && receipts.some(r=>r.jobId===grant.jobId && r.canVerify) &&
     cell.target.connectionId===grant.scope.connectionId && cell.schema===grant.scope.schema && cell.table===grant.scope.table &&
     cell.field===grant.scope.column && cell.keyValue===grant.scope.keyValue;
-  return <div className="mcp-scroll"><div className="mcp-layout mcg-layout"><div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / Staging row proposal</div>
+  return <div className="mcp-scroll"><div className="mcp-layout mcg-layout"><div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / Staging row proposal</div>
     {notice && <p className="mcp-notice" role="status">{notice}</p>}
     {candidates.length>1 && <label>Paired client<select value={selected?.id ?? ""} disabled={busy} onChange={e=>{choose(e.target.value);setSkip("");}}>
       <option value="">Choose a client</option>{candidates.map(c=><option key={c.id} value={c.id}>{text(c.label)} · {text(c.id.slice(0,8))}</option>)}</select></label>}

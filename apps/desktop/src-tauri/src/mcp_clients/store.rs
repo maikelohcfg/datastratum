@@ -1,5 +1,7 @@
 use super::{Grant, Result};
+mod durable;
 pub(super) mod jobs;
+mod preferences;
 mod sql;
 use crate::private_state::open_authority_store;
 use rusqlite::{Connection, params};
@@ -112,6 +114,8 @@ impl Store {
         }
         Self::init_jobs(&db)?;
         Self::init_sql(&db)?;
+        Self::init_preferences(&db)?;
+        Self::init_persistent(&db)?;
         Ok(Self {
             db,
             _owner: lock,
@@ -171,6 +175,13 @@ impl Store {
     }
     pub fn scoped(&self, a: &Audit, event: &'static str, count: usize) -> Result<()> {
         Self::insert_event(&self.db, &a.client, event, count, Some(a))
+    }
+    pub fn scoped_batch(&mut self, items: &[(Audit, &'static str, usize)]) -> Result<()> {
+        let tx = self.db.transaction().map_err(|_| PRIVATE)?;
+        for (audit, event, count) in items {
+            Self::insert_event(&tx, &audit.client, event, *count, Some(audit))?;
+        }
+        tx.commit().map_err(|_| PRIVATE.into())
     }
     pub fn row(&mut self, a: &RowAudit, event: &'static str) -> Result<()> {
         let tx = self.db.transaction().map_err(|_| PRIVATE)?;

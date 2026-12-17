@@ -140,7 +140,7 @@ def open_saved(surface, ca, other):
     try:
         identity = profile.staged_check(secret, ca, other, keyring, None)
         profile.launch()
-        profile.action("Open profile " + saved.PROFILE)
+        profile.edit_saved_profile(saved.PROFILE)
         profile.label("Device credential attached")
         profile.action("Connect")
         profile.wait("saved collection catalog", lambda n: n.get_name() == "Open activity collection")

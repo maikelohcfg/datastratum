@@ -16,6 +16,10 @@ pub(crate) struct Deadline {
     boot: String,
     issued: NowPair,
     end: NowPair,
+    // Untimed authority is always re-established from a separately verified
+    // registration. Deserializing a legacy deadline can never opt into it.
+    #[serde(skip)]
+    untimed: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct NowPair {
@@ -50,6 +54,7 @@ impl Clock {
     pub fn deadline(&self, now: Now, duration: Duration) -> Deadline {
         let ms = duration.as_millis() as u64;
         Deadline {
+            untimed: false,
             boot: self.boot.clone(),
             issued: NowPair {
                 wall: now.wall,
@@ -61,9 +66,24 @@ impl Clock {
             },
         }
     }
+    pub fn grant_deadline(
+        &self,
+        now: Now,
+        duration: datastratum_core::McpGrantDuration,
+    ) -> Deadline {
+        let mut deadline = self.deadline(
+            now,
+            Duration::from_secs(duration.seconds().unwrap_or_default()),
+        );
+        deadline.untimed = duration.seconds().is_none();
+        deadline
+    }
     pub fn remaining(&self, d: &Deadline, now: Now) -> u64 {
         if self.boot != d.boot || now.wall < d.issued.wall || now.ticks < d.issued.ticks {
             return 0;
+        }
+        if d.untimed {
+            return u64::MAX;
         }
         d.end
             .wall
@@ -72,7 +92,17 @@ impl Clock {
     }
 }
 impl Deadline {
+    pub fn grant_expiry(&self) -> Result<Option<String>, String> {
+        if self.untimed {
+            Ok(None)
+        } else {
+            self.expires().map(Some)
+        }
+    }
     pub fn expires(&self) -> Result<String, String> {
+        if self.untimed {
+            return Err("This grant has no clock expiry.".into());
+        }
         let end =
             time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(self.end.wall) * 1_000_000)
                 .map_err(|_| "Invalid grant expiry.")?;
@@ -132,4 +162,57 @@ fn boot_millis() -> Option<u64> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn boot_id() -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datastratum_core::{McpGrantBound, McpGrantDuration};
+
+    #[test]
+    fn no_time_limit_applies_only_to_an_explicit_live_grant() {
+        let c = Clock::new();
+        let start = Now {
+            wall: 1000,
+            ticks: 500,
+        };
+        let after = |elapsed| Now {
+            wall: start.wall + elapsed,
+            ticks: start.ticks + elapsed,
+        };
+        for minutes in [15u32, 60, 480] {
+            let d = c.grant_deadline(start, minutes.into());
+            let end = u64::from(minutes) * 60_000;
+            assert!(d.grant_expiry().unwrap().is_some());
+            assert_eq!(c.remaining(&d, after(end - 1)), 1);
+            assert_eq!(c.remaining(&d, after(end)), 0);
+        }
+        for bound in [McpGrantBound::Session, McpGrantBound::Persistent] {
+            let d = c.grant_deadline(start, McpGrantDuration::Bound(bound));
+            assert_eq!(d.grant_expiry().unwrap(), None);
+            assert_eq!(c.remaining(&d, after(3 * 86_400_000)), u64::MAX);
+            assert_eq!(
+                c.remaining(
+                    &d,
+                    Now {
+                        ticks: 499,
+                        ..start
+                    }
+                ),
+                0
+            );
+            assert_eq!(c.remaining(&d, Now { wall: 999, ..start }), 0);
+            let stale: Deadline =
+                serde_json::from_value(serde_json::to_value(&d).unwrap()).unwrap();
+            assert_eq!(c.remaining(&stale, start), 0);
+            let mut rebooted = d;
+            rebooted.boot.push('x');
+            assert_eq!(c.remaining(&rebooted, start), 0);
+        }
+        assert!(!McpGrantDuration::Minutes(0).valid());
+        assert_eq!(c.remaining(&c.grant_deadline(start, 0.into()), start), 0);
+        for invalid in ["null", "true", "\"forever\"", "-1", "1.5"] {
+            assert!(serde_json::from_str::<McpGrantDuration>(invalid).is_err());
+        }
+    }
 }

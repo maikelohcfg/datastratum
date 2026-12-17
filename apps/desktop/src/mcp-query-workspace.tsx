@@ -99,7 +99,7 @@ export function McpQueryWorkspace({client,busy,run,back,notice,...catalog}:Catal
   const [previous,setPrevious]=useState<string|null>(null);
   const grant=client.query, props={client,busy,run};
   return <div className="mcp-scroll"><main className="mcp-layout mcg-layout mr-layout">
-    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / {text(client.label)}</div>
+    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / {text(client.label)}</div>
     {notice && <p className="mcp-notice" role="status">{notice}</p>}
     {grant && grant.id!==previous ? <Receipt {...props} key={grant.id} grant={grant} again={()=>setPrevious(grant.id)}/> :
       <LoadScope {...catalog} key={JSON.stringify([catalog.target?.sessionId,catalog.target?.connectionRevision,catalog.preferred?.schema,catalog.preferred?.name])}

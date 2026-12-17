@@ -1,6 +1,6 @@
-import { RailBrand } from "./brand";
+import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { networkObject } from "./explorer-identity";
-import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { KeyGridQuery, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
@@ -251,15 +251,14 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     showTab(false);
     return true;
   });
-  return <div className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas"><RailBrand/>
-      <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="database"/>Explorer</button>
-      <button className="rail-button" disabled><Icon name="code"/>Queries</button><button className="rail-button" disabled><Icon name="activity"/>Activity</button><ShortcutPreferences/></nav>
+  const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setCommands(true), unavailable: "This connection uses the key browser." });
+  return <div ref={localNav.root} className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
+    {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setCommands(true)}>
         <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
         <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} aria-controls="kb-side" onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="side"/></button></div></div></header>
-    <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation"><SideHeading name="Explorer">
+    <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <><SideHeading name="Explorer">
       {profiles && <div className="side-actions"><NewConnection profiles={profiles}/></div>}</SideHeading><h2 className="side-section">Connections</h2>
       <ul className="catalog-tree"><li className="tree-connection"><button className="tree-line connection-line" aria-expanded={serverExpanded} onClick={() => setServerExpanded(v => !v)}>
         <Icon name="chevron" className="branch-arrow"/><span className="server-icon"><Icon name="collection"/></span>
@@ -268,8 +267,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <Icon name="chevron" className="branch-arrow"/><Icon name="database"/><span className="tree-label">Database {owner.database}</span></button>
           <ul className="branch-children" hidden={!dbExpanded}><li><button className="tree-item" aria-current={!hashActive && !diagramActive} onClick={()=>{showTab(false);back();}}><Icon name="key"/><span>Keys</span></button></li>
             <li><button className="tree-item" aria-current={diagramActive} onClick={showDiagram}><Icon name="table"/><span>Database diagram</span></button></li></ul></li></ul></li></ul>
-      {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</aside>
-    <main className="workspace-main"><DocumentTabs label="Open documents" onKeyDown={tabKeys} explorerObjects={new Map([["key-tab", keyBrowserIdentity], ...(hashIdentity ? [["hash-tab", hashIdentity] as const] : [])])}>{keyDocument && <div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
+      {profiles && <SavedProfiles profiles={profiles} activeId={owner.connectionId}/>}</>}</aside>
+    <main className="workspace-main">{localNav.notice}<DocumentTabs label="Open documents" onKeyDown={tabKeys} explorerObjects={new Map([["key-tab", keyBrowserIdentity], ...(hashIdentity ? [["hash-tab", hashIdentity] as const] : [])])}>{keyDocument && <div className="table-doc-tab"><button className="editor-tab" id="key-tab" role="tab"
       tabIndex={hashActive || diagramActive ? -1 : 0} aria-selected={!hashActive && !diagramActive} aria-controls="kb-work" onClick={()=>{if(hashActive || diagramActive) showTab(false); else back();}}><Icon name="key"/>Keys</button>
       {shared && dismiss && <button className="table-close-tab" data-keep-workspace={!change} aria-label="Close key browser" onClick={closeKeys}><Icon name="close"/></button>}</div>}
       {hasHash && <div className="table-doc-tab"><button className="editor-tab" id="hash-tab" role="tab" aria-selected={hashActive} tabIndex={hashActive ? 0 : -1} aria-controls="hash-work" onClick={()=>showTab(true)}><Icon name="table"/>Hash fields</button>
@@ -335,7 +334,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
       <span className="status-field session-status" title={shown.sessionId}><Icon name="session"/><span>{shownEnded ? "Ended session" : "Key session"}</span><span className="session-id" title={shown.sessionId}>{shown.sessionId}</span></span></footer>
     <span id="kb-keys-help" className="kb-sr">Use Up, Down, Home or End to choose a key. Press Enter to inspect the selected bytes. Escape returns to this list.</span>
     <span className="kb-sr" role="status" aria-live="polite" hidden={hashActive}>{announcement}</span>
-    {commands && <KeyCommands actions={actions} close={() => setCommands(false)}/>}
+    {commands && <KeyCommands actions={mergeCommands(actions, shared?.windowCommands)} close={() => setCommands(false)}/>}
     {queryDialog && <KeyQueryDialog mode={queryDialog} current={read.query} submit={query => askScan(false, query)} close={() => setQueryDialog(null)}/>}
     {inserting && <KeyGridEntry close={() => setInserting(false)} busy={grid.busy} error={grid.error}
       submit={(key, value) => grid.stage({ change: { kind: "insert_string", key, value } })}/>}

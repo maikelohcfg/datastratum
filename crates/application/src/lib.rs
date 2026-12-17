@@ -69,6 +69,7 @@ impl Activity {
 
 pub struct MetadataSession {
     native: Session,
+    native_generation: Uuid,
     connection: Uuid,
     revision: u32,
     lease: Arc<SessionLease>,
@@ -112,6 +113,7 @@ impl MetadataSession {
         );
         Ok(Self {
             native,
+            native_generation: Uuid::new_v4(),
             connection,
             revision,
             lease,
@@ -141,7 +143,12 @@ impl MetadataSession {
     /// binding. Returns the retired connection.
     pub fn replace_native(&mut self, native: Session) -> Session {
         self.expired = false;
+        self.native_generation = Uuid::new_v4();
         std::mem::replace(&mut self.native, native)
+    }
+
+    pub fn native_generation(&self) -> Uuid {
+        self.native_generation
     }
 
     pub fn session_id(&self) -> Uuid {
@@ -295,6 +302,19 @@ impl MetadataSession {
         })
         .await
         .map(|(_, names)| names)
+    }
+
+    pub async fn ai_catalog_databases(
+        &mut self,
+        exact: Option<&str>,
+    ) -> Result<
+        (
+            datastratum_postgres::administration::Identity,
+            Vec<datastratum_postgres::administration::CatalogDatabase>,
+        ),
+        datastratum_core::AdminError,
+    > {
+        datastratum_postgres::administration::catalog_databases(&mut self.native, exact).await
     }
 
     async fn inspect<T>(

@@ -1,3 +1,5 @@
+import { ConnectedHome, ProfilesHome } from "./workbench-home";
+import { mergeCommands, useNativeWorkbenchMenu } from "./workbench-navigation";
 import { RailBrand } from "./brand";
 import {DeferredEditor} from "./deferred-editor";
 import "./sql-dialog.css";
@@ -12,8 +14,9 @@ import { catalogText } from "./catalog-identifier";
 import { CatalogExplorer, SideHeading, type CatalogRead } from "./catalog";
 import { PrivateDraftSession } from "./private-draft-session";
 import { Icon, type IconName } from "./icons";
-import { clamp, CommandPalette, navigateTabs, Splitter, useLayout, usePaneSize, type Command } from "./layout";
+import { clamp, CommandPalette, Splitter, useLayout, usePaneSize, type Command } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useDocumentTabFocus, useDocumentTabId, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
+import { useAiInbox } from "./ai-inbox";
 import { liveDiagram } from "./live-diagram-native";
 import { networkObject } from "./explorer-identity";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
@@ -87,9 +90,9 @@ export function CloseReview({ title, body, action, keep = "Keep editing", dismis
     <header><strong>{title}</strong></header><p>{body}</p><footer><button className="sql-button" autoFocus onClick={dismiss}>{keep}</button>
       <button className="sql-button sql-primary" onClick={apply}>{action}</button></footer></dialog>;
 }
-const areas = ["Explorer", "Queries", "Activity"] as const;
+const areas = ["Explorer", "SQL", "Activity"] as const;
 type Area = typeof areas[number];
-const areaIcons: Record<Area, IconName> = { Explorer: "database", Queries: "code", Activity: "activity" };
+const areaIcons: Record<Area, IconName> = { Explorer: "database", SQL: "code", Activity: "activity" };
 
 function connectionState(context: SessionContext) {
   switch (context.state) {
@@ -297,7 +300,6 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       });
     }
   });
-  const [output, setOutput] = useState<"Results" | "Messages">("Results");
   const [latest, setLatest] = useState<CatalogRead | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const risk = objectTabs.some(t => t.dirty || t.builderDirty) || queryTabs.some(t => !!t.closing || t.status.dirty || t.status.busy || t.status.snapshot.transaction !== "idle");
@@ -340,9 +342,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     administrationTab.current = adminTarget ? { target: adminTarget, active: adminActive } : null;
   }, [administrationTab, adminTarget, adminActive]);
   const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
+  const standaloneInbox = useAiInbox(!shared, externalActive);
+  const assistantStatus = shared ? shared.aiInbox?.inbox : standaloneInbox.inbox;
+  const refreshWindowInbox = shared?.aiInbox?.refreshInbox;
+  useEffect(() => { if (externalActive && (!shared || shared.active)) refreshWindowInbox?.(); }, [externalActive, shared?.active, refreshWindowInbox]);
   const snapshotPanel = !!mcpPlans.activeTab || !!activeIndex || externalActive || !!designer.active || fixtureActive || adminActive || databaseActive || backupActive || schemaActive || snapshotsActive || diagramActive || comparisonActive || planActive || applyActive;
   const compactSnapshot = (snapshotPanel || !!activeAi || !!activeCustomerCompare || !!activeTransfer) && window.matchMedia("(max-width:820px)").matches;
-  const sideShown = shared && area === "Explorer" ? shared.explorerOpen : compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
+  const sideShown = shared ? shared.explorerOpen : compactSnapshot ? snapshotNavigation && layout.sideOpen : layout.sideOpen;
   const portableActive=portable.opened && !workspaceTabClosed && !activeQuery && activeName===null;
   function closeWorkspaceTab() {
     setWorkspaceTabClosed(true);
@@ -355,15 +361,16 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   const dedicatedPanel = utilityActive || portableActive || snapshotPanel || liveDiagramActive || !!activeAi || !!activeBuilder || !!activeImport || !!activeCustomerCompare || !!activeTransfer || libraryActive;
   const explorerSelection = activeObject ?? activeAi ?? activeBuilder ?? activeImport ?? activeTransfer ?? activeCustomerCompare;
   const activeTabId = activeObject ? `object-tab-${activeObject.key}` : "workspace-tab";
-  const resultsVisible = !activeObject && !dedicatedPanel && layout.resultsOpen;
+  const resultsVisible = !!activeQuery && layout.resultsOpen;
   const explorerVisible = area === "Explorer" && layout.sideOpen;
+  const home = !activeQuery && !activeObject && !dedicatedPanel;
   const showJobDock = !!(jobs.pending.length || jobs.jobs.length || jobs.expanded);
   const { refresh: refreshJobs, setExpanded: expandJobs } = jobs;
 
   const showArea = useCallback((nextArea: Area) => {
     setArea(nextArea);
     if (compactSnapshot && nextArea !== "Explorer") { showObject(null); setSnapshotNavigation(false); }
-    if (libraryActive && nextArea !== "Queries" && width <= 980) showObject(null);
+    if (libraryActive && nextArea !== "SQL" && width <= 980) showObject(null);
     if (nextArea === "Activity") { void refreshJobs(); }
     setLayout(previous => previous.sideOpen ? previous : { ...previous, sideOpen: true });
   }, [refreshJobs, setLayout, libraryActive, compactSnapshot, width, showObject]);
@@ -478,12 +485,11 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   function openRailArea(name: Area) {
     if (name === "Explorer" && compactSnapshot) {
       showArea("Explorer"); setSnapshotNavigation(!snapshotNavigation);
-    } else if (name === "Queries" && width <= 740 && target) showHistory();
-    else showArea(name);
+    } else showArea(name);
   }
   function showHistory() {
     if (!target) return;
-    showArea("Queries");
+    showArea("SQL");
     setHistoryOpen(true);
     showObject(historyDocument);
     requestAnimationFrame(() => workspaceElement("history-tab")?.focus({ preventScroll: true }));
@@ -497,7 +503,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   }
   function showDrafts() {
     if (!target) return;
-    showArea("Queries"); setDraftsOpen(true); showObject(draftsDocument);
+    showArea("SQL"); setDraftsOpen(true); showObject(draftsDocument);
     requestAnimationFrame(() => workspaceElement("private-drafts-tab")?.focus({ preventScroll: true }));
   }
   function closeDrafts() {
@@ -508,6 +514,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     }
   }
   const toggleSide = useCallback(() => {
+    if (shared) { shared.toggleExplorer(); return; }
     if (compactSnapshot) {
       setLayout(prev => ({ ...prev, sideOpen: true }));
       setSnapshotNavigation(v => !v);
@@ -519,7 +526,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       workspaceElement("toggle-side")?.focus();
     }
     setLayout(previous => ({ ...previous, sideOpen: !previous.sideOpen }));
-  }, [setLayout, compactSnapshot]);
+  }, [setLayout, compactSnapshot, shared]);
   const toggleResults = useCallback(() => {
     if (dedicatedPanel) return;
     if (activeObject?.table) {
@@ -527,14 +534,14 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       expandJobs(open => !open);
       return;
     }
-    if (activeObject) return;
-    if (workspaceElement(activeQuery ? `sql-results-${activeQuery}` : "results-panel")?.contains(document.activeElement)) workspaceElement("toggle-results")?.focus();
+    if (!activeQuery || activeObject) return;
+    if (workspaceElement(`sql-results-${activeQuery}`)?.contains(document.activeElement)) workspaceElement("toggle-results")?.focus();
     setLayout(previous => ({ ...previous, resultsOpen: !previous.resultsOpen }));
   }, [activeObject, activeQuery, dedicatedPanel, expandJobs, setLayout]);
   const revealResults = useCallback(() => setLayout(previous => previous.resultsOpen ? previous : { ...previous, resultsOpen: true }), [setLayout]);
 
   const keys=useWorkbenchShortcuts({palette:()=>setPaletteOpen(open=>!open),side:toggleSide,
-    results:!dedicatedPanel && (!activeObject || activeObject.table) ? toggleResults : undefined});
+    results:!dedicatedPanel && (activeQuery || activeObject?.table) ? toggleResults : undefined});
 
   useEffect(() => { live.current = true; return () => {
     live.current = false; latestTabs.current.forEach(tab => tab.storage.dispose());
@@ -785,7 +792,18 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
     }
   }
   useExplorerAction(action => {
+    // A newly allocated pane remounts after its first native context arrives.
+    // Leave the request in the window queue until the receiving pane is stable.
+    if (context.state === "loading") return false;
     switch (action.kind) {
+      case "ai-handoff": {
+        if (!target || target.sessionId !== action.sessionId || target.database !== action.approval.scope.database || !action.available()) break;
+        if (action.approval.sql !== null) {
+          const deferred = new DeferredEditor(target, () => { if (live.current) setQueryTabs(old => [...old]); });
+          addEditor(target, deferred.initial, action.approval.sql, null, `assistant-draft-${++sequence.current}.sql`, deferred);
+        }
+        break;
+      }
       case "query": if (target?.sessionId === action.sessionId) void newQuery(); break;
       case "object": if (!target) return false; data.inspect(action.object, false, action.schema); break;
       case "schema": if (!target) return false; showSchema(action.schema); break;
@@ -803,16 +821,17 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       case "plugins": openUtility("export-plugins"); break;
       case "schedules": openUtility("workspace-schedules"); break;
       case "clients": openExternalClients(); break;
-      case "activity": showArea("Activity"); break;
       default: return false;
     }
     return true;
   });
   const commands: Command[] = [
-    { label: "Open external MCP clients", run: openExternalClients },
-    { label: "Show Explorer", run: () => showArea("Explorer") },
-    { label: "Show saved queries", run: () => showArea("Queries") },
-    { label: "Show activity", run: () => showArea("Activity") },
+    { label: "AI integrations", run: shared?.openAiIntegrations ?? openExternalClients },
+    ...(!shared ? [
+      { label: "Show Explorer", run: () => showArea("Explorer") },
+      { label: "Show SQL", run: () => showArea("SQL") },
+      { label: "Show activity", run: () => showArea("Activity") },
+    ] : []),
     { label: "Show workspace", run: () => showObject(null) },
     ...(target ? [{ label: "Inspect PostgreSQL schema", run: showSchema }, { label: "Database diagram", run: openLiveDiagram }, { label: "New table…", run: newTable }] : []),
     ...(profiles.available ? [{ label: "Open saved schema snapshots", run: () => showSnapshots(true) }] : []),
@@ -827,11 +846,29 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       {label:"Export…", run:() => workspaceElement("table-export-"+activeObject.table!.tabId)?.click()},
       {label:"Toggle background jobs",shortcut:shortcutText(keys.results),run:toggleResults}] : []),
     ...(profiles.available ? [{label:"Open workspace…",run:()=>showWorkspace(true)}] : []),
-    ...(profiles.available ? [{label:"Export plugins",run:()=>openUtility("export-plugins")}] : []),
+    ...(profiles.available ? [{label:"Export formatters",run:()=>openUtility("export-plugins")}] : []),
     ...(portable.view && !portable.view.problem ? [{label:"Jobs and schedules",run:()=>openUtility("workspace-schedules")}] : []),
-    ...(!activeObject && !dedicatedPanel ? [{ label: "Toggle results panel", shortcut: shortcutText(keys.results), run: toggleResults }] : []),
+    ...(activeQuery && !dedicatedPanel ? [{ label: "Toggle results panel", shortcut: shortcutText(keys.results), run: toggleResults }] : []),
     ...objectTabs.map(object => ({ label: `Inspect ${object.schema}.${object.name}`, run: () => showObject(object.key) })),
   ];
+
+  useNativeWorkbenchMenu(!shared, command => {
+    switch (command) {
+      case "new-connection": if (profiles.available) profiles.open(null); break;
+      case "open-workspace": if (profiles.available) showWorkspace(true); break;
+      case "close-tab": if (activeQuery) void closeQuery(activeQuery); else if (activeObject) void data.close(activeObject.key); break;
+      case "home": showObject(null); break;
+      case "explorer": showArea("Explorer"); break;
+      case "sql": showArea("SQL"); break;
+      case "activity": showArea("Activity"); break;
+      case "results": toggleResults(); break;
+      case "commands": setPaletteOpen(true); break;
+      case "snapshots": showSnapshots(true); break;
+      case "analytics": openAnalytics(); break;
+      case "formatters": openUtility("export-plugins"); break;
+      case "mcp": (shared?.openAiIntegrations ?? openExternalClients)(); break;
+    }
+  });
 
   return (
     <div className={`workbench${activeQuery ? " sql-active" : ""}${libraryActive ? " history-active" : ""}${(snapshotPanel || activeTransfer || activeCustomerCompare) ? " snapshot-active" : ""}${snapshotNavigation ? " snapshot-nav-open" : ""}`} data-shared-explorer={!!shared && area === "Explorer"} style={{ "--side-width": (layout.sideOpen ? sideWidth : 0) + "px" } as CSSProperties}>
@@ -851,7 +888,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           <div className="panel-toggles" role="group" aria-label="Panel visibility">
             <button id="toggle-side" className="icon-button" aria-label="Toggle side panel" aria-controls="side-panel"
               aria-keyshortcuts={shortcutAria(keys.side)} title={`Toggle side panel${keys.side ? " ("+shortcutText(keys.side)+")" : ""}`} aria-pressed={sideShown} onClick={toggleSide}><Icon name="side" /></button>
-            {!dedicatedPanel && <button id="toggle-results" className="icon-button" aria-label={activeObject?.table ? "Toggle background jobs" : "Toggle results panel"} aria-controls={activeObject?.table ? "background-job-body" : activeQuery ? `sql-results-${activeQuery}` : "results-panel"}
+            {!dedicatedPanel && (activeQuery || activeObject?.table) && <button id="toggle-results" className="icon-button" aria-label={activeObject?.table ? "Toggle background jobs" : "Toggle results panel"} aria-controls={activeObject?.table ? "background-job-body" : `sql-results-${activeQuery}`}
               aria-keyshortcuts={shortcutAria(keys.results)} title={`Toggle ${activeObject?.table ? "background jobs" : "results panel"}${keys.results ? " ("+shortcutText(keys.results)+")" : ""}`} aria-pressed={activeObject?.table ? jobs.expanded : resultsVisible}
               disabled={!!activeObject && !activeObject.table} onClick={toggleResults}><Icon name="bottom" /></button>}
           </div>
@@ -872,9 +909,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           <button className="tree-item history-nav" disabled={portable.busy} onClick={()=>showWorkspace(true)}><Icon name="folder"/>Open workspace…</button>
           {portable.view && <button className="tree-item history-nav" aria-current={activeName==="workspace-schedules"?"page":undefined}
           onClick={()=>openUtility("workspace-schedules")}><Icon name="activity"/>Jobs and schedules</button>}
-          <button className="tree-item history-nav" aria-current={activeName==="export-plugins"?"page":undefined} onClick={()=>openUtility("export-plugins")}><Icon name="plug"/>Export plugins</button></section>}
+          <button className="tree-item history-nav" aria-current={activeName==="export-plugins"?"page":undefined} onClick={()=>openUtility("export-plugins")}><Icon name="plug"/>Export formatters</button></section>}
         {area === "Explorer" && <button className="tree-item history-nav" aria-current={externalActive ? "page" : undefined}
-          onClick={openExternalClients}><Icon name="activity" />External clients</button>}
+          onClick={openExternalClients}><Icon name="message" />AI integrations</button>}
         {area==="Explorer" && queuedChange && <button className="tree-item history-nav" onClick={()=>{setReviewClient({clientId:queuedChange});setQueuedChange(null);openExternalClients();}}>
           <Icon name="activity"/>Review staging row change</button>}
         {area === "Explorer" && indexDocs.length > 0 && <section aria-label="Assistant proposals"><h2 className="side-section">Assistant</h2>
@@ -883,17 +920,19 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         {area === "Explorer" && <SavedProfiles profiles={profiles} activeId={target?.connectionId} />}
         {area === "Explorer" && !target && profiles.available && <button className="tree-item history-nav" onClick={() => showSnapshots(true)}><Icon name="folder" />Saved schema snapshots</button>}
         {area==="Explorer" && (context.state==="disconnected" || context.state==="profile_closed") && <section aria-label="Analytics">
-          <h2 className="side-section">Analytics</h2><button className="tree-item history-nav" onClick={openAnalytics}><Icon name="activity"/>Local analytics</button>
+          <h2 className="side-section">Analytics</h2><button className="tree-item history-nav" onClick={openAnalytics}><Icon name="activity"/>Join DuckDB &amp; Parquet</button>
         </section>}
-        {area === "Queries" && <><SideHeading name="Queries">{target && <button className="icon-button" aria-label="Open new SQL editor" disabled={opening}
-            onClick={() => void newQuery()}><Icon name="plus" /></button>}</SideHeading>
+        {area === "SQL" && <><SideHeading name="SQL"/>
+          <div className="window-nav-actions">{target ? <button className="sql-button sql-primary" disabled={opening}
+            onClick={() => void newQuery()}><Icon name="plus"/>New SQL</button> : profiles.available &&
+            <button className="sql-button" onClick={() => showArea("Explorer")}>Choose a connection</button>}</div>
           {target && <><h2 className="side-section">Current connection</h2>
             <button className="tree-item history-nav" aria-current={historyActive ? "true" : undefined} onClick={showHistory}><Icon name="history" />Query history</button>
             <button className="tree-item history-nav" aria-current={draftsActive ? "true" : undefined} onClick={showDrafts}><Icon name="code" />Private drafts</button></>}
-          <h2 className="side-section">{target ? "Open editors" : "Saved queries"}</h2>
+          <h2 className="side-section">Open editors</h2>
           {queryTabs.map(tab => <button key={tab.id} className="tree-item" aria-current={activeQuery === tab.id ? "true" : undefined}
             onClick={() => setActiveQuery(tab.id)}><Icon name="code" />{tab.status.draftTitle ?? tab.name}</button>)}
-          {!queryTabs.length && <p className="side-note"><Icon name="code" />{target ? "No SQL editor open." : "No saved queries to display."}</p>}</>}
+          {!queryTabs.length && <p className="side-note"><Icon name="code" />No SQL editors open.</p>}</>}
         {area === "Activity" && <><SideHeading name="Activity" /><Suspense fallback={<p role="status">Opening export history…</p>}><ExportHistory store={jobs}/></Suspense><h2 className="side-section">Current session</h2>
           {latest ? <div className="side-note"><Icon name="check" /><span title={latest.operation}>Read schema {latest.schema}
             <small>{latest.count} {latest.count === 1 ? "object" : "objects"} on the last page</small></span></div>
@@ -918,13 +957,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           </div>)}
           {utilities.map(key=><div className="table-doc-tab" key={key}><button role="tab" className="editor-tab" id={key+"-tab"} aria-controls={key+"-panel"}
             aria-selected={utilityActive && activeName===key} tabIndex={utilityActive && activeName===key?0:-1} onClick={()=>showObject(key)}
-            onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();closeUtility(key);}}}><Icon name={key==="export-plugins"?"plug":"activity"}/>{key==="export-plugins"?"Export plugins":"Jobs and schedules"}</button>
+            onKeyDown={e=>{if(e.key==="Delete"){e.preventDefault();closeUtility(key);}}}><Icon name={key==="export-plugins"?"plug":"activity"}/>{key==="export-plugins"?"Export formatters":"Jobs and schedules"}</button>
             <button className="table-close-tab" aria-label={"Close "+(key==="export-plugins"?"export plugins":"jobs and schedules")} onClick={()=>closeUtility(key)}><Icon name="close"/></button></div>)}
           {externalOpen && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id="external-clients-tab" aria-controls="external-clients-panel" aria-selected={externalActive}
               tabIndex={externalActive ? 0 : -1} onClick={() => showObject(externalClientsDocument)}
-              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeExternalClients(); } }}><Icon name="activity" />External clients</button>
-            <button className="table-close-tab" aria-label="Close external clients" tabIndex={externalActive ? 0 : -1} onClick={closeExternalClients}><Icon name="close" /></button>
+              onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); closeExternalClients(); } }}><Icon name="message" />AI integrations</button>
+            <button className="table-close-tab" aria-label="Close AI integrations" tabIndex={externalActive ? 0 : -1} onClick={closeExternalClients}><Icon name="close" /></button>
           </div>}
           {fixtureOpen && <div className="table-doc-tab">
             <button role="tab" className="editor-tab" id={fixtureDocument + "-tab"} aria-controls="pg-fixture-panel" aria-selected={fixtureActive}
@@ -1055,7 +1094,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
                 onClick={() => closeBuilder(object)}><Icon name="close" /></button>
             </div>}</Fragment>)}
           {queryTabs.map(tab => <div className="sql-doc-tab" key={tab.id}>
-            <button role="tab" className="editor-tab" id={`sql-tab-${tab.id}`} aria-selected={activeQuery === tab.id}
+            <button role="tab" className="editor-tab" data-sql-editor={tab.status.draftTitle ?? tab.name} id={`sql-tab-${tab.id}`} aria-selected={activeQuery === tab.id}
               tabIndex={activeQuery === tab.id ? 0 : -1} aria-controls={`sql-panel-${tab.id}`} title={tab.status.draftTitle ?? tab.name}
               onClick={() => { setActiveQuery(tab.id); setSqlError(""); }} onKeyDown={e => { if (e.key === "Delete") { e.preventDefault(); void closeQuery(tab.id); } }}>
               <span className="sql-file-icon" aria-hidden="true">SQL</span>{tab.status.draftTitle ?? tab.name}</button>
@@ -1068,7 +1107,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           <button className="text-action" aria-label="Dismiss session notice" onClick={() => setSessionNotice("")}>Dismiss</button></div>}
         {sqlError && <div className="sql-warning" role="status">{sqlError}<button className="text-action" onClick={() => setSqlError("")}>Dismiss</button></div>}
         {data.message && <div className="sql-warning" role="status">{data.message}<button className="text-action" onClick={() => data.setMessage("")}>Dismiss</button></div>}
-        {!activeQuery && !activeAi && !snapshotPanel && !activeBuilder && !activeImport && !activeTransfer && !activeCustomerCompare && !activeObject?.table && (libraryActive && target
+        {!activeQuery && !activeAi && !snapshotPanel && !activeBuilder && !activeImport && !activeTransfer && !activeCustomerCompare && !activeObject?.table && (!home || !shared) && (libraryActive && target
           ? <div className="history-target"><TargetBar context={context} /><span className="history-revision">Revision {target.connectionRevision}</span></div>
           : <TargetBar context={context} />)}
         {libraryActive && width <= 980 && <nav aria-label="Query libraries" className="query-library-switch">
@@ -1082,21 +1121,15 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
             {activeObject.kind === "BASE TABLE" && <button className="text-action" disabled={!!target.environmentLaunched}
               title={target.environmentLaunched ? "Requires a saved PostgreSQL profile" : undefined} onClick={() => openAi(activeObject)}>Configure one turn</button>}
             <div className="table-open-status" role="status">{activeObject.error ? <>{activeObject.error} <button className="text-action" onClick={() => void data.load(activeObject)}>Try again</button></> : "Opening Data session…"}</div></>
-            : <EmptyWorkspace context={context}
-              openConnection={shared?.canOpenConnection && (context.state === "disconnected" || context.state === "profile_closed") ? () => profiles.open(null) : undefined}/>}
-          <section id="results-panel" className="results-panel" aria-label="Output" hidden={!resultsVisible}
-            style={{ height: resultsHeight + "px" }}>
-            {resultsVisible && <Splitter side={false} value={resultsHeight} min={resultsMin} max={resultsMax}
-              onResize={resultsHeight => setLayout(previous => ({ ...previous, resultsHeight }))} />}
-            <div className="output-tabs" role="tablist" aria-label="Output panels" onKeyDown={navigateTabs}>
-              {(["Results", "Messages"] as const).map(name => <button key={name} id={`tab-${name}`} role="tab" className="output-tab"
-                aria-controls="output-pane" aria-selected={output === name} tabIndex={output === name ? 0 : -1} onClick={() => setOutput(name)}>
-                <Icon name={name === "Results" ? "table" : "message"} />{name}</button>)}
-            </div>
-            <div className="empty-output" id="output-pane" role="tabpanel" aria-labelledby={`tab-${output}`} tabIndex={0}>
-              {output === "Results" ? "No query results." : "No execution messages."}
-            </div>
-          </section>
+            : target ? <ConnectedHome connection={{
+              name: target.connectionName, database: target.database, engine: target.engine, environment: target.environment,
+              browse: shared?.browse ? () => shared.browse?.(target.sessionId) : () => openRailArea("Explorer"), newSql: opening ? undefined : () => void newQuery(),
+              transfer: shared ? () => shared.openMovement("copy", target.sessionId) : undefined,
+            }}/> : context.state === "disconnected" || context.state === "profile_closed" ? <>
+              {context.state === "profile_closed" && <p className="session-notice" role="status">{closedProfileMessage(context.changed)}</p>}
+              {shared?.home ?? <ProfilesHome profiles={profiles} create={profiles.available ? () => profiles.open(null) : undefined}
+                openWorkspace={profiles.available ? () => showWorkspace(true) : undefined}/>}
+            </> : <EmptyWorkspace context={context}/>}
         </div>
         {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={documentTabId(key+"-tab")} hidden={!utilityActive || activeName!==key}>
           <Suspense fallback={<p className="side-note">Loading…</p>}>{key==="export-plugins" ? <ExportPlugins active={utilityActive && activeName===key}/> :
@@ -1197,8 +1230,9 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
           </Suspense></div>)}
         {activeObject?.table && !target && <p role="status" className="side-note">Checking this Data tab’s connection…</p>}
         {externalOpen && <div className="workspace-dock" id="external-clients-panel" role="tabpanel" aria-labelledby={documentTabId("external-clients-tab")} hidden={!externalActive}>
-          <Suspense fallback={<p className="side-note" role="status">Opening external clients…</p>}>
-            <ExternalClientsWorkspace reviewClient={reviewClient} proposalCell={target && proposalCell?.target.sessionId===target.sessionId && proposalCell.target.connectionRevision===target.connectionRevision ? proposalCell : null} active={externalActive} target={target} catalog={latest}
+          <Suspense fallback={<p className="side-note" role="status">Opening AI integrations…</p>}>
+            <ExternalClientsWorkspace {...(shared?.aiInbox ?? { inbox: standaloneInbox.inbox, refreshInbox: standaloneInbox.refresh })}
+              reviewClient={reviewClient} proposalCell={target && proposalCell?.target.sessionId===target.sessionId && proposalCell.target.connectionRevision===target.connectionRevision ? proposalCell : null} active={externalActive} target={target} catalog={latest}
               preferred={target && preferredTable?.sessionId === target.sessionId && preferredTable.revision === target.connectionRevision ? preferredTable : null} />
           </Suspense></div>}
         {activeIndex && <div className="workspace-dock" key={activeIndex.id} role="tabpanel" id={"panel-" + indexDocKey(activeIndex.id)}
@@ -1249,7 +1283,13 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         </Suspense>)}</div>
         {showJobDock && <Suspense fallback={<p role="status">Opening export activity…</p>}><ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/></Suspense>}
       </main>
-      {portableActive ? <footer className="status-bar" aria-label="Workspace status"><span className="status-field"><Icon name="workspace"/>{portable.view?.trusted ? "Reviewed workspace trusted" : "Inspection only"}</span>
+      {externalActive ? <footer className="status-bar" aria-label="Assistant status">
+        <span className="status-field"><Icon name="message"/>{assistantStatus
+          ? `${assistantStatus.paired} paired ${assistantStatus.paired === 1 ? "assistant" : "assistants"}`
+          : "Assistant status unavailable"}</span>
+        {assistantStatus && <span className="session-status">{assistantStatus.pending
+          ? `${assistantStatus.pending} awaiting review` : "No requests pending"}</span>}
+      </footer> : portableActive ? <footer className="status-bar" aria-label="Workspace status"><span className="status-field"><Icon name="workspace"/>{portable.view?.trusted ? "Reviewed workspace trusted" : "Inspection only"}</span>
         <span className="status-field"><Icon name="laptop"/>Local device</span><span className="session-status">{target ? catalogText(target.connectionName).text+" · Connected" : "Disconnected"}</span></footer> : fixtureActive && target ? <footer className="status-bar" aria-label="Session status">
         <span className="status-field"><Icon name="database"/>{catalogText(target.connectionName).text} · Revision {target.connectionRevision}</span>
         <span className="status-field session-status"><Icon name="laptop"/>Local SQLite fixture</span>
@@ -1280,7 +1320,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       {confirm && <CloseReview title="Close SQL editor?" action="Close editor"
         body="Closing discards temporary text, unconfirmed edits and stored results. Your last confirmed device copy stays in Private drafts. PostgreSQL rolls back any open transaction when its session ends. A previously uncertain outcome still needs independent verification."
         dismiss={() => setConfirm(null)} apply={() => { setConfirm(null); void closeQuery(confirm, true); }} />}
-      {paletteOpen && <CommandPalette commands={commands} dismiss={() => setPaletteOpen(false)} />}
+      {paletteOpen && <CommandPalette commands={mergeCommands(commands, shared?.windowCommands)} dismiss={() => setPaletteOpen(false)} />}
       {exportSource && target?.sessionId === exportSource.target.sessionId && <Suspense fallback={null}>
         <ExportSetup source={exportSource} close={() => setExportSource(null)} start={jobs.start}/></Suspense>}
     </div>

@@ -6,7 +6,7 @@ use datastratum_core::{
     TableQuery,
 };
 use datastratum_sqlserver::{
-    Connect, Identity, Session,
+    Connect, Identity, Kind, Session,
     grid::{
         GRID_COLUMN_LIMIT, GridCursor, GridDirection, GridOpened, GridPage, GridPlan, GridReceipt,
         GridTable, GridVerification, VerificationPlan,
@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 use tauri::{Manager, State, WebviewWindow};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, watch};
 use uuid::Uuid;
 
 const STALE: Failure = Failure::Local("The SQL Server page or change review is no longer current.");
@@ -30,6 +30,63 @@ pub(super) struct Entry {
     pub owner: String,
     saved: Option<SavedSqlServer>,
     data: Arc<AsyncMutex<GridTab>>,
+    count: CountSlot,
+}
+
+impl Entry {
+    pub(super) fn cancel_count(&self) {
+        if let Ok(slot) = self.count.lock()
+            && let CountState::Running(_, signal) = &*slot
+        {
+            signal.send_replace(true);
+        }
+    }
+}
+
+type CountSlot = Arc<Mutex<CountState>>;
+
+#[derive(Default)]
+enum CountState {
+    #[default]
+    Idle,
+    Cancelled(Uuid),
+    Running(Uuid, watch::Sender<bool>),
+}
+
+struct Counting(CountSlot, Uuid);
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0.lock()
+            && matches!(&*slot, CountState::Running(token, _) if *token == self.1)
+        {
+            *slot = CountState::Idle;
+        }
+    }
+}
+
+#[derive(Clone)]
+enum PageStart {
+    First,
+    Cursor(GridCursor),
+    Seek(usize),
+}
+
+impl PageStart {
+    fn row_start(&self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Cursor(cursor) => cursor.row_start(),
+            Self::Seek(start) => *start,
+        }
+    }
+
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Cursor(cursor) => cursor.byte_len(),
+            Self::First | Self::Seek(_) => 0,
+        }
+    }
 }
 
 struct GridTab {
@@ -42,7 +99,7 @@ struct GridTab {
     query: TableQuery,
     version: u32,
     rows: HashMap<String, Row>,
-    starts: Vec<(Option<GridCursor>, usize)>,
+    starts: Vec<PageStart>,
     cursor_bytes: usize,
     next: Option<GridCursor>,
     review: Option<(Uuid, GridPlan)>,
@@ -84,6 +141,9 @@ impl SqlServer {
             })
             .map(|(_, entry)| entry)
             .collect::<Vec<_>>();
+        for entry in &grids {
+            entry.cancel_count();
+        }
         let mut unconfirmed = false;
         for entry in grids {
             let mut grid = entry.data.lock().await;
@@ -106,6 +166,7 @@ impl GridTab {
         direction: GridDirection,
         changed: Option<TableQuery>,
         columns: Option<Vec<String>>,
+        offset: Option<usize>,
     ) -> Result<GridPage> {
         if !self.session.is_open() || self.verification.is_some() {
             return Err(Failure::Local(GONE));
@@ -113,11 +174,20 @@ impl GridTab {
         if (changed.is_some() || columns.is_some()) && !matches!(direction, GridDirection::First) {
             return Err(STALE);
         }
+        if offset.is_some() != matches!(direction, GridDirection::Seek) {
+            return Err(STALE);
+        }
+        let start = self.starts.last().ok_or(STALE)?.row_start();
         let pending = match direction {
-            GridDirection::First => (None, 0),
+            GridDirection::First => PageStart::First,
             GridDirection::Refresh => self.starts.last().cloned().ok_or(STALE)?,
+            GridDirection::Seek if !self.needs_refresh => PageStart::Seek(offset.ok_or(STALE)?),
             GridDirection::Previous if !self.needs_refresh && self.starts.len() > 1 => {
                 self.starts[self.starts.len() - 2].clone()
+            }
+            GridDirection::Previous if !self.needs_refresh && start > 0 => {
+                let size = usize::from(self.query.limit);
+                PageStart::Seek((start - 1) / size * size)
             }
             GridDirection::Next if !self.needs_refresh => {
                 let cursor = self.next.as_ref().ok_or(STALE)?;
@@ -127,7 +197,7 @@ impl GridTab {
                         "This tab reached its page navigation limit. Return to the first page to continue.",
                     ));
                 }
-                (Some(cursor.clone()), bytes)
+                PageStart::Cursor(cursor.clone())
             }
             _ => return Err(STALE),
         };
@@ -150,14 +220,22 @@ impl GridTab {
             } else {
                 None
             };
-            let rows = self
-                .session
-                .grid_page(
-                    projected.as_ref().unwrap_or(&self.table),
-                    query,
-                    pending.0.as_ref(),
-                )
-                .await?;
+            let table = projected.as_ref().unwrap_or(&self.table);
+            let rows = match &pending {
+                PageStart::First => self.session.grid_page(table, query, None).await?,
+                PageStart::Cursor(cursor) => {
+                    self.session.grid_page(table, query, Some(cursor)).await?
+                }
+                PageStart::Seek(offset) => self.session.grid_seek(table, query, *offset).await?,
+            };
+            if !matches!(direction, GridDirection::Refresh)
+                && matches!(&pending, PageStart::Seek(offset) if *offset > 0)
+                && rows.rows.is_empty()
+            {
+                return Err(Failure::Local(
+                    "No rows remain at that position. Select First to return to the beginning.",
+                ));
+            }
             Ok::<_, Failure>((rows, projected))
         }
         .await;
@@ -171,30 +249,41 @@ impl GridTab {
             .map_err(|_| JOURNAL)?;
         let (result, projected) = result?;
         let (projected_info, value_types) = if let Some(table) = projected {
-            let info = table.info(
+            let mut info = table.info(
                 self.id.to_string(),
                 self.source.to_string(),
                 self.session.identity().database_user.clone(),
             );
+            info.connection_revision = self.saved.as_ref().map_or(0, |source| source.owner.1);
             let value_types = table.value_types();
             self.table = table;
             (Some(info), Some(value_types))
         } else {
             (None, None)
         };
+        let row_start = pending.row_start();
         match direction {
-            GridDirection::First => {
-                self.starts.truncate(1);
+            GridDirection::First | GridDirection::Seek => {
+                self.starts.clear();
+                self.starts.push(pending);
                 self.cursor_bytes = 0;
             }
+            GridDirection::Refresh => {}
             GridDirection::Next => {
-                self.cursor_bytes += pending.1;
+                self.cursor_bytes += pending.byte_len();
                 self.starts.push(pending);
             }
-            GridDirection::Previous => {
-                self.cursor_bytes -= self.starts.pop().expect("a previous page exists").1;
+            GridDirection::Previous if self.starts.len() > 1 => {
+                self.cursor_bytes -= self
+                    .starts
+                    .pop()
+                    .expect("a previous page exists")
+                    .byte_len();
             }
-            GridDirection::Refresh => {}
+            GridDirection::Previous => {
+                self.starts[0] = pending;
+                self.cursor_bytes = 0;
+            }
         }
         if let Some(query) = changed {
             self.query = query;
@@ -222,11 +311,38 @@ impl GridTab {
             version,
             rows,
             has_next: self.next.is_some(),
-            has_previous: self.starts.len() > 1,
+            has_previous: row_start > 0,
             limited: result.limited,
+            row_start,
+            seek_limit: self.table.seek_limit(),
             table: projected_info,
             value_types,
         })
+    }
+
+    async fn count(&mut self, cancel: watch::Receiver<bool>) -> Result<Option<String>> {
+        self.audit
+            .begin(Action::TableBrowse)
+            .await
+            .map_err(|_| JOURNAL)?;
+        let result = self
+            .session
+            .grid_count(&self.table, &self.query, cancel)
+            .await;
+        self.audit
+            .finish(match &result {
+                Ok(_) => OperationState::Completed,
+                Err(error) if error.kind == Kind::Cancelled => OperationState::Cancelled,
+                Err(error) if error.kind == Kind::OutcomeUnknown => OperationState::OutcomeUnknown,
+                Err(_) => OperationState::Failed,
+            })
+            .await
+            .map_err(|_| JOURNAL)?;
+        match result {
+            Ok(count) => Ok(Some(count)),
+            Err(error) if error.kind == Kind::Cancelled && !error.connection_retired => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn review(&mut self, version: u32, changes: &[TableEditRequest]) -> Result<TableChangeReview> {
@@ -386,7 +502,7 @@ pub(crate) async fn sqlserver_grid_open(
         query: TableQuery::default(),
         version: 0,
         rows: HashMap::new(),
-        starts: vec![(None, 0)],
+        starts: vec![PageStart::First],
         cursor_bytes: 0,
         next: None,
         review: None,
@@ -395,7 +511,7 @@ pub(crate) async fn sqlserver_grid_open(
         needs_refresh: false,
         _permit: permit,
     };
-    let page = data.page(GridDirection::First, None, None).await?;
+    let page = data.page(GridDirection::First, None, None, None).await?;
     let editors = saved.is_none().then(|| state.editors()).transpose()?;
     let mut grids = state.grids()?;
     if let Some(source) = &saved {
@@ -416,6 +532,7 @@ pub(crate) async fn sqlserver_grid_open(
             owner: window.label().into(),
             saved,
             data: Arc::new(AsyncMutex::new(data)),
+            count: CountSlot::default(),
         },
     );
     Ok(GridOpened {
@@ -437,12 +554,77 @@ pub(crate) async fn sqlserver_grid_page(
     direction: GridDirection,
     query: Option<TableQuery>,
     columns: Option<Vec<String>>,
+    offset: Option<usize>,
 ) -> Result<GridPage> {
     let mut grid = state.grid_tab(session_id, window.label())?;
     if grid.version != version {
         return Err(STALE);
     }
-    grid.page(direction, query, columns).await
+    grid.page(direction, query, columns, offset).await
+}
+
+#[tauri::command]
+pub(crate) async fn sqlserver_grid_count(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    version: u32,
+    request_id: Uuid,
+) -> Result<Option<String>> {
+    let (mut grid, cancel, registered) = {
+        let grids = state.grids()?;
+        let entry = grids
+            .get(&session_id)
+            .filter(|entry| entry.owner == window.label())
+            .ok_or(Failure::Local(GONE))?;
+        if let Some(saved) = &entry.saved {
+            saved.check().map_err(Failure::Source)?;
+        }
+        let grid = entry
+            .data
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Failure::Local(BUSY))?;
+        if grid.version != version || grid.needs_refresh || !grid.session.is_open() {
+            return Err(STALE);
+        }
+        let mut slot = entry.count.lock().map_err(|_| Failure::Local(GONE))?;
+        let already_cancelled =
+            matches!(*slot, CountState::Cancelled(token) if token == request_id);
+        let (signal, cancel) = watch::channel(already_cancelled);
+        *slot = CountState::Running(request_id, signal);
+        (grid, cancel, Counting(entry.count.clone(), request_id))
+    };
+    tokio::spawn(async move {
+        let result = grid.count(cancel).await;
+        drop(registered);
+        result
+    })
+    .await
+    .map_err(|_| Failure::Local("The row count could not be completed."))?
+}
+
+#[tauri::command]
+pub(crate) fn sqlserver_grid_cancel_count(
+    window: WebviewWindow,
+    state: State<'_, SqlServer>,
+    session_id: Uuid,
+    request_id: Uuid,
+) -> Result<()> {
+    let grids = state.grids()?;
+    let entry = grids
+        .get(&session_id)
+        .filter(|entry| entry.owner == window.label())
+        .ok_or(Failure::Local(GONE))?;
+    let mut slot = entry.count.lock().map_err(|_| Failure::Local(GONE))?;
+    match &*slot {
+        CountState::Running(token, signal) if *token == request_id => {
+            signal.send_replace(true);
+        }
+        CountState::Running(..) => {}
+        _ => *slot = CountState::Cancelled(request_id),
+    }
+    Ok(())
 }
 
 #[tauri::command]

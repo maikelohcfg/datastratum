@@ -448,10 +448,10 @@ static void exerciseTable(NSString *screenshotPath) {
     step(@"Opening the orders Data tab on the fixture writer");
     press(waitName(@"orders", @"AXButton", NO));
     waitName(@"Table data", nil, NO);
-    id next = waitName(@"Next page", @"AXButton", NO);
+    id next = waitName(@"Next row page", @"AXButton", NO);
     await(@"the first bounded page", ^id { return [attribute((__bridge AXUIElementRef)next, kAXEnabledAttribute) boolValue] ? @YES : nil; });
     press(next);
-    id prev = waitName(@"Previous page", @"AXButton", NO);
+    id prev = waitName(@"Previous row page", @"AXButton", NO);
     await(@"a previous cursor", ^id { return [attribute((__bridge AXUIElementRef)prev, kAXEnabledAttribute) boolValue] ? @YES : nil; });
     press(prev);
     step(@"Staging one fixture row for deletion");
@@ -473,7 +473,7 @@ static void exerciseTable(NSString *screenshotPath) {
     waitName(@"paid", @"AXStaticText", NO);
 
     step(@"Returning to the captured deletion and applying its original review");
-    press(waitName(@"public.orders", @"AXRadioButton", NO));
+    press(waitName(@"public.orders · ", @"AXRadioButton", YES));
     press(waitName(@"Review changes", @"AXButton", NO));
     waitName(@"Review staged changes", nil, NO);
     waitName(@"DELETE FROM ONLY", nil, YES);
@@ -507,8 +507,10 @@ static void exerciseTable(NSString *screenshotPath) {
     waitName(@"DELETE FROM ONLY", nil, YES);
     waitName(@"original xmin", nil, NO);
     press(waitName(@"Apply 1 change", @"AXButton", NO));
-    waitName(@"Committed", nil, YES);
-    waitName(@"No staged changes.", nil, NO);
+    waitName(@"Saved 1 row.", nil, NO);
+    await(@"the saved draft cleared from the Data toolbar", ^id {
+        return !lookup(@"Review changes", @"AXButton", NO) ? @YES : nil;
+    });
 }
 
 static BOOL inSystemPicker = NO;
@@ -936,7 +938,8 @@ static void dumpWindow(void) {
     }, NO);
 }
 
-static void launchWithEnvironment(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine, NSDictionary *env) {
+static void launchWithFixtureEnvironment(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine,
+                                         NSDictionary *env, NSString *isolatedCodexHome) {
     require([binary.lastPathComponent isEqualToString:@"datastratum-desktop"] &&
             [binary containsString:@".app/Contents/MacOS/"] &&
             [NSFileManager.defaultManager isExecutableFileAtPath:binary], @"Expected a packaged DataStratum executable.");
@@ -985,6 +988,10 @@ static void launchWithEnvironment(NSString *binary, BOOL inspect, BOOL table, BO
     if (keyEngine) keys = @[@"DATASTRATUM_STATE_DIR", @"DS_KEY_HOST", @"DS_KEY_PORT", @"DS_KEY_USERNAME",
                             @"DS_KEY_PASSWORD_FILE", @"DS_KEY_CA_FILE", @"DATASTRATUM_CONNECTION_NAME", @"DATASTRATUM_ENVIRONMENT"];
     for (NSString *name in keys) fixtureEnvironment[name] = env[name];
+    if (isolatedCodexHome) {
+        require(inspect, @"The isolated assistant configuration is for the disconnected fixture only.");
+        fixtureEnvironment[@"CODEX_HOME"] = isolatedCodexHome;
+    }
     config.environment = fixtureEnvironment;
     __block BOOL finished = NO;
     __block NSError *error = nil;
@@ -1001,6 +1008,10 @@ static void launchWithEnvironment(NSString *binary, BOOL inspect, BOOL table, BO
     raiseWorkbench();
     AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+}
+
+static void launchWithEnvironment(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine, NSDictionary *env) {
+    launchWithFixtureEnvironment(binary, inspect, table, builder, mongo, keyEngine, env, nil);
 }
 
 static void launch(NSString *binary, BOOL inspect, BOOL table, BOOL builder, BOOL mongo, NSString *keyEngine) {

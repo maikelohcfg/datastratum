@@ -1,10 +1,10 @@
 //! Desktop commands for SQL query grants. Credentials and execution stay native.
 use super::*;
+use crate::workbench::ai_catalog::bind;
+use crate::workbench_windows::WindowOwner;
+use crate::workspaces::Workspaces;
 use datastratum_core::{McpSqlConnection, McpSqlState, RestrictedIdentity};
 use tauri::{AppHandle, Manager, Runtime};
-use tokio::time::timeout;
-
-const INSPECT_LIMIT: Duration = Duration::from_secs(20);
 
 async fn state<R: Runtime>(app: &AppHandle<R>) -> Result<McpSqlState> {
     let clients = app.state::<McpClients>();
@@ -52,48 +52,38 @@ pub(crate) async fn mcp_sql_inspect<R: Runtime>(
     let clients = app.state::<McpClients>();
     let session = clients.access(|r, _| r.comparison_session(&client_id))?;
     let owner = crate::profiles::id(&connection_id)?;
-    let (revision, fields, _, authority) = app
+    let (revision, fields, _, _) = app
         .state::<Profiles>()
         .run(move |r| r.migration_profile(owner))
         .await?;
-    let engine = restricted_engine(fields.engine()).ok_or(
-        "MongoDB, Redis and Valkey connections accept structured reads only. SQL query grants are unavailable.",
-    )?;
-    let _permit = clients
-        .readers
-        .try_acquire()
-        .map_err(|_| "Other connection reviews are in progress.")?;
-    let identity = timeout(INSPECT_LIMIT, async {
-        let mut target = dispatch::connect(&app, owner, revision, &authority).await?;
-        let identity = target.inspect().await;
-        target.close();
-        identity
-    })
-    .await
-    .map_err(|_| "The connection review timed out.")?
-    .map_err(|e| e.message)?;
-    let production = fields.environment == ProfileEnvironment::Production;
-    let enabled = clients.access(|r, _| Ok(r.production_enabled(owner, revision)))?;
-    let warnings = review_warnings(&identity, production, enabled);
-    let view = McpSqlReview {
-        id: new_id(),
-        client_id: client_id.clone(),
-        connection_id,
-        connection_revision: revision,
-        connection_name: fields.name.clone(),
-        environment: fields.environment,
-        grantable: !identity.superuser
-            && !identity.reads_other_sessions
-            && (!production || enabled),
-        identity,
-        warnings,
-    };
-    clients.access(|r, _| {
-        if r.comparison_session(&client_id)? != session {
-            return Err(UNPAIRED.into());
-        }
-        Ok(r.insert_sql_review(view, session.clone(), owner, authority, engine))
-    })
+    if restricted_engine(fields.engine()).is_none() {
+        return Err("This engine does not support restricted SQL grants.".into());
+    }
+    let workspaces = app.state::<Workspaces>();
+    let workspace = workspaces
+        .holding_profile(owner, revision)
+        .await
+        .ok_or(dispatch::CLOSED)?;
+    let held = workspace.workbench.held();
+    let session_id = held.session.as_deref().ok_or(dispatch::CLOSED)?;
+    let binding = bind(&workspaces, workspace.owner(), workspace.key(), session_id).await?;
+    if binding.connection_id != connection_id
+        || binding.revision != revision
+        || binding.database != fields.initial_database()
+    {
+        return Err(CHANGED.into());
+    }
+    let review = inspect_scope(&app, binding.clone(), &client_id, session.clone()).await?;
+    binding
+        .with_authority(&workspaces, || {
+            clients.access(|r, _| {
+                if r.comparison_session(&client_id)? != session {
+                    return Err(UNPAIRED.into());
+                }
+                Ok(r.retain_sql_review(review))
+            })
+        })
+        .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -102,7 +92,7 @@ pub(crate) async fn mcp_sql_grant<R: Runtime>(
     app: AppHandle<R>,
     client_id: String,
     review_id: String,
-    minutes: u64,
+    minutes: McpGrantDuration,
     caps: RestrictedReadCaps,
     automatic_release: bool,
     consent: bool,
@@ -114,26 +104,53 @@ pub(crate) async fn mcp_sql_grant<R: Runtime>(
         );
     }
     let clients = app.state::<McpClients>();
-    let (owner, revision, authority) =
-        clients.access(|r, _| r.sql_review_binding(&client_id, &review_id))?;
-    app.state::<Profiles>()
-        .check_migration_profile((owner, revision), &authority)
-        .map_err(|_| CHANGED)?;
-    if !dispatch::connection_open(&app, owner, revision).await {
-        return Err(dispatch::CLOSED.into());
-    }
-    clients.access(|r, now| {
-        r.grant_sql(
-            &client_id,
-            &review_id,
-            minutes,
-            caps,
-            automatic_release,
-            acknowledge_write,
-            &clients.clock,
-            now,
-        )
+    let review = clients.access(|r, _| r.sql_review_binding(&client_id, &review_id))?;
+    review.check_acknowledgement(acknowledge_write)?;
+    recheck_review(&app, &review).await?;
+    let binding = &review.binding.as_ref().ok_or(CHANGED)?.scope;
+    binding
+        .with_authority(&app.state::<Workspaces>(), || {
+            clients.access(|r, now| {
+                r.grant_sql(
+                    &client_id,
+                    &review_id,
+                    minutes,
+                    caps,
+                    automatic_release,
+                    acknowledge_write,
+                    &clients.clock,
+                    now,
+                )
+            })
+        })
+        .await?;
+    state(&app).await
+}
+
+#[tauri::command]
+pub(crate) async fn mcp_sql_duration<R: Runtime>(
+    app: AppHandle<R>,
+    owner: WindowOwner,
+    client_id: String,
+    grant_id: String,
+    minutes: McpGrantDuration,
+) -> Result<McpSqlState> {
+    let clients = app.state::<McpClients>();
+    let binding = clients.access(|r, _| {
+        let grant = r.standalone_sql(&client_id, &grant_id)?;
+        let binding = &grant.binding.as_ref().ok_or(CHANGED)?.scope;
+        if !binding.belongs_to(owner.label()) {
+            return Err(CHANGED.into());
+        }
+        Ok(binding.clone())
     })?;
+    binding
+        .with_authority(&app.state::<Workspaces>(), || {
+            clients.access(|r, now| {
+                r.update_sql_duration(&client_id, &grant_id, minutes, &clients.clock, now)
+            })
+        })
+        .await?;
     state(&app).await
 }
 
@@ -153,7 +170,14 @@ pub(crate) async fn mcp_sql_release<R: Runtime>(
     result_id: String,
 ) -> Result<McpSqlState> {
     let clients = app.state::<McpClients>();
-    clients.access(|r, now| r.release_sql(&result_id, &clients.clock, now))?;
+    let binding = dispatch::recheck_result(&app, None, &result_id)
+        .await?
+        .ok_or(CHANGED)?;
+    binding
+        .with_authority(&app.state::<Workspaces>(), || {
+            clients.access(|r, now| r.release_sql(&result_id, &clients.clock, now))
+        })
+        .await?;
     state(&app).await
 }
 
@@ -187,7 +211,7 @@ pub(crate) async fn mcp_sql_production<R: Runtime>(
     enabled: bool,
 ) -> Result<McpSqlState> {
     let owner = crate::profiles::id(&connection_id)?;
-    let (current, fields, _, _) = app
+    let (current, fields, _, authority) = app
         .state::<Profiles>()
         .run(move |r| r.migration_profile(owner))
         .await?;
@@ -197,8 +221,11 @@ pub(crate) async fn mcp_sql_production<R: Runtime>(
     if enabled && fields.environment != ProfileEnvironment::Production {
         return Err("Only production connections need this setting.".into());
     }
-    app.state::<McpClients>()
-        .access(|r, _| r.set_sql_production(owner, revision, enabled))?;
+    app.state::<Profiles>()
+        .with_migration_profile((owner, revision), &authority, || {
+            app.state::<McpClients>()
+                .access(|r, _| r.set_sql_production(owner, revision, enabled))
+        })??;
     state(&app).await
 }
 
@@ -211,26 +238,26 @@ pub(super) fn review_warnings(
     let mut warnings = Vec::new();
     if identity.superuser {
         warnings.push(format!(
-            "{} is a superuser or can become one. SQL query grants are refused for this login.",
+            "{} is a superuser or can become one. Restricted SQL permits SELECT on ordinary application tables in this database. Those tables may contain sensitive data.",
             identity.login
         ));
     }
     if identity.reads_other_sessions {
         warnings.push(format!(
-            "{} can read other accounts' statements, the binary log or the account table's password hashes (on MySQL and MariaDB: PROCESS, replication privileges, or SELECT on all databases or on mysql, sys or performance_schema; on PostgreSQL: pg_read_all_stats, pg_monitor, pg_read_all_data or SELECT on pg_authid). SQL query grants are refused for this login.",
+            "{} can read other accounts' statements or additional system data. Restricted SQL limits this sensitive visibility to queries on ordinary application tables.",
             identity.login
         ));
     }
     if identity.can_write {
         warnings.push(format!(
-            "{} holds privileges that can change data or schema ({}). Submitted statements run in a read-only transaction the database enforces, and routine calls are refused, but prefer a login without these privileges.",
+            "{} has write privileges ({}). This grant permits only restricted reads in a read-only transaction.",
             identity.role,
             identity.write_privileges.join(", ")
         ));
     }
     if !identity.assumable_roles.is_empty() {
         warnings.push(format!(
-            "This login can assume {}. Submitted SQL may switch to those roles.",
+            "This login can assume {}. Restricted SQL does not allow switching roles.",
             identity.assumable_roles.join(", ")
         ));
     }
@@ -243,7 +270,7 @@ pub(super) fn review_warnings(
     }
     if identity.signals_sessions {
         warnings.push(format!(
-            "Submitted SQL can cancel or end other sessions of {}, including DataStratum's own editor sessions on this connection. Statements naming these functions are refused, but that is not a guarantee. Grant a dedicated low-privilege login.",
+            "This login has permission to signal other sessions of {}. DataStratum refuses direct calls to session-control functions. Consider a dedicated low-privilege login.",
             identity.login
         ));
     }

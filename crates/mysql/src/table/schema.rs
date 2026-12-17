@@ -2,7 +2,8 @@ use super::{CatalogObject, Family, Res, TableColumn, TableFailure};
 use datastratum_core::MysqlTableEditKind;
 use mysql_async::{Conn, Row, prelude::Queryable};
 
-pub(super) const MAX_COLUMNS: usize = 64;
+const LEGACY_COLUMNS: usize = 64;
+pub(super) const MAX_GRID_COLUMNS: usize = 384;
 const MAX_CATALOG_COLUMNS: usize = 4096;
 const FIELDS: &str = r"SELECT /* datastratum_table_shape */
     t.TABLE_TYPE,t.ENGINE,c.ORDINAL_POSITION,c.COLUMN_NAME,
@@ -298,7 +299,23 @@ impl Shape {
         object: &CatalogObject,
         family: Option<Family>,
     ) -> Res<Self> {
-        Self::load_bounded(conn, db, object, family, MAX_COLUMNS, false).await
+        Self::load_bounded(conn, db, object, family, LEGACY_COLUMNS, false).await
+    }
+
+    pub async fn reload_grid_edit(
+        conn: &mut Conn,
+        original: &Self,
+        family: Option<Family>,
+    ) -> Res<Self> {
+        Self::load_bounded(
+            conn,
+            &original.db,
+            &original.object,
+            family,
+            MAX_GRID_COLUMNS,
+            false,
+        )
+        .await
     }
 
     pub async fn load_movement(
@@ -318,7 +335,7 @@ impl Shape {
         columns: Option<&[String]>,
     ) -> Res<(Self, Vec<String>)> {
         if columns.is_some_and(|names| {
-            !(1..=MAX_COLUMNS).contains(&names.len()) || names.iter().any(|name| !valid(name))
+            !(1..=MAX_GRID_COLUMNS).contains(&names.len()) || names.iter().any(|name| !valid(name))
         }) {
             return Err(TableFailure::Invalid.into());
         }
@@ -352,15 +369,15 @@ impl Shape {
                 }
                 selected.union(&keys).copied().collect()
             }
-            None if self.fields.len() <= MAX_COLUMNS => return Ok(self),
+            None if self.fields.len() <= MAX_GRID_COLUMNS => return Ok(self),
             None => keys
                 .iter()
                 .copied()
                 .chain((0..self.fields.len()).filter(|index| !keys.contains(index)))
-                .take(MAX_COLUMNS)
+                .take(MAX_GRID_COLUMNS)
                 .collect(),
         };
-        if indices.len() > MAX_COLUMNS {
+        if indices.len() > MAX_GRID_COLUMNS {
             return Err(TableFailure::Invalid.into());
         }
         if indices.len() == self.fields.len() {
@@ -554,7 +571,7 @@ impl Shape {
             [index] if matches!(fields[*index].kind, Kind::Signed | Kind::Unsigned) => Some(*index),
             _ => None,
         };
-        let definition = if ((fields.len() <= MAX_COLUMNS && !keys.is_empty())
+        let definition = if ((fields.len() <= MAX_GRID_COLUMNS && !keys.is_empty())
             || (movement && full_select))
             && object.engine.as_deref() == Some("InnoDB")
         {

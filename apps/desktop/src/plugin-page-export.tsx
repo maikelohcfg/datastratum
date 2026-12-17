@@ -28,7 +28,7 @@ export default function PluginPageExport({source,close,manage}:{source:PluginSou
         const r=await plugins.start(review);if(live.current){setRunId(r.id);setReview(null);}
       })}>Export reviewed page</button>}</>}>
     {issue && <p role="status">{issue} {!ready && <button className="port-button" onClick={()=>retry(n=>n+1)}>Retry</button>}</p>}
-    {run ? <PluginRunStatus run={run}/> : <>{ready && !available.length ? <p>No enabled native formatter on this device. <button className="port-button" onClick={()=>{close();manage();}}>Open export plugins</button></p> :
+    {run ? <PluginRunStatus run={run}/> : <>{ready && !available.length ? <p>No enabled native formatter on this device. <button className="port-button" onClick={()=>{close();manage();}}>Manage export formatters</button></p> :
       !review && <label>Formatter<select aria-label="Formatter" value={installed?.plugin.id ?? ""} disabled={busy || !ready} onChange={e=>select(e.target.value)}>
         {available.map(i=><option value={i.plugin.id} key={i.plugin.id}>{safeLabel(i.plugin.name)} · {safeLabel(i.plugin.version)}</option>)}</select></label>}
       <dl><dt>Stored result</dt><dd>{source.rows} {source.rows===1?"row":"rows"} · {source.columns.length} {source.columns.length===1?"column":"columns"} · first row {source.firstRow}</dd></dl>

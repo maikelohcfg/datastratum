@@ -17,8 +17,7 @@ pub(super) struct Data {
     pub(super) review: Option<table::Review>,
     pub(super) batch_changes: Vec<table::Change>,
     pub(super) applied_keys: Vec<Option<Vec<Value>>>,
-    configured: bool,
-    starts: Vec<Option<table::Cursor>>,
+    starts: Vec<(usize, Option<table::Cursor>)>,
     bookmark_bytes: usize,
     closed: Option<Result<()>>,
 }
@@ -38,8 +37,7 @@ impl Data {
             review: None,
             batch_changes: Vec::new(),
             applied_keys: Vec::new(),
-            configured: false,
-            starts: vec![None],
+            starts: vec![(0, None)],
             bookmark_bytes: 0,
             closed: None,
         }
@@ -100,6 +98,7 @@ impl Data {
         }
         self.page = None;
         self.snapshot.rows.clear();
+        self.snapshot.row_count = None;
         self.snapshot.has_next = false;
         self.snapshot.has_previous = false;
         self.snapshot.read_only_reason = Some(e.message.clone());
@@ -136,6 +135,40 @@ impl Data {
     pub(super) async fn read(&mut self, direction: Direction) -> Result<()> {
         self.read_query(direction, None).await
     }
+    pub(super) async fn count(&mut self, cancel: Arc<AtomicBool>) -> Result<()> {
+        if self.uncertain() || self.page.is_none() {
+            return Err(closed());
+        }
+        self.audit
+            .begin(Action::TableBrowse)
+            .await
+            .map_err(|_| journal_error())?;
+        let query = self.snapshot.query.clone();
+        let worker_cancel = cancel.clone();
+        let result = self
+            .native(move |table| table.count(&query, worker_cancel))
+            .await;
+        let cancelled = result
+            .as_ref()
+            .is_err_and(|e| e.code.is_some_and(|code| code & 255 == 9))
+            && cancel.load(Ordering::Acquire);
+        let terminal = if cancelled {
+            OperationState::Cancelled
+        } else if result.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        self.audit
+            .finish(terminal)
+            .await
+            .map_err(|_| journal_error())?;
+        if cancelled {
+            return Ok(());
+        }
+        self.snapshot.row_count = Some(result?.to_string());
+        Ok(())
+    }
     pub(super) async fn read_query(
         &mut self,
         direction: Direction,
@@ -170,34 +203,55 @@ impl Data {
                 "Verify the uncertain commit on a fresh read-only session.",
             ));
         }
-        let cursor = if replacement.is_some() {
-            None
+        if replacement.is_some() && !matches!(direction, Direction::Refresh) {
+            return Err(stale());
+        }
+        let (offset, cursor) = if replacement.is_some() {
+            (0, None)
         } else {
+            let current = self.starts.last().cloned().ok_or_else(stale)?;
             match direction {
-                Direction::Refresh => self.starts.last().cloned().flatten(),
-                Direction::Next if self.snapshot.has_next => {
-                    self.page.as_ref().and_then(|p| p.next.clone())
+                Direction::Refresh => current,
+                Direction::First => (0, None),
+                Direction::Seek(start)
+                    if start <= 500_000 && !self.snapshot.key_columns.is_empty() =>
+                {
+                    (start as usize, None)
                 }
+                Direction::Seek(_) => {
+                    return Err(error(
+                        Kind::Limit,
+                        "This page requires a stable key and a starting position of at most 500,001.",
+                    ));
+                }
+                Direction::Next if self.snapshot.has_next => (
+                    current.0 + self.snapshot.rows.len(),
+                    self.page.as_ref().and_then(|p| p.next.clone()),
+                ),
                 Direction::Previous if self.starts.len() > 1 => {
                     self.starts[self.starts.len() - 2].clone()
+                }
+                Direction::Previous if self.snapshot.has_previous => {
+                    let limit = usize::from(self.snapshot.query.limit);
+                    ((current.0 / limit).saturating_sub(1) * limit, None)
                 }
                 _ => return Err(stale()),
             }
         };
-        let query = replacement
-            .clone()
-            .or_else(|| self.configured.then(|| self.snapshot.query.clone()));
+        let query = replacement.as_ref().unwrap_or(&self.snapshot.query).clone();
+        let limit = usize::from(query.limit);
+        let remaining = limit - offset.checked_rem(limit).unwrap_or(0);
         let start = cursor.clone();
+        let seek = (offset > 0 && start.is_none()).then_some(offset);
         let projected = columns.is_some();
         self.audit
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let read = self
-            .native(move |table| match (query, columns) {
-                (Some(query), Some(columns)) => table.preview_projection(&query, &columns),
-                (Some(query), None) => table.page_with(&query, start.as_ref()),
-                (None, _) => table.page(start.as_ref()),
+            .native(move |table| match columns {
+                Some(columns) => table.preview_projection(&query, &columns),
+                None => table.page_window(&query, start.as_ref(), seek, remaining),
             })
             .await;
         let terminal = if read.is_ok() {
@@ -218,9 +272,22 @@ impl Data {
             (_, read) => read,
         };
         let page = match read {
+            Ok(page)
+                if matches!(direction, Direction::Seek(_))
+                    && offset != 0
+                    && page.rows.is_empty() =>
+            {
+                return Err(error(
+                    Kind::Unavailable,
+                    "That page is outside the current table rows. Refresh to check its current size.",
+                ));
+            }
             Ok(page) => page,
             Err(e) => {
-                if replacement.is_some() && !matches!(e.kind, Kind::Changed | Kind::Closed) {
+                if (replacement.is_some()
+                    || matches!(direction, Direction::Seek(_) | Direction::First))
+                    && !matches!(e.kind, Kind::Changed | Kind::Closed)
+                {
                     return Err(e);
                 }
                 self.withdraw(e);
@@ -228,29 +295,34 @@ impl Data {
             }
         };
         if let Some(query) = replacement {
-            self.starts.truncate(1);
+            self.starts = vec![(0, None)];
             self.bookmark_bytes = 0;
-            self.configured = true;
             self.snapshot.query = query;
         }
         match direction {
-            Direction::Refresh => {}
+            Direction::Refresh => self.snapshot.row_count = None,
             Direction::Next => {
                 self.bookmark_bytes += cursor.as_ref().map_or(0, table::Cursor::byte_len);
-                self.starts.push(cursor);
+                self.starts.push((offset, cursor));
             }
-            Direction::Previous => {
-                if let Some(Some(old)) = self.starts.pop() {
+            Direction::Previous if self.starts.len() > 1 => {
+                if let Some((_, Some(old))) = self.starts.pop() {
                     self.bookmark_bytes -= old.byte_len();
                 }
             }
+            Direction::Previous | Direction::First | Direction::Seek(_) => {
+                self.starts = vec![(offset, cursor)];
+                self.bookmark_bytes = 0;
+            }
+            Direction::Count(_) | Direction::CancelCount(_) => unreachable!(),
         }
         let more = page.next.as_ref().is_some_and(|next| {
             self.starts.len() < MAX_BOOKMARKS
                 && next.byte_len() <= BOOKMARK_BYTES - self.bookmark_bytes
         });
         let view = &mut self.snapshot;
-        view.has_previous = self.starts.len() > 1;
+        view.has_previous =
+            self.starts.len() > 1 || (0 < offset && offset <= 500_000 && !page.key.is_empty());
         view.has_next = more;
         view.limited = page.limited || (page.next.is_some() && !more);
         view.key_columns = page.key.clone();
@@ -277,7 +349,19 @@ impl Data {
                 read_only_reason: page.row_reason(i).map(str::to_owned),
             })
             .collect();
-        view.page = self.starts.len() as u32;
+        view.page = (offset / usize::from(view.query.limit)) as u32 + 1;
+        view.row_start = Some(offset as u32);
+        let end = offset as u64 + page.rows.len() as u64;
+        if view
+            .row_count
+            .as_deref()
+            .and_then(|count| count.parse::<u64>().ok())
+            .is_some_and(|count| {
+                end > count || (end == count && more) || (end < count && !more && !view.limited)
+            })
+        {
+            view.row_count = None;
+        }
         view.can_delete = page.can_delete();
         view.read_only_reason = page.read_only.clone();
         view.read_error = None;

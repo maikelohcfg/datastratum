@@ -9,7 +9,7 @@ mod read;
 mod script;
 mod types;
 
-pub use catalog::{CatalogColumn, CatalogObject, Objects};
+pub use catalog::{CatalogColumn, CatalogDatabase, CatalogObject, CatalogServer, Objects};
 pub use format::format_sql;
 use net::{Budget, TransportProbe, Wire};
 pub use read::{Batch, DEFAULT_PAGE_SIZE, Execution, Limits, ResultSet, RetainedBatch, SetSummary};

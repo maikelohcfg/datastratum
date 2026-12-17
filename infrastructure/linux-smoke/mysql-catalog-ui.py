@@ -212,7 +212,7 @@ def saved_profile_workflow(surface):
         app.stop()
         ca.rename(ca.with_suffix(".moved"))
         app.launch()
-        app.action("Open profile " + app.name)
+        app.edit_saved_profile(app.name)
         app.label("Device credential attached")
         app.action("Connect")
         app.run()

@@ -72,7 +72,7 @@ export function TableColumnChooser({options, current, required, limit, busy, pro
         <bdi>{name}</bdi>{mandatory.has(name) && <small>Primary key</small>}
       </label>)}
     </fieldset>
-    <small>Filters and sorts on hidden columns are cleared.</small>
+    <small>This changes the columns loaded from the database. Removing a column clears its filters and sort order. To hide a loaded column, use Grid layout.</small>
     {problem && <p role="alert">{problem}</p>}
   </TableDialog>;
 }

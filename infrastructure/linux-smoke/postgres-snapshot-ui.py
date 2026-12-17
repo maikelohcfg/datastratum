@@ -268,7 +268,9 @@ class SnapshotSurface(ui.Surface):
             self.open_connection()
         for op, *args in actions:
             print("GTK snapshot:", op, *args, flush=True)
-            if op == "press":
+            if op == "press" and args == ["Find a command"]:
+                self.key_action(args[0])
+            elif op == "press":
                 self.press(args[0])
             elif op == "disabled":
                 self.wait("disabled " + args[0], lambda node:
@@ -292,7 +294,7 @@ class SnapshotSurface(ui.Surface):
             elif op == "saved-writer":
                 self.open_migration_profile()
             elif op == "reattach-writer":
-                self.action("Open profile Staging migration")
+                self.edit_saved_profile("Staging migration")
                 self.label("No credential attached")
                 self.attach_migration_credential()
                 self.label("Credential available until app exit.")

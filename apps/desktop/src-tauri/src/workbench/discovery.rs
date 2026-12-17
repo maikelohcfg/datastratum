@@ -8,6 +8,141 @@ use datastratum_core::{
 use datastratum_postgres::Error as PostgresError;
 
 impl Workbench {
+    /// Server-scope reads use the admitted catalog socket. A metadata timeout
+    /// can be recovered by Explorer, but must never revive an MCP server grant.
+    pub(super) async fn ai_postgres_databases(
+        &self,
+        target: &datastratum_core::WorkbenchTarget,
+        exact: Option<&str>,
+    ) -> Result<
+        (
+            uuid::Uuid,
+            datastratum_postgres::administration::Identity,
+            Vec<datastratum_postgres::administration::CatalogDatabase>,
+        ),
+        String,
+    > {
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::Connected(open) = &mut *state else {
+            return Err(STALE.into());
+        };
+        if open.target != *target
+            || open.metadata.expired()
+            || open.metadata.transaction_status() != datastratum_postgres::TransactionStatus::Idle
+        {
+            return Err(STALE.into());
+        }
+        let generation = open.metadata.native_generation();
+        let observed = open.metadata.ai_catalog_databases(exact).await;
+        self.finish_metadata_read(&mut state).await?;
+        observed
+            .map(|(identity, databases)| (generation, identity, databases))
+            .map_err(|error| match error.sqlstate {
+                Some(code) => format!("{} [PostgreSQL SQLSTATE {code}]", error.message),
+                None => error.message,
+            })
+    }
+
+    pub(super) async fn ai_mysql_databases(
+        &self,
+        target: &datastratum_core::WorkbenchTarget,
+        authority: &datastratum_mysql::CatalogAuthority,
+        exact: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::Mysql(open) = &mut *state else {
+            return Err(STALE.into());
+        };
+        if open.target != *target {
+            return Err(STALE.into());
+        }
+        open.client
+            .confirm_ai_catalog_authority(authority)
+            .await
+            .map_err(|error| error.to_string())?;
+        let names = open
+            .client
+            .ai_catalog_databases(exact)
+            .await
+            .map_err(|error| {
+                format!(
+                    "{} (native code {}, SQLSTATE {})",
+                    error,
+                    error
+                        .code
+                        .map_or_else(|| "unknown".into(), |code| code.to_string()),
+                    error.sqlstate.as_deref().unwrap_or("unknown")
+                )
+            })?;
+        open.client
+            .confirm_ai_catalog_authority(authority)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.check_saved_source(&mut state).await?;
+        Ok(names)
+    }
+
+    pub(super) async fn ai_sqlserver_scope(
+        &self,
+        saved: &super::sqlserver::SavedSqlServer,
+        discovery: Option<Option<&str>>,
+    ) -> Result<
+        (
+            datastratum_sqlserver::CatalogServer,
+            Vec<datastratum_sqlserver::CatalogDatabase>,
+        ),
+        String,
+    > {
+        saved.check()?;
+        let mut state = self.state.lock().await;
+        self.check_saved_source(&mut state).await?;
+        let State::SqlServer(open) = &mut *state else {
+            return Err(STALE.into());
+        };
+        if open.source.catalog != saved.catalog || open.source.owner != saved.owner {
+            return Err(STALE.into());
+        }
+        let origin = open
+            .client
+            .ai_catalog_server()
+            .await
+            .map_err(|error| error.to_string())?;
+        let databases = if let Some(exact) = discovery {
+            if exact.is_none()
+                && !open
+                    .client
+                    .ai_catalog_can_list_databases()
+                    .await
+                    .map_err(|error| error.to_string())?
+            {
+                return Err(
+                    "SQL Server does not expose a complete database list to this login.".into(),
+                );
+            }
+            let databases = open
+                .client
+                .ai_catalog_databases(exact)
+                .await
+                .map_err(|error| error.to_string())?;
+            if open
+                .client
+                .ai_catalog_server()
+                .await
+                .map_err(|error| error.to_string())?
+                != origin
+            {
+                return Err(STALE.into());
+            }
+            databases
+        } else {
+            Vec::new()
+        };
+        saved.check()?;
+        Ok((origin, databases))
+    }
+
     pub(crate) async fn discover_relational(
         &self,
         session_id: &str,

@@ -1,4 +1,4 @@
-// Drive the installed workbench's Explorer, file chooser, copy and result controls.
+// Drive the installed workbench's command palette, file chooser, copy and result controls.
 #define SQLITE_FILE_UI_ENTRY sharedSqliteFileEntry
 #include "macos-sqlite-file-ui.m"
 #include "macos-workbench-option.h"
@@ -9,6 +9,7 @@ static void analyticsAction(NSArray *action, NSString *root, NSString *binary) {
         // WebKit exposes buttons with aria-pressed as checkboxes in the AX tree.
         if ([@[@"Chart", @"Chart data", @"Joined rows", @"SQL"] containsObject:name])
             press(waitName(name, @"AXCheckBox", NO));
+        else if ([name isEqualToString:@"Find a command"]) press(waitName(name, nil, NO));
         else press(mongoControl(name));
     }
     else if ([op isEqualToString:@"enabled"]) mongoControl(name);

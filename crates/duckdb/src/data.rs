@@ -2,9 +2,12 @@
 use super::*;
 use datastratum_core::{FilterOperator, TableColumnInfo, TableQuery};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 pub mod write;
 
-pub const COLUMN_LIMIT: usize = preview::COLUMNS;
+pub const COLUMN_LIMIT: usize = 512;
+const GRID_CELL_SLOTS_BYTES: usize = 2 * 1024 * 1024;
+const WIDE_PAGE_CELLS: usize = 8 * 1024;
 
 pub struct Data {
     session: Session,
@@ -67,10 +70,23 @@ impl Data {
         offset: usize,
         selection: Option<&[String]>,
     ) -> Result<Page> {
-        if !(1..=200).contains(&query.limit)
+        self.read_window(query, offset, selection, usize::from(query.limit), false)
+    }
+
+    pub fn read_window(
+        &self,
+        query: &TableQuery,
+        offset: usize,
+        selection: Option<&[String]>,
+        remaining: usize,
+        keyed_seek: bool,
+    ) -> Result<Page> {
+        if !(1..=1000).contains(&query.limit)
             || query.filters.len() > 8
             || query.order.len() > 8
             || offset > 500_000
+            || remaining == 0
+            || remaining > usize::from(query.limit)
         {
             return Err(Kind::Limit.into());
         }
@@ -86,14 +102,19 @@ impl Data {
             let column_options = relation.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
             let shadows_rowid = relation.columns.iter().any(|column| column.name.eq_ignore_ascii_case("rowid"));
             let (columns, keys) = project_columns(relation.columns, keys, selection)?;
+            if keyed_seek && keys.is_empty() { return Err(Kind::Invalid.into()); }
             let projected = columns.len() < column_options.len();
             let can_write = self.writable_grid && !relation.limited && !projected && !keys.is_empty()
                 && columns.iter().all(|column| cast_type(&column.native_type).is_some());
             let native_columns = relation.table.filter(|_| can_write).map(|table| {
                 let sql = format!("SELECT column_name::VARCHAR, is_nullable::VARCHAR, (column_default IS NOT NULL)::VARCHAR
                     FROM system.main.duckdb_columns() WHERE database_oid={} AND schema_oid={} AND table_oid={} AND NOT internal
-                    ORDER BY column_index LIMIT 65",table.database_id,table.schema_id,table.id);
-                engine.strings(&sql, 3, 64, 64*1024).map(|(rows,_)|rows)
+                    ORDER BY column_index LIMIT {}",table.database_id,table.schema_id,table.id, COLUMN_LIMIT + 1);
+                let (rows, limited) = engine.strings(&sql, 3, COLUMN_LIMIT, 128 * 1024)?;
+                if limited || rows.len() != columns.len() || rows.iter().zip(&columns).any(|(row, column)| row[0].as_deref() != Some(column.name.as_str())) {
+                    return Err(Kind::Stale.into());
+                }
+                Ok::<_, crate::Error>(rows)
             }).transpose()?.unwrap_or_default();
             let fields = columns
                 .iter()
@@ -112,57 +133,7 @@ impl Data {
                     enum_options: None,
                 })
                 .collect::<Vec<_>>();
-            let mut filters = Vec::new();
-            let mut bindings = Vec::new();
-            for filter in &query.filters {
-                let field = get(&columns, filter.column)?;
-                let name = identifier(&field.name);
-                let op = match filter.operator {
-                    FilterOperator::Contains => {
-                        let Some(Value::Text(needle)) = filter.value.as_ref() else {
-                            return Err(Kind::Invalid.into());
-                        };
-                        if field.native_type != "VARCHAR" || needle.len() > 1024 {
-                            return Err(Kind::Invalid.into());
-                        }
-                        filters.push(format!("system.main.contains({name}, ?::VARCHAR)"));
-                        bindings.push(Value::Text(needle.clone()));
-                        continue;
-                    }
-                    FilterOperator::IsNull | FilterOperator::IsNotNull => {
-                        if filter.value.is_some() {
-                            return Err(Kind::Invalid.into());
-                        }
-                        let op = if filter.operator == FilterOperator::IsNull {
-                            "IS NULL"
-                        } else {
-                            "IS NOT NULL"
-                        };
-                        filters.push(format!("{name} {op}"));
-                        continue;
-                    }
-                    FilterOperator::Eq => "=",
-                    FilterOperator::Ne => "<>",
-                    FilterOperator::Lt => "<",
-                    FilterOperator::Le => "<=",
-                    FilterOperator::Gt => ">",
-                    FilterOperator::Ge => ">=",
-                };
-                let cast = cast_type(&field.native_type).ok_or(Kind::Invalid)?;
-                let value = filter
-                    .value
-                    .as_ref()
-                    .filter(|v| !matches!(v, Value::Null | Value::NativeBinary(_)))
-                    .ok_or(Kind::Invalid)?;
-                if serde_json::to_vec(value).map_err(|_| Kind::Invalid)?.len() > 8192 {
-                    return Err(Kind::Limit.into());
-                }
-                if matches!(value, Value::Bytes(_)) != (cast == "BLOB") {
-                    return Err(Kind::Invalid.into());
-                }
-                bindings.push(value.clone());
-                filters.push(format!("{name} {op} CAST(? AS {cast})"));
-            }
+            let (where_clause, bindings) = filter_clause(&columns, query)?;
             let mut seen = HashSet::new();
             let mut order = Vec::new();
             for sort in &query.order {
@@ -204,27 +175,31 @@ impl Data {
                 .map(|c| identifier(&c.name))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let where_clause = if filters.is_empty() {
-                String::new()
-            } else {
-                format!(" WHERE {}", filters.join(" AND "))
-            };
             let order_clause = if order.is_empty() {
                 String::new()
             } else {
                 format!(" ORDER BY {}", order.join(", "))
             };
-            let limit = usize::from(query.limit);
+            let limit = remaining;
+            // Count storage for nullable string slots as well as text bytes.
+            // The existing capture budget bounds string payload independently.
+            let cell_slots = columns.len() + 1;
+            let mut native_limit = (limit + 1).min(GRID_CELL_SLOTS_BYTES / (cell_slots * size_of::<Option<String>>()));
+            // DuckDB also allocates native sort and projection vectors before streaming.
+            // Keep wide statements small enough for the fixed native memory allowance.
+            if columns.len() > preview::COLUMNS {
+                native_limit = native_limit.min(WIDE_PAGE_CELLS / cell_slots);
+            }
             let sql = format!(
                 "SELECT {projection} FROM {}{where_clause}{order_clause} LIMIT {} OFFSET {offset}",
                 relation.from,
-                limit + 1
+                native_limit + 1
             );
-            let mut result = preview::bounded_projection_with(
+            let mut result = preview::bounded_grid_projection(
                 engine,
                 &sql,
                 columns,
-                limit + 1,
+                native_limit,
                 512 * 1024,
                 &bindings,
             )?;
@@ -247,6 +222,109 @@ impl Data {
         self.session.status()?;
         result
     }
+
+    pub fn count(
+        &self,
+        query: &TableQuery,
+        selection: Option<&[String]>,
+        cancel: &AtomicBool,
+    ) -> Result<u64> {
+        if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
+            return Err(Kind::Limit.into());
+        }
+        self.session.status()?;
+        let engine = &self.session.engine;
+        let result = engine.read(|| {
+            engine.interruptible(cancel, || {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(Kind::Unavailable.into());
+                }
+                let relation = self.session.resolve_relation_bounded(
+                    engine,
+                    self.table.as_ref(),
+                    preview::DATA_CATALOG_COLUMNS,
+                )?;
+                let keys = relation
+                    .table
+                    .map(|table| primary_key(engine, table, &relation.columns))
+                    .transpose()?
+                    .unwrap_or_default();
+                let (columns, _) = project_columns(relation.columns, keys, selection)?;
+                let (predicate, bindings) = filter_clause(&columns, query)?;
+                let sql = format!("SELECT COUNT(*)::VARCHAR FROM {}{predicate}", relation.from);
+                let (rows, limited) = engine.bound_strings(&sql, &bindings, 1, 1, 32)?;
+                if limited {
+                    return Err(Kind::Limit.into());
+                }
+                rows.first()
+                    .and_then(|row| row[0].as_deref())
+                    .and_then(|count| count.parse().ok())
+                    .ok_or_else(|| Kind::Unavailable.into())
+            })
+        });
+        self.session.status()?;
+        result
+    }
+}
+
+fn filter_clause(columns: &[Column], query: &TableQuery) -> Result<(String, Vec<Value>)> {
+    let mut filters = Vec::new();
+    let mut bindings = Vec::new();
+    for filter in &query.filters {
+        let field = get(columns, filter.column)?;
+        let name = identifier(&field.name);
+        let op = match filter.operator {
+            FilterOperator::Contains => {
+                let Some(Value::Text(needle)) = filter.value.as_ref() else {
+                    return Err(Kind::Invalid.into());
+                };
+                if field.native_type != "VARCHAR" || needle.len() > 1024 {
+                    return Err(Kind::Invalid.into());
+                }
+                filters.push(format!("system.main.contains({name}, ?::VARCHAR)"));
+                bindings.push(Value::Text(needle.clone()));
+                continue;
+            }
+            FilterOperator::IsNull | FilterOperator::IsNotNull => {
+                if filter.value.is_some() {
+                    return Err(Kind::Invalid.into());
+                }
+                let op = if filter.operator == FilterOperator::IsNull {
+                    "IS NULL"
+                } else {
+                    "IS NOT NULL"
+                };
+                filters.push(format!("{name} {op}"));
+                continue;
+            }
+            FilterOperator::Eq => "=",
+            FilterOperator::Ne => "<>",
+            FilterOperator::Lt => "<",
+            FilterOperator::Le => "<=",
+            FilterOperator::Gt => ">",
+            FilterOperator::Ge => ">=",
+        };
+        let cast = cast_type(&field.native_type).ok_or(Kind::Invalid)?;
+        let value = filter
+            .value
+            .as_ref()
+            .filter(|v| !matches!(v, Value::Null | Value::NativeBinary(_)))
+            .ok_or(Kind::Invalid)?;
+        if serde_json::to_vec(value).map_err(|_| Kind::Invalid)?.len() > 8192 {
+            return Err(Kind::Limit.into());
+        }
+        if matches!(value, Value::Bytes(_)) != (cast == "BLOB") {
+            return Err(Kind::Invalid.into());
+        }
+        bindings.push(value.clone());
+        filters.push(format!("{name} {op} CAST(? AS {cast})"));
+    }
+    let where_clause = if filters.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", filters.join(" AND "))
+    };
+    Ok((where_clause, bindings))
 }
 
 fn get(columns: &[Column], number: i16) -> Result<&Column> {

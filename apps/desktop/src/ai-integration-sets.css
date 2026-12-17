@@ -1,0 +1,9 @@
+.ai-database-set { min-width:0; }
+.ai-set-summary h3 { margin-top:10px; }
+.ai-set-members > summary { margin-bottom:8px; }
+.ai-set-members label { display:block; max-width:430px; }
+.ai-set-list { list-style:none; margin:10px 0; padding:0; }
+.ai-set-list > li { padding:10px 0; border-top:1px solid var(--line); }
+.ai-set-list > li :is(code,bdi) { overflow-wrap:anywhere; }
+.ai-set-list details { margin-bottom:8px; }
+.ai-set-pagination p { flex:1 1 120px; }

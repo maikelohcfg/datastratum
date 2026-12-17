@@ -1,4 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { Icon } from "./icons";
 import "./grid-edit-controls.css";
 
 export type GridValueKind = "text" | "long_text" | "boolean" | "enum" | "integer" | "decimal" | "json" | "date" | "time" | "datetime";
@@ -27,25 +28,34 @@ type ValueProps = {
   disabled?: boolean;
   autoFocus?: boolean;
   maxLength?: number;
+  singleLine?: boolean;
+  unselected?: boolean;
+  placeholder?: string;
+  invalid?: boolean;
+  pickerIcons?: boolean;
   inputRef?: Ref<Input>;
 };
 
-export function GridValueInput({label, nativeType, kind = gridValueKind(nativeType), options = [], value, onChange, disabled, autoFocus, maxLength, inputRef}: ValueProps) {
+export function GridValueInput({label, nativeType, kind = gridValueKind(nativeType), options = [], value, onChange, disabled, autoFocus,
+  maxLength, singleLine, unselected, placeholder, invalid, pickerIcons, inputRef}: ValueProps) {
   const attributes = {
-    "aria-label": label, value, disabled, autoFocus,
+    "aria-label": label, "aria-invalid": invalid || undefined, "data-dialog-autofocus": autoFocus || undefined,
+    value, disabled, autoFocus,
     onChange: (event: React.ChangeEvent<Input>) => onChange(event.target.value),
   };
   if (kind === "boolean" || (kind === "enum" && options.length)) {
     const choices = kind === "boolean" ? ["true", "false"] : options;
-    const invalid = !choices.includes(value);
-    return <select {...attributes} ref={inputRef as Ref<HTMLSelectElement>}>
-      {invalid && <option value={value}>{value || "Choose a value"}</option>}
+    let noChoice = "";
+    while (choices.includes(noChoice)) noChoice += "_";
+    const unset = unselected || !choices.includes(value);
+    return <select {...attributes} value={unset ? noChoice : value} ref={inputRef as Ref<HTMLSelectElement>}>
+      {unset && <option value={noChoice} disabled>{placeholder || value || "Choose a value"}</option>}
       {choices.map(choice => <option key={choice} value={choice}>{choice || "Empty string"}</option>)}
     </select>;
   }
   const text = { ...attributes, maxLength, spellCheck: false };
-  if (kind === "long_text" || kind === "json") {
-    return <textarea {...text} ref={inputRef as Ref<HTMLTextAreaElement>} rows={2}/>;
+  if (!singleLine && (kind === "long_text" || kind === "json")) {
+    return <textarea {...text} placeholder={placeholder} ref={inputRef as Ref<HTMLTextAreaElement>} rows={2}/>;
   }
   if (kind === "date" || kind === "time" || kind === "datetime") {
     const parsedDate = /^\d{4}-\d{2}-\d{2}/.exec(value)?.[0] ?? "";
@@ -54,25 +64,42 @@ export function GridValueInput({label, nativeType, kind = gridValueKind(nativeTy
     return <span className="grid-value-temporal">
       <input {...text} ref={inputRef as Ref<HTMLInputElement>} autoComplete="off"
         placeholder={kind === "time" ? "HH:mm:ss" : kind === "date" ? "YYYY-MM-DD" : "YYYY-MM-DD HH:mm:ss"}/>
-      {kind !== "time" && <input className="grid-value-picker" type="date" aria-label={label + " date picker"}
-        value={parsedDate} disabled={disabled}
-        onChange={event => {
-          const picked = event.target.value;
+      {kind !== "time" && <TemporalPicker type="date" label={label} value={parsedDate} disabled={disabled} icon={pickerIcons}
+        pick={picked => {
           if (!picked) return;
           if (kind === "datetime") onChange(picked + (parsedDate && value.length > 10 ? value.slice(10) : " 00:00:00"));
           else onChange(picked);
         }}/>}
-      {kind !== "date" && <input className="grid-value-picker" type="time" aria-label={label + " time picker"}
-        value={parsedClock} disabled={disabled || kind === "datetime" && !parsedDate}
-        onChange={event => {
-          const picked = event.target.value;
+      {kind !== "date" && <TemporalPicker type="time" label={label} value={parsedClock}
+        disabled={disabled || kind === "datetime" && !parsedDate} icon={pickerIcons}
+        pick={picked => {
           if (!picked) return;
           onChange(value.slice(0, clockStart) + picked + (parsedClock ? value.slice(clockStart + 5) : ":00"));
         }}/>}
     </span>;
   }
   return <input {...text} ref={inputRef as Ref<HTMLInputElement>} autoComplete="off"
-    inputMode={kind === "decimal" || kind === "integer" ? "decimal" : undefined}/>;
+    placeholder={placeholder} inputMode={kind === "decimal" || kind === "integer" ? "decimal" : undefined}/>;
+}
+
+function TemporalPicker({type, label, value, disabled, icon, pick}: {
+  type: "date" | "time"; label: string; value: string; disabled?: boolean; icon?: boolean; pick: (value: string) => void;
+}) {
+  function open(input: HTMLInputElement) {
+    try { input.showPicker?.(); } catch { /* Native input remains available in WebViews without programmatic picker access. */ }
+  }
+  const input = <input className="grid-value-picker" type={type} aria-label={label + " " + type + " picker"}
+    value={value} disabled={disabled} onChange={event => pick(event.target.value)}
+    onClick={icon ? event => open(event.currentTarget) : undefined}
+    onKeyDown={icon ? event => {
+      if (event.key === " " || event.key === "Enter") {
+        event.preventDefault();
+        open(event.currentTarget);
+      }
+    } : undefined}/>;
+  return icon ? <span className="grid-picker-button" title={"Choose " + type}>
+    {input}<Icon name={type === "date" ? "calendar" : "clock"}/>
+  </span> : input;
 }
 
 export type GridEditDirection = "forward" | "backward" | "down";

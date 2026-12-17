@@ -55,7 +55,7 @@ export async function verifyMcpCatalog(browser,origin,watch){
   }
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,catalogFixture].map(f=>"("+f.toString()+")();").join("")});
-    await p.goto(origin);await b("External clients").click();await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await p.goto(origin);await b("AI integrations").click();await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review catalog access").click();await h("Relationship endpoints").waitFor();assert(await b("Find foreign keys").isDisabled());
     await label("Referencing table").fill("invoices");await label("Referenced table").fill("absent");await b("Find foreign keys").click();
     await p.getByText("The metadata role found no visible foreign key in this direction.").waitFor();
@@ -88,7 +88,7 @@ export async function verifyMcpCatalog(browser,origin,watch){
       await h(status==="changed"?"Catalog access changed":"Catalog grant expired").waitFor();
     }
     await p.evaluate(()=>{window.catalogFixture.client.connected=false;window.dispatchEvent(new Event("focus"));});
-    await p.getByRole("heading",{name:"External MCP clients"}).waitFor();assert.equal(await b("Review catalog access").count(),0);
+    await p.getByRole("heading",{name:"AI integrations"}).waitFor();assert.equal(await b("Review catalog access").count(),0);
     console.log("External MCP catalog renderer passed exact composite FK disclosure, self-reference, withheld and stale previews, UTF-8 controls, changed consent, active/revoke/expired/disconnected states, lost acknowledgement and compact layout.");
   }catch(error){console.log(await p.locator(".mcp-scroll").innerText().catch(()=>""));throw error;}finally{await p.close();}
 }

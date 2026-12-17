@@ -201,6 +201,7 @@ pub struct Session {
     /// The settle of a session retired before its close (see [`Self::retire`]). It yields
     /// whether the server answered it, which is how the session ended.
     ending: Option<JoinHandle<bool>>,
+    restricted_origin: Option<administration::Identity>,
     /// Set while a read-only transaction of a Data tab read is open: an operation abandoned
     /// in it also gets a cancel request before its settle.
     pub(crate) cancel_abandoned: bool,
@@ -329,6 +330,7 @@ impl Session {
             transport,
             wire,
             ending: None,
+            restricted_origin: None,
             cancel_abandoned: false,
         })
     }
@@ -397,6 +399,7 @@ impl Session {
             transport,
             wire,
             ending: None,
+            restricted_origin: None,
             cancel_abandoned: false,
         })
     }
@@ -444,6 +447,7 @@ impl Session {
             session: self,
             cancel,
             retire_on_drop: false,
+            reuse_after_confirmed_read_cancel: false,
             returned: false,
             expected_relation: None,
         })
@@ -834,6 +838,14 @@ async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<()
     .map_err(|_| Error::OutcomeUnknown)?
 }
 
+fn acknowledged_user_cancel(error: &NativeError) -> bool {
+    error.as_db_error().is_some_and(|db| {
+        db.code().code() == "57014"
+            && db.routine() == Some("ProcessInterrupts")
+            && db.message() == "canceling statement due to user request"
+    })
+}
+
 pub enum Event {
     Columns(Vec<Column>),
     Page(ResultPage),
@@ -853,12 +865,20 @@ pub struct Operation<'s> {
     session: &'s mut Session,
     cancel: Cancellation,
     retire_on_drop: bool,
+    reuse_after_confirmed_read_cancel: bool,
     /// Whether the operation returned. One dropped before that was abandoned.
     returned: bool,
     expected_relation: Option<(u32, usize, u32)>,
 }
 
 impl Operation<'_> {
+    /// A read-only count can reuse its session after the backend explicitly
+    /// acknowledges the interrupt and the caller waits for the cancel send.
+    pub(crate) fn recover_confirmed_read_cancel(mut self) -> Self {
+        self.reuse_after_confirmed_read_cancel = true;
+        self
+    }
+
     /// A direct range-table column authenticates the prepared origin. A
     /// constant NULL of its composite type makes a substituted relation an
     /// incompatible result type if PostgreSQL reparses the prepared statement.
@@ -1011,11 +1031,17 @@ impl Operation<'_> {
             .expect("command tag")
             .take();
         let prior_transaction = self.session.wire.transaction.swap(0, Ordering::AcqRel);
+        let mut acknowledged_cancel = false;
         let result: Result<(Completion, Option<ResultPage>), Error> = async {
+            let mut native_error = |error| {
+                acknowledged_cancel = self.reuse_after_confirmed_read_cancel
+                    && acknowledged_user_cancel(&error);
+                self.session.error(error, true)
+            };
             let stream = client
                 .query_raw(&statement, params.iter().copied())
                 .await
-                .map_err(|e| self.session.error(e, true))?;
+                .map_err(&mut native_error)?;
             futures_util::pin_mut!(stream);
             let mut page = page::Builder::new(limits);
             let mut returned_rows = 0;
@@ -1023,7 +1049,7 @@ impl Operation<'_> {
                 .as_mut()
                 .try_next()
                 .await
-                .map_err(|e| self.session.error(e, true))?
+                .map_err(&mut native_error)?
             {
                 let (values, size) = value::decode_row(&row, limits.max_bytes())?;
                 if page.needs_flush(size)? || page.full() {
@@ -1059,6 +1085,14 @@ impl Operation<'_> {
                 }
                 self.retire_on_drop = error.operation_state() == OperationState::OutcomeUnknown
                     || !self.session.settle_error(&error).await;
+                if acknowledged_cancel && !self.retire_on_drop {
+                    let _ = self.cancel.state.compare_exchange(
+                        REQUESTED,
+                        TERMINAL,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
                 return Err(error);
             }
         };

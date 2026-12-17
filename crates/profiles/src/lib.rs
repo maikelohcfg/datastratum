@@ -357,6 +357,32 @@ impl ProfileStore {
         self.save_inner(expected, fields, credential, false, selected)
     }
 
+    /// Remove only the saved profile and retire its credential in the same
+    /// transaction. An interrupted native cleanup stays in the retirement queue.
+    pub fn remove(&mut self, (id, revision): (Uuid, u32)) -> Result<Option<CredentialRef>, Error> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut saved = fetch(&tx, id)?;
+        if saved.revision != revision {
+            return Err(Error::RevisionConflict);
+        }
+        attach_local(&self.session, &mut saved);
+        if let Some(reference) = saved
+            .credential
+            .filter(|r| r.storage() == CredentialStorage::Native)
+        {
+            tx.execute(
+                "INSERT INTO retired_native(reference,pending) VALUES(?1,1)",
+                [reference.to_string()],
+            )?;
+        }
+        tx.execute("DELETE FROM server_profile WHERE id=?1", [id.to_string()])?;
+        tx.commit()?;
+        self.session.remove(&id);
+        Ok(saved.credential)
+    }
+
     /// Read only this exact saved owner's authority. Listing profiles never
     /// loads certificate blobs. Re-parse and hash before any TLS consumer.
     pub fn selected_ca(&self, owner: (Uuid, u32)) -> Result<Option<SelectedCa>, Error> {

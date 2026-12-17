@@ -1,4 +1,5 @@
 use super::*;
+use crate::workbench::DuckdbCount;
 use datastratum_core::{
     DiagramObjectRef, DuckdbDataCommand, DuckdbDataPage, SqliteTableDirection as Direction,
     TableApplyState, TableDraft, TableQuery,
@@ -9,6 +10,28 @@ mod edit;
 enum Reader {
     Bound(Arc<Mutex<driver::data::Data>>),
     Writable(Writer, DiagramObjectRef),
+}
+
+impl Reader {
+    fn run<T>(
+        self,
+        read: impl FnOnce(&driver::data::Data) -> std::result::Result<T, driver::Error>,
+    ) -> Result<T> {
+        match self {
+            Reader::Bound(client) => read(&*client.lock().map_err(|_| worker())?).map_err(native),
+            Reader::Writable(writer, scope) => {
+                let session = writer.selection.open().map_err(native)?;
+                let table = session
+                    .data_tables()
+                    .iter()
+                    .chain(session.tables())
+                    .find(|t| t.schema == scope.schema && t.name == scope.name)
+                    .ok_or_else(stale)?;
+                let data = session.open_data_for(Some(table), true).map_err(native)?;
+                read(&data).map_err(native)
+            }
+        }
+    }
 }
 
 pub(super) struct Tab {
@@ -28,31 +51,19 @@ impl Tab {
         query: TableQuery,
         offset: usize,
         columns: Option<Vec<String>>,
+        keyed_seek: bool,
     ) -> Result<driver::data::Page> {
         self.activity
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let client = self.client.clone();
-        let read = tokio::task::spawn_blocking(move || match client {
-            Reader::Bound(client) => client
-                .lock()
-                .map_err(|_| worker())?
-                .read_projected(&query, offset, columns.as_deref())
-                .map_err(native),
-            Reader::Writable(writer, scope) => {
-                let session = writer.selection.open().map_err(native)?;
-                let table = session
-                    .data_tables()
-                    .iter()
-                    .chain(session.tables())
-                    .find(|t| t.schema == scope.schema && t.name == scope.name)
-                    .ok_or_else(stale)?;
-                session
-                    .open_data_for(Some(table), true)
-                    .and_then(|data| data.read_projected(&query, offset, columns.as_deref()))
-                    .map_err(native)
-            }
+        let read = tokio::task::spawn_blocking(move || {
+            let limit = usize::from(query.limit);
+            let remaining = limit - offset.checked_rem(limit).unwrap_or(0);
+            client.run(|data| {
+                data.read_window(&query, offset, columns.as_deref(), remaining, keyed_seek)
+            })
         })
         .await
         .map_err(|_| worker())
@@ -64,6 +75,50 @@ impl Tab {
         };
         let logged = self.activity.finish(state).await;
         read.and_then(|page| logged.map(|()| page).map_err(|_| journal_error()))
+    }
+
+    async fn count(&mut self, cancel: Arc<AtomicBool>) -> Result<DuckdbDataPage> {
+        if self
+            .view
+            .batch_receipt
+            .as_ref()
+            .is_some_and(|r| r.state == TableApplyState::CommitUnknown)
+        {
+            return Err(stale());
+        }
+        self.activity
+            .begin(Action::TableBrowse)
+            .await
+            .map_err(|_| journal_error())?;
+        let client = self.client.clone();
+        let query = self.view.query.clone();
+        let columns = self.column_selection.clone();
+        let signal = cancel.clone();
+        let count = tokio::task::spawn_blocking(move || {
+            client.run(|data| data.count(&query, columns.as_deref(), &signal))
+        })
+        .await
+        .map_err(|_| worker())
+        .and_then(|result| result);
+        let cancelled = cancel.load(Ordering::Acquire)
+            && count
+                .as_ref()
+                .is_err_and(|e| matches!(e.kind, Kind::Limit | Kind::Unavailable));
+        let terminal = if cancelled {
+            OperationState::Cancelled
+        } else if count.is_ok() {
+            OperationState::Completed
+        } else {
+            OperationState::Failed
+        };
+        self.activity
+            .finish(terminal)
+            .await
+            .map_err(|_| journal_error())?;
+        if !cancelled {
+            self.view.row_count = Some(count?.to_string());
+        }
+        Ok(self.view.clone())
     }
 
     async fn page(
@@ -92,15 +147,28 @@ impl Tab {
                 "Verify the uncertain transaction using a fresh read.",
             ));
         }
-        let reset = replacement.is_some();
+        let reset = replacement.is_some() || direction == Direction::First;
         let offset = if reset {
             0
         } else {
             let current = self.offsets[self.offsets.len() - 1];
             match direction {
                 Direction::Refresh => current,
-                Direction::Previous if self.view.has_previous => {
+                Direction::Seek(start) if start <= 500_000 && !self.view.key_columns.is_empty() => {
+                    start as usize
+                }
+                Direction::Seek(_) => {
+                    return Err(error(
+                        Kind::Limit,
+                        "This page requires a stable key and a starting position of at most 500,001.",
+                    ));
+                }
+                Direction::Previous if self.offsets.len() > 1 => {
                     self.offsets[self.offsets.len() - 2]
+                }
+                Direction::Previous if self.view.has_previous => {
+                    let limit = usize::from(query.limit);
+                    ((current / limit).saturating_sub(1)) * limit
                 }
                 Direction::Next if self.view.has_next => current + self.view.rows.len(),
                 _ => return Err(stale()),
@@ -111,8 +179,15 @@ impl Tab {
                 query.clone(),
                 offset,
                 columns.clone().or_else(|| self.column_selection.clone()),
+                matches!(direction, Direction::Seek(_)),
             )
             .await?;
+        if matches!(direction, Direction::Seek(_)) && offset > 0 && page.rows.is_empty() {
+            return Err(error(
+                Kind::Limit,
+                "That page is outside the current table rows. Refresh to check its current size.",
+            ));
+        }
         if !self.view.batch.changes.is_empty() && self.baseline != page.definition {
             return Err(error(
                 Kind::Stale,
@@ -120,14 +195,22 @@ impl Tab {
             ));
         }
         if reset {
-            self.offsets.truncate(1);
+            self.offsets = vec![0];
+        } else if matches!(direction, Direction::Seek(_))
+            || direction == Direction::Previous && self.offsets.len() == 1
+        {
+            self.offsets = vec![offset];
         } else if direction == Direction::Previous {
             self.offsets.pop();
         } else if direction == Direction::Next {
             self.offsets.push(offset);
         }
         self.view.version += 1;
-        self.view.page = self.offsets.len() as u32;
+        self.view.page = (offset / usize::from(query.limit)) as u32 + 1;
+        self.view.row_start = Some(offset as u32);
+        if replacement.is_some() || direction == Direction::Refresh {
+            self.view.row_count = None;
+        }
         self.view.query = query;
         if columns.is_some() {
             self.column_selection = columns;
@@ -141,10 +224,25 @@ impl Tab {
             .collect();
         self.view.can_write = page.can_write;
         self.baseline = page.definition;
-        self.view.has_previous = self.offsets.len() > 1;
+        self.view.has_previous =
+            self.offsets.len() > 1 || (offset > 0 && !self.view.key_columns.is_empty());
         self.view.has_next =
             page.has_next && self.offsets.len() < 4096 && offset + self.view.rows.len() <= 500_000;
         self.view.limited = page.limited || (page.has_next && !self.view.has_next);
+        let end = offset as u64 + self.view.rows.len() as u64;
+        if self
+            .view
+            .row_count
+            .as_deref()
+            .and_then(|count| count.parse::<u64>().ok())
+            .is_some_and(|count| {
+                end > count
+                    || (end == count && page.has_next)
+                    || (end < count && !page.has_next && !page.limited)
+            })
+        {
+            self.view.row_count = None;
+        }
         Ok(self.view.clone())
     }
 
@@ -216,10 +314,9 @@ impl LocalSource {
                         data_id: id.to_string(),
                         version: 0,
                         page: 1,
-                        query: TableQuery {
-                            limit: 25,
-                            ..Default::default()
-                        },
+                        row_start: Some(0),
+                        row_count: None,
+                        query: TableQuery::default(),
                         columns: vec![],
                         column_options: vec![],
                         column_limit: driver::data::COLUMN_LIMIT,
@@ -310,6 +407,21 @@ pub(crate) async fn duckdb_source_data(
     command: DuckdbDataCommand,
 ) -> Result<Option<DuckdbDataPage>> {
     let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
+    let counts = workbench.duckdb_count.clone();
+    if let DuckdbDataCommand::Page {
+        version,
+        direction: Direction::CancelCount(token),
+    } = &command
+    {
+        let token = Uuid::parse_str(token).map_err(|_| stale())?;
+        let running = counts.lock().map_err(|_| worker())?;
+        if let Some(count) = running.as_ref().filter(|c| {
+            c.session == session_id && c.tab == id && c.version == *version && c.token == token
+        }) {
+            count.cancel.store(true, Ordering::Release);
+        }
+        return Ok(None);
+    }
     let state = workbench.state.clone();
     let profiles = profiles.inner().clone();
     tokio::spawn(async move {
@@ -320,7 +432,31 @@ pub(crate) async fn duckdb_source_data(
         if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
             return Err(stale());
         }
-        let result = source.data_command(&profiles, id, command).await;
+        let result = if let DuckdbDataCommand::Page {
+            version,
+            direction: Direction::Count(token),
+        } = command
+        {
+            let token = Uuid::parse_str(&token).map_err(|_| stale())?;
+            let tab = source
+                .data
+                .get_mut(&id)
+                .filter(|tab| tab.view.version == version)
+                .ok_or_else(stale)?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            *counts.lock().map_err(|_| worker())? = Some(DuckdbCount {
+                session: session_id,
+                tab: id,
+                version,
+                token,
+                cancel: cancel.clone(),
+            });
+            let result = tab.count(cancel).await.map(Some);
+            *counts.lock().map_err(|_| worker())? = None;
+            result
+        } else {
+            source.data_command(&profiles, id, command).await
+        };
         if let Err(e) = &result
             && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
         {

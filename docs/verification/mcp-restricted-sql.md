@@ -1,5 +1,7 @@
 # Restricted read service and client-submitted MCP SQL
 
+This report records the initial role policy. [ADR-025](../adr/0025-assistant-grant-lifetime.md) and the [grant lifecycle checks](mcp-grant-lifecycle.md) cover the subsequent administrator approval flow.
+
 Decision: [ADR-021](../adr/0021-restricted-read-service.md). User guide: [desktop](../../apps/desktop/README.md#let-a-paired-client-run-its-own-read-only-sql) and [bridge](../../crates/mcp-bridge/README.md#client-submitted-read-only-sql).
 
 ## Environment

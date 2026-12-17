@@ -9,6 +9,16 @@ export function multiHost() {
     environmentLaunched: !!window.hostLaunchFixture,
   });
   const host = window.host = { order: [], spaces: new Map(), calls: [], editors: new Map(), serial: 0 };
+  const profile = (id, name, database) => ({ id, revision: 1, credentialAttached: true,
+    fields: { name, database, host: "localhost", port: 5432, username: "operator", environment: "development", storage: "session", ssh: null } });
+  const saved = new Map(window.hostSavedFixture ? [["archive", profile("archive", "Archive", "archive")],
+    ["prod", { ...profile("prod", "Orders prod", "orders"), fields: { ...profile("prod", "Orders prod", "orders").fields, environment: "production" } }],
+    ["credential", { ...profile("credential", "Credential required", "protected"), credentialAttached: false }]] : []);
+  if (window.hostTransferMariaDb) {
+    const connection = profile("quality", "Quality-local", "");
+    connection.fields.mysql = { engine: "mariadb" };
+    saved.set(connection.id, connection);
+  }
   const create = (current, parent) => {
     const key = crypto.randomUUID();
     host.order.push(key);
@@ -28,20 +38,44 @@ export function multiHost() {
     if (cmd === "sqlserver_launcher") return false;
     if (cmd === "workbench_window_start") return null;
     if (cmd === "workbench_window_open") return;
-    if (cmd === "profiles_list") return [];
+    if (cmd === "profiles_list") return structuredClone([...saved.values()]);
+    if (cmd === "profile_open" && saved.has(args.profileId)) {
+      const { id, revision, fields, credentialAttached } = saved.get(args.profileId);
+      return { draftId: "fixture-" + id, profileId: id, revision, fields, credentialAttached, vaultAvailable: true,
+        credentialPending: false, credentialOutcomeUnconfirmed: false, credentialSessionOverride: false, pinnedFingerprint: null };
+    }
+    if (cmd === "profile_discard") return;
+    if (cmd === "profile_rename" || cmd === "profile_remove") {
+      const profile = saved.get(args.profileId);
+      if (profile?.revision !== args.revision || [...host.spaces.values()].some(space => space.current.target?.connectionId === args.profileId)) throw "The saved profile changed or is active.";
+      if (cmd === "profile_rename") {
+        profile.fields.name = args.name;
+        profile.revision++;
+      } else { saved.delete(profile.id); return false; }
+      return;
+    }
     if (cmd === "workspaces_list") return { keys: [...host.order], limit: 32,
       databaseParents: Object.fromEntries([...host.spaces].flatMap(([key, space]) => space.parent ? [[key, space.parent]] : [])) };
     if (cmd === "workspace_open") return create({ state: "disconnected" });
     if (cmd === "data_movement_history") return [];
-    if (cmd === "data_movement_endpoints") return [...host.spaces].flatMap(([workspaceId, entry]) => {
-      const target = entry.current.target;
-      return target ? [{ id: { workspaceId, sessionId: target.sessionId }, engine: "postgres", name: target.connectionName,
-        database: target.database, environment: target.environment, writeBlocker: null }] : [];
-    });
+    if (cmd === "data_movement_endpoints") {
+      const snapshot = [...host.spaces].flatMap(([workspaceId, entry]) => {
+        const target = entry.current.target;
+        return target ? [{ id: { workspaceId, sessionId: target.sessionId }, engine: target.engine === "MariaDB" ? "mariadb" : "postgres",
+          name: target.connectionName, database: target.database, environment: target.environment, writeBlocker: null,
+          setupBinding: `${target.connectionId}/${target.database}/${target.connectionRevision}` }] : [];
+      });
+      if (host.holdEndpointRead) {
+        host.holdEndpointRead = false;
+        await new Promise(resolve => { host.releaseEndpointRead = resolve; });
+        host.staleEndpointsReturned = true;
+      }
+      return snapshot;
+    }
     if (cmd === "data_movement_objects") {
       const target = host.spaces.get(args.endpoint.workspaceId)?.current.target;
-      if (!target || target.sessionId !== args.endpoint.sessionId) throw "The movement target is no longer open.";
-      return { objects: [{ schema: "public", name: "items" }], nextAfter: null };
+      if (!target || !target.database || target.sessionId !== args.endpoint.sessionId) throw "The movement database is no longer open.";
+      return { objects: [{ schema: target.engine === "MariaDB" ? target.database : "public", name: "items" }], nextAfter: null };
     }
     const space = key && host.spaces.get(key);
     if (!space) throw "That connection workspace is no longer open.";
@@ -52,7 +86,19 @@ export function multiHost() {
       case "shell_ready": return;
       case "export_list": return [];
       case "workbench_context": return structuredClone(space.current);
+      case "profile_connect_saved": {
+        const profile = saved.get(args.profileId);
+        if (target || profile?.revision !== args.revision) throw "The saved profile changed or is active.";
+        if (!profile.credentialAttached) throw "Use native entry to attach a credential for this target.";
+        if (profile.id === "quality") await new Promise(resolve => { host.releaseSavedConnection = resolve; });
+        await new Promise(resolve => setTimeout(resolve, 120));
+        space.current = { state: "connected", target: { ...t(profile.id, profile.fields.name, profile.fields.database,
+          profile.fields.environment, "saved-session-" + ++host.serial), connectionRevision: profile.revision,
+          engine: profile.fields.mysql ? "MariaDB" : "PostgreSQL" } };
+        return structuredClone(space.current);
+      }
       case "connection_databases":
+        if (target.connectionId === "quality") return names(["quality", "slow"], true, "This login cannot list every database.");
         return target.connectionId === "dev" ? names(["orders", "reporting", "slow", "billing", "inventory", "notifications"]) : names(
           ["orders"], true, "This login cannot list every database.");
       case "connection_schemas": return names(["public", "sales"]);
@@ -64,6 +110,10 @@ export function multiHost() {
         return { workspaceKey: create(context, key), context: structuredClone(context) };
       }
       case "workspace_close": {
+        if (host.holdClose) {
+          host.holdClose = false;
+          await new Promise(resolve => { host.releaseClose = resolve; });
+        }
         if (host.waitClose) {
           host.waitClose = false;
           throw "The connection did not confirm that it closed within 2 seconds.";
@@ -259,8 +309,8 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await dev.getByRole("button", { name: "reporting", exact: true }).click();
     assert.equal(await query.getAttribute("title"), "New SQL · Orders dev / reporting");
 
-    await prod.locator('summary[aria-label="Actions for Orders prod"]').click();
-    await prod.getByRole("button", { name: "Open in New Window" }).click();
+    await prod.getByRole("button", { name: "Actions for Orders prod" }).click();
+    await page.getByRole("menuitem", { name: "Open in New Window" }).click();
     assert.deepEqual((await calls("workbench_window_open")).at(-1).args, { profileId: "prod" });
     assert.equal((await calls("workbench_window_open")).length, 1);
   } finally {
@@ -419,7 +469,9 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(source.workspaceId, reportingScope);
     assert.match(source.sessionId, /^session-dev-reporting-/);
     const destination = copy.getByLabel("Destination connection");
-    await destination.selectOption({ label: "Orders prod · orders · PostgreSQL" });
+    await destination.selectOption({ label: "Orders prod · PostgreSQL" });
+    await copy.getByLabel("Destination database", { exact: true }).selectOption("orders");
+    assert.equal(await copy.getByLabel("Source database", { exact: true }).inputValue(), "reporting");
     const destinationKey = await destination.inputValue();
     await lateTab.click();
     await button(tree, "Transfer data…").click();

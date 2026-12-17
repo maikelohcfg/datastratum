@@ -5,12 +5,166 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Command, Stdio},
 };
 use tauri::{Manager, WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
+
+const SIBLING_DATABASE: &str = "ds_mcp_reporting";
+
+fn tool_result(exchange: &mut impl FnMut(&Value) -> Value, name: &str, args: Value) -> Value {
+    let answer = exchange(&json!({"tool":name,"arguments":args}));
+    assert_ne!(answer["isError"], true, "{name} returned a tool error");
+    let data: Value = serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+    if let Some(structured) = answer
+        .get("structuredContent")
+        .filter(|value| !value.is_null())
+    {
+        assert_eq!(&data, structured);
+    }
+    data
+}
+
+fn selected_database_set(
+    desktop: &impl Fn(&str, Value) -> Value,
+    exchange: &mut impl FnMut(&Value) -> Value,
+    client: &Value,
+    workspace: uuid::Uuid,
+    session: &str,
+) {
+    let names = BTreeSet::from(["postgres", SIBLING_DATABASE]);
+    let scope = desktop(
+        "mcp_access_set_inspect",
+        json!({"clientId":client,"workspaceId":workspace,"sessionId":session}),
+    );
+    let available = scope["databases"].as_array().unwrap();
+    assert!(names.iter().all(|name| {
+        available
+            .iter()
+            .any(|database| database["name"] == *name && database["shared"] == false)
+    }));
+    let review = desktop(
+        "mcp_access_set_review",
+        json!({"clientId":client,"workspaceId":workspace,"scopeId":scope["server"]["id"],"selection":{
+            "mode":"selected","databases":["postgres",SIBLING_DATABASE],"overrides":[],
+            "defaults":{"capabilities":["schema"],"objects":null,"minutes":15,
+                "caps":datastratum_core::RestrictedReadCaps::default(),"automaticRelease":false}
+        }}),
+    );
+    let reviewed = review["members"].as_array().unwrap();
+    assert_eq!(reviewed.len(), 2);
+    assert_eq!(
+        reviewed
+            .iter()
+            .map(|member| member["scope"]["database"].as_str().unwrap())
+            .collect::<BTreeSet<_>>(),
+        names
+    );
+    assert!(reviewed.iter().all(|member| member["sql"].is_null()));
+    let set = desktop(
+        "mcp_access_set_grant",
+        json!({"clientId":client,"workspaceId":workspace,"reviewId":review["id"],
+            "consent":true,"acknowledgeWrite":false,"acknowledgeFuture":false}),
+    );
+    assert_eq!(set["mode"], "selected");
+    let granted_ids = set["grantIds"].as_array().unwrap();
+    assert_eq!(granted_ids.len(), 2);
+
+    let mut call = |name, args| tool_result(exchange, name, args);
+    let mut handles = BTreeMap::new();
+    for (tool, field) in [
+        ("get_session_context", "connections"),
+        ("list_databases", "databases"),
+    ] {
+        let first = call(tool, json!({"limit":1}));
+        assert_eq!(first["truncated"], true);
+        let cursor = first["nextAfter"].as_str().expect("Missing continuation");
+        let second = call(tool, json!({"limit":1,"after":cursor}));
+        assert!(second["nextAfter"].is_null());
+        assert_ne!(second["truncated"], true);
+        let mut observed = BTreeMap::new();
+        for page in [&first, &second] {
+            let rows = page[field].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row["engine"], "postgresql");
+            assert!(row["sqlGrant"].is_null());
+            assert!(
+                observed
+                    .insert(
+                        row["database"].as_str().unwrap().to_owned(),
+                        row["connection"].as_str().unwrap().to_owned(),
+                    )
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            observed.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            names
+        );
+        assert_eq!(
+            observed
+                .values()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            granted_ids
+                .iter()
+                .map(|id| id.as_str().unwrap())
+                .collect::<BTreeSet<_>>()
+        );
+        if handles.is_empty() {
+            handles = observed;
+        } else {
+            assert_eq!(
+                observed, handles,
+                "Discovery tools disagreed on database handles"
+            );
+        }
+    }
+
+    let sibling = &handles[SIBLING_DATABASE];
+    let sibling_list = call(
+        "list_objects",
+        json!({"connection":sibling,"namespace":"public","limit":1}),
+    );
+    let report = json!({"namespace":"public","name":"fixture_reports","kind":"table"});
+    assert_eq!(sibling_list["items"], json!([report]));
+    let detail = call(
+        "describe_object",
+        json!({"connection":sibling,"object":report}),
+    );
+    assert_eq!(
+        detail["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|column| column["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["report_id", "region_label"]
+    );
+    assert!(!detail.to_string().contains("synthetic-row-marker"));
+
+    desktop(
+        "mcp_access_set_revoke",
+        json!({"clientId":client,"setId":set["id"]}),
+    );
+    let context = call("get_session_context", json!({"limit":1}));
+    assert_eq!(context["status"], "paired");
+    assert_eq!(context["connections"], json!([]));
+    assert_eq!(
+        call("list_databases", json!({"limit":1}))["databases"],
+        json!([])
+    );
+    for handle in handles.values() {
+        let refused =
+            exchange(&json!({"tool":"list_objects","arguments":{"connection":handle,"limit":1}}));
+        assert_eq!(refused["isError"], true);
+        assert_eq!(refused["content"][0]["text"], "scope_changed");
+    }
+}
 
 #[test]
 #[ignore = "Run scripts/mcp_codex_acceptance.py with the disposable PostgreSQL fixture"]
@@ -45,7 +199,24 @@ fn stock_client_reviewed_grant() {
             mcp_clients_decline,
             mcp_clients_scope,
             mcp_clients_grant,
-            mcp_clients_revoke
+            mcp_clients_revoke,
+            mcp_inbox,
+            mcp_access_inspect,
+            mcp_access_objects,
+            mcp_access_review,
+            mcp_access_grant,
+            mcp_access_revoke,
+            mcp_access_duration,
+            mcp_access_forget,
+            mcp_access_restore,
+            mcp_access_set_inspect,
+            mcp_access_set_review,
+            mcp_access_set_grant,
+            mcp_access_set_refresh,
+            mcp_access_set_revoke,
+            mcp_access_set_duration,
+            mcp_request_review,
+            mcp_request_decide
         ])
         .build(crate::desktop_context())
         .unwrap();
@@ -58,7 +229,7 @@ fn stock_client_reviewed_grant() {
         &app.state::<Profiles>(),
         None,
     ));
-    let desktop = |name, args| {
+    let desktop = |name: &str, args| {
         test_invoke(&window, name, args).unwrap_or_else(|e| panic!("{name} failed: {e}"))
     };
     let initial = desktop("mcp_clients_state", json!({}));
@@ -103,6 +274,98 @@ fn stock_client_reviewed_grant() {
     assert!(paired["pending"].as_array().unwrap().is_empty());
     assert!(test_invoke(&window, "mcp_clients_confirm", pair).is_err());
     denied(exchange(&allowed));
+    // Exercise the installed client's tool negotiation and exact native IPC. The
+    // fixture includes two distinct orders tables, only one of which is shared.
+    let mut call = |name: &str, args: Value| tool_result(&mut exchange, name, args);
+    let empty = call("get_session_context", json!({}));
+    assert_eq!(empty["connections"], json!([]));
+    assert_eq!(empty["status"], "paired");
+    assert_eq!(
+        desktop("mcp_inbox", json!({}))["clients"][0]["contextRequests"],
+        1
+    );
+    let target = app.state::<crate::workspaces::Workspaces>().sole().key();
+    let scope = desktop(
+        "mcp_access_inspect",
+        json!({"clientId":client,"workspaceId":target,"sessionId":session}),
+    );
+    let objects = desktop(
+        "mcp_access_objects",
+        json!({"clientId":client,"scopeId":scope["id"],"after":null}),
+    );
+    let orders = objects["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["namespace"] == "public" && o["name"] == "orders")
+        .unwrap();
+    let review = desktop(
+        "mcp_access_review",
+        json!({"clientId":client,"scopeId":scope["id"],"options":{
+            "capabilities":["schema","navigate"],"objects":[orders],"minutes":15,
+            "caps":datastratum_core::RestrictedReadCaps::default(),"automaticRelease":false
+        }}),
+    );
+    let share = desktop(
+        "mcp_access_grant",
+        json!({"clientId":client,"reviewId":review["id"],"consent":true,"acknowledgeWrite":false}),
+    );
+    let handle = &share["id"];
+    let context = call("get_session_context", json!({}));
+    assert_eq!(context["connections"][0]["connection"], *handle);
+    assert_eq!(context["connections"][0]["sqlGrant"], Value::Null);
+    let list = call("list_objects", json!({"connection":handle,"limit":2}));
+    assert_eq!(list["items"], json!([orders]));
+    let selected = json!({"connection":handle,"object":orders});
+    let detail = call("describe_object", selected.clone());
+    // The saved login can SELECT id and customer_id only. The metadata
+    // role also knows placed_at, which must stay out of the dynamic view.
+    let names: Vec<_> = detail["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|column| column["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["id", "customer_id"]);
+    assert!(!detail.to_string().contains("unshared-column-comment"));
+    let first = call(
+        "get_object_ddl",
+        json!({"connection":handle,"object":orders,"limit":1}),
+    );
+    assert_eq!(first["columns"]["items"][0]["name"], "id");
+    assert_eq!(first["columns"]["truncated"], true);
+    let next = call(
+        "get_object_ddl",
+        json!({"connection":handle,"object":orders,"limit":1,
+        "after":first["columns"]["nextAfter"]}),
+    );
+    assert_eq!(next["columns"]["items"][0]["name"], "customer_id");
+    assert_eq!(next["columns"]["nextAfter"], Value::Null);
+    let receipt = call("open_table", selected.clone());
+    let request = &receipt["requestId"];
+    assert_eq!(receipt["status"], "awaiting_review");
+    let pending = desktop("mcp_request_review", json!({"requestId":request}));
+    assert_eq!(pending["object"], *orders);
+    desktop(
+        "mcp_request_decide",
+        json!({"requestId":request,"digest":pending["digest"],"accept":false}),
+    );
+    let status = call("get_approval_status", json!({"approval":request}));
+    assert_eq!(status["status"], "declined");
+    let mut outside = selected.clone();
+    outside["object"]["namespace"] = json!("reports");
+    denied(exchange(
+        &json!({"tool":"describe_object","arguments":outside}),
+    ));
+    desktop(
+        "mcp_access_revoke",
+        json!({"clientId":client,"grantId":handle}),
+    );
+    denied(exchange(
+        &json!({"tool":"describe_object","arguments":selected}),
+    ));
+    selected_database_set(&desktop, &mut exchange, &client, target, &session);
+    // The older per-column authorization remains independent.
     let scope = desktop(
         "mcp_clients_scope",
         json!({"clientId":client,"sessionId":session,"schema":"public","table":"orders"}),

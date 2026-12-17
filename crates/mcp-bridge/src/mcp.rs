@@ -67,11 +67,64 @@ struct OfferedKey {
 struct ClientProof {
     signature: String,
 }
+fn recovery(code: &str) -> &'static str {
+    match code {
+        "application_not_running" | "session_ended" => {
+            "Open DataStratum and reconnect this MCP client. Check the desktop for any pending requests before resubmitting."
+        }
+        "unverified_peer" | "pairing_window_unavailable" | "invalid_session" => {
+            "Reconnect the client and complete pairing with the running DataStratum desktop."
+        }
+        "client_paused" => {
+            "Wait for the operator to resume this assistant in DataStratum. Refresh get_session_context before continuing. Do not replay earlier work."
+        }
+        "approval_wrong_window" => {
+            "The operator must share both comparison targets from the same DataStratum window to review them together."
+        }
+        "object_required" => {
+            "Pass the complete object reference returned by list_objects, including namespace, name and kind."
+        }
+        "scope_changed" => {
+            "Start discovery again without after and refresh get_session_context. Ask the operator to review access in DataStratum if the database or session changed."
+        }
+        "metadata_unavailable" => {
+            "Check server availability, engine support and the database role in DataStratum. Treat missing measurements as unknown."
+        }
+        "operation_unsupported" => {
+            "Check get_connection_capabilities and choose an operation supported by this target."
+        }
+        "result_too_large" => {
+            "Use a smaller limit for a paged read. For comparison, narrow to an exact object or ask the operator to review a smaller scope."
+        }
+        "operation_not_shared" | "permission_denied" => {
+            "Check the exact target and permissions in get_session_context. Ask the operator to grant the missing operation in DataStratum."
+        }
+        "invalid_arguments" => {
+            "Check tools/list and pass exactly one supported argument form. Obtain opaque handles and catalog names through discovery."
+        }
+        "request_in_progress" => {
+            "Wait for the current request to finish before calling another tool."
+        }
+        "cancelled" | "request_timeout" => {
+            "Check the desktop for the request or outcome before resubmitting. Reconnect if the session ended."
+        }
+        "delivery_failed" => {
+            "Check the desktop for the request or outcome. For a paged read, retry with a smaller limit if the session is still active."
+        }
+        _ => "Check the current grant and request status in DataStratum.",
+    }
+}
 fn rpc(message: &'static str) -> ErrorData {
-    ErrorData::new(ErrorCode(-32001), message, None)
+    ErrorData::new(
+        ErrorCode(-32001),
+        message,
+        Some(json!({"nextStep":recovery(message)})),
+    )
 }
 fn denied(message: &str) -> CallToolResponse {
-    CallToolResult::error(vec![ContentBlock::text(message.to_owned())]).into()
+    let mut result = CallToolResult::error(vec![ContentBlock::text(message.to_owned())]);
+    result.structured_content = Some(json!({"code":message,"nextStep":recovery(message)}));
+    result.into()
 }
 async fn activate(challenge: Challenge, signature: Option<String>) -> Result<State, ErrorData> {
     let (client, pairing) = challenge
@@ -104,6 +157,21 @@ impl ServerHandler for Bridge {
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_protocol_version(ProtocolVersion::V_2025_11_25)
+            .with_instructions(concat!(
+                "Start with get_session_context. Its first page and the first page of unfiltered list_databases attempt to refresh future access explicitly consented to by the operator in DataStratum. ",
+                "Choose a connection handle from connections and check its operations. When discovery returns nextAfter, pass it as after to the same tool with the same filters. Start discovery from the first page when grants change. ",
+                "Use list_databases, list_objects or search_schema to discover exact object references. ",
+                "Copy the namespace, name and kind into metadata calls. Continue with nextAfter as after and keep the same filters. ",
+                "For SQL, use the connection's sqlGrant or a matching grant from sqlGrants or list_sql_grants. Send {grant, sql} with one statement. ",
+                "Check the grant's default database and queryMode. restrictedSelect accepts simple SELECT on ordinary application tables in that database, joins, comparisons, COUNT(*), grouping, ordering and integer limits. Avoid views, functions, subqueries and CTEs in that mode. ",
+                "A null expiresAt means no clock expiry. Always rediscover handles on reconnect. ",
+                "A read or estimate with pending_approval has not run yet and needs a human decision. Pass its requestId as approval to get_approval_status. ",
+                "Only after accepted, repeat that exact read with identical arguments once. Stop on decline, expiry or used. ",
+                "If a response contains a result handle and pending_review, the statement has already run. Check get_query_result with that handle instead of running the SQL again. ",
+                "Navigation and drafts may open automatically or wait for an operator. Check their status without resubmitting. ",
+                "The desktop opens a draft as unsent SQL. For older reviews, follow legacyDiscovery and legacyOperations from session context. ",
+                "When a grant is missing or expired, ask the operator to check access in DataStratum.",
+            ))
     }
     async fn initialize(
         &self,

@@ -1,4 +1,5 @@
 //! Fixed PostgreSQL metadata tool. No model-supplied SQL or row data enters this path.
+pub mod catalog;
 pub mod edges;
 pub mod explore;
 use crate::{
@@ -94,6 +95,7 @@ const COLUMNS: &str = "SELECT c.oid,n.oid,r.oid,a.attnum,a.atttypid,a.atttypmod,
     AND NOT has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
     AND NOT has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE')
     AND has_schema_privilege(n.oid,'USAGE') AND has_column_privilege(c.oid,a.attnum,'REFERENCES')
+    AND ($4::oid IS NULL OR has_column_privilege($4::oid,c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES'))
     AND a.attnum>0 AND NOT a.attisdropped AND ($3::text[] IS NULL OR a.attname::text=ANY($3)) ORDER BY a.attnum LIMIT 1601";
 
 async fn catalog(
@@ -102,6 +104,7 @@ async fn catalog(
     schema: &str,
     name: &str,
     selected: Option<&[String]>,
+    check_saved_columns: bool,
 ) -> Result<Table, String> {
     let manual = administration::current(c)
         .await
@@ -126,8 +129,9 @@ async fn catalog(
     c.batch_execute("SET LOCAL ROLE ds_ai_meta")
         .await
         .map_err(diagnostic)?;
+    let saved_role = check_saved_columns.then_some(expected.role_oid);
     let rows = c
-        .query(COLUMNS, &[&schema, &name, &selected])
+        .query(COLUMNS, &[&schema, &name, &selected, &saved_role])
         .await
         .map_err(diagnostic)?;
     let first = rows.first().ok_or(UNAVAILABLE)?;
@@ -165,14 +169,35 @@ async fn catalog(
     Ok(table)
 }
 
-/// All callers use dedicated sessions. If the future is interrupted, retire the connection
-/// so an in-flight transaction or temporary role can never be reused by another request.
+/// Observe metadata explicitly granted to the dedicated role for the selected table.
 pub async fn observe(
     s: &mut Session,
     expected: &Identity,
     schema: &str,
     table: &str,
     selected: Option<&[String]>,
+) -> Result<Table, String> {
+    observe_columns(s, expected, schema, table, selected, false).await
+}
+
+/// Guided sharing intersects the dedicated role's column grants with the saved login's.
+pub async fn observe_guided(
+    s: &mut Session,
+    expected: &Identity,
+    schema: &str,
+    table: &str,
+) -> Result<Table, String> {
+    observe_columns(s, expected, schema, table, None, true).await
+}
+
+// A cancelled future retires its dedicated connection and any temporary role or transaction.
+async fn observe_columns(
+    s: &mut Session,
+    expected: &Identity,
+    schema: &str,
+    table: &str,
+    selected: Option<&[String]>,
+    check_saved_columns: bool,
 ) -> Result<Table, String> {
     struct Read<'a>(&'a mut Session, bool);
     impl Drop for Read<'_> {
@@ -192,7 +217,7 @@ pub async fn observe(
     let c = guard.0.client.as_ref().ok_or(STALE)?;
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         c.batch_execute(BEGIN).await.map_err(diagnostic)?;
-        let observed = catalog(c, expected, schema, table, selected).await;
+        let observed = catalog(c, expected, schema, table, selected, check_saved_columns).await;
         c.batch_execute("ROLLBACK").await.map_err(diagnostic)?;
         Ok::<_, String>(observed)
     })

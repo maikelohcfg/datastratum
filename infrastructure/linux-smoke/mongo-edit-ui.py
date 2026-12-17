@@ -119,7 +119,7 @@ class Editor(saved.Profile):
         other = saved.Profile(self.binary)
         try:
             other.launch()
-            other.action("Open profile " + PROFILE)
+            other.edit_saved_profile(PROFILE)
             other.field("Profile name", "profile-name", RENAMED)
             other.action("Save profile")
             other.label("Profile revision 2")
@@ -137,7 +137,7 @@ class Editor(saved.Profile):
         sync("stale-refused")
         self.stop()
         self.launch()
-        self.action("Open profile " + RENAMED)
+        self.edit_saved_profile(RENAMED)
         self.label("Device credential attached")
         self.connect_collection()
 

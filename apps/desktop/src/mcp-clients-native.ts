@@ -17,6 +17,13 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
   check(view && (view.configuration === null || typeof view.configuration === "string") && typeof view.message === "string");
   check(Array.isArray(view.clients) && Array.isArray(view.pending) && Array.isArray(view.activity) && view.activity.every(s => typeof s === "string"));
   check(separate(view.clients.map(c => c.id)) && separate(view.pending.map(r => r.id)));
+  if (view.persistent !== undefined) {
+    check(Array.isArray(view.persistent) && separate(view.persistent.map(item => item.id)));
+    check(view.persistent.every(item => view.clients.some(c => c.id === item.clientId && !!c.clientKeyFingerprint)
+      && typeof item.active === "boolean" && typeof item.paused === "boolean" && typeof item.future === "boolean"
+      && typeof item.connectionName === "string" && Array.isArray(item.databases) && separate(item.databases)
+      && (item.database === null || typeof item.database === "string")));
+  }
   const identity = (c: Pick<McpClient,"label" | "keyFingerprint" | "clientKeyFingerprint">) =>
     typeof c.label === "string" && typeof c.keyFingerprint === "string" && (c.clientKeyFingerprint === null || typeof c.clientKeyFingerprint === "string");
   check(view.pending.every(p => identity(p) && Number.isInteger(p.remainingSeconds) && Number.isInteger(p.attemptsLeft)));

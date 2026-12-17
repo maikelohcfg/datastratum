@@ -40,7 +40,7 @@ class HashBrowser(saved.Profile):
         self.stop()
         ca.rename(ca.with_suffix(".moved"))
         self.launch()
-        self.action("Open profile " + self.name)
+        self.edit_saved_profile(self.name)
         self.label("Device credential attached")
         self.action("Connect")
         self.label("Ready to scan")

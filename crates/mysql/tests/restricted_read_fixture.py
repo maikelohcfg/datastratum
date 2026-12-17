@@ -61,7 +61,15 @@ GRANT SELECT ON sys.* TO 'ds_rr_sys'@'%';
 GRANT SELECT ON {db}.rr_probe TO 'ds_rr_sys'@'%';
 CREATE USER 'ds_rr_accounts'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
 GRANT SELECT ON mysql.user TO 'ds_rr_accounts'@'%';
-GRANT SELECT ON {db}.rr_probe TO 'ds_rr_accounts'@'%'""")
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_accounts'@'%';
+CREATE TABLE {db}.rr_approved_generated (id INT, v INT AS (id+1) VIRTUAL);
+CREATE TABLE {db}.rr_approved_memory (id INT) ENGINE=MEMORY;
+CREATE VIEW {db}.rr_approved_view AS SELECT * FROM {db}.rr_private;
+CREATE USER 'ds_rr_approved'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SUPER, PROCESS, FILE ON *.* TO 'ds_rr_approved'@'%';
+GRANT SELECT, EXECUTE ON {db}.* TO 'ds_rr_approved'@'%';
+CREATE USER 'ds_rr_approved_plain'@'%' IDENTIFIED BY '{password}' REQUIRE SSL;
+GRANT SELECT ON {db}.rr_probe TO 'ds_rr_approved_plain'@'%'""")
                 fixture._admin("SET GLOBAL log_bin_trust_function_creators = 1" if engine == "mysql" else "SELECT 1")
                 fixture._admin(f"""DELIMITER //
 CREATE FUNCTION {db}.rr_stamp() RETURNS INT NOT DETERMINISTIC MODIFIES SQL DATA SQL SECURITY DEFINER

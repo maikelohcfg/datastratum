@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {restrictedSql,SqlDatabaseBoundary} from "./ai-access-review";
+import {DurationPicker,expiryLabel,DurationEdit} from "./ai-access-duration";
+import type {McpGrantDuration} from "../../../packages/contracts/src/index";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useOnScreen } from "./native";
 import type { McpClient, McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState, RestrictedReadCaps, Value } from "../../../packages/contracts/src/index";
 import { ExactDisclosureBody } from "./exact-disclosure-body";
@@ -33,7 +36,7 @@ function Connections({ view, client, busy, act, inspect }: {view: McpSqlState; c
       <tbody>{view.connections.map(c => <tr key={c.id + ":" + c.revision}>
         <th scope="row"><bdi>{text(c.name)}</bdi><small>{text(c.database)} · Revision {c.revision}</small></th>
         <td>{engineName[c.engine] ?? text(c.engine)}</td>
-        <td>{environmentName[c.environment]}{c.environment === "production" && <><label className="mcp-check">
+        <td>{environmentName[c.environment]}{c.supported && c.environment === "production" && <><label className="mcp-check">
           <input type="checkbox" disabled={busy} checked={c.productionEnabled} aria-describedby={"msq-production-" + c.id}
             onChange={e => void act(() => sqlNative.production(c.id, c.revision, e.target.checked))}/>
           Allow SQL grants on <bdi>{text(c.name)}</bdi></label>
@@ -44,34 +47,35 @@ function Connections({ view, client, busy, act, inspect }: {view: McpSqlState; c
   </section>;
 }
 
-function Review({ review, client, busy, act, back }: {review: McpSqlReview; client: McpClient; busy: boolean; act: Act; back: () => void}) {
+function Review({ review, productionOff, client, busy, act, back }: {productionOff:boolean; review: McpSqlReview; client: McpClient; busy: boolean; act: Act; back: () => void}) {
   const id = review.identity;
-  const [minutes, setMinutes] = useState<15 | 60>(15);
+  const [minutes, setMinutes] = useState<McpGrantDuration>(15);
   const [caps, setCaps] = useState<RestrictedReadCaps>(DEFAULT_CAPS);
   const [automatic, setAutomatic] = useState(false);
-  const [acknowledge, setAcknowledge] = useState(false);
-  const [consent, setConsent] = useState(false);
+  const elevated=id.canWrite || id.superuser || id.readsOtherSessions;
+
   const name = useId();
-  const ready = review.grantable && consent && (!id.canWrite || acknowledge) && validCaps(caps);
-  const change = (next: Partial<RestrictedReadCaps>) => {setCaps({...caps, ...next}); setConsent(false);};
+  const ready = review.grantable && validCaps(caps);
+  const issue = () => {
+    if (ready && !busy) void act(() => sqlNative.grant(client.id, review.id, minutes, caps, automatic, true, elevated), back);
+  };
+  const change = (next: Partial<RestrictedReadCaps>) => {setCaps({...caps, ...next}); };
   return <section className="mcp-card" aria-labelledby={name}>
     <header><h2 id={name}>Grant SQL access on <bdi>{text(review.connectionName)}</bdi></h2>
       <p>{engineName[id.engine]} {text(id.serverVersion)} · {text(id.database)} · {environmentName[review.environment]} · Revision {review.connectionRevision}</p></header>
-    <div className="mcp-section"><h3>Role that runs submitted SQL</h3><dl className="msq-facts">
+    <div className="mcp-section"><p>Signed in as <strong>{text(id.role || id.login)}</strong></p><details><summary>Role details</summary><dl className="msq-facts">
       <div><dt>Login</dt><dd><code>{text(id.login)}</code></dd></div>
       <div><dt>Role</dt><dd><code>{text(id.role)}</code></dd></div>
       <div><dt>Superuser</dt><dd>{id.superuser ? "Yes" : "No"}</dd></div>
       <div><dt>Can change data or schema</dt><dd>{id.canWrite ? "Yes" : "No"}</dd></div></dl>
       {id.writePrivileges.length > 0 && <details><summary>Write privileges · {id.writePrivileges.length}</summary>
         <ul>{id.writePrivileges.map(p => <li key={p}><code>{text(p)}</code></li>)}</ul></details>}
-      {id.assumableRoles.length > 0 && <p>Assumable roles · {id.assumableRoles.map(text).join(", ")}</p>}</div>
+      {id.assumableRoles.length > 0 && <p>Assumable roles · {id.assumableRoles.map(text).join(", ")}</p>}</details></div>
     {review.warnings.length > 0 && <div className="mcp-section"><ul className="msq-warnings" aria-label="Role warnings">
       {review.warnings.map(w => <li key={w} className={id.superuser || id.canWrite ? "msq-danger" : undefined}>{text(w)}</li>)}</ul></div>}
-    {review.grantable ? <form onSubmit={e => {e.preventDefault(); if (!ready || busy) return; setConsent(false);
-      void act(() => sqlNative.grant(client.id, review.id, minutes, caps, automatic, true, acknowledge), back);}}>
+    {review.grantable ? <>
       <fieldset className="mcp-section" disabled={busy}><legend>Duration</legend>
-        {([15, 60] as const).map(m => <label key={m} className="mcp-check"><input type="radio" name="minutes" checked={minutes === m}
-          onChange={() => {setMinutes(m); setConsent(false);}}/>{m} minutes · current bridge session</label>)}</fieldset>
+        <DurationPicker value={minutes} change={setMinutes}/>{client.clientKeyFingerprint && <p>For Until revoked access, use Choose database access in Manage.</p>}</fieldset>
       <fieldset className="mcp-section msq-caps" disabled={busy}><legend>Limits per statement</legend>
         <label>Rows<input type="number" min={1} max={SQL_LIMITS.maxRows} value={caps.maxRows} onChange={e => change({maxRows: Number(e.target.value)})}/></label>
         <label>Result size<select value={caps.maxBytes} onChange={e => change({maxBytes: Number(e.target.value)})}>
@@ -79,29 +83,27 @@ function Review({ review, client, busy, act, back }: {review: McpSqlReview; clie
         <label>Time limit (seconds)<input type="number" min={1} max={SQL_LIMITS.maxSeconds} value={caps.timeoutSeconds} onChange={e => change({timeoutSeconds: Number(e.target.value)})}/></label>
         <p>Every statement runs alone in a read-only transaction on a fresh connection. Larger results are truncated and marked.</p></fieldset>
       <fieldset className="mcp-section" disabled={busy}><legend>Result release</legend>
-        <label className="mcp-check"><input type="radio" name="release" checked={!automatic} onChange={() => {setAutomatic(false); setConsent(false);}}/>Review each result before release</label>
-        <label className="mcp-check"><input type="radio" name="release" checked={automatic} onChange={() => {setAutomatic(true); setConsent(false);}}/>Release results automatically within the limits</label>
+        <label className="mcp-check"><input type="radio" name="release" checked={!automatic} onChange={() => {setAutomatic(false); }}/>Review each result before release</label>
+        <label className="mcp-check"><input type="radio" name="release" checked={automatic} onChange={() => {setAutomatic(true); }}/>Release results automatically within the limits</label>
         {automatic && <p className="mcp-notice">Rows reach the client without a desktop review. Revoke the grant to stop further deliveries.</p>}</fieldset>
-      {id.canWrite && <div className="mcp-section"><label className="mcp-check"><input type="checkbox" disabled={busy} checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)}/>
-        I understand <code>{text(id.role)}</code> can change data outside this read-only grant.</label></div>}
-      <div className="mcp-section"><label className="mcp-check"><input type="checkbox" disabled={busy} checked={consent} onChange={e => setConsent(e.target.checked)}/>
-        Let <bdi>{text(client.label)}</bdi> submit its own read-only SQL to this connection.</label></div>
-      <div className="mcp-actions"><button className="mcp-primary" disabled={busy || !ready}>Grant SQL access</button>
+      <div className={"mcp-section "+(restrictedSql(id) ? "mcp-notice" : "mcp-disclosure")}>{restrictedSql(id) && <strong>{id.superuser ? "Administrator login" : "Privileged login"} · Restricted SQL</strong>}<SqlDatabaseBoundary engine={id.engine} identity={id}/><p>The assistant may retain results or send them to its provider.</p></div>
+      <div className="mcp-actions"><button type="button" onClick={issue} className="mcp-primary" disabled={busy || !ready}>Grant access as {text(id.role || id.login)}</button>
         <button type="button" disabled={busy} onClick={back}>Cancel</button></div>
-    </form> : <div className="mcp-actions"><p role="status">{id.superuser ? "Superuser logins cannot receive SQL grants. Save a connection with a least-privilege login."
-      : "Allow SQL grants on this production connection first. The setting is not saved and lasts until DataStratum restarts."}</p><button disabled={busy} onClick={back}>Back</button></div>}
+    </> : <div className="mcp-actions"><p role="status">{productionOff ? "SQL is unavailable on this connection. Go back, enable Allow SQL grants on this production profile, then inspect its role again." : "SQL is unavailable on this connection. Review the warnings above, or choose a different connection."}</p><button disabled={busy} onClick={back}>Back</button></div>}
   </section>;
 }
 
-function Grants({ grants, busy, revoke, act }: {grants: McpSqlGrant[]; busy: boolean; revoke: (g: McpSqlGrant) => void; act: Act}) {
+function Grants({ linked,grants, busy, revoke, act }: {linked?:string[];grants: McpSqlGrant[]; busy: boolean; revoke: (g: McpSqlGrant) => void; act: Act}) {
   return <section className="mcp-card" aria-label="SQL grants">
-    <header><h2>SQL grants</h2><p>Per client and connection. A grant ends with the bridge session.</p></header>
+    <header><h2>SQL grants</h2><p>Inspect the role, limits and result release for each grant.</p></header>
     {grants.length ? <table className="mcp-table msq-grants"><thead><tr><th scope="col">Connection</th><th scope="col">Role</th><th scope="col">Limits</th><th scope="col">Status</th></tr></thead>
       <tbody>{grants.map(g => <tr key={g.id}>
         <th scope="row"><bdi>{text(g.connectionName)}</bdi><small>{engineName[g.engine]} · {environmentName[g.environment]}</small></th>
         <td><code>{text(g.role)}</code>{g.warnings.map(w => <small key={w} className="msq-danger">{text(w)}</small>)}</td>
         <td>{g.caps.maxRows} rows · {kib(g.caps.maxBytes)} · {g.caps.timeoutSeconds} s<small>{g.automaticRelease ? "Automatic release" : "Review each result"}</small></td>
-        <td>{grantStatus[g.status] ?? text(g.status)}{(g.status === "active" || g.status === "suspended") && <><small>Until {new Date(g.expiresAt).toLocaleTimeString()}</small>
+        <td>{grantStatus[g.status] ?? text(g.status)}{(g.status === "active" || g.status === "suspended") && <><small>{expiryLabel(g.expiresAt,g.duration)}</small>
+          {linked?.includes(g.id) ? <small>Change duration in the owning database grant or set.</small> : linked &&
+            <DurationEdit value={g.duration} disabled={busy} save={async duration=>{let confirmed=false;await act(()=>sqlNative.duration(g.clientId,g.id,duration),()=>{confirmed=true;});if(!confirmed)throw Error("Unconfirmed duration update");}}/>}
           {!g.automaticRelease && <small>{g.failures} of {g.failureBudget} failures before suspension</small>}
           {g.status === "suspended" && <><small>Error codes can reveal data. The client cannot run SQL until you resume this grant.</small>
             <button disabled={busy} onClick={() => void act(() => sqlNative.resume(g.id))} aria-label={"Resume SQL grant on " + g.connectionName}>Resume</button></>}
@@ -135,51 +137,81 @@ function Result({ result, busy, act }: {result: McpSqlResult; busy: boolean; act
   </article>;
 }
 
-export function McpSqlWorkspace({ client, back }: {client: McpClient; back: () => void}) {
+export function McpSqlWorkspace({ linked,client, back, active }: {linked?:string[];client: McpClient; back: () => void; active: boolean}) {
   const [view, setView] = useState<McpSqlState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<McpSqlReview | null>(null);
   const [revoking, setRevoking] = useState<McpSqlGrant | null>(null);
-  const mutating = useRef(false), mounted = useRef(true), sequence = useRef(0), heading = useRef<HTMLHeadingElement>(null);
-  const refresh = useCallback(async () => {
-    if (mutating.current) return;
-    const id = ++sequence.current;
-    try {const next = await sqlNative.state(); if (mounted.current && id === sequence.current) {setView(next); setUnavailable(false);}}
-    catch {if (mounted.current && id === sequence.current) setUnavailable(true);}
+  const mutating = useRef(false), mounted = useRef(false), sequence = useRef(0), heading = useRef<HTMLHeadingElement>(null);
+  const pendingRead = useRef<Promise<McpSqlState> | null>(null);
+  const readState = useCallback(() => {
+    if (pendingRead.current) return pendingRead.current;
+    const request = sqlNative.state();
+    pendingRead.current = request;
+    const settled = () => { pendingRead.current = null; };
+    void request.then(settled, settled);
+    return request;
   }, []);
+  const refresh = useCallback(async () => {
+    if (!mounted.current || mutating.current || pendingRead.current || document.visibilityState === "hidden") return;
+    const id = sequence.current;
+    try {const next = await readState(); if (mounted.current && id === sequence.current) {setView(next); setUnavailable(false);}}
+    catch {if (mounted.current && id === sequence.current) setUnavailable(true);}
+  }, [readState]);
   const onScreen = useOnScreen();
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!active || !onScreen) return;
     mounted.current = true;
-    if (!onScreen) return;
+    setBusy(mutating.current);
     void refresh();
-    const timer = window.setInterval(() => {if (document.visibilityState === "visible") void refresh();}, 1000);
-    return () => {mounted.current = false; ++sequence.current; clearInterval(timer);};
-  }, [refresh, onScreen]);
+    const timer = window.setInterval(refresh, 1000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      mounted.current = false;
+      ++sequence.current;
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [refresh, onScreen, active]);
   const act: Act = async (action, done) => {
-    if (mutating.current) return;
-    ++sequence.current; mutating.current = true; setBusy(true); setNotice("");
-    try {const next = await action(); if (mounted.current) {setView(next); done?.(next);}}
+    if (!mounted.current || mutating.current) return;
+    const id = ++sequence.current;
+    const current = () => mounted.current && id === sequence.current;
+    mutating.current = true; setBusy(true); setNotice("");
+    try {const next = await action(); if (current()) {setView(next); setUnavailable(false); done?.(next);}}
     catch (error) {
-      if (!mounted.current) return;
+      if (!current()) return;
       setNotice(typeof error === "string" ? text(error) : "The action was not confirmed. Check the current grants below.");
-      try {setView(await sqlNative.state());} catch {setUnavailable(true);}
+      // A poll that started before the mutation cannot confirm its outcome.
+      await pendingRead.current?.catch(() => {});
+      if (!current()) return;
+      try {const next = await readState(); if (current()) {setView(next); setUnavailable(false);}}
+      catch {if (current()) setUnavailable(true);}
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };
   async function inspect(c: McpSqlConnection) {
-    if (mutating.current) return;
+    if (!mounted.current || mutating.current) return;
+    const id = ++sequence.current;
+    const current = () => mounted.current && id === sequence.current;
     mutating.current = true; setBusy(true); setNotice("");
-    try {const next = await sqlNative.inspect(client.id, c.id); if (mounted.current) setReview(next);}
-    catch (error) {if (mounted.current) setNotice(typeof error === "string" ? text(error) : "The connection review could not be completed.");}
-    finally {mutating.current = false; if (mounted.current) {setBusy(false); requestAnimationFrame(() => heading.current?.focus());}}
+    try {const next = await sqlNative.inspect(client.id, c.id); if (current()) setReview(next);}
+    catch (error) {if (current()) setNotice(typeof error === "string" ? text(error) : "The connection review could not be completed.");}
+    finally {
+      mutating.current = false;
+      if (mounted.current) setBusy(false);
+      if (current()) requestAnimationFrame(() => {if (current()) heading.current?.focus();});
+    }
   }
   const grants = view?.grants.filter(g => g.clientId === client.id) ?? [];
   const results = view?.results.filter(r => grants.some(g => g.id === r.grantId)) ?? [];
   const pending = results.filter(r => r.status === "pendingReview");
-  const recent = results.filter(r => r.status !== "pendingReview").slice(-8).reverse();
+  const recent = results.filter(r => r.status !== "pendingReview").slice(0, 8);
   return <div className="mcp-scroll"><main className="mcp-layout msq-layout">
-    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / <bdi>{text(client.label)}</bdi></div>
+    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / <bdi>{text(client.label)}</bdi></div>
     <h1 ref={heading} tabIndex={-1}>SQL query grants</h1>
     <p>Let <bdi>{text(client.label)}</bdi> run its own read-only SQL with <code>execute_read_query</code> and <code>explain_query</code>. The database enforces read-only access natively, on a dedicated session for each statement.</p>
     {notice && <p className="mcp-notice" role="alert">{notice}</p>}
@@ -190,9 +222,9 @@ export function McpSqlWorkspace({ client, back }: {client: McpClient; back: () =
         {pending.length > 0 && <section className="msq-pending" aria-label="Results awaiting review"><h2>Awaiting your review · {pending.length}</h2>
           {pending.map(r => <Result key={r.id} result={r} busy={busy} act={act}/>)}</section>}
         <div className="msq-columns">
-          {review ? <Review key={review.id} review={review} client={client} busy={busy} act={act} back={() => setReview(null)}/> :
+          {review ? <Review key={review.id} productionOff={view.connections.some(c=>c.id===review.connectionId && c.revision===review.connectionRevision && c.environment==="production" && !c.productionEnabled)} review={review} client={client} busy={busy} act={act} back={() => setReview(null)}/> :
             <Connections view={view} client={client} busy={busy} act={act} inspect={c => void inspect(c)}/>}
-          <Grants grants={grants} busy={busy} revoke={setRevoking} act={act}/></div>
+          <Grants linked={linked} grants={grants} busy={busy} revoke={setRevoking} act={act}/></div>
         {recent.length > 0 && <section className="msq-recent" aria-label="Recent results"><h2>Recent results</h2>
           {recent.map(r => <Result key={r.id} result={r} busy={busy} act={act}/>)}</section>}
         <details className="mcp-audit"><summary>SQL activity · {view.activity.length} {view.activity.length === 1 ? "event" : "events"}</summary>

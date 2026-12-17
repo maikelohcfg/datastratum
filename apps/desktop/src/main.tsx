@@ -34,8 +34,9 @@ const MysqlWorkbench = lazy(() => import("./mysql-workbench"));
 
 type Pane = Partial<PaneProps>;
 
-function Desktop({ workspace, initial, report, request = null, profiles, prepareClose }: Pane) {
+function Desktop({ workspace, initial, report, request = null, profiles, prepareClose, connectionUpdate, finishRequest }: Pane) {
   const workbench = useWorkbenchContext(workspace ?? null, initial);
+  useEffect(() => { if (connectionUpdate) workbench.accept(connectionUpdate); }, [connectionUpdate, workbench.accept]);
   useEffect(() => { report?.(workbench.context); }, [report, workbench.context]);
   const shared = useContext(WorkspacePresentation);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
@@ -88,10 +89,10 @@ function Desktop({ workspace, initial, report, request = null, profiles, prepare
     </main>;
   }
   if (context.state === "connected" || context.state === "disconnected" || context.state === "profile_closed" || context.state === "sqlite" || context.state === "sqlite_closed" || context.state === "duckdb" || context.state === "duckdb_closed") lastMongo.current = null;
-  return <ProfileDesktop workbench={workbench} workspace={workspace} openAnalytics={()=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);}} request={request} sharedProfiles={profiles} prepareClose={prepareClose}/>;
+  return <ProfileDesktop workbench={workbench} workspace={workspace} openAnalytics={()=>{setAnalyticsLobby(true);setAnalyticsDocumentOpen(true);}} request={request} finishRequest={finishRequest} sharedProfiles={profiles} prepareClose={prepareClose}/>;
 }
 
-function ProfileDesktop({ workbench,workspace,openAnalytics,request,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"workspace"|"request"|"prepareClose">) {
+function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishRequest,sharedProfiles,prepareClose }: { workbench: ReturnType<typeof useWorkbenchContext>;openAnalytics:()=>void; sharedProfiles:Pane["profiles"] } & Pick<Pane,"workspace"|"request"|"prepareClose"|"finishRequest">) {
   const { context, refresh, checkCurrent, accept } = workbench;
   const soloProfiles = useProfileList(!sharedProfiles);
   const profiles = sharedProfiles ?? soloProfiles;
@@ -181,7 +182,10 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,sharedProfil
   const mysql = connectedMysql ?? browsedMysql.current;
   const mysqlStatus: SourceStatus = connectedMysql ? "active" : context.state === "profile_closed" && context.changed ? "revised"
     : context.state === "profile_closed" || context.state === "disconnected" ? "closed" : "unconfirmed";
-  const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => setSheet(null)} accept={accept} disconnect={disconnect}
+  const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} initialMessage={request?.message} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => {
+    setSheet(null);
+    if (request) finishRequest?.(request.serial);
+  }} accept={accept} disconnect={disconnect}
     reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>;
   return <>
     {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>

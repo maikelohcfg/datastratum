@@ -7,6 +7,7 @@ mod ai_context_integration;
 #[cfg(all(test, feature = "fixtures"))]
 mod ai_index_integration;
 mod ai_providers;
+mod application_menu;
 mod background_jobs;
 mod backup_commands;
 mod data_movement;
@@ -319,6 +320,7 @@ fn main() {
             connected_smoke: smoke_test && connection.is_some(),
         })
         .setup(move |app| {
+            application_menu::install(app)?;
             let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
                 .map(std::path::PathBuf::from)
                 .map_or_else(|| app.path().app_local_data_dir(), Ok)?;
@@ -439,6 +441,31 @@ fn main() {
             backup_commands::backup_stop,
             backup_commands::backup_verify,
             mcp_clients::mcp_clients_state,
+            mcp_clients::mcp_inbox,
+            mcp_clients::mcp_client_pause,
+            mcp_clients::preferences::mcp_preferences_save,
+            mcp_clients::preferences::mcp_preferences_list,
+            mcp_clients::preferences::mcp_preferences_remove,
+            mcp_clients::mcp_setup_preview,
+            mcp_clients::mcp_setup_apply,
+            mcp_clients::mcp_access_inspect,
+            mcp_clients::mcp_access_objects,
+            mcp_clients::mcp_access_review,
+            mcp_clients::mcp_access_grant,
+            mcp_clients::mcp_access_revoke,
+            mcp_clients::mcp_access_duration,
+            mcp_clients::mcp_access_forget,
+            mcp_clients::mcp_access_restore,
+            mcp_clients::mcp_access_set_inspect,
+            mcp_clients::mcp_access_set_review,
+            mcp_clients::mcp_access_set_grant,
+            mcp_clients::mcp_access_set_refresh,
+            mcp_clients::mcp_access_set_revoke,
+            mcp_clients::mcp_access_set_duration,
+            mcp_clients::mcp_request_review,
+            mcp_clients::mcp_request_decide,
+            mcp_clients::mcp_request_auto,
+            mcp_clients::mcp_request_handoff,
             mcp_clients::mcp_clients_confirm,
             mcp_clients::mcp_clients_decline,
             mcp_clients::mcp_clients_scope,
@@ -464,6 +491,7 @@ fn main() {
             mcp_clients::mcp_sql_inspect,
             mcp_clients::mcp_sql_grant,
             mcp_clients::mcp_sql_revoke,
+            mcp_clients::mcp_sql_duration,
             mcp_clients::mcp_sql_release,
             mcp_clients::mcp_sql_decline,
             mcp_clients::mcp_sql_resume,
@@ -505,6 +533,8 @@ fn main() {
             sqlserver::sqlserver_close,
             sqlserver::grid::sqlserver_grid_open,
             sqlserver::grid::sqlserver_grid_page,
+            sqlserver::grid::sqlserver_grid_count,
+            sqlserver::grid::sqlserver_grid_cancel_count,
             sqlserver::grid::sqlserver_grid_review,
             sqlserver::grid::sqlserver_grid_apply,
             sqlserver::grid::sqlserver_grid_receipt,
@@ -797,6 +827,9 @@ fn main() {
             history_commands::query_history_release_draft,
             profile_commands::profiles_list,
             profile_commands::profile_open,
+            profile_commands::profile_connect_saved,
+            profile_commands::profile_rename,
+            profile_commands::profile_remove,
             profile_commands::profile_save,
             profile_commands::profile_discard,
             profile_commands::profile_test,

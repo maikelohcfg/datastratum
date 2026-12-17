@@ -24,6 +24,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
 ) -> Result<()> {
     let state = app.state::<McpClients>();
     let pending = state.access(|r, _| {
+        let epoch = r.activity_epoch(session)?;
         let owner = r.sessions.get(session).ok_or(UNPAIRED)?;
         let capacity = r
             .query_stdout
@@ -58,9 +59,13 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
             r.store.event(owner, "Query request denied", 0)?;
             return Err(CHANGED.into());
         };
-        Ok(Some((g.view.id.clone(), g.review.clone().ok_or(CHANGED)?)))
+        Ok(Some((
+            g.view.id.clone(),
+            g.review.clone().ok_or(CHANGED)?,
+            epoch,
+        )))
     })?;
-    let Some((id, review)) = pending else {
+    let Some((id, review, epoch)) = pending else {
         return Ok(());
     };
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -69,6 +74,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
     }
     if let Err(e) = recheck(app, &review).await {
         let _ = state.access(|r, _| {
+            r.check_activity(session, epoch)?;
             r.end_query(
                 session,
                 &id,
@@ -89,6 +95,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         let admission = source
             .with_authority(&workspace.workbench, &app.state::<Profiles>(), || {
                 state.access(|r, _| {
+                    r.check_activity(session, epoch)?;
                     let g = r.query_grant(session, &id)?;
                     if !g.can_open() {
                         return Err(CHANGED.into());
@@ -125,6 +132,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
             .await;
         if let Err(e) = admission {
             let _ = state.access(|r, _| {
+                r.check_activity(session, epoch)?;
                 r.end_query(session, &id, "changed", "Query editor request withheld")
             });
             return Err(e);
@@ -153,6 +161,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
             &app.state::<Profiles>(),
             || {
                 state.access(|r, _| {
+                    r.check_activity(session, epoch)?;
                     let g = r.query_grant(session, &id)?;
                     let editor = match &request {
                         QueryTool::Discover => {
@@ -238,8 +247,10 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         )
         .await;
     if checked.is_err() {
-        let _ = state
-            .access(|r, _| r.end_query(session, &id, "changed", "Query handoff withheld or ended"));
+        let _ = state.access(|r, _| {
+            r.check_activity(session, epoch)?;
+            r.end_query(session, &id, "changed", "Query handoff withheld or ended")
+        });
     }
     checked
 }

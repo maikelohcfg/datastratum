@@ -102,6 +102,9 @@ pub async fn table_page(
     request_id: String,
     query: TableQuery,
     after: Option<String>,
+    seek: Option<usize>,
+    remaining: Option<u16>,
+    count: Option<bool>,
 ) -> Result<TableDataPage, datastratum_core::TableReadError> {
     use datastratum_core::TableReadError::{ReadFailed, SessionClosed};
     let invalid = |message| ReadFailed { message };
@@ -110,14 +113,25 @@ pub async fn table_page(
         .table(catalog, tab)
         .await
         .map_err(|message| SessionClosed { message })?;
-    match service
-        .page(
-            id(&request_id).map_err(invalid)?,
-            query,
-            after.as_deref().map(id).transpose().map_err(invalid)?,
-        )
-        .await
-    {
+    let request = id(&request_id).map_err(invalid)?;
+    let result = if count.unwrap_or(false) {
+        if after.is_some() || seek.is_some() || remaining.is_some() {
+            return Err(invalid("A count cannot include a page position.".into()));
+        }
+        service.count(request, query).await
+    } else {
+        let remaining = remaining.unwrap_or(query.limit);
+        service
+            .page_window(
+                request,
+                query,
+                after.as_deref().map(id).transpose().map_err(invalid)?,
+                seek,
+                remaining,
+            )
+            .await
+    };
+    match result {
         Ok(page) => Ok(page),
         Err(e) if !service.available().await => Err(SessionClosed {
             message: e.to_string(),

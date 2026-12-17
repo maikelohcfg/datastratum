@@ -195,6 +195,7 @@ def recipe():
         ["contains", "No supported steps"],
         *capture("limited", True),
         ["offline"],
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         ["checkpoint", "offline"],
         *pair(1, LIMITED),

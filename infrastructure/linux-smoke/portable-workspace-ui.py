@@ -70,6 +70,8 @@ class Workspace(snapshot.SnapshotSurface):
 
     def choose_folder(self, directory, trigger="Open workspace…", title="Open workspace folder",
                       accept="Open", disclosure="Portable files"):
+        if trigger == "Open workspace…":
+            self.key_action("Find a command")
         self.key_action(trigger)
         active = self.toplevel(("dialog", "file chooser"), title)
         if directory.parent != Path.home():

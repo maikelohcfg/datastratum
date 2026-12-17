@@ -1,16 +1,20 @@
 //! Natively enforced restricted reads of caller-supplied SQL.
 //!
-//! The SQL is never trusted to be read-only. Enforcement is PostgreSQL's:
+//! The explicitly approved API rechecks the reviewed identity in this transaction
+//! and applies a separate positive SELECT grammar to elevated accounts.
+//!
+//! Both paths enforce PostgreSQL's native read-only transaction:
 //!
 //! * The caller supplies a dedicated, freshly authenticated [`Session`] and this
 //!   module consumes it. It is never an editor session and never reused, so a
 //!   session-level `set_config`, advisory lock, prepared statement or temporary
 //!   object cannot reach a later request.
-//! * The login must run as itself (`current_user = session_user`), must not be a
-//!   superuser and must not be able to assume a superuser role, a server file
-//!   or program role, `pg_read_all_stats` or `pg_monitor`. A role reached
-//!   with `SET ROLE` is not a boundary against submitted SQL: `RESET ROLE` or
-//!   `set_config('role', …)` inside a statement returns to the session user.
+//! * Both paths require the login to run as itself
+//!   (`current_user = session_user`). The ordinary API excludes superusers,
+//!   server file and program roles, and roles that can read other sessions or
+//!   sensitive system tables. The approved API matches the reviewed identity
+//!   inside the transaction, then constrains elevated accounts to supported
+//!   SELECT expressions and verified application tables.
 //! * `BEGIN … READ ONLY` (SQLSTATE 25006 for writes, DDL, `nextval`, locking
 //!   clauses and data-modifying CTEs). A snapshot is taken before the statement,
 //!   so `SET TRANSACTION READ WRITE` fails with 25001.
@@ -26,26 +30,29 @@
 //! * After the statement the transaction start time, read-only setting and
 //!   identities must be unchanged, so `COMMIT`, `ROLLBACK` or a role switch
 //!   withholds the result.
-//! * Defence in depth, not a guarantee: statements naming functions that
+//! * The ordinary SQL screen also refuses statements naming functions that
 //!   signal other sessions or the server (`pg_terminate_backend`,
 //!   `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`,
 //!   `pg_promote`), run SQL text or read a relation named at run time (`…_to_xml…`), open other connections
 //!   (`dblink…`) or read other sessions' statement text (`pg_stat_activity`,
 //!   `pg_stat_get_activity`, `pg_stat_get_backend_activity`,
 //!   `pg_stat_statements`) are refused, and so is `PREPARE` (including `PREPARE
-//!   TRANSACTION`). PostgreSQL lets every login signal its own other sessions;
-//!   only revoking EXECUTE on those functions or a dedicated login prevents it.
-use crate::{Error, Session, TransactionStatus, cancel_backend, value};
+//!   TRANSACTION`). PostgreSQL lets every login signal its own other sessions
+//!   by default. Revoking EXECUTE on those functions or using a dedicated
+//!   login protects those sessions at the database level.
+use crate::{Error, Session, TransactionStatus, administration, cancel_backend, value};
+use datastratum_core::approved;
 use datastratum_core::{
     Column, RESTRICTED_READ_MAX_PLAN_BYTES, RestrictedEngine, RestrictedExplain,
     RestrictedIdentity, RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind,
     RestrictedReadResult, RestrictedTruncation,
 };
 use futures_util::TryStreamExt;
-use std::{future::Future, time::Instant};
+use std::{collections::HashMap, future::Future, time::Instant};
 use tokio::time::{Duration, timeout};
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
+const APPROVED_RELATION: &str = include_str!("restricted_read/approved_relation.sql");
 const PRIVILEGES: &str = include_str!("restricted_read/privileges.sql");
 const OBSERVE: &str = "SELECT now()::text, current_user::text, session_user::text, \
     current_setting('transaction_read_only')";
@@ -71,17 +78,57 @@ fn changed(message: &str) -> RestrictedReadError {
     RestrictedReadError::new(RestrictedReadErrorKind::SessionChanged, message)
 }
 
+/// Require the current dedicated reader to match the reviewed catalog origin
+/// inside the database transaction, including when a proxy assigns backends.
+pub fn bind_origin(session: &mut Session, origin: administration::Identity) {
+    session.restricted_origin = Some(origin);
+}
+
+async fn confirm_origin(
+    tx: &Transaction<'_>,
+    origin: Option<&administration::Identity>,
+) -> Result<()> {
+    if let Some(origin) = origin {
+        let matches = administration::current(tx)
+            .await
+            .is_ok_and(|observed| observed == *origin);
+        if !matches {
+            return Err(
+                changed("PostgreSQL reached a different or unverified database identity.")
+                    .infrastructure(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Observe the login, its role attributes and write-capable privileges.
 pub async fn inspect(session: &mut Session) -> Result<RestrictedIdentity> {
+    let origin = session.restricted_origin.clone();
     let client = live(session)?;
-    timeout(Duration::from_secs(10), identity(&*client))
-        .await
-        .map_err(|_| {
-            RestrictedReadError::new(
-                RestrictedReadErrorKind::Timeout,
-                "Inspecting the PostgreSQL role exceeded ten seconds.",
-            )
-        })?
+    timeout(Duration::from_secs(10), async {
+        if let Some(origin) = origin.as_ref() {
+            let tx = client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .await
+                .map_err(refused)?;
+            confirm_origin(&tx, Some(origin)).await?;
+            let id = identity(&tx).await?;
+            tx.rollback().await.map_err(refused)?;
+            Ok(id)
+        } else {
+            identity(&*client).await
+        }
+    })
+    .await
+    .map_err(|_| {
+        RestrictedReadError::new(
+            RestrictedReadErrorKind::Timeout,
+            "Inspecting the PostgreSQL role exceeded ten seconds.",
+        )
+    })?
 }
 
 fn live(session: &mut Session) -> Result<&mut Client> {
@@ -146,10 +193,22 @@ fn eligible(id: &RestrictedIdentity) -> Result<()> {
 async fn begin<'a>(
     client: &'a mut Client,
     caps: RestrictedReadCaps,
-) -> Result<(Transaction<'a>, RestrictedIdentity, tokio_postgres::Row)> {
+    origin: Option<&administration::Identity>,
+    expected: Option<&RestrictedIdentity>,
+) -> Result<(Transaction<'a>, Option<Vec<String>>, tokio_postgres::Row)> {
+    let elevated = expected
+        .map(|id| approved::verify(id, id))
+        .transpose()?
+        .unwrap_or(false);
     let tx = client
         .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
+        .isolation_level(if elevated {
+            // Inspect relation metadata after acquiring the relation locks.
+            // A snapshot taken before waiting could describe an older shape.
+            IsolationLevel::ReadCommitted
+        } else {
+            IsolationLevel::RepeatableRead
+        })
         .read_only(true)
         .start()
         .await
@@ -164,14 +223,37 @@ async fn begin<'a>(
     ))
     .await
     .map_err(refused)?;
-    // This SELECT takes the transaction snapshot before the submitted statement.
+    let path = if elevated {
+        let path = tx
+            .query_one(
+                "SELECT pg_catalog.current_schemas(true)::pg_catalog.text[]",
+                &[],
+            )
+            .await
+            .map_err(refused)?
+            .get::<_, Vec<String>>(0);
+        tx.batch_execute(
+            "SET LOCAL search_path = pg_catalog; SET LOCAL constraint_exclusion = off",
+        )
+        .await
+        .map_err(refused)?;
+        Some(path)
+    } else {
+        None
+    };
+    // Observe the same native target and account before preparing submitted SQL.
+    confirm_origin(&tx, origin).await?;
     let id = identity(&tx).await?;
-    eligible(&id)?;
+    if let Some(expected) = expected {
+        approved::verify(expected, &id)?;
+    } else {
+        eligible(&id)?;
+    }
     let before = tx.query_one(OBSERVE, &[]).await.map_err(refused)?;
     if before.get::<_, String>(3) != "on" {
         return Err(changed("PostgreSQL did not start a read-only transaction."));
     }
-    Ok((tx, id, before))
+    Ok((tx, path, before))
 }
 
 async fn unchanged(tx: &Transaction<'_>, before: &tokio_postgres::Row) -> Result<()> {
@@ -195,7 +277,7 @@ async fn guarded<T>(
     mut session: Session,
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
-    work: impl AsyncFnOnce(&mut Client) -> Result<T>,
+    work: impl AsyncFnOnce(&mut Client, Option<&administration::Identity>) -> Result<T>,
 ) -> Result<T> {
     let token = session
         .client
@@ -205,10 +287,11 @@ async fn guarded<T>(
             changed("The dedicated PostgreSQL read connection closed.").infrastructure()
         })?;
     let transport = session.transport.clone();
+    let origin = session.restricted_origin.clone();
     let deadline = Duration::from_secs(u64::from(caps.timeout_seconds)) + GRACE;
     let outcome = {
         let client = live(&mut session).map_err(RestrictedReadError::infrastructure)?;
-        let run = work(client);
+        let run = work(client, origin.as_ref());
         tokio::pin!(run);
         tokio::pin!(cancel);
         tokio::select! {
@@ -359,6 +442,58 @@ pub fn screen(sql: &str) -> Result<()> {
     Ok(())
 }
 
+async fn checked_sql<'a>(
+    tx: &Transaction<'_>,
+    sql: &'a str,
+    path: Option<&[String]>,
+) -> Result<std::borrow::Cow<'a, str>> {
+    let Some(path) = path else {
+        screen(sql)?;
+        return Ok(std::borrow::Cow::Borrowed(sql));
+    };
+    let dialect = approved::Dialect::Postgres;
+    let parsed = approved::parse(sql, dialect)?;
+    let mut resolved = HashMap::new();
+    for name in parsed.unqualified_relations() {
+        if resolved.contains_key(name) {
+            continue;
+        }
+        let row = tx
+            .query_opt(
+                "SELECT n.nspname::text
+             FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS path(schema_name, position)
+             JOIN pg_catalog.pg_namespace n ON n.nspname=path.schema_name
+             JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid
+             WHERE c.relname=$2 ORDER BY path.position LIMIT 1",
+                &[&path, &name],
+            )
+            .await
+            .map_err(refused)?
+            .ok_or_else(approved::unsupported)?;
+        resolved.insert(name.to_owned(), row.get::<_, String>(0));
+    }
+    let select = parsed.bind(None, |name| resolved.get(name).cloned())?;
+    for relation in &select.relations {
+        let qualified = format!(
+            "{}.{}",
+            dialect.quote(&relation.schema),
+            dialect.quote(&relation.name)
+        );
+        tx.batch_execute(&format!("LOCK TABLE ONLY {qualified} IN ACCESS SHARE MODE"))
+            .await
+            .map_err(refused)?;
+        if !tx
+            .query_opt(APPROVED_RELATION, &[&relation.schema, &relation.name])
+            .await
+            .map_err(refused)?
+            .is_some_and(|row| row.get::<_, bool>(0))
+        {
+            return Err(approved::unsupported());
+        }
+    }
+    Ok(std::borrow::Cow::Owned(select.sql))
+}
+
 /// Rows per protocol Execute of the submitted statement's portal.
 const PORTAL_BATCH: usize = 16;
 
@@ -370,15 +505,36 @@ pub async fn execute(
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedReadResult> {
     screen(sql)?;
+    execute_statement(session, sql, caps, cancel, None).await
+}
+
+/// Run under the identity explicitly reviewed for an AI SQL grant.
+pub async fn execute_approved(
+    session: Session,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: &RestrictedIdentity,
+) -> Result<RestrictedReadResult> {
+    execute_statement(session, sql, caps, cancel, Some(expected)).await
+}
+
+async fn execute_statement(
+    session: Session,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: Option<&RestrictedIdentity>,
+) -> Result<RestrictedReadResult> {
     let caps = caps.checked()?;
-    guarded(session, caps, cancel, async move |client| {
+    guarded(session, caps, cancel, async move |client, origin| {
         let started = Instant::now();
-        // Everything before the submitted statement's Parse is infrastructure.
-        let (tx, _, before) = begin(client, caps)
+        let (tx, path, before) = begin(client, caps, origin, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
+        let sql = checked_sql(&tx, sql, path.as_deref()).await?;
         // Parse/Describe: PostgreSQL rejects more than one statement here.
-        let statement = tx.prepare(sql).await.map_err(refused)?;
+        let statement = tx.prepare(sql.as_ref()).await.map_err(refused)?;
         if !statement.params().is_empty() {
             return Err(RestrictedReadError::new(
                 RestrictedReadErrorKind::Parameters,
@@ -477,17 +633,38 @@ pub async fn explain(
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedExplain> {
     screen(sql)?;
+    explain_statement(session, sql, caps, cancel, None).await
+}
+
+/// Run under the identity explicitly reviewed for an AI SQL grant.
+pub async fn explain_approved(
+    session: Session,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: &RestrictedIdentity,
+) -> Result<RestrictedExplain> {
+    explain_statement(session, sql, caps, cancel, Some(expected)).await
+}
+
+async fn explain_statement(
+    session: Session,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: Option<&RestrictedIdentity>,
+) -> Result<RestrictedExplain> {
     let caps = caps.checked()?;
-    guarded(session, caps, cancel, async move |client| {
+    guarded(session, caps, cancel, async move |client, origin| {
         let started = Instant::now();
-        // Everything before the submitted statement's Parse is infrastructure.
-        let (tx, _, before) = begin(client, caps)
+        let (tx, path, before) = begin(client, caps, origin, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
+        let sql = checked_sql(&tx, sql, path.as_deref()).await?;
         // Parsing the statement alone proves it is exactly one statement. The
         // EXPLAIN grammar then accepts only that explainable statement without
         // ANALYZE, which PostgreSQL plans but never executes.
-        let statement = tx.prepare(sql).await.map_err(refused)?;
+        let statement = tx.prepare(sql.as_ref()).await.map_err(refused)?;
         if !statement.params().is_empty() {
             return Err(RestrictedReadError::new(
                 RestrictedReadErrorKind::Parameters,

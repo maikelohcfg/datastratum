@@ -27,9 +27,9 @@ export type SqlServerExecution = { runId: string, sets: Array<SqlServerSetSummar
 
 export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, };
 
-export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous";
+export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous" | "seek";
 
-export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, table?: TableDataInfo, valueTypes?: Array<string>, };
+export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, rowStart: number, seekLimit: number | null, table?: TableDataInfo, valueTypes?: Array<string>, };
 
 export type SqlServerGridOpened = { table: TableDataInfo, identity: SqlServerIdentity, page: SqlServerGridPage, valueTypes: Array<string>, columnOptions: Array<string>, columnLimit: number, };
 

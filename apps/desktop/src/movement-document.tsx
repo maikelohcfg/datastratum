@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useRef, useState } from "react";
 import type { MovementMode } from "../../../packages/contracts/src/index";
-import type { MovementWorkspaceStatus } from "./data-movement-workspace";
+import type { MovementConnections, MovementWorkspaceStatus } from "./data-movement-workspace";
 import { CloseReview } from "./workbench";
 
 const DataMovementWorkspace = lazy(() => import("./data-movement-workspace"));
@@ -60,9 +60,9 @@ export function useMovementDocument(checkSource: (source: NonNullable<Handoff["i
   }
 
   const label = document?.mode === "migrate" ? "Migrate schema and data" : "Transfer data";
-  const content = document && <Suspense fallback={<p role="status">Opening data movement…</p>}>
+  const content = (connections: MovementConnections) => document && <Suspense fallback={<p role="status">Opening data movement…</p>}>
     <DataMovementWorkspace key={document.serial} mode={document.mode} initialSource={document.initialSource}
-      close={close} report={report}/>
+      close={close} report={report} connections={connections}/>
   </Suspense>;
   const review = switchTarget && <CloseReview title="Switch data movement?" keep="Keep current work"
     action={switchTarget.mode === "migrate" ? "Open new migration" : "Open new transfer"}
@@ -73,5 +73,5 @@ export function useMovementDocument(checkSource: (source: NonNullable<Handoff["i
       setSwitchTarget(null);
       replace(switchTarget);
     }}/>;
-  return { label, content, review, active, activate: () => setActive(true), deactivate: () => setActive(false), open, close };
+  return { label, content, isOpen: !!document, documentId: document?.serial, review, active, activate: () => setActive(true), deactivate: () => setActive(false), open, close };
 }

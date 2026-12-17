@@ -1,4 +1,4 @@
-"""Exercise local analytics from Explorer in an installed Linux or macOS workbench."""
+"""Exercise local analytics from the command palette in an installed Linux or macOS workbench."""
 
 import hashlib
 import json
@@ -46,7 +46,8 @@ def walkthrough(database, parquet):
         ]
 
     return [
-        press("Local analytics"),
+        press("Find a command"),
+        press("Join DuckDB & Parquet"),
         press("New analytics workspace"),
         *copy(parquet, "parquet"),
         *copy(database, "database"),
@@ -72,7 +73,8 @@ def walkthrough(database, parquet):
         *close(),
         ["observe", "closed"],
         ["restart"],
-        press("Local analytics"),
+        press("Find a command"),
+        press("Join DuckDB & Parquet"),
         press("Regional totals"),
         ["disabled", "Run join"],
         ["observe", "restore_sources"],

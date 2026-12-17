@@ -65,6 +65,23 @@ pub struct McpScope {
     pub columns: Vec<AiColumn>,
 }
 
+/// Revocable authorizations, including those waiting for the verified client
+/// and the original database to be available. No session handles or keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPersistentAccess {
+    pub id: String,
+    pub client_id: String,
+    pub connection_name: String,
+    pub database: Option<String>,
+    pub engine: String,
+    pub environment: String,
+    pub active: bool,
+    pub paused: bool,
+    pub databases: Vec<String>,
+    pub future: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct McpClientsState {
@@ -72,6 +89,8 @@ pub struct McpClientsState {
     pub message: String,
     pub pending: Vec<McpPending>,
     pub clients: Vec<McpClient>,
+    #[serde(default)]
+    pub persistent: Vec<McpPersistentAccess>,
     pub activity: Vec<String>,
     #[serde(default)]
     pub change_receipts: Vec<McpChangeReceipt>,

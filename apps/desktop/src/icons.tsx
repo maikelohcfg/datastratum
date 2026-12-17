@@ -34,6 +34,7 @@ const paths = {
   keys: "M14 3a5 5 0 1 1-2 9.6l-5.9 5.9H3V15l6.1-6A5 5 0 0 1 14 3Zm1.5 3 1 1M12 17l3 3h4v-3l-3-3",
   scan: "M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5m1-3h16",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 6v6l4 2",
+  calendar: "M4 5h16v15H4zM8 3v5m8-5v5M4 10h16",
   nativeType: "M3 5h14l4 4v10H3Zm4 5h6m-3 0v5",
   arrowLeft: "M19 12H5m6-6-6 6 6 6",
   arrowRight: "M4 12h15m-6-6 6 6-6 6",

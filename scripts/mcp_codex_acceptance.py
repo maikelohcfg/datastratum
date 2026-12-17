@@ -15,24 +15,81 @@ import time
 
 from ai_context_acceptance import seed_ai, source_hash
 from postgres_desktop_fixture import ROOT, database_fixture, tls
+from postgres_snapshot_acceptance import sql
+
+
+SIBLING_DATABASE = "ds_mcp_reporting"
+
+
+def seed_sibling(db):
+    sql(db, f"""
+        CREATE DATABASE {SIBLING_DATABASE};
+        REVOKE CONNECT ON DATABASE {SIBLING_DATABASE} FROM PUBLIC;
+        GRANT CONNECT ON DATABASE {SIBLING_DATABASE} TO ds_shell_reader;
+    """)
+    sql(db, """
+        CREATE TABLE public.fixture_reports (
+            report_id bigint PRIMARY KEY, region_label text NOT NULL, private_note text
+        );
+        INSERT INTO public.fixture_reports VALUES (71, 'north', 'synthetic-row-marker');
+        GRANT USAGE ON SCHEMA public TO ds_shell_reader, ds_ai_meta;
+        GRANT SELECT (report_id, region_label) ON public.fixture_reports TO ds_shell_reader;
+        GRANT REFERENCES (report_id, region_label) ON public.fixture_reports TO ds_ai_meta;
+    """, SIBLING_DATABASE)
+
+
+def sibling_hash(db):
+    return sql(db, """
+        SELECT md5(jsonb_agg(to_jsonb(report) ORDER BY report_id)::text)
+        FROM public.fixture_reports report;
+    """, SIBLING_DATABASE)
+
+
+# Optional initialized-config acceptance uses these settings on its private
+# fixture file. The approval policy also serves as an unrelated TOML sentinel.
+INITIALIZED_CODEX_SETTINGS = (
+    'approval_policy="never"\nmodel="fixture"\nmodel_provider="fixture"\n'
+    '[model_providers.fixture]\nname="Local fixture"\n'
+    'base_url="http://127.0.0.1:1/v1"\nwire_api="responses"\n'
+    '[features]\nplugins=false\n[analytics]\nenabled=false\n'
+)
 
 
 class Codex:
-    def __init__(self, root, config):
+    def __init__(self, root, config, *, use_initialized_config=False):
         (service,) = config["mcpServers"].values()
         config_home = root / "client"
-        config_home.mkdir(mode=0o700)
-        # A dedicated configuration contains just this server and a loopback model URL.
-        # No account, model prompt, external endpoint or personal MCP installation is needed.
-        (config_home / "config.toml").write_text(
-            'model="fixture"\nmodel_provider="fixture"\n[model_providers.fixture]\n'
-            'name="Local fixture"\nbase_url="http://127.0.0.1:1/v1"\nwire_api="responses"\n'
-            "[features]\nplugins=false\n[analytics]\nenabled=false\n[mcp_servers.datastratum]\ncommand="
-            + json.dumps(service["command"])
-            + "\nargs="
-            + json.dumps(service["args"])
-            + "\n"
-        )
+        if use_initialized_config:
+            import tomllib
+
+            config_file = config_home / "config.toml"
+            if (
+                root.parent != Path("/private/tmp")
+                or not root.name.startswith("ds-mcp-ui-")
+                or config_file.resolve(strict=True) != config_file
+                or not config_file.is_file()
+            ):
+                raise ValueError("Use an initialized configuration in the dedicated temporary macOS fixture.")
+            expected = tomllib.loads(INITIALIZED_CODEX_SETTINGS)
+            expected["mcp_servers"] = {"datastratum": service}
+            with config_file.open("rb") as handle:
+                actual = tomllib.load(handle)
+            if actual != expected:
+                raise ValueError("The isolated configuration must contain only the loopback fixture and the installed entry.")
+            assert actual["mcp_servers"]["datastratum"] == service
+        else:
+            config_home.mkdir(mode=0o700)
+            # A dedicated configuration contains just this server and a loopback model URL.
+            # No account, model prompt, external endpoint or personal MCP installation is needed.
+            (config_home / "config.toml").write_text(
+                'model="fixture"\nmodel_provider="fixture"\n[model_providers.fixture]\n'
+                'name="Local fixture"\nbase_url="http://127.0.0.1:1/v1"\nwire_api="responses"\n'
+                "[features]\nplugins=false\n[analytics]\nenabled=false\n[mcp_servers.datastratum]\ncommand="
+                + json.dumps(service["command"])
+                + "\nargs="
+                + json.dumps(service["args"])
+                + "\n"
+            )
         env = {k: os.environ[k] for k in ("PATH", "LANG", "TMPDIR") if k in os.environ}
         env.update(
             HOME=str(root), CODEX_HOME=str(config_home), GIT_ALLOW_PROTOCOL="file"
@@ -102,7 +159,8 @@ class Codex:
             {"threadId": self.thread, "serverName": "datastratum"},
         )
         self.tools = {name for server in view["data"] for name in server["tools"]}
-        assert "describe_object" in self.tools
+        assert {"get_session_context", "describe_object", "list_objects", "open_table",
+                "get_approval_status"} <= self.tools
 
     def call(self, object_name, columns):
         return self.tool("describe_object", {"object": object_name, "columns": columns})
@@ -211,7 +269,7 @@ def prepare_client(root):
     )
 
 
-def run_host(root, db, password, test):
+def run_host(root, db, password, test, test_binary=None):
     env = dict(
         os.environ,
         DS_MCP_ACCEPTANCE_ROOT=str(root),
@@ -219,21 +277,16 @@ def run_host(root, db, password, test):
         DS_TLS_FIXTURE_PORT=str(tls.published_port(db, 5432)),
         DS_PROFILE_READER_PASSWORD=password,
     )
+    if test_binary:
+        binary = str(test_binary.resolve(strict=True))
+        if f"{test}: test" not in tls.output(binary, "--list", "--ignored").splitlines():
+            raise ValueError(f"The desktop test binary does not contain {test}")
+        command = [binary, test]
+    else:
+        command = ["cargo", "test", "--offline", "--locked", "-p",
+                   "datastratum-desktop", "--features", "fixtures", test, "--"]
     run = subprocess.run(
-        [
-            "cargo",
-            "test",
-            "--offline",
-            "--locked",
-            "-p",
-            "datastratum-desktop",
-            "--features",
-            "fixtures",
-            test,
-            "--",
-            "--ignored",
-            "--exact",
-        ],
+        [*command, "--ignored", "--exact"],
         cwd=ROOT,
         env=env,
         capture_output=False,
@@ -242,24 +295,30 @@ def run_host(root, db, password, test):
     assert run.returncode == 0 and (root / "passed").exists()
 
 
-def exercise():
+def exercise(test_binary=None):
     with tempfile.TemporaryDirectory(prefix="ds-mcp-", dir="/private/tmp") as temp:
         root = Path(temp)
         prepare_client(root)
         with database_fixture(root, False) as (db, _):
             password = seed_ai(db)
-            baseline = source_hash(db)
-            run_host(root, db, password, "mcp_integration::stock_client_reviewed_grant")
-            assert source_hash(db) == baseline
+            seed_sibling(db)
+            baseline = source_hash(db), sibling_hash(db)
+            run_host(root, db, password, "mcp_integration::stock_client_reviewed_grant", test_binary)
+            assert (source_hash(db), sibling_hash(db)) == baseline
             print(
-                "Codex discovered describe_object and exercised its grant. PostgreSQL source hashes matched."
+                "Codex verified pairing, scoped discovery, desktop decline, a selected two-database set, "
+                "one-item discovery pages, sibling catalog access, revocation and legacy column access. "
+                "Both PostgreSQL source hashes matched."
             )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-agent", action="store_true", help=argparse.SUPPRESS)
-    if parser.parse_args().client_agent:
+    parser.add_argument("--test-binary", type=Path,
+                        help="Reuse the native desktop test executable built with --features fixtures")
+    args = parser.parse_args()
+    if args.client_agent:
         client_agent()
     else:
-        exercise()
+        exercise(args.test_binary)

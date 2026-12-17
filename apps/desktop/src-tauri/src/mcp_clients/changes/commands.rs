@@ -214,7 +214,7 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
     approve: bool,
 ) -> Result<McpClientsState> {
     let clients = app.state::<McpClients>();
-    let (id, source) = clients.access(|r, _| {
+    let (id, source, epoch) = clients.access(|r, _| {
         let g = r
             .changes
             .grants
@@ -235,7 +235,8 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
                 "The proposed text matches the current value. Decline this request.".into(),
             );
         }
-        Ok((g.view.id.clone(), g.source.clone()))
+        let epoch = approve.then(|| r.activity_epoch(&g.session)).transpose()?;
+        Ok((g.view.id.clone(), g.source.clone(), epoch))
     })?;
     if approve {
         let _reader = clients
@@ -276,7 +277,9 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
     }
     let decide = |r: &mut Registry, _: Now| {
         let single = if approve {
-            Some(r.comparison_session(&client_id)?)
+            let session = r.comparison_session(&client_id)?;
+            r.check_activity(&session, epoch.ok_or(CHANGED)?)?;
+            Some(session)
         } else {
             None
         };

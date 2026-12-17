@@ -66,12 +66,13 @@ function catalogHost() {
     return structuredClone(result);
   };
 }
-export async function openMysqlCatalogSession(page, origin, family, user = "ds_profile_reader") {
+export async function openMysqlCatalogSession(page, origin, family, user = "ds_profile_reader", environment) {
   await page.addInitScript({content:"("+mysqlProfileHost.toString()+")();("+catalogHost.toString()+")();"});
   await page.goto(origin);
   const button=name=>page.getByRole("button",{name,exact:true});
   await button("New connection").click(); await button(family).click();
   await page.getByLabel("Profile name",{exact:true}).fill("Fixture development");
+  if(environment)await page.getByLabel("Environment",{exact:true}).selectOption(environment);
   await page.getByLabel("Database host",{exact:true}).fill("fixture.local");
   await page.getByLabel("Target database",{exact:true}).fill("datastratum_fixture");
   await page.getByLabel("Database user",{exact:true}).fill(user);

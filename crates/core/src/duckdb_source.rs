@@ -93,6 +93,14 @@ pub struct DuckdbSourcePreview {
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DuckdbDataPage {
+    /// Exact filtered count, returned only for an explicit count request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_count: Option<String>,
+    /// Zero-based position of the first row in the filtered order, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub row_start: Option<u32>,
     pub session_id: String,
     pub table_id: Option<String>,
     pub data_id: String,

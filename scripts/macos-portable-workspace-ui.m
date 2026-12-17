@@ -3,6 +3,7 @@
 #include "macos-sqlite-file-ui.m"
 
 static void openFolder(NSString *path) {
+    press(waitName(@"Find a command", nil, NO));
     inSystemPicker = YES;
     BOOL (^panel)(void) = ^BOOL { return lookup(@"Open", @"AXButton", NO) != nil; };
     pressPickerButton(@"Open workspace…", panel);

@@ -102,7 +102,7 @@ export function McpRowWorkspace({client,busy,run,back,notice,...catalog}:Catalog
   const [previous,setPrevious]=useState<string|null>(null);
   const grant=client.rowRead;
   return <div className="mcp-scroll"><main className="mcp-layout mcg-layout mr-layout">
-    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>External clients</button> / {text(client.label)}</div>
+    <div className="mcp-crumb">Workspace / <button disabled={busy} onClick={back}>AI integrations</button> / {text(client.label)}</div>
     {notice && <p className="mcp-notice" role="status">{notice}</p>}
     {grant && grant.id!==previous ? <Receipt key={grant.id} grant={grant} client={client} busy={busy} run={run} restart={()=>setPrevious(grant.id)}/> :
       <LoadScope {...catalog} key={JSON.stringify([catalog.target?.sessionId,catalog.target?.connectionRevision,catalog.preferred?.schema,catalog.preferred?.name])} client={client} title="Choose a row window" load={rowApi.scope}>

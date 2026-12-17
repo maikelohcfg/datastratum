@@ -1,13 +1,14 @@
 use std::fmt::{self, Write};
 use std::future::ready;
 use std::sync::Arc;
+use std::time::Duration;
 
 use datastratum_core::{FilterOperator, Row, TableFilter, TableQuery, TableSort, Value};
 
 use super::{BoundText, ReadTransaction, Table, TableColumn, TableError};
 use crate::{Event, PageLimits, Session, ToSql};
 
-const MAX_ROWS: u16 = 500;
+const MAX_ROWS: u16 = 1000;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_FILTER_BYTES: usize = 64 * 1024;
 const MAX_OFFSET: usize = 500_000;
@@ -300,19 +301,93 @@ impl Table {
         query: &TableQuery,
         after: Option<&PageCursor>,
     ) -> Result<TablePage, TableError> {
+        self.page_window(session, query, after, None, query.limit)
+            .await
+    }
+
+    pub async fn page_window(
+        &self,
+        session: &mut Session,
+        query: &TableQuery,
+        after: Option<&PageCursor>,
+        seek: Option<usize>,
+        remaining: u16,
+    ) -> Result<TablePage, TableError> {
         if !self.belongs_to(session) {
             return Err(TableError::WrongSession);
         }
         if after.is_some_and(|cursor| cursor.source.as_ref() != self || cursor.query != *query) {
             return Err(TableError::StaleHandle);
         }
-        let plan = ReadPlan::new(self, query, after)?;
+        let plan = ReadPlan::build(self, query, after, ReadMode::Browse, seek, remaining)?;
         let mut read = ReadTransaction::begin(session).await?;
         let result = async {
             self.verify_locked(read.session).await?;
             plan.fetch(self, read.session, query).await
         }
         .await;
+        read.finish(result).await
+    }
+
+    pub async fn count(
+        &self,
+        session: &mut Session,
+        query: &TableQuery,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<u64, TableError> {
+        if !self.belongs_to(session) {
+            return Err(TableError::WrongSession);
+        }
+        if *stop.borrow() {
+            return Err(crate::Error::CancelledBeforeDispatch.into());
+        }
+        let plan = ReadPlan::build(self, query, None, ReadMode::Count, None, query.limit)?;
+        let mut read = ReadTransaction::begin(session).await?;
+        let result = async {
+            self.verify_locked(read.session).await?;
+            let values: Vec<_> = plan.parameters.iter().map(|p| BoundText(p)).collect();
+            let parameters: Vec<&(dyn ToSql + Sync)> = values.iter().map(|p| p as _).collect();
+            let mut count = None;
+            {
+                let operation = read.session.operation()?.recover_confirmed_read_cancel();
+                let cancel = operation.cancellation();
+                let mut run = std::pin::pin!(operation.run_with_deadline(
+                    &plan.sql, &parameters, PageLimits::new(1, 1024)?, Duration::from_secs(25),
+                    |event| {
+                        if let Event::Page(page) = event {
+                            count = match page.rows.as_slice() {
+                                [row] => match row.as_slice() {
+                                    [Value::Int64(value)] => value.parse().ok(),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                        }
+                        ready(Ok(()))
+                    },
+                ));
+                tokio::select! {
+                    biased;
+                    result = &mut run => result?,
+                    _ = async {
+                        if stop.wait_for(|stopped| *stopped).await.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
+                        let (signal, outcome) = tokio::join!(cancel.request(), tokio::time::timeout(Duration::from_secs(5), &mut run));
+                        signal?;
+                        outcome.map_err(|_| crate::Error::Deadline)??
+                    }
+                };
+            }
+            count.ok_or(TableError::Catalog)
+        }.await;
+        if matches!(&result, Err(TableError::Native(error))
+            if error.operation_state() == datastratum_core::OperationState::OutcomeUnknown)
+        {
+            read.session.retire();
+            return result;
+        }
         read.finish(result).await
     }
 
@@ -357,7 +432,7 @@ impl Table {
             limit: 1,
         };
         let (plan, mut read) = (
-            ReadPlan::build(self, &query, None, ReadMode::Lookup)?,
+            ReadPlan::build(self, &query, None, ReadMode::Lookup, None, query.limit)?,
             ReadTransaction::begin(session).await?,
         );
         let result = async {
@@ -378,6 +453,7 @@ enum ReadMode {
     Browse,
     Lookup,
     Export,
+    Count,
 }
 
 pub(super) struct ReadPlan {
@@ -386,19 +462,12 @@ pub(super) struct ReadPlan {
     order: Vec<TableSort>,
     pub(super) marker: usize,
     offset: usize,
+    limit: u16,
 }
 
 impl ReadPlan {
-    fn new(
-        table: &Table,
-        query: &TableQuery,
-        after: Option<&PageCursor>,
-    ) -> Result<Self, TableError> {
-        Self::build(table, query, after, ReadMode::Browse)
-    }
-
     pub(super) fn export(table: &Table, query: &TableQuery) -> Result<Self, TableError> {
-        Self::build(table, query, None, ReadMode::Export)
+        Self::build(table, query, None, ReadMode::Export, None, query.limit)
     }
 
     fn build(
@@ -406,12 +475,20 @@ impl ReadPlan {
         query: &TableQuery,
         after: Option<&PageCursor>,
         mode: ReadMode,
+        seek_offset: Option<usize>,
+        limit: u16,
     ) -> Result<Self, TableError> {
-        if (mode != ReadMode::Export && !(1..=MAX_ROWS).contains(&query.limit))
+        if (mode != ReadMode::Export
+            && (!(1..=MAX_ROWS).contains(&query.limit) || !(1..=query.limit).contains(&limit)))
             || query.filters.len() > 32
             || query.order.len() > 8
         {
             return Err(TableError::QueryLimit);
+        }
+        if seek_offset
+            .is_some_and(|offset| offset > MAX_OFFSET || table.key.is_none() || after.is_some())
+        {
+            return Err(TableError::Unsupported);
         }
         let mut projection: Vec<String> = table
             .visible_columns()
@@ -555,18 +632,22 @@ impl ReadPlan {
                 *offset
             }
             Some(_) => return Err(TableError::StaleHandle),
-            None => 0,
+            None => seek_offset.unwrap_or(0),
         };
         let mut sql = format!(
             "SELECT {} FROM {} AS ds",
-            projection.join(", "),
+            if mode == ReadMode::Count {
+                "pg_catalog.count(*)".into()
+            } else {
+                projection.join(", ")
+            },
             table.qualified_name()
         );
         if !predicates.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&predicates.join(" AND "));
         }
-        if !order.is_empty() {
+        if mode != ReadMode::Count && !order.is_empty() {
             let mut clauses = Vec::new();
             for sort in &order {
                 let column = table.column(sort.column).ok_or(TableError::Unsupported)?;
@@ -581,8 +662,8 @@ impl ReadPlan {
             sql.push_str(&clauses.join(", "));
         }
         // The interpolated count is a validated small integer, never input SQL.
-        if mode != ReadMode::Export {
-            write!(&mut sql, " LIMIT {}", u32::from(query.limit) + 1).expect("String write");
+        if matches!(mode, ReadMode::Browse | ReadMode::Lookup) {
+            write!(&mut sql, " LIMIT {}", u32::from(limit) + 1).expect("String write");
             if offset > 0 {
                 write!(&mut sql, " OFFSET {offset}").expect("String write");
             }
@@ -593,6 +674,7 @@ impl ReadPlan {
             order,
             marker,
             offset,
+            limit,
         })
     }
 
@@ -615,7 +697,7 @@ impl ReadPlan {
             .run(
                 &self.sql,
                 &params,
-                PageLimits::new(usize::from(query.limit), MAX_BYTES)?,
+                PageLimits::new(usize::from(self.limit), MAX_BYTES)?,
                 |event| {
                     if let Event::Page(page) = event {
                         if seen_page {
@@ -915,7 +997,7 @@ mod tests {
                 .await
                 .unwrap();
             let q = TableQuery::default();
-            let mut plan = ReadPlan::new(&t, &q, None).unwrap();
+            let mut plan = ReadPlan::build(&t, &q, None, ReadMode::Browse, None, q.limit).unwrap();
             // Force the query-planning point *after* the catalog check to
             // resolve the same-shaped empty substitute. No row can carry an OID.
             plan.sql = plan.sql.replace("marker_expected", "marker_substitute");

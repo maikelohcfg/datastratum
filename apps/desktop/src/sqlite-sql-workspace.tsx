@@ -15,8 +15,8 @@ import "./sql-workspace.css";
 import "./mysql-sql.css";
 
 export type SqliteQueryState = {snapshot:SqliteEditorSnapshot;dirty:boolean;busy:boolean};
-export default function SqliteSqlWorkspace({initial,receipt,available,retired,visible,name,closing,update,newQuery,openReceipt,checkCurrent}:{
-  initial:SqliteEditorSnapshot;receipt:FileReceipt;available:boolean;retired:boolean;
+export default function SqliteSqlWorkspace({initial,initialSql = "",receipt,available,retired,visible,name,closing,update,newQuery,openReceipt,checkCurrent}:{
+  initial:SqliteEditorSnapshot;initialSql?:string;receipt:FileReceipt;available:boolean;retired:boolean;
   visible:boolean;name:string;closing:boolean;update:(id:string,state:SqliteQueryState)=>void;newQuery:()=>void;openReceipt:()=>void;checkCurrent:()=>void;
 }) {
   const id=initial.editorId, dock=useRef<HTMLDivElement>(null);
@@ -34,7 +34,7 @@ export default function SqliteSqlWorkspace({initial,receipt,available,retired,vi
     }),
   }),[receipt.sessionId]);
   const {host,tabId,draft,selected,menu,setMenu,note,formatting,locked,canUndo,canRun,canExport,context,formatOK,format,undoFormat,execute,exportInput,scopeNote,current,activation}=useLocalSqlDraft({
-    id,name,engine:"sqlite",starter:"",visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,catalog,
+    id,name,engine:"sqlite",starter:initialSql,preserveSource:!!initialSql,visible,available,closing,busy,lost,uncertain:run.uncertain,owner:run.owner,bridge:sqliteEditor,start:run.start,catalog,
   });
   const dirty=!!draft.source;
   useLayoutEffect(()=>{update(id,{snapshot,dirty,busy:busy||run.uncertain});},[update,id,snapshot,dirty,busy,run.uncertain]);

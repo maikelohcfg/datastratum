@@ -45,26 +45,15 @@ def steps():
         ["press", "Done"],
         ["checkpoint", "opened"],
         ["press", "Next row page"],
-        ["cell-value", "id", "26"],
+        ["cell-value", "id", "101"],
         ["press", "Previous row page"],
         ["cell", first],
         ["checkpoint", "paged"],
         ["edit", first],
-        ["input", "Edit exact_value", PROPOSED],
-        ["press", "Stage"],
-        ["text", "Save 1 row"],
-        ["checkpoint", "staged"],
-        ["press", "Review changes"],
-        ["dialog", "Review staged changes", [ORIGINAL, PROPOSED]],
-        ["screenshot"],
-        ["disclose", "Statement and bound values"],
-        [
-            "dialog",
-            "Review staged changes",
-            ["`id`", "`exact_value`", ORIGINAL, PROPOSED],
-        ],
-        ["checkpoint", "reviewed"],  # An independent writer changes the target and a neighboring field.
-        ["press", "Save 1 row"],
+        ["input", "Value for exact_value", PROPOSED],
+        ["text", "Save cell"],
+        ["checkpoint", "ready"],  # An independent writer changes the row before Save.
+        ["press", "Save cell"],
         ["conflict"],
         ["dialog", "Row conflict", [ORIGINAL, PROPOSED, "0.000000000000000000", "Empty string"]],
         ["checkpoint", "conflict"],
@@ -73,22 +62,23 @@ def steps():
         ["dialog", "Review staged changes", ["0.000000000000000000", PROPOSED]],
         ["disclose", "Statement and bound values"],
         [
-            "dialog",
+            "dialog-sql",
             "Review staged changes",
             [
-                "`id`",
-                "`exact_value`",
-                "0.000000000000000000",
+                f"UPDATE /* datastratum_grid_apply */ `{DATABASE}`.`{TABLE}`",
+                "SET `exact_value` = CAST(? AS DECIMAL(38,18))",
+                "WHERE `id` = CAST(? AS SIGNED) AND `exact_value` <=> CAST(? AS DECIMAL(38,18))",
             ],
         ],
+        ["screenshot"],
         ["checkpoint", "rebased"],
         ["press", "Save 1 row"],
         ["text", "Saved 1 row."],
         ["cell", "exact_value, row 1, " + PROPOSED],
         ["cell", "notes, row 1, Empty string"],
         ["checkpoint", "committed"],
-        ["tab", "Connection"],
-        ["press", "Connection profile"],
+        ["command", "Connection profile"],
+        ["text", "Edit connection"],
         ["press", "Disconnect"],
         ["disconnect"],
         ["checkpoint", "disconnected"],
@@ -124,8 +114,7 @@ def server_checks(fixture, bridge, child):
         "selected",
         "opened",
         "paged",
-        "staged",
-        "reviewed",
+        "ready",
         "conflict",
         "rebased",
         "committed",
@@ -222,7 +211,7 @@ def server_checks(fixture, bridge, child):
         assert row == [f"{desired}\t{notes}\t00FFAB\t18446744073709551615"], (
             f"Incorrect committed row at {phase}"
         )
-        if phase == "reviewed":
+        if phase == "ready":
             fixture._admin(
                 f"UPDATE {DATABASE}.{TABLE} SET notes='',exact_value=0 WHERE id=1 AND notes IS NULL"
             )
@@ -255,7 +244,7 @@ def check_receipts(state, fixture):
         (state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True
     ) as db:
         [(owner, revision, engine, user, database)] = db.execute(
-            "SELECT id,revision,engine,username,db_name FROM saved_profile"
+            "SELECT id,revision,engine,username,db_name FROM server_profile"
         )
     assert (revision, engine, user, database) == (1, fixture.engine, WRITER, DATABASE)
     with sqlite3.connect(
@@ -307,7 +296,7 @@ def check_receipts(state, fixture):
 def exercise(package, fixture, screenshot):
     seed(fixture)
     values = ",".join(
-        f"({i},{i},{i},X'01','2024-11-03 01:30:00.000000','page')" for i in range(3, 27)
+        f"({i},{i},{i},X'01','2024-11-03 01:30:00.000000','page')" for i in range(3, 102)
     )
     fixture._admin(
         f"INSERT INTO {DATABASE}.{TABLE} (id,unsigned_value,exact_value,binary_value,local_time,notes) VALUES {values}"

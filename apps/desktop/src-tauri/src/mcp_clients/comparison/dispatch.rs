@@ -57,6 +57,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         ComparisonTool::Propose { .. } => "propose_migration",
     };
     let pending = state.access(|r, _| {
+        let epoch = r.activity_epoch(session)?;
         let grant = match grant_for(r, session, &request) {
             Ok(Some(g)) => g,
             Ok(None) => {
@@ -75,9 +76,14 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         };
         let audit = grant.audit(r.sessions.get(session).ok_or(UNPAIRED)?, Some(tool));
         r.store.scoped(&audit, "Comparison request admitted", 0)?;
-        Ok(Some((grant.view.id.clone(), grant.review.clone(), audit)))
+        Ok(Some((
+            grant.view.id.clone(),
+            grant.review.clone(),
+            audit,
+            epoch,
+        )))
     })?;
-    let Some((grant, review, audit)) = pending else {
+    let Some((grant, review, audit, epoch)) = pending else {
         return Ok(());
     };
     let result = async {
@@ -94,6 +100,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
             let (tx, rx) = oneshot::channel();
             review.pair.with_authority(&app.state::<Profiles>(), || {
                 state.access(|r, _| {
+                    r.check_activity(session, epoch)?;
                     grant_for(r, session, &request)?;
                     let slot = r.comparisons.get_mut(session).ok_or(CHANGED)?;
                     slot.open = Some(Open {
@@ -114,6 +121,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
                 .await
                 .is_ok_and(|reply| reply.is_ok());
             state.access(|r, _| {
+                r.check_activity(session, epoch)?;
                 let slot = r.comparisons.get_mut(session).ok_or(CHANGED)?;
                 if slot.open.as_ref().is_none_or(|o| o.id != request_id) {
                     return Err(CHANGED.into());
@@ -126,6 +134,7 @@ pub(in crate::mcp_clients) async fn invoke<R: Runtime>(
         validate(app, session, &grant, &review).await?;
         review.pair.with_authority(&app.state::<Profiles>(), || {
             state.access(|r, _| {
+                r.check_activity(session, epoch)?;
                 let g = grant_for(r, session, &request)?
                     .filter(|g| g.view.id == grant)
                     .ok_or(CHANGED)?;

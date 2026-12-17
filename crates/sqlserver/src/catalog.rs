@@ -1,4 +1,5 @@
 use crate::{Error, Kind, Limits, Session};
+mod ai_metadata;
 mod live_diagram;
 use datastratum_core::{Row, Value};
 use serde::Serialize;
@@ -34,7 +35,101 @@ pub struct CatalogColumn {
     pub scale: i32,
     pub nullable: bool,
 }
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CatalogServer {
+    server: String,
+    machine: String,
+    boot: String,
+    login: String,
+    sid: String,
+    encrypted: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CatalogDatabase {
+    pub name: String,
+    pub is_distributor: bool,
+    id: i32,
+    created: String,
+}
+
 impl Session {
+    /// Observe a running SQL Server instance without requiring DMV access.
+    /// The tempdb creation timestamp changes on restart and is normally visible
+    /// in sys.databases even to logins with limited database discovery.
+    pub async fn ai_catalog_server(&mut self) -> Result<CatalogServer, Error> {
+        let rows = self
+            .catalog_rows(
+                "SELECT CONVERT(nvarchar(256),SERVERPROPERTY('ServerName')),
+                    CONVERT(nvarchar(256),SERVERPROPERTY('ComputerNamePhysicalNetBIOS')),
+                    CONVERT(nvarchar(30),d.create_date,126),ORIGINAL_LOGIN(),
+                    CONVERT(varchar(172),SUSER_SID(),1)
+             FROM sys.databases AS d WHERE d.database_id=2 AND ORIGINAL_LOGIN()=SUSER_SNAME()",
+                1,
+            )
+            .await?;
+        let row = rows
+            .first()
+            .ok_or_else(|| Error::new(Kind::TargetChanged))?;
+        Ok(CatalogServer {
+            server: text(row, 0)?,
+            machine: text(row, 1)?,
+            boot: text(row, 2)?,
+            login: text(row, 3)?,
+            sid: text(row, 4)?,
+            encrypted: self.encrypted(),
+        })
+    }
+
+    pub async fn ai_catalog_databases(
+        &mut self,
+        exact: Option<&str>,
+    ) -> Result<Vec<CatalogDatabase>, Error> {
+        let filter = match exact {
+            Some(name) => {
+                let value = metadata_literal(name)?;
+                format!(
+                    " AND name COLLATE Latin1_General_100_BIN2={value} AND DATALENGTH(name)=DATALENGTH({value})"
+                )
+            }
+            None => String::new(),
+        };
+        let query = format!(
+            "SELECT TOP (1025) name,database_id,CONVERT(nvarchar(30),create_date,126),is_distributor
+            FROM sys.databases WHERE state=0 AND HAS_DBACCESS(name)=1{filter}
+            ORDER BY name COLLATE Latin1_General_100_BIN2,database_id"
+        );
+        self.catalog_rows(&query, 1025)
+            .await?
+            .iter()
+            .map(|row| {
+                let Some(Value::Bool(is_distributor)) = row.get(3) else {
+                    return Err(Error::new(Kind::UnsupportedType));
+                };
+                Ok(CatalogDatabase {
+                    name: text(row, 0)?,
+                    is_distributor: *is_distributor,
+                    id: number(row, 1)?,
+                    created: text(row, 2)?,
+                })
+            })
+            .collect()
+    }
+
+    pub async fn ai_catalog_can_list_databases(&mut self) -> Result<bool, Error> {
+        let rows = self
+            .catalog_rows(
+                "SELECT CONVERT(bit, CASE WHEN HAS_PERMS_BY_NAME(NULL,NULL,'VIEW ANY DATABASE')=1
+                         OR HAS_PERMS_BY_NAME(NULL,NULL,'ALTER ANY DATABASE')=1 THEN 1 ELSE 0 END)",
+                1,
+            )
+            .await?;
+        match rows.first().and_then(|row| row.first()) {
+            Some(Value::Bool(allowed)) => Ok(*allowed),
+            _ => Err(Error::new(Kind::UnsupportedType)),
+        }
+    }
     /// Live, accessible databases in a deterministic order, with one extra row
     /// for the caller to identify whether another page exists.
     pub async fn discover_databases(

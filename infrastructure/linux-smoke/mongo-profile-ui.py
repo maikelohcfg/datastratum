@@ -118,7 +118,7 @@ class Profile(pg.Surface):
         self.wait("original ObjectId, Int64, Decimal128 scale and subtype-128 binary", browser.canonical_document)
 
     def disconnect(self, name=PROFILE):
-        self.action("Open profile " + name)
+        self.edit_saved_profile(name)
         self.action("Disconnect")
         self.label("Session disconnected")
         self.action("Close connection setup")
@@ -181,11 +181,11 @@ class Profile(pg.Surface):
 
     def reconnected_check(self, saved, other_ca, keyring):
         self.launch()
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         self.label("Device credential attached")
         self.open_document()
         self.disconnect()
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         self.chooser(other_ca, hashlib.sha256(other_ca.read_bytes()).hexdigest())
         self.label("Entry needed for this target")
         self.action("Test connection")
@@ -194,7 +194,7 @@ class Profile(pg.Surface):
               "An unsaved trust edit changed the durable profile or keyring")
         self.action("Close connection setup")
         self.action("Discard changes")
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         self.open_document()
         self.disconnect()
         receipts = document_reads()
@@ -203,12 +203,12 @@ class Profile(pg.Surface):
         pg.progress("Reconnected through the stored CA after its source file moved and opened the same exact BSON on two independent leases")
 
     def stale_check(self, saved, keyring):
-        self.action("Open profile " + PROFILE)
+        self.edit_saved_profile(PROFILE)
         self.label("Profile revision 1")
         second = Profile(self.binary)
         try:
             second.launch()
-            second.action("Open profile " + PROFILE)
+            second.edit_saved_profile(PROFILE)
             second.field("Profile name", "profile-name", "Renamed MongoDB fixture")
             second.action("Save profile")
             second.label("Profile saved on this device")

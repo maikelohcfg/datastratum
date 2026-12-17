@@ -190,13 +190,51 @@ INSERT INTO fixture_grid_keyless VALUES (2,'%_'),(2,'%_'),(3,'%_'),(NULL,'%_'),(
 CREATE USER 'ds_grid_writer'@'%' IDENTIFIED BY '{secret}' REQUIRE SSL;
 GRANT SELECT,UPDATE,INSERT,DELETE ON {DATABASE}.* TO 'ds_grid_writer'@'%'
 """)
-            for width in (65, 129, 257):
+            for width in (69, 150, 300):
                 fields = [f"c{i} INT" for i in range(1, width - 2)]
                 fields += ["large_value LONGTEXT", "weight DOUBLE", "id BIGINT PRIMARY KEY"]
                 fixture._admin(f"""USE {DATABASE};
 CREATE TABLE fixture_wide_{width} ({', '.join(fields)}) ENGINE=InnoDB;
 INSERT INTO fixture_wide_{width} (c{width-3},large_value,weight,id)
 VALUES (7, REPEAT('x', 16000),1.5,9007199254740993),(8,'',1.0,9007199254740994);""")
+            fixture._admin(f"""USE {DATABASE};
+CREATE TABLE fixture_grid_pages(id INT PRIMARY KEY, label VARCHAR(20)) ENGINE=InnoDB;
+INSERT INTO fixture_grid_pages VALUES {', '.join(f"({index},'small')" for index in range(1, 1106))};
+CREATE TABLE fixture_grid_byte_pages(id INT PRIMARY KEY, payload BLOB) ENGINE=InnoDB;
+INSERT INTO fixture_grid_byte_pages VALUES {', '.join(f"({index},REPEAT(0xFF,16000))" for index in range(1, 173))};
+CREATE TABLE fixture_grid_large_row ({', '.join(f'body{index} BLOB' for index in range(48))}, id INT PRIMARY KEY) ENGINE=InnoDB;
+INSERT INTO fixture_grid_large_row VALUES ({', '.join("REPEAT(0xFF,16000)" for _ in range(48))},1);
+INSERT INTO fixture_grid_large_row (id) VALUES (2);""")
+            sparse_columns = ["id INT PRIMARY KEY"]
+            for prefix, count, sql_type in (("units", 35, "INT"), ("label", 17, "VARCHAR(255)"),
+                                            ("scheduled", 9, "DATETIME(6)"), ("body", 5, "LONGTEXT"),
+                                            ("attributes", 2, "JSON")):
+                sparse_columns.extend(f"{prefix}{index} {sql_type}" for index in range(1, count + 1))
+            fixture._admin(f"""USE {DATABASE};
+CREATE TABLE fixture_grid_sparse ({', '.join(sparse_columns)}) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;""")
+            for start_id in range(1, 2308, 400):
+                rows = []
+                for index in range(start_id, min(start_id + 400, 2308)):
+                    units = str(index % 17) if index % 2 == 0 else "NULL"
+                    label = f"'fixture {index:04d}'"
+                    code = f"'group {index % 10}'" if index % 3 == 0 else "NULL"
+                    scheduled = "'2025-11-18 09:35:00.123456'" if index % 3 == 0 else "NULL"
+                    body = "REPEAT('booking note ',80)" if index % 4 == 0 else "NULL"
+                    attributes = f"JSON_OBJECT('sequence',{index})" if index % 5 == 0 else "NULL"
+                    rows.append(f"({index},{units},{label},{code},{scheduled},{body},{attributes})")
+                values = ", ".join(rows)
+                fixture._admin(f"""USE {DATABASE};
+INSERT INTO fixture_grid_sparse (id,units1,label1,label2,scheduled1,body1,attributes1) VALUES {values};""")
+            fixture._admin(f"""USE {DATABASE};
+CREATE TABLE fixture_sort LIKE fixture_grid_sparse;
+ALTER TABLE fixture_sort MODIFY id BIGINT UNSIGNED NOT NULL, CHANGE scheduled1 created DATETIME(6);
+SET SESSION sql_mode='';
+INSERT INTO fixture_sort (id,label1,created,body1,attributes1)
+SELECT 18446744073709549308 + id,label1,
+  CASE MOD(id,5) WHEN 0 THEN NULL WHEN 1 THEN '0000-00-00 00:00:00.000000'
+    ELSE TIMESTAMPADD(SECOND,id DIV 7,'2024-03-01 00:00:00.123456') END,
+  body1,attributes1 FROM fixture_grid_sparse;
+""")
             fields = ", ".join(f"c{i} INT" for i in range(1, 67))
             fixture._admin(f"""USE {DATABASE};
 CREATE TABLE fixture_wide_keyless ({fields}) ENGINE=InnoDB;
@@ -204,6 +242,10 @@ INSERT INTO fixture_wide_keyless (c66) VALUES (1),(2);""")
             env = {**os.environ, "DS_TABLE_ROOT": temp, "DS_TABLE_FAMILY": family,
                    "DS_TABLE_PORT": str(proxy.server_address[1])}
             subprocess.run([binary, "--ignored", "--exact", "keyless_grid_browses_filters_and_sorts_duplicate_rows"], env=env, check=True)
+            subprocess.run([binary, "--ignored", "--exact", "wide_datetime_sort", "--nocapture"], env=env, check=True)
+            assert fixture._admin("""SELECT COUNT(*) FROM mysql.general_log
+WHERE command_type='Execute' AND SUBSTRING_INDEX(user_host,'[',1)='ds_profile_reader'
+AND argument LIKE 'SELECT /* datastratum_table_sort_keys */ %'""") == ["6"]
             with subprocess.Popen([binary, "--ignored", "--exact", "grid_batch_data", "--nocapture"], env=env) as child:
                 try:
                     wait_for(child, (root / "grid_conflict").exists, "grid conflict")

@@ -350,7 +350,7 @@ async fn filters_limits_conflict_lookup_ddl_drift_and_column_privileges() {
             Some(Value::Bool(true)),
         )]),
         query(0),
-        query(501),
+        query(1001),
     ] {
         assert!(t.page(&mut s, &invalid, None).await.is_err());
     }
@@ -450,6 +450,41 @@ async fn byte_bounded_continuation_and_dropped_read_retires_its_session() {
     let ns = schema(&mut s).await;
     let table = Table::describe(&mut s, &ns, "wide").await.unwrap();
     let q = query(100);
+    let filtered = TableQuery {
+        filters: vec![criterion(1, FilterOperator::Gt, Some(integer(6)))],
+        ..q.clone()
+    };
+    assert_eq!(
+        table
+            .count(&mut s, &filtered, tokio::sync::watch::channel(false).1)
+            .await
+            .unwrap(),
+        30
+    );
+    let seek = table
+        .page_window(&mut s, &filtered, None, Some(25), 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        seek.rows
+            .iter()
+            .map(|row| row.values[0].clone())
+            .collect::<Vec<_>>(),
+        [integer(32), integer(33), integer(34)]
+    );
+    let continuation = table
+        .page_window(&mut s, &filtered, seek.next.as_ref(), None, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        continuation
+            .rows
+            .iter()
+            .map(|row| row.values[0].clone())
+            .collect::<Vec<_>>(),
+        [integer(35), integer(36)]
+    );
+    assert!(!continuation.has_more);
     let mut cursor = None;
     let mut next_id = 1;
     loop {
@@ -474,6 +509,16 @@ async fn byte_bounded_continuation_and_dropped_read_retires_its_session() {
     let slow = Table::describe(&mut s, &ns, "slow_table_browse")
         .await
         .unwrap();
+    let (cancel, receive) = tokio::sync::watch::channel(false);
+    let q = query(1);
+    let (count, ()) = tokio::join!(slow.count(&mut s, &q, receive), async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        cancel.send(true).unwrap();
+    });
+    assert!(
+        matches!(count, Err(TableError::Native(err)) if err.operation_state() == datastratum_core::OperationState::Cancelled)
+    );
+    assert_eq!(s.transaction_status(), TransactionStatus::Idle);
     assert!(
         tokio::time::timeout(
             Duration::from_millis(100),
@@ -687,5 +732,83 @@ async fn grid_literal_contains_and_enum_edits() {
         sql(&mut s, "SELECT priority::text FROM grid_enum WHERE id=1").await[0],
         [Value::Text("done".into())]
     );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn table_data_reads_300_columns_and_pages_up_to_1000_rows() {
+    use datastratum_postgres::table::changes::{ApplyOutcome, Change, FieldEdit, apply, prepare};
+
+    let mut s = session().await;
+    let columns = (1..=299)
+        .map(|i| format!("c{i} integer"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sql(
+        &mut s,
+        &format!("CREATE TEMP TABLE wide_grid ({columns}, id integer PRIMARY KEY)"),
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO wide_grid (c299,id) SELECT i,i FROM generate_series(1,450) AS g(i)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE compact_grid (id integer PRIMARY KEY)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO compact_grid SELECT i FROM generate_series(1,1105) AS g(i)",
+    )
+    .await;
+    let ns = schema(&mut s).await;
+    let table = Table::describe(&mut s, &ns, "wide_grid").await.unwrap();
+    let large = query(1000);
+    let first = table.page(&mut s, &large, None).await.unwrap();
+    assert_eq!(table.visible_columns().count(), 300);
+    assert_eq!(first.rows[0].values[299], integer(1));
+    assert!(first.rows.len() < 450 && first.has_more);
+    let next = table
+        .page(&mut s, &large, first.next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        next.rows[0].values[299],
+        integer(first.rows.len() as i64 + 1)
+    );
+    let reviewed = prepare(
+        &s,
+        &table,
+        vec![Change::Update {
+            original: first.rows[0].identity.clone().unwrap(),
+            fields: vec![FieldEdit {
+                column: "c299".into(),
+                value: Some("999".into()),
+            }],
+        }],
+    )
+    .unwrap();
+    assert!(matches!(apply(&mut s, reviewed, |_| ready(true)).await,
+        ApplyOutcome::Committed { affected } if affected == vec![1]));
+    assert_eq!(
+        sql(&mut s, "SELECT c299 FROM wide_grid WHERE id=1").await[0][0],
+        integer(999)
+    );
+
+    let compact = Table::describe(&mut s, &ns, "compact_grid").await.unwrap();
+    for limit in [25, 50, 100, 250, 500, 1000] {
+        let query = query(limit);
+        let first = compact.page(&mut s, &query, None).await.unwrap();
+        assert_eq!(first.rows.len(), usize::from(limit));
+        let next = compact
+            .page(&mut s, &query, first.next.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(next.rows[0].values[0], integer(i64::from(limit) + 1));
+    }
     s.close().await.unwrap();
 }

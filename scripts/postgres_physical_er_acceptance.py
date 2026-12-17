@@ -180,6 +180,7 @@ def walk(root, db, command, env, password=None):
         ["contains", "Unavailable in snapshot"],
         ["checkpoint", "limited"],
         ["offline"],
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         ["contains", "Limited visibility"],
         ["press", "Open physical diagram"],

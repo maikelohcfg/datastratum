@@ -1,5 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import { useState, type FormEvent } from "react";
 import type {
   TableDataInfo,
   TableEditRequest,
@@ -8,60 +7,11 @@ import type {
   Value,
 } from "../../../packages/contracts/src/index";
 import { GridValueInput, type GridValueKind } from "./grid-edit-controls";
-import { Icon } from "./icons";
-import { actionNames, identityLabel, postgresInput, textLabel, valueLabel } from "./table-values";
+import { GridInsertForm } from "./grid-insert-form";
+import { TableDialog } from "./table-dialog";
+import { identityLabel, postgresInput, valueLabel } from "./table-values";
 
-export function TableDialog({
-  title,
-  subtitle,
-  children,
-  footer,
-  close,
-  compact = false,
-  className = "",
-}: {
-  title: string;
-  subtitle?: string;
-  children: ReactNode;
-  footer: ReactNode;
-  close: () => void;
-  compact?: boolean;
-  className?: string;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const previous = document.activeElement,
-      node = ref.current!;
-    node.showModal();
-    return () => {
-      node.close();
-      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-    };
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      aria-label={title}
-      className={["td-dialog", compact ? "td-compact" : "", className].filter(Boolean).join(" ")}
-      onCancel={e => {
-        e.preventDefault();
-        close();
-      }}
-    >
-      <header>
-        <div>
-          <h2>{title}</h2>
-          {subtitle && <p>{subtitle}</p>}
-        </div>
-        <button className="td-icon" aria-label="Close dialog" onClick={close}>
-          <Icon name="close" />
-        </button>
-      </header>
-      <div className="td-dialog-content">{children}</div>
-      <footer>{footer}</footer>
-    </dialog>
-  );
-}
+export { TableDialog } from "./table-dialog";
 
 export type EditFormState = {
   kind: "insert" | "update";
@@ -90,8 +40,21 @@ export function RowForm({
   formatValue?: (value: Value) => string | null;
   valueKind?: (column: TableDataInfo["columns"][number]) => GridValueKind;
 }) {
-  const insert = form.kind === "insert";
-  const editable = table.columns.filter(c => !c.generated && (insert ? c.insertable : c.updatable));
+  if (form.kind === "insert") {
+    const columns = table.columns.filter(column => !column.generated && column.insertable).map(column => ({
+      ...column, hasDefault: column.hasDefault || column.identity, options: column.enumOptions,
+      kind: valueKind?.(column) ?? (column.enumOptions ? "enum" as const : undefined),
+    }));
+    return <GridInsertForm columns={columns} subtitle={table.schema + "." + table.name}
+      initialFields={form.staged?.fields} busy={busy} problem={problem} close={close}
+      save={fields => save({ kind: "insert", changeId: form.id, fields, defaultValues: fields.length === 0 })}/>;
+  }
+  return <UpdateRowForm table={table} form={form} busy={busy} problem={problem} save={save} close={close}
+    formatValue={formatValue} valueKind={valueKind}/>;
+}
+
+function UpdateRowForm({table, form, busy, problem, save, close, formatValue = postgresInput, valueKind}: Parameters<typeof RowForm>[0]) {
+  const editable = table.columns.filter(c => !c.generated && c.updatable);
   const [values, setValues] = useState<Map<number, FieldInput>>(() => {
     const result = new Map<number, FieldInput>();
     for (const c of editable) {
@@ -101,9 +64,7 @@ export function RowForm({
     }
     return result;
   });
-  const [part, setPart] = useState(0),
-    [defaults, setDefaults] = useState(form.staged?.defaultValues ?? false),
-    [validation, setValidation] = useState("");
+  const [part, setPart] = useState(0), [validation, setValidation] = useState("");
   const cap = 12,
     groups = Math.max(1, Math.ceil(editable.length / cap));
   const original = (n: number) => form.original?.[table.columns.findIndex(c => c.number === n)];
@@ -119,25 +80,17 @@ export function RowForm({
       const f = inputFor(c.number);
       return f.mode === "skip" ? [] : [{ column: c.number, value: f.mode === "null" ? null : f.text }];
     });
-    if (!fields.length && !(insert && defaults)) {
-      setValidation(
-        insert
-          ? "Enter a field value or choose database defaults for the entire row."
-          : "Choose at least one field to update."
-      );
+    if (!fields.length) {
+      setValidation("Choose at least one field to update.");
       return;
     }
-    await save(
-      insert
-        ? { kind: "insert", changeId: form.id, fields, defaultValues: !fields.length && defaults }
-        : { kind: "update", rowId: form.id, fields }
-    );
+    await save({ kind: "update", rowId: form.id, fields });
   }
   return (
     <TableDialog
       compact
-      title={insert ? "Insert row" : "Edit row"}
-      subtitle={table.schema + "." + table.name + (insert ? "" : " · " + identityLabel(table, form.original))}
+      title="Edit row"
+      subtitle={table.schema + "." + table.name + " · " + identityLabel(table, form.original)}
       close={close}
       footer={
         <>
@@ -145,7 +98,7 @@ export function RowForm({
             Cancel
           </button>
           <button className="td-primary" type="submit" form={"row-form-" + table.tabId} disabled={busy}>
-            {insert ? "Stage insert" : "Stage update"}
+            Stage update
           </button>
         </>
       }
@@ -176,9 +129,7 @@ export function RowForm({
                     });
                   }}
                 >
-                  <option value="skip">
-                    {insert ? (c.hasDefault || c.identity ? "Use database default" : "Omit field") : "Keep original"}
-                  </option>
+                  <option value="skip">Keep original</option>
                   <option value="value">Value</option>
                   {c.nullable && <option value="null">SQL NULL</option>}
                 </select>
@@ -215,12 +166,6 @@ export function RowForm({
               Next fields
             </button>
           </div>
-        )}
-        {insert && (
-          <label className="td-choice">
-            <input type="checkbox" checked={defaults} onChange={e => setDefaults(e.target.checked)} /> Allow DEFAULT
-            VALUES when every field is omitted
-          </label>
         )}
         {(validation || problem) && (
           <p className="td-form-error" role="alert">

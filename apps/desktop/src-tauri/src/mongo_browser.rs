@@ -671,6 +671,91 @@ impl MongoBrowser {
         self.held().has_active(profile)
     }
 
+    /// Capture the established browser identity without opening a catalog socket or a vault item.
+    pub(crate) async fn ai_catalog_binding(
+        &self,
+        session_id: &str,
+    ) -> Option<(WorkbenchTarget, Profiles, Uuid, String)> {
+        let connected = match &*self.lock().await {
+            Status::Connected(current) if current.target.session_id == session_id => {
+                current.clone()
+            }
+            _ => return None,
+        };
+        connected.ensure_open().ok()?;
+        let client = connected.client.lock().await;
+        let client = client.as_ref()?;
+        Some((
+            connected.target.clone(),
+            connected.profile.as_ref()?.0.clone(),
+            client.identity(),
+            client.database_user().to_owned(),
+        ))
+    }
+
+    pub(crate) async fn open_ai_catalog(
+        &self,
+        session_id: &str,
+        native: Uuid,
+    ) -> Result<datastratum_mongodb::movement::Independent, String> {
+        let connected = self
+            .connection(session_id)
+            .await
+            .map_err(|error| error.message)?;
+        let client = connected.client.lock().await;
+        let current = client
+            .as_ref()
+            .filter(|client| client.identity() == native)
+            .ok_or_else(|| stale().message)?;
+        connected.ensure_open().map_err(|error| error.message)?;
+        current
+            .movement_verifier()
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn open_ai_database_catalog(
+        &self,
+        session_id: &str,
+        native: Uuid,
+        database: &str,
+    ) -> Result<datastratum_mongodb::movement::Independent, String> {
+        let connected = self
+            .connection(session_id)
+            .await
+            .map_err(|error| error.message)?;
+        let client = connected.client.lock().await;
+        let current = client
+            .as_ref()
+            .filter(|client| client.identity() == native)
+            .ok_or_else(|| stale().message)?;
+        connected.ensure_open().map_err(|error| error.message)?;
+        current
+            .movement_verifier_for_database(database)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) async fn lock_ai_catalog<'a>(
+        &'a self,
+        target: &WorkbenchTarget,
+        native: Uuid,
+    ) -> Result<impl Send + 'a + use<'a>, String> {
+        let state = self.lock().await;
+        let connected = match &*state {
+            Status::Connected(current) if current.target == *target => current,
+            _ => return Err(stale().message),
+        };
+        let client = connected.client.lock().await;
+        if client
+            .as_ref()
+            .is_none_or(|client| client.identity() != native)
+        {
+            return Err(stale().message);
+        }
+        connected.ensure_open().map_err(|error| error.message)?;
+        drop(client);
+        Ok(state)
+    }
+
     pub async fn connect_saved(
         &self,
         client: MongoConnection,

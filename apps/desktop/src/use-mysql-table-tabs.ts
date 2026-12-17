@@ -3,8 +3,8 @@ import type { EditorCloseError, MysqlCatalogSource, MysqlTableSnapshot } from ".
 import { mysqlObjects, type SourceStatus } from "./mysql-catalog-data";
 import { checkedTable, dataError, mysqlTable } from "./mysql-table-native";
 
-type Document = { snapshot: MysqlTableSnapshot; atRisk: boolean };
-type Opening = { id: string; name: string; pageId: string; freshFrom?: string; explorerAfter?: string | null; explorerSearch?:string; exact?:boolean };
+type Document = { snapshot: MysqlTableSnapshot; atRisk: boolean; busy: boolean };
+type Opening = { id: string; name: string; pageId: string; freshFrom?: string; explorerAfter?: string | null; explorerSearch?:string; exact?:boolean; expectedType?:string; available?:()=>boolean };
 
 export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStatus, panel: string, show: (id: string) => void, selectedPage?: string, selectedName?: string) {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -25,8 +25,9 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
     };
   }, [source]);
   async function open(request: Opening) {
-    if (inFlight.current || status !== "active") return;
-    const existing = !request.freshFrom && documents.find(doc => doc.snapshot.objectName === request.name &&
+    if (inFlight.current || status !== "active" || request.available?.() === false) return;
+    const existing = !request.freshFrom && !request.expectedType && documents.find(doc => doc.snapshot.objectName === request.name &&
+      doc.snapshot.readError?.kind !== "closed" &&
       !["archived", "outcome_unknown"].includes(doc.snapshot.receipt?.state ?? ""));
     if (existing) { show(existing.snapshot.dataId); return; }
     inFlight.current = true; setBusy(true); setError(""); setRetry(null);
@@ -37,8 +38,8 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
         let after = request.explorerAfter;
         while (true) {
           const page = await mysqlObjects(source, after, undefined, request.explorerSearch, "open");
-          if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current) return;
-          if (page.objects.some(object => object.name === request.name)) {
+          if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current || request.available?.() === false) return;
+          if (page.objects.some(object => object.name === request.name && (!request.expectedType || object.objectType === request.expectedType))) {
             request = { ...request, pageId: page.pageId };
             break;
           }
@@ -50,17 +51,17 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
         : await mysqlTable.open(source, request.pageId, request.name, request.id);
       const snapshot = checkedTable(response, source, request.name);
       const changed = !request.freshFrom && request.explorerAfter === undefined && (latest.current.selectedPage !== request.pageId || latest.current.selectedName !== request.name);
-      if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current || changed || document.querySelector("dialog[open]")) {
+      if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current || request.available?.() === false || changed || document.querySelector("dialog[open]")) {
         await mysqlTable.close({ source, dataId:snapshot.dataId }); return;
       }
-      setDocuments(docs => docs.some(doc => doc.snapshot.dataId === snapshot.dataId) ? docs : [...docs, {snapshot, atRisk:false}]);
+      setDocuments(docs => docs.some(doc => doc.snapshot.dataId === snapshot.dataId) ? docs : [...docs, {snapshot, atRisk:false, busy:false}]);
       latest.current.show(snapshot.dataId);
     } catch (cause) {
       if (mounted.current && issued === sequence.current) { setError(dataError(cause)); setRetry(request); }
     } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
   }
   async function close(doc: Document) {
-    if (inFlight.current) return;
+    if (inFlight.current || latest.current.documents.find(item=>item.snapshot.dataId===doc.snapshot.dataId)?.busy) return;
     setToClose(null); setBusy(true); inFlight.current = true; setError(""); setRetry(null);
     function remove() {
       setDocuments(list => list.filter(item => item.snapshot.dataId !== doc.snapshot.dataId));
@@ -76,21 +77,23 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
     }
     finally { inFlight.current = false; if (mounted.current) setBusy(false); }
   }
-  const update = useCallback((snapshot: MysqlTableSnapshot, atRisk: boolean) => {
+  const update = useCallback((snapshot: MysqlTableSnapshot, atRisk: boolean, busy: boolean) => {
     setDocuments(list => {
       const current = list.find(doc => doc.snapshot.dataId === snapshot.dataId);
-      if (!current || (snapshot === current.snapshot && atRisk === current.atRisk)) return list;
-      return list.map(doc => doc === current ? {snapshot, atRisk} : doc);
+      if (!current || (snapshot === current.snapshot && atRisk === current.atRisk && busy === current.busy)) return list;
+      return list.map(doc => doc === current ? {snapshot, atRisk, busy} : doc);
     });
   }, []);
   return { documents, error, busy, toClose, close, update, cancelClose:() => setToClose(null),
     open:(pageId:string, name:string) => open(retry?.name === name && retry.pageId === pageId ? retry : {id:crypto.randomUUID(), name, pageId}),
+    openReviewed:(name:string, expectedType:string, available:()=>boolean) => open({id:crypto.randomUUID(), name, pageId:"", explorerAfter:null,
+      explorerSearch:name, exact:true, expectedType, available}),
     openNamed:(name:string) => open({id:crypto.randomUUID(), name, pageId:"", explorerAfter:null, explorerSearch:name, exact:true}),
     openExplorer:(after:string|null, name:string, search:string) => open(retry?.explorerAfter === after && retry.name === name && retry.explorerSearch === search ? retry
       : {id:crypto.randomUUID(), name, pageId:"", explorerAfter:after, explorerSearch:search}),
     fresh:(snapshot:MysqlTableSnapshot) => open({id:crypto.randomUUID(), name:snapshot.objectName, pageId:"", freshFrom:snapshot.dataId}),
     retry:retry ? () => open(retry) : null,
-    askClose:(doc:Document) => { if (!inFlight.current) { if (doc.atRisk) setToClose(doc); else void close(doc); } },
+    askClose:(doc:Document) => { if (!inFlight.current && !doc.busy) { if (doc.atRisk) setToClose(doc); else void close(doc); } },
     atRisk:busy || documents.some(doc => doc.atRisk),
   };
 }

@@ -32,6 +32,7 @@ type Navigation = {
   parentWorkspace: (key: string) => string;
   notice: (message: string) => void;
   clearReveal: () => void;
+  browse?: { workspace: string; sessionId: string; serial: number } | null;
 };
 const ExplorerNavigation = createContext<Navigation | null>(null);
 
@@ -112,16 +113,31 @@ function PageStatus({ page, empty, partial, more, auto = false }: {
   </>;
 }
 
-function Branch({ name, icon, open, toggle, children, meta, actions, current, menu }: {
+function Branch({ name, icon, open, toggle, children, meta, actions, current, menu, anchorRef }: {
   name: string; icon: IconName; open: boolean; toggle: () => void; children?: ReactNode;
   meta?: string; actions?: ReactNode; current?: boolean; menu?: ExplorerMenuItem[];
+  anchorRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const anchor = <button className="tree-line" aria-expanded={open} aria-current={current ? "true" : undefined} onClick={toggle}>
+  const anchor = <button ref={anchorRef} className="tree-line" aria-expanded={open} aria-current={current ? "true" : undefined} onClick={toggle}>
       <Icon name="chevron" className="branch-arrow"/><Icon name={icon}/>
       <span className="explorer-node-label"><bdi>{catalogText(name).text}</bdi>{meta && <small>{meta}</small>}</span>
     </button>;
   return <li><div className="explorer-line">{menu?.length ? <ExplorerActionMenu anchor={anchor} label={"Actions for " + catalogText(name).text} items={menu}/> : anchor}{actions}
   </div>{children}</li>;
+}
+
+function useBrowseBranch(browse: Navigation["browse"], expand: () => void) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!browse) return;
+    expand();
+    const frame = requestAnimationFrame(() => {
+      anchor.current?.scrollIntoView({ block: "nearest" });
+      anchor.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [browse?.serial]);
+  return anchor;
 }
 
 function Action({ icon, children, run, label }: { icon: IconName; children: ReactNode; run: () => void; label?: string }) {
@@ -236,10 +252,12 @@ function useReachObject<T>(reveal: ExplorerReveal | null, page: ReturnType<typeo
 
 function SchemaBranch({ source, schema, dispatch, select }: { source: DatabaseSource; schema: string; dispatch: Dispatch; select: Select }) {
   const { reveal } = useObjectNavigation(source.workspace, source.target.sessionId, schema);
+  const browse = useContext(ExplorerNavigation)?.browse;
+  const browseDefault = browse?.workspace === source.workspace && browse.sessionId === source.target.sessionId && schema === source.target.schema;
   const launchDefault = !!source.target.environmentLaunched && schema === source.target.schema;
   const [open, setOpen] = useState(launchDefault);
   const [visited, setVisited] = useState(launchDefault);
-  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
+  useLayoutEffect(() => { if (reveal || browseDefault) { setVisited(true); setOpen(true); } }, [reveal?.serial, browseDefault && browse?.serial]);
   return <Branch name={schema} icon="schema" open={open} toggle={() => {
     select({ workspace: source.workspace, sessionId: source.target.sessionId, query: true, label: source.target.connectionName + " / " + source.target.database });
     setVisited(true); setOpen(value => !value);
@@ -456,6 +474,8 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
   const [heldSource, setSource] = useState<DatabaseSource | null>(name === server.target.database ? server : null);
   const candidate = known ?? heldSource;
   const source = candidate && navigation.sessionAvailable(candidate.workspace, candidate.target.sessionId) ? candidate : null;
+  const browse = source && navigation.browse?.workspace === source.workspace && navigation.browse.sessionId === source.target.sessionId ? navigation.browse : null;
+  const anchor = useBrowseBranch(browse, () => { setVisited(true); setOpen(true); });
   useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -482,7 +502,7 @@ function DatabaseBranch({ server, name, connect, dispatch, select, reserveSelect
     }
   }
   useEffect(() => { if (initiallyOpen) { setVisited(true); setOpen(true); void admit(); } }, [initiallyOpen]);
-  return <Branch name={keyFamily(server.target.engine) ? "Database " + name : name} icon="database" open={open}
+  return <Branch name={keyFamily(server.target.engine) ? "Database " + name : name} icon="database" open={open} anchorRef={anchor}
     current={!!source && current === source.workspace}
     menu={source ? [{ label: "Transfer data…", icon: "activity",
       run: () => dispatch(source.workspace, { kind: "transfer-database", sessionId: source.target.sessionId }) },
@@ -534,49 +554,40 @@ function ServerDatabases({ server, connect, dispatch, select, reserveSelection, 
   </ul>;
 }
 
-function ConnectedServer({ source, connect, dispatch, select, reserveSelection, current, profile, close, newWindow }: {
+function ConnectedServer({ source, connect, dispatch, select, reserveSelection, current, expand, menu, close }: {
   source: DatabaseSource; connect: (source: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; select: Select; reserveSelection: ReserveSelection; current: string | null;
-  profile: () => void; close: (scope: string) => void; newWindow?: () => void;
+  expand?: { workspace: string; sessionId: string }; menu: ExplorerMenuItem[]; close: (scope: string) => void;
 }) {
   const navigation = useContext(ExplorerNavigation)!;
   const reveal = navigation.reveal && navigation.parentWorkspace(navigation.reveal.workspace) === source.workspace ? navigation.reveal : null;
-  const [open, setOpen] = useState(source.target.environmentLaunched || !!reveal);
-  const [visited, setVisited] = useState(source.target.environmentLaunched || !!reveal);
-  useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
+  const browse = navigation.browse && navigation.parentWorkspace(navigation.browse.workspace) === source.workspace ? navigation.browse : null;
+  const [open, setOpen] = useState(source.target.environmentLaunched || !!reveal || !!expand);
+  const [visited, setVisited] = useState(source.target.environmentLaunched || !!reveal || !!expand);
+  useLayoutEffect(() => { if (reveal || expand || browse) { setVisited(true); setOpen(true); } }, [reveal?.serial, expand, browse?.serial]);
   const { workspace, target } = source;
   return <Branch name={target.connectionName} icon="server" open={open}
     meta={`${target.engine} · ${target.environment} · Connected`} toggle={() => {
       select({ workspace, sessionId: target.sessionId, query: !!target.database && !keyFamily(target.engine) && target.engine !== "MongoDB",
         label: target.connectionName + " / " + target.database });
       setVisited(true); setOpen(value => !value);
-    }} actions={<details className="explorer-actions" onClick={event=>{
-      if(!(event.target instanceof Element) || !event.target.closest(".explorer-menu button"))return;
-      event.currentTarget.open=false;
-      event.currentTarget.querySelector("summary")?.focus({preventScroll:true});
-    }} onKeyDown={event=>{
-      if(event.key!=="Escape" || !event.currentTarget.open)return;
-      event.preventDefault();event.stopPropagation();event.currentTarget.open=false;
-      event.currentTarget.querySelector("summary")?.focus({preventScroll:true});
-    }}><summary className="icon-button" aria-label={"Actions for " + target.connectionName}>⋯</summary>
-      <div className="explorer-menu">
-        {mysqlFamily(target.engine) && <button onClick={() => dispatch(workspace, { kind: "receipt" })}><Icon name="plug"/>{target.database ? "Connection details" : "Server connection"}</button>}
-        {!target.environmentLaunched && <button onClick={profile}><Icon name="edit"/>Connection profile</button>}
-        {newWindow && <button onClick={newWindow}><Icon name="external"/>Open in New Window</button>}
-        <button onClick={() => close(workspace)}><Icon name="plug"/>Disconnect</button>
-      </div></details>}>
+    }} menu={menu}>
     {visited && <ServerDatabases server={source} connect={connect} dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} hidden={!open} close={close}/>}
   </Branch>;
 }
 
-function SavedServer({ profile, open, newWindow }: { profile: ProfileSummary; open: () => void; newWindow: () => void }) {
+function SavedServer({ profile, connect, menu, connecting, atLimit }: {
+  profile: ProfileSummary; connect: () => void; menu: ExplorerMenuItem[]; connecting: boolean; atLimit: boolean;
+}) {
+  const state = connecting ? "Connecting…" : atLimit ? "Workspace limit reached" : "Connect";
   return <li className="explorer-line">
-    <button className="tree-line" aria-label={"Open profile " + profile.fields.name} onClick={open}>
-      <Icon name="server"/><span className="explorer-node-label"><bdi>{catalogText(profile.fields.name).text}</bdi>
-        <small>{engineLabels[profileEngine(profile.fields)]} · {environmentLabels[profile.fields.environment]} · Disconnected</small></span>
-    </button>
-    <button className="icon-button explorer-node-action" aria-label={`Open ${profile.fields.name} in New Window`}
-      title="Open in New Window" onClick={newWindow}><Icon name="external"/></button>
+    <ExplorerActionMenu label={"Actions for " + profile.fields.name} items={menu} anchor={
+      <button className="tree-line saved-server-line" aria-label={"Connect to " + profile.fields.name} aria-disabled={connecting || atLimit || undefined}
+        onClick={() => { if (!connecting && !atLimit) connect(); }}>
+        <Icon name="server"/><span className="explorer-node-label"><bdi>{catalogText(profile.fields.name).text}</bdi>
+          <small>{engineLabels[profileEngine(profile.fields)]} · {environmentLabels[profile.fields.environment]}</small>
+          <small className="saved-server-action">{state}</small></span>
+      </button>}/>
   </li>;
 }
 
@@ -613,14 +624,17 @@ function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string;
 function LocalSource({ source, dispatch, select, close }: { source: Source; dispatch: Dispatch; select: Select; close: () => void }) {
   const { context, workspace } = source;
   const hasSession = context.state === "sqlite" || context.state === "duckdb";
+  const browse = useContext(ExplorerNavigation)?.browse;
   const { reveal, current, notice } = useObjectNavigation(workspace, hasSession ? context.receipt.sessionId : "");
   const [open, setOpen] = useState(!!reveal);
   const [visited, setVisited] = useState(!!reveal);
+  const anchor = useBrowseBranch(hasSession && browse?.workspace === workspace && browse.sessionId === context.receipt.sessionId ? browse : null,
+    () => { setVisited(true); setOpen(true); });
   useLayoutEffect(() => { if (reveal) { setVisited(true); setOpen(true); } }, [reveal?.serial]);
   if (context.state !== "sqlite" && context.state !== "sqlite_closed" && context.state !== "duckdb" && context.state !== "duckdb_closed" && context.state !== "analytics") return null;
   const live = context.state === "sqlite" || context.state === "duckdb" || context.state === "analytics";
   const name = context.state === "analytics" ? "Local analytics" : context.receipt.name;
-  return <Branch name={name} icon="file" open={open} meta={live ? "Open" : "Closed"} toggle={() => {
+  return <Branch name={name} icon="file" open={open} anchorRef={anchor} meta={live ? "Open" : "Closed"} toggle={() => {
     const query = context.state === "sqlite" || context.state === "duckdb" && !context.receipt.writable;
     select(hasSession ? { workspace, sessionId: context.receipt.sessionId, query, label: name } : null);
     setVisited(true); setOpen(value => !value);
@@ -651,10 +665,14 @@ function LocalSource({ source, dispatch, select, close }: { source: Source; disp
   </Branch>;
 }
 
-export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, utilities, hidden, atLimit, openTransfer, ...navigation }: {
+export function Explorer({ sources, profiles, connect, dispatch, close, openWindow, hidden, atLimit, openTransfer,
+  selectedConnection, connecting, connectProfile, renameProfile, removeProfile, ...navigation }: {
   sources: Source[]; profiles: ExplorerProfiles; connect: (server: DatabaseSource, name: string) => Promise<DatabaseSource>;
   dispatch: Dispatch; close: (workspace: string) => void; openWindow: (profile: string) => void;
-  utilities: (action: ExplorerAction) => void; hidden: boolean; atLimit: boolean; openTransfer: () => void;
+  hidden: boolean; atLimit: boolean; openTransfer: () => void;
+  selectedConnection: { workspace: string; sessionId: string } | null;
+  connecting: ReadonlySet<string>;
+  connectProfile: (profile: ProfileSummary) => void; renameProfile: (profile: ProfileSummary) => void; removeProfile: (profile: ProfileSummary) => void;
 } & Navigation) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const selectionTicket = useRef(0);
@@ -669,8 +687,25 @@ export function Explorer({ sources, profiles, connect, dispatch, close, openWind
   const valid = selection && navigation.sessionAvailable(selection.workspace, selection.sessionId);
   const chosen = valid && selection.query ? selection : null;
   useLayoutEffect(() => { if (selection && !valid) setSelection(null); }, [selection, valid]);
+  useLayoutEffect(() => {
+    const source = navigation.liveDatabases.find(({ workspace, target }) => workspace === selectedConnection?.workspace
+      && target.sessionId === selectedConnection?.sessionId);
+    if (!source?.target.database) return;
+    const { workspace, target } = source;
+    select({ workspace, sessionId: target.sessionId, query: !keyFamily(target.engine) && target.engine !== "MongoDB",
+      label: target.connectionName + " / " + target.database });
+  }, [selectedConnection]);
   const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
   const current = valid ? selection.workspace : null;
+  function profileMenu(id: string, profile: ProfileSummary | undefined, active: boolean): ExplorerMenuItem[] {
+    const disabledReason = active ? "Disconnect first" : !profile ? "Reload saved profiles" : connecting.has(id) ? "Connecting…" : undefined;
+    return [
+      { label: "Edit profile…", icon: "edit", run: () => profiles.open(id) },
+      { label: "Rename…", icon: "edit", run: () => { if (profile) renameProfile(profile); }, disabledReason },
+      { label: "Open in New Window", icon: "external", run: () => openWindow(id) },
+      { label: "Remove saved connection…", icon: "trash", run: () => { if (profile) removeProfile(profile); }, disabledReason },
+    ];
+  }
   return <ExplorerNavigation.Provider value={navigation}><aside id="window-explorer" className="window-explorer" aria-label="Explorer" hidden={hidden}>
     <div className="side-heading"><h1>Explorer</h1><div className="side-actions">
       <button className="icon-button" aria-label="New SQL for selected database" disabled={!chosen}
@@ -682,22 +717,23 @@ export function Explorer({ sources, profiles, connect, dispatch, close, openWind
     <ul className="explorer-tree">
       {sources.map(({ workspace, context }) => context.state === "connected"
         ? <ConnectedServer key={workspace + context.target.sessionId} source={{ workspace, target: context.target }} connect={connect}
-          dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} profile={() => profiles.open(context.target.connectionId)}
-          close={close} newWindow={context.target.environmentLaunched ? undefined : () => openWindow(context.target.connectionId)}/>
+          dispatch={dispatch} select={select} reserveSelection={reserveSelection} current={current} close={close}
+          expand={selectedConnection && navigation.parentWorkspace(selectedConnection.workspace) === workspace ? selectedConnection : undefined}
+          menu={[
+            { label: "Disconnect", icon: "plug", run: () => close(workspace) },
+            ...(!context.target.environmentLaunched ? profileMenu(context.target.connectionId,
+              profiles.list.find(profile => profile.id === context.target.connectionId), true) : []),
+            ...(mysqlFamily(context.target.engine) ? [{ label: context.target.database ? "Connection details" : "Server connection",
+              icon: "plug" as const, run: () => dispatch(workspace, { kind: "receipt" }) }] : []),
+          ]}/>
         : <LocalSource key={workspace} source={{ workspace, context }} dispatch={dispatch} select={select} close={() => close(workspace)}/>)}
       {profiles.list.filter(profile => !activeProfiles.has(profile.id)).map(profile => <SavedServer key={profile.id} profile={profile}
-        open={() => profiles.open(profile.id)} newWindow={() => openWindow(profile.id)}/>)}
+        connect={() => connectProfile(profile)} connecting={connecting.has(profile.id)} atLimit={atLimit}
+        menu={[{ label: "Connect", icon: "plug", run: () => connectProfile(profile),
+          disabledReason: connecting.has(profile.id) ? "Connecting…" : atLimit ? "Workspace limit reached" : undefined },
+          ...profileMenu(profile.id, profile, false)]}/>)}
     </ul>
     {profiles.after && <button className="text-action more-profiles" disabled={profiles.loading} onClick={profiles.more}>Load more profiles</button>}
-    <h2 className="side-section explorer-tools-heading">Workspace</h2>
-    <ul className="explorer-tree">
-      <Action icon="folder" run={() => utilities({ kind: "portable" })}>Open workspace…</Action>
-      <Action icon="folder" run={() => utilities({ kind: "snapshots" })}>Saved schema snapshots</Action>
-      <Action icon="activity" run={openTransfer}>Transfer data…</Action>
-      <Action icon="activity" run={() => utilities({ kind: "activity" })}>Background jobs</Action>
-      <Action icon="activity" run={() => utilities({ kind: "analytics" })}>Local analytics</Action>
-      <Action icon="plug" run={() => utilities({ kind: "plugins" })}>Export plugins</Action>
-      <Action icon="activity" run={() => utilities({ kind: "clients" })}>External clients</Action>
-    </ul>
+    <button className="tree-item explorer-transfer" onClick={openTransfer}><Icon name="activity"/><span>Transfer data…</span></button>
   </aside></ExplorerNavigation.Provider>;
 }

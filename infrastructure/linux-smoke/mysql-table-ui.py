@@ -81,7 +81,20 @@ class TableData(catalog.Catalog):
             elif op == "dialog":
                 dialog = self.modal(args[0])
                 for expected in args[1]:
-                    self.label(expected, dialog)
+                    self.wait(
+                        expected,
+                        lambda n: n.get_name() == expected
+                        or ui.text_runs(n).removesuffix("\n") == expected,
+                        dialog,
+                    )
+            elif op == "dialog-sql":
+                dialog = self.modal(args[0])
+
+                def has_sql(node):
+                    statement = " ".join(ui.text_runs(node).split())
+                    return all(fragment in statement for fragment in args[1])
+
+                self.wait("the complete reviewed SQL statement", has_sql, dialog)
             elif op == "conflict":
                 target = self.wait(
                     "conflict or its review action",
@@ -105,8 +118,11 @@ class TableData(catalog.Catalog):
                 self.keyboard.keys("Escape")
             elif op == "text":
                 self.label(args[0])
-            elif op == "tab":
-                self.tab(args[0])
+            elif op == "command":
+                self.keyboard.keys("ctrl+k")
+                palette = self.modal("Command palette")
+                self.field("Search commands", None, args[0])
+                self.action(args[0], palette)
             elif op == "checkpoint":
                 catalog.profile.observe(args[0])
             elif op == "screenshot":

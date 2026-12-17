@@ -43,6 +43,10 @@ pub(super) struct GridColumn {
 }
 
 impl GridTable {
+    pub fn seek_limit(&self) -> Option<usize> {
+        (!self.key.is_empty()).then_some(super::MAX_OFFSET)
+    }
+
     pub fn movement_version(&self) -> (&str, &str) {
         (&self.created, &self.modified)
     }

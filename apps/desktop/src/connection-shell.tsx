@@ -1,29 +1,38 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { DiagramObjectRef, MovementMode, WorkbenchContext, WorkspaceList } from "../../../packages/contracts/src/index";
+import type { DiagramObjectRef, McpAccessScope, McpAssistantRequest, McpRequestReview, MovementMode, ProfileSummary, WorkbenchContext, WorkspaceList } from "../../../packages/contracts/src/index";
+import { live } from "./ai-integration-prompts";
+import { AiInboxStatus, AssistantRequestReview, useAiInbox, useAutomaticHandoffs } from "./ai-inbox";
 import { Explorer, type DatabaseSource, type Source } from "./explorer";
 import { openDatabase } from "./explorer-native";
 import { Icon } from "./icons";
 import { forgetWorkspace, invoke, keyFamily, setForegroundWorkspace, WorkspaceKey, type SessionContext } from "./native";
-import { useProfileList, type ExplorerProfiles } from "./profiles";
+import { savedConnectionIssue, savedProfileApi, useProfileList, type ExplorerProfiles } from "./profiles";
 import { nativeMessage } from "./sql-native";
 import { mysqlFamily } from "./mysql-profile";
 import { isSqlServer } from "./sqlserver-native";
 import { CloseReview } from "./workbench";
 import { WorkspacePresentation, type ExplorerAction } from "./workspace-documents";
 import { explorerObjectKey, ownsExplorerObject, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
-import { clamp, navigateTabs, Splitter } from "./layout";
-import { RailBrand, WorkbenchOpening } from "./brand";
+import { clamp, CommandPalette, navigateTabs, Splitter, type Command } from "./layout";
+import { WorkbenchOpening } from "./brand";
+import { shortcutAria, shortcutText, useWorkbenchShortcuts } from "./workbench-shortcuts";
 import { useMovementDocument } from "./movement-document";
+import { AiAccessConnections } from "./ai-access-connections";
+import { ConnectedHome, ProfilesHome, type HomeConnection } from "./workbench-home";
+import { ActivityNavigation, currentCloseButton, NavigationRail, SqlNavigation, sqlTarget, useNativeWorkbenchMenu, useWindowActivity, visibleCommand, type NavigationArea } from "./workbench-navigation";
 import "./connection-shell.css";
 
-type ProfileRequest = { profile: string | null; serial: number };
-type DocumentRequest = { action: ExplorerAction; serial: number };
+type ProfileRequest = { profile: string | null; serial: number; message?: string };
+type ProfileMutation = { kind: "rename" | "remove"; profile: ProfileSummary };
+type DocumentRequest = { action: ExplorerAction; serial: number; available?: () => boolean };
 export type PaneProps = {
   workspace: string;
   initial?: WorkbenchContext;
+  connectionUpdate?: WorkbenchContext;
   report: (context: SessionContext) => void;
   request: ProfileRequest | null;
+  finishRequest: (serial: number) => void;
   profiles: ExplorerProfiles;
   prepareClose: (prepare: (() => Promise<void>) | null) => void;
 };
@@ -65,22 +74,41 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const [active, setActive] = useState<string | null>(null);
   const [contexts, setContexts] = useState<Record<string, SessionContext>>({});
   const [initial, setInitial] = useState<Record<string, WorkbenchContext>>({});
+  const [connectionUpdates, setConnectionUpdates] = useState<Record<string, WorkbenchContext>>({});
   const [requests, setRequests] = useState<Record<string, ProfileRequest>>({});
   const [work, setWork] = useState<Record<string, DocumentRequest>>({});
   const [tabHost, setTabHost] = useState<HTMLDivElement | null>(null);
   const [explorerOpen, setExplorerOpen] = useState(true);
+  const [area, setArea] = useState<NavigationArea>("Explorer");
+  const [sqlPicker, setSqlPicker] = useState(false);
+  const [browse, setBrowse] = useState<{ workspace: string; sessionId: string; serial: number } | null>(null);
+  const [windowPalette, setWindowPalette] = useState(false);
+  const [guide, setGuide] = useState(false);
+  const [profileAction, setProfileAction] = useState<"connect" | "edit-profile" | "rename-profile" | "remove-profile" | null>(null);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
   const [savedExplorerWidth, setSavedExplorerWidth] = useState(readExplorerWidth);
   const [explorerObjects, setExplorerObjects] = useState<Record<string, ExplorerObject>>({});
   const [reveal, setReveal] = useState<ExplorerReveal | null>(null);
   const [closing, setClosing] = useState<string | null>(null);
+  const [closeVersion, setCloseVersion] = useState(0);
   const [notice, setNotice] = useState("");
+  const [selectedConnection, setSelectedConnection] = useState<{ workspace: string; sessionId: string } | null>(null);
+  const [connecting, setConnecting] = useState<ReadonlySet<string>>(new Set());
+  const [connectFailure, setConnectFailure] = useState<{ profile: ProfileSummary; message: string } | null>(null);
+  const [mutation, setMutation] = useState<ProfileMutation | null>(null);
   const [limit, setLimit] = useState(0);
+  const [assistantRequest, reviewAssistant] = useState<McpAssistantRequest | null>(null);
+  const [showInbox, setShowInbox] = useState(0);
   const ending = useRef(new Set<string>());
   const busy = useRef(new Set<string>());
   const windowTools = useRef(new Set<string>());
   const analyticsScope = useRef<string | null>(null);
+  const clientsScope = useRef<string | null>(null);
+  const clientsOpening = useRef(false);
   const pendingProfiles = useRef(new Set<string | null>());
+  const connectionIntent = useRef(0);
+  const profileConnections = useRef(new Map<string, Promise<DatabaseSource>>());
+  const pendingSheets = useRef(new Map<string, ProfileRequest>());
   const children = useRef(new Map<string, string>());
   const serial = useRef(0);
   const confirmed = useRef(new Map<string, WorkbenchContext>());
@@ -92,6 +120,17 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   latest.current = { keys, contexts, active, tabHost };
   const movement = useMovementDocument(source => !!source.workspaceId && sessionAvailable(source.workspaceId, source.sessionId), setNotice);
   const movementActive = movement.active;
+  const currentView = useRef({ active, area, movementActive, movementId: movement.documentId });
+  currentView.current = { active, area, movementActive, movementId: movement.documentId };
+  const activity = useWindowActivity(!solo && keys !== null, explorerOpen && area === "Activity");
+  const assistantInbox = useAiInbox(!solo && keys !== null, (!!active && active === clientsScope.current) || (explorerOpen && area === "Activity"));
+  const currentInbox = useRef(assistantInbox.inbox);
+  currentInbox.current = assistantInbox.inbox;
+  useNativeWorkbenchMenu(!solo && keys !== null, handleMenu);
+  const shortcuts = useWorkbenchShortcuts(!solo && keys && (!active || movementActive) ? {
+    palette: () => setWindowPalette(open => !open),
+    side: () => setExplorerOpen(open => !open),
+  } : {});
   setForegroundWorkspace(solo || movementActive ? null : active);
 
   useEffect(() => {
@@ -121,8 +160,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       void invoke<[string, unknown] | null>("workbench_window_start").then(start => {
         if (!mounted || !Array.isArray(start) || typeof start[0] !== "string" || !start[0]) return;
         const [profile, reason] = start;
-        setNotice(nativeMessage(reason, "The saved connection needs attention before it can open."));
-        setRequests(old => ({ ...old, [open[0]]: { profile, serial: ++serial.current } }));
+        requestProfile(open[0], profile, nativeMessage(reason, "The saved connection needs attention before it can open."));
       }).catch(() => {});
     }, () => { if (mounted) setSolo(true); });
     return () => { mounted = false; };
@@ -138,6 +176,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     });
   }, []);
   const revealExplorerObject = useCallback((selection: ScopedExplorerObject) => {
+    setArea("Explorer");
     if (!ownsExplorerObject(latest.current.contexts[selection.workspace], selection.object)) {
       setNotice("The Explorer connection for this object is unavailable.");
       return;
@@ -176,6 +215,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   function canReuse(key: string, context: SessionContext | undefined, forUtility = false) {
     return !busy.current.has(key) && !ending.current.has(key) && !children.current.has(key) &&
       ![...children.current.values()].includes(key) && key !== analyticsScope.current &&
+      !pendingSheets.current.has(key) && !currentSession(confirmed.current.get(key)) &&
       (forUtility || !windowTools.current.has(key)) &&
       (context?.state === "disconnected" || context?.state === "profile_closed");
   }
@@ -190,8 +230,21 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     return key;
   }
 
-  async function openProfile(profile: string | null) {
+  function requestProfile(scope: string, profile: string | null, message?: string) {
+    const request = { profile, serial: ++serial.current, message };
+    pendingSheets.current.set(scope, request);
+    setRequests(old => ({ ...old, [scope]: request }));
+  }
+
+  function finishRequest(scope: string, serial: number) {
+    if (pendingSheets.current.get(scope)?.serial !== serial) return;
+    pendingSheets.current.delete(scope);
+    setRequests(old => { const { [scope]: _, ...rest } = old; return rest; });
+  }
+
+  async function openProfile(profile: string | null, message?: string) {
     if (pendingProfiles.current.has(profile)) return;
+    if (pendingSheets.current.size) return;
     pendingProfiles.current.add(profile);
     let key: string | undefined;
     try {
@@ -200,8 +253,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       if (!key && profile) key = [...children.current].find(([child]) =>
         connectedProfile(latest.current.contexts[child]) === profile)?.[1];
       if (!key) key = await allocate();
-      const scope = key;
-      setRequests(old => ({ ...old, [scope]: { profile, serial: ++serial.current } }));
+      if (pendingSheets.current.size) return;
+      requestProfile(key, profile, message);
       setNotice("");
     } catch (reason) {
       setNotice(nativeMessage(reason, "The connection setup could not be opened."));
@@ -211,20 +264,127 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     }
   }
 
+  function showConnection(key: string) {
+    const context = latest.current.contexts[key];
+    const sessionId = currentSession(context);
+    if (!sessionId || !sessionAvailable(key, sessionId)) return;
+    setSelectedConnection({ workspace: key, sessionId });
+    movement.deactivate();
+    setActive(null);
+    setNotice("");
+  }
+
+  function clearDisconnectNotice(label: string) {
+    setNotice(current => current === `Disconnected ${label}.` ? "" : current);
+  }
+
+  function openSavedConnection(profile: ProfileSummary) {
+    const existing = latest.current.keys?.find(key => !children.current.has(key)
+      && !ending.current.has(key) && connectedProfile(confirmed.current.get(key)) === profile.id);
+    const context = existing ? confirmed.current.get(existing) : undefined;
+    if (existing && context?.state === "connected") {
+      if (context.target.connectionRevision === profile.revision) return Promise.resolve({ workspace: existing, target: context.target });
+      return Promise.reject("The open connection does not match the saved profile revision.");
+    }
+    const identity = JSON.stringify([profile.id, profile.revision]);
+    const opening = profileConnections.current.get(identity);
+    if (opening) return opening;
+    if (pendingSheets.current.size || pendingProfiles.current.has(profile.id)) return Promise.reject("Finish the current connection setup first.");
+    pendingProfiles.current.add(profile.id);
+    setConnecting(current => new Set(current).add(profile.id));
+    const attempt = (async () => {
+      let workspace: string | undefined;
+      try {
+        workspace = await allocate();
+        const next = await savedProfileApi.connect(profile, workspace);
+        if (next.state !== "connected" || next.target.environmentLaunched || next.target.connectionId !== profile.id
+          || next.target.connectionRevision !== profile.revision || !next.target.sessionId || ending.current.has(workspace)) {
+          throw "The open session could not be matched to the saved profile.";
+        }
+        reportFor(workspace)(next);
+        const key = workspace;
+        setConnectionUpdates(old => ({ ...old, [key]: next }));
+        clearDisconnectNotice(next.target.connectionName);
+        return { workspace, target: next.target };
+      } catch (reason) {
+        void profileList.reload();
+        throw reason;
+      } finally {
+        if (workspace) busy.current.delete(workspace);
+        profileConnections.current.delete(identity);
+        pendingProfiles.current.delete(profile.id);
+        setConnecting(current => new Set([...current].filter(id => id !== profile.id)));
+      }
+    })();
+    profileConnections.current.set(identity, attempt);
+    return attempt;
+  }
+
+  async function connectProfile(profile: ProfileSummary) {
+    if (pendingProfiles.current.has(profile.id) || pendingSheets.current.size) return;
+    const existing = latest.current.keys?.find(key => connectedProfile(confirmed.current.get(key)) === profile.id);
+    if (existing) {
+      if (!movementActive) showConnection(existing);
+      return;
+    }
+    const intent = ++connectionIntent.current;
+    const view = currentView.current;
+    const selectedTab = () => latest.current.tabHost?.querySelector('[role="tab"][aria-selected="true"]')?.id;
+    const tab = selectedTab();
+    const stillHere = () => intent === connectionIntent.current && currentView.current.active === view.active
+      && currentView.current.area === view.area && currentView.current.movementActive === view.movementActive
+      && currentView.current.movementId === view.movementId && selectedTab() === tab;
+    setConnectFailure(null);
+    try {
+      const { workspace, target } = await openSavedConnection(profile);
+      if (stillHere()) {
+        setSelectedConnection({ workspace, sessionId: target.sessionId });
+        if (!view.movementActive) setActive(null);
+        setNotice("");
+      }
+    } catch (reason) {
+      if (intent === connectionIntent.current) {
+        const diagnostic = reason && typeof reason === "object" && "message" in reason ? reason : null;
+        const message = nativeMessage(diagnostic?.message ?? reason, "Could not connect to the saved profile.");
+        const status = diagnostic && "status" in diagnostic && typeof diagnostic.status === "string" ? diagnostic.status : undefined;
+        if (stillHere() && !pendingSheets.current.size && savedConnectionIssue(message, status)) {
+          void openProfile(profile.id, message);
+        } else setConnectFailure({ profile, message });
+      }
+    }
+  }
+
+  function renameProfile(profile: ProfileSummary) { setMutation({ kind: "rename", profile }); }
+  function removeProfile(profile: ProfileSummary) { setMutation({ kind: "remove", profile }); }
+  function openProfileWindow(profileId: string) {
+    void invoke("workbench_window_open", { profileId }).catch(reason =>
+      setNotice(nativeMessage(reason, "A new window could not be opened.")));
+  }
+
   async function database(server: DatabaseSource, name: string): Promise<DatabaseSource> {
+    const current = () => confirmed.current.get(server.workspace) ?? latest.current.contexts[server.workspace];
+    const available = () => !ending.current.has(server.workspace) && currentSession(current()) === server.target.sessionId;
+    if (!available()) throw "The server session is no longer active.";
     if (name === server.target.database) return server;
     const response = await openDatabase(server.workspace, server.target, name);
-    const current = latest.current.contexts[server.workspace];
-    if (ending.current.has(server.workspace) || current?.state !== "connected" || current.target.sessionId !== server.target.sessionId) {
-      throw new Error("The server session changed while the database was opening.");
+    if (!available() || ending.current.has(response.workspace)) {
+      throw "The server session changed while the database was opening.";
     }
     if (response.workspace !== server.workspace) {
       children.current.set(response.workspace, server.workspace);
+      confirmed.current.set(response.workspace, response.context);
       setInitial(old => ({ ...old, [response.workspace]: response.context }));
       setContexts(old => ({ ...old, [response.workspace]: response.context }));
       place(response.workspace);
+      clearDisconnectNotice(description(response.context, true));
     }
     return { workspace: response.workspace, target: response.target };
+  }
+
+  function movementDatabaseCurrent({ workspace, target }: DatabaseSource) {
+    const parent = children.current.get(workspace);
+    return !ending.current.has(workspace) && (!parent || !ending.current.has(parent))
+      && currentSession(confirmed.current.get(workspace) ?? latest.current.contexts[workspace]) === target.sessionId;
   }
 
   function sessionAvailable(workspace: string, sessionId: string) {
@@ -238,7 +398,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     movement.open({ mode, initialSource: { workspaceId: key, sessionId, schema: object?.schema, object: object?.name } });
   }
 
-  function dispatch(key: string, action: ExplorerAction) {
+  function dispatch(key: string, action: ExplorerAction, available?: () => boolean) {
     if (ending.current.has(key)) return;
     if (action.kind === "query" && !sessionAvailable(key, action.sessionId)) return;
     if (action.kind === "transfer-object" || action.kind === "transfer-database" || action.kind === "migrate-database") {
@@ -247,13 +407,16 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
         sessionId, action.kind === "transfer-object" ? action.object : undefined);
       return;
     }
-    setWork(old => ({ ...old, [key]: { action, serial: ++serial.current } }));
+    setWork(old => ({ ...old, [key]: { action, serial: ++serial.current, available } }));
     movement.deactivate();
     setActive(key);
     setNotice("");
   }
 
   async function utility(action: ExplorerAction) {
+    const clients = action.kind === "clients";
+    if (clients && clientsOpening.current) return;
+    if (clients) clientsOpening.current = true;
     const now = latest.current;
     const previous = now.keys?.find(key => now.contexts[key]?.state === "analytics" || key === analyticsScope.current);
     const current = now.active ? now.contexts[now.active] : null;
@@ -264,13 +427,112 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     const usable = available || pg ? now.active ?? undefined : undefined;
     let key: string | undefined;
     try {
-      key = (action.kind === "analytics" ? previous : usable) ?? await allocate(action.kind !== "analytics");
+      const existingClients = clientsScope.current && now.keys?.includes(clientsScope.current) && !ending.current.has(clientsScope.current)
+        ? clientsScope.current : undefined;
+      key = (action.kind === "analytics" ? previous : clients ? existingClients ?? usable : usable) ?? await allocate(action.kind !== "analytics");
       if (action.kind === "analytics") analyticsScope.current = key; else windowTools.current.add(key);
+      if (clients) clientsScope.current = key;
       dispatch(key, action);
     } catch (reason) {
       setNotice(nativeMessage(reason, "The workspace tool could not be opened."));
-    } finally { if (key) busy.current.delete(key); }
+    } finally { if (key) busy.current.delete(key); if (clients) clientsOpening.current = false; }
   }
+
+  function openAiIntegrations() {
+    setShowInbox(previous => previous + 1);
+    assistantInbox.refresh();
+    void utility({ kind: "clients" });
+  }
+
+  function approvalAvailable({ scope, request }: McpRequestReview) {
+    if (!sessionAvailable(scope.workspaceId, scope.sessionId)) return false;
+    const client = currentInbox.current?.clients.find(item => item.clientId === request.clientId);
+    const member = client?.access.find(grant => grant.id === request.grantId);
+    const sameServer = (other: McpAccessScope) => other.clientId === scope.clientId
+      && other.workspaceId === scope.workspaceId && other.sessionId === scope.sessionId
+      && other.connectionId === scope.connectionId && other.connectionRevision === scope.connectionRevision
+      && other.connectionName === scope.connectionName && other.engine === scope.engine && other.environment === scope.environment;
+    const now = Date.now();
+    if (client?.paused || !member || member.clientId !== request.clientId || !sameServer(member.scope)
+      || member.scope.id !== scope.id || member.scope.database !== scope.database || member.scope.role !== scope.role
+      || !(live(member.expiresAt) && Date.parse(request.expiresAt) > now)) return false;
+    const group = client?.sets?.find(set => set.grantIds.includes(request.grantId));
+    if (group && (!sameServer(group.server) || !live(group.expiresAt))) return false;
+    const context = latest.current.contexts[scope.workspaceId];
+    if (context?.state === "sqlite") return scope.engine === "sqlite" && scope.connectionId === context.receipt.sessionId
+      && scope.connectionRevision === 0 && scope.database === "main" && scope.connectionName === context.receipt.name;
+    if (context?.state !== "connected") return false;
+    const target = context.target;
+    if (target.connectionId !== scope.connectionId || target.connectionRevision !== scope.connectionRevision
+      || target.connectionName !== scope.connectionName || !target.engine.toLowerCase().replace(/[^a-z]/g, "").startsWith(scope.engine)) return false;
+    if (target.database === scope.database) return true;
+    // A set uses the live server session as its owner. Only an exact member may
+    // open a sibling database, and only after the native decision succeeds.
+    return !!scope.database && !!group && !children.current.has(scope.workspaceId);
+  }
+
+  async function openApproved(approval: McpRequestReview) {
+    if (!approvalAvailable(approval)) { setNotice("The reviewed database session is no longer available."); return; }
+    const { scope, object, request } = approval;
+    const context = latest.current.contexts[scope.workspaceId];
+    let destination: DatabaseSource | undefined;
+    if (context?.state === "connected" && context.target.database !== scope.database) {
+      if (request.automatic) {
+        // Reuse only a live child of the exact server. Opening a new child
+        // could look up credentials even if the final handoff were denied.
+        for (const [workspace, parent] of children.current) {
+          if (parent !== scope.workspaceId) continue;
+          const child = latest.current.contexts[workspace];
+          if (child?.state === "connected" && child.target.database === scope.database
+            && child.target.connectionId === scope.connectionId && child.target.connectionRevision === scope.connectionRevision
+            && sessionAvailable(workspace, child.target.sessionId)) {
+            destination = { workspace, target: child.target };
+            break;
+          }
+        }
+        if (!destination) {
+          setNotice("The database closed before the assistant request could open. Review access in AI integrations.");
+          return;
+        }
+      } else {
+        try {
+          destination = await database({ workspace: scope.workspaceId, target: context.target }, scope.database);
+        } catch (reason) {
+          setNotice(nativeMessage(reason, "The reviewed database could not be opened. No document was created."));
+          return;
+        }
+      }
+    }
+    const available = () => approvalAvailable(approval) && (!destination || movementDatabaseCurrent(destination));
+    if (!available()) { setNotice("Database access changed while opening the approved request."); return; }
+    const sessionId = destination?.target.sessionId ?? scope.sessionId;
+    const workspaceId = destination?.workspace ?? scope.workspaceId;
+    // Consume the exact handoff once on the final workspace, including when
+    // automatic navigation reuses a database that was already open.
+    try {
+      await invoke<void>("mcp_request_handoff", {
+        requestId: request.id, digest: approval.digest, workspaceId, sessionId,
+      }, { workspace: workspaceId });
+    } catch {
+      setNotice("DataStratum could not verify the approved database and its access. No document was opened.");
+      return;
+    }
+    if (!available()) { setNotice("Database access changed while opening the approved request."); return; }
+    const handoff = { kind: "ai-handoff" as const, approval, sessionId, available, fail: setNotice };
+    const focus = object && { schema: object.namespace, name: object.name };
+    let action: ExplorerAction;
+    if (request.operation === "open_diagram") {
+      action = focus && scope.engine !== "redis" && scope.engine !== "valkey" ? { kind: "diagram-object", object: focus } : { kind: "diagram" };
+    } else if (request.operation === "open_table" && object && focus) {
+      if (scope.engine === "mongodb") action = { kind: "collection", name: focus.name };
+      else if (scope.engine === "postgresql") action = { kind: "object", schema: focus.schema,
+        object: { name: focus.name, kind: object.kind === "view" ? "VIEW" : "BASE TABLE" } };
+      else action = handoff;
+    } else action = handoff;
+    dispatch(workspaceId, action, available);
+  }
+
+  useAutomaticHandoffs(assistantInbox.inbox, openApproved, assistantInbox.refresh, setNotice);
 
   function anotherDocument(keys: string[]) {
     const tabs = latest.current.tabHost?.querySelectorAll<HTMLElement>("[data-workspace-selection]");
@@ -286,13 +548,16 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       confirmed.current.delete(key);
       windowTools.current.delete(key);
       if (analyticsScope.current === key) analyticsScope.current = null;
+      if (clientsScope.current === key) clientsScope.current = null;
       preparing.current.delete(key);
       preparers.current.delete(key);
+      pendingSheets.current.delete(key);
       forgetWorkspace(key);
     }
     const keep = <T,>(entries: Record<string, T>) => Object.fromEntries(Object.entries(entries).filter(([key]) => list.includes(key)));
     setContexts(keep);
     setInitial(keep);
+    setConnectionUpdates(keep);
     setRequests(keep);
     setWork(keep);
     setExplorerObjects(keep);
@@ -305,6 +570,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     if (ending.current.has(key)) return;
     setClosing(null);
     ending.current.add(key);
+    setCloseVersion(version => version + 1);
     const label = description(latest.current.contexts[key], children.current.has(key));
     const related = [key, ...[...children.current].flatMap(([child, parent]) => parent === key ? [child] : [])];
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -315,6 +581,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       })]);
     } catch (reason) {
       ending.current.delete(key);
+      setCloseVersion(version => version + 1);
       setNotice(label + " · " + nativeMessage(reason, "Private drafts could not be saved, so the connection stays open."));
       return;
     } finally { clearTimeout(timer); }
@@ -332,8 +599,120 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
           break;
         }
       }
-    } finally { ending.current.delete(key); }
+    } finally {
+      ending.current.delete(key);
+      setCloseVersion(version => version + 1);
+    }
     await profileList.reload();
+  }
+
+  function chooseArea(next: NavigationArea) {
+    setArea(next);
+    setSqlPicker(false);
+    setExplorerOpen(true);
+  }
+
+  function browseDatabase(workspace: string, sessionId: string) {
+    if (!sessionAvailable(workspace, sessionId)) return;
+    chooseArea("Explorer");
+    setBrowse({ workspace, sessionId, serial: ++serial.current });
+  }
+
+  function showHome() {
+    if (active) {
+      const sessionId = currentSession(contexts[active]);
+      if (sessionId) setSelectedConnection({ workspace: active, sessionId });
+    }
+    movement.deactivate();
+    setActive(null);
+    setNotice("");
+  }
+
+  function profileFor(key: string | null | undefined) {
+    const id = key && connectedProfile(contexts[key]);
+    return profileList.list.find(profile => profile.id === id);
+  }
+
+  function rootFor(profile: ProfileSummary) {
+    return keys?.find(key => !children.current.has(key) && connectedProfile(confirmed.current.get(key)) === profile.id);
+  }
+
+  function runProfileAction(action: NonNullable<typeof profileAction>, profile: ProfileSummary) {
+    setProfileAction(null);
+    switch (action) {
+      case "connect": void connectProfile(profile); break;
+      case "edit-profile": void openProfile(profile.id); break;
+      case "rename-profile": renameProfile(profile); break;
+      case "remove-profile": removeProfile(profile); break;
+    }
+  }
+
+  function transferHere() {
+    if (selectedObject && !["keys", "file"].includes(selectedObject.object.kind)) {
+      dispatch(selectedObject.workspace, { kind: "transfer-object", object: selectedObject.object });
+      return;
+    }
+    if (homeConnection?.transfer && !movementActive) homeConnection.transfer();
+    else movement.open({ mode: "copy" });
+  }
+
+  function handleMenu(command: string) {
+    if (closing || mutation || !keys) return;
+    const selected = movementActive ? null : active ??
+      (selectedConnection && sessionAvailable(selectedConnection.workspace, selectedConnection.sessionId) ? selectedConnection.workspace : null);
+    const panel = movementActive ? document.getElementById("data-movement-panel") :
+      active ? document.getElementById("workspace-pane-" + active) : null;
+    const profile = profileFor(selected);
+    const supported = sqlTarget(selected ?? "", selected ? contexts[selected] : undefined);
+    switch (command) {
+      case "new-connection": if (!atLimit) void openProfile(null); else setNotice("Disconnect a connection to open another."); return;
+      case "open-workspace": void utility({ kind: "portable" }); return;
+      case "new-window": void invoke("workbench_window_open", { profileId: null }).catch(reason =>
+        setNotice(nativeMessage(reason, "A new window could not be opened."))); return;
+      case "close-tab": {
+        const closeTab = currentCloseButton(tabHost);
+        if (closeTab) closeTab.click(); else setNotice("Select a document with a Close tab action.");
+        return;
+      }
+      case "connect":
+        if (profileList.list.length) setProfileAction("connect");
+        else if (!atLimit) void openProfile(null);
+        else setNotice("Disconnect a connection to open another.");
+        return;
+      case "disconnect":
+        if (selected && currentSession(contexts[selected])) setClosing(selected);
+        else setNotice("Select an open connection to disconnect.");
+        return;
+      case "edit-profile": case "rename-profile": case "remove-profile":
+        if (profile) runProfileAction(command, profile);
+        else if (profileList.list.length) setProfileAction(command);
+        else setNotice("Save a profile before using this command.");
+        return;
+      case "home": chooseArea("Explorer"); showHome(); return;
+      case "explorer": chooseArea("Explorer"); return;
+      case "sql": chooseArea("SQL"); return;
+      case "activity": chooseArea("Activity"); return;
+      case "new-sql":
+        if (supported) dispatch(supported.key, { kind: "query", sessionId: supported.sessionId });
+        else { chooseArea("SQL"); setSqlPicker(true); }
+        return;
+      case "results": case "import": case "export": {
+        const selectors = { results: "#toggle-results[aria-label='Toggle results panel']", import: '[id^="table-import-"]',
+          export: '[id^="table-export-"], .query-export-trigger' };
+        const button = visibleCommand(panel, selectors[command]);
+        if (button) button.click();
+        else setNotice(command === "results" ? "Select a SQL editor with a Results panel." :
+          command === "import" ? "Open a table that supports import and finish any pending edits." : "Open an exportable table or SQL result.");
+        return;
+      }
+      case "commands": setWindowPalette(true); return;
+      case "transfer": transferHere(); return;
+      case "snapshots": void utility({ kind: "snapshots" }); return;
+      case "analytics": void utility({ kind: "analytics" }); return;
+      case "formatters": void utility({ kind: "plugins" }); return;
+      case "mcp": openAiIntegrations(); return;
+      case "tool-guide": setGuide(true); return;
+    }
   }
 
   if (solo) return <>{single}</>;
@@ -345,8 +724,81 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const sources: Source[] = keys.filter(key => !children.current.has(key) && contexts[key]).map(workspace => ({ workspace, context: contexts[workspace] }));
   const profiles = { ...profileList, open: (profile: string | null) => { void openProfile(profile); } };
   const liveDatabases = keys.flatMap(workspace => contexts[workspace]?.state === "connected" ? [{ workspace, target: contexts[workspace].target }] : []);
+  const transferConnections = {
+    sessions: JSON.stringify([closeVersion, keys.flatMap(key => {
+      const session = currentSession(contexts[key]);
+      return session && sessionAvailable(key, session) ? [[key, session]] : [];
+    })]),
+    disconnecting: ending.current.size > 0,
+    active: movementActive,
+    saved: profileList.list,
+    live: liveDatabases.filter(movementDatabaseCurrent).map(source => ({ ...source, root: !children.current.has(source.workspace) })),
+    atLimit, more: profileList.after ? profileList.more : undefined, loading: profileList.loading,
+    connect: openSavedConnection, open: database, current: movementDatabaseCurrent,
+    edit: (profile: ProfileSummary, message: string) => { void openProfile(profile.id, message); },
+    create: () => { void openProfile(null); },
+  };
   const selectedObject = !movementActive && active && explorerObjects[active] && ownsExplorerObject(contexts[active], explorerObjects[active])
     ? { workspace: active, object: explorerObjects[active] } : null;
+  const currentKey = movementActive ? null : active ?? selectedConnection?.workspace;
+  const current = currentKey && (active || selectedConnection && sessionAvailable(currentKey, selectedConnection.sessionId)) ? contexts[currentKey] : undefined;
+  const currentSql = currentKey && sqlTarget(currentKey, current);
+  const sqlTargets = keys.flatMap(key => { const target = sqlTarget(key, contexts[key]); return target && sessionAvailable(key, target.sessionId) ? [target] : []; });
+  const sqlLibraries = current?.state === "connected" && /^PostgreSQL$/i.test(current.target.engine) && currentKey;
+  const homeConnection: HomeConnection | null = (() => {
+    if (!currentKey) return null;
+    if (current?.state === "connected") {
+      const { connectionName, database, engine, environment, sessionId } = current.target;
+      if (!sessionAvailable(currentKey, sessionId)) return null;
+      const mongo = engine === "MongoDB", keyValue = !!keyFamily(engine);
+      return {
+        name: connectionName, database, engine, environment,
+        icon: mongo ? "collection" : keyValue ? "keys" : "database",
+        browse: mongo ? () => dispatch(currentKey, { kind: "catalog" }) : keyValue ? () => dispatch(currentKey, { kind: "keys" }) :
+          () => browseDatabase(currentKey, sessionId),
+        newSql: currentSql ? () => dispatch(currentKey, { kind: "query", sessionId }) : undefined,
+        transfer: database ? () => openScopedMovement(currentKey, "copy", sessionId) : undefined,
+      };
+    }
+    if ((current?.state === "sqlite" || current?.state === "duckdb") && sessionAvailable(currentKey, current.receipt.sessionId)) {
+      const { name, sessionId } = current.receipt;
+      const duck = current.state === "duckdb";
+      return { name, database: name, engine: duck ? "DuckDB" : "SQLite", environment: "Local file",
+        icon: duck && current.receipt.kind === "parquet" ? "file" : "database",
+        browse: () => browseDatabase(currentKey, sessionId),
+        newSql: currentSql ? () => dispatch(currentKey, { kind: "query", sessionId }) : undefined,
+        transfer: () => openScopedMovement(currentKey, "copy", sessionId),
+      };
+    }
+    return null;
+  })();
+  const profilesHome = <ProfilesHome profiles={profiles}
+    create={atLimit ? undefined : () => void openProfile(null)}
+    openWorkspace={() => void utility({ kind: "portable" })}
+    connected={profile => !!rootFor(profile)} busy={profile => connecting.has(profile.id)}
+    failure={profile => connectFailure?.profile.id === profile.id ? connectFailure.message : undefined}
+    open={profile => void connectProfile(profile)}
+    actions={profile => {
+      const key = rootFor(profile);
+      return [
+        key ? { label: "Disconnect", icon: "plug", run: () => setClosing(key) } :
+          { label: "Connect", icon: "plug", run: () => void connectProfile(profile) },
+        { label: "Edit profile…", icon: "edit", run: () => void openProfile(profile.id) },
+        { label: "Rename…", icon: "edit", run: () => renameProfile(profile), disabledReason: key ? "Disconnect first" : undefined },
+        { label: "Open in New Window", icon: "workspace", run: () => openProfileWindow(profile.id) },
+        { label: "Remove saved connection…", icon: "close", run: () => removeProfile(profile), disabledReason: key ? "Disconnect first" : undefined },
+      ];
+    }}/>;
+  const windowCommands: Command[] = [
+    ["Home", "home"], ["Show Explorer", "explorer"], ["Show SQL", "sql"], ["Show activity", "activity"],
+    ["New SQL", "new-sql"], ["New connection", "new-connection"], ["Connect to a saved database", "connect"],
+    ["New window", "new-window"], ["Open workspace…", "open-workspace"], ["Transfer data…", "transfer"],
+    ["Saved schema snapshots", "snapshots"], ["Join DuckDB & Parquet", "analytics"],
+    ["Export formatters", "formatters"], ["AI integrations", "mcp"], ["Workbench guide", "tool-guide"],
+    ["Close tab", "close-tab"], ["Disconnect", "disconnect"], ["Edit profile…", "edit-profile"],
+    ["Rename profile…", "rename-profile"], ["Remove saved connection…", "remove-profile"],
+    ["Results", "results"], ["Import…", "import"], ["Export…", "export"],
+  ].map(([label, command]) => ({ label, run: () => handleMenu(command) }));
   const revealSource = reveal && ownsExplorerObject(contexts[reveal.workspace], reveal.object) ? reveal : null;
   const affected = closing ? [closing, ...[...children.current].flatMap(([child, parent]) => parent === closing ? [child] : [])] : [];
   const closingTabs = Array.from(tabHost?.querySelectorAll('[role="tab"][aria-controls]') ?? [])
@@ -356,25 +808,52 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
   const unsavedDocuments = closingTabs.some(tab => !tab.id.endsWith("-tab-connection"));
   return <div className="connection-shell" data-explorer-open={explorerOpen}
     style={{ "--window-explorer-width": explorerWidth + "px" } as CSSProperties}>
-    <div className="window-brand"><RailBrand/></div>
+    <NavigationRail area={area} open={explorerOpen} count={activity.count} assistants={<AiInboxStatus inbox={assistantInbox.inbox} open={openAiIntegrations}/>} choose={next => {
+      if (next === area && explorerOpen) setExplorerOpen(false); else chooseArea(next);
+    }}/>
     <Explorer sources={sources} profiles={profiles} connect={database} dispatch={dispatch} close={setClosing}
+      browse={browse} selectedConnection={selectedConnection} connectProfile={profile => void connectProfile(profile)} connecting={connecting}
+      renameProfile={renameProfile} removeProfile={removeProfile}
       activeObject={selectedObject} reveal={revealSource} liveDatabases={liveDatabases} parentWorkspace={key => children.current.get(key) ?? key}
       notice={setNotice} clearReveal={() => setReveal(null)} openTransfer={() => movement.open({ mode: "copy" })}
-      openWindow={profileId => { void invoke("workbench_window_open", { profileId }).catch(reason =>
-        setNotice(nativeMessage(reason, "A new window could not be opened."))); }}
-      utilities={action => void utility(action)} sessionAvailable={sessionAvailable} hidden={!explorerOpen} atLimit={atLimit}/>
-    {explorerOpen && <Splitter side label="Explorer width" controls="window-explorer"
+      openWindow={openProfileWindow}
+      sessionAvailable={sessionAvailable} hidden={!explorerOpen || area !== "Explorer"} atLimit={atLimit}/>
+    {explorerOpen && area !== "Explorer" && <aside className="window-explorer" id="window-navigation" aria-label={area + " navigation"}>
+      {area === "SQL" ? <SqlNavigation tabs={tabHost} targets={sqlTargets} current={currentKey} pick={sqlPicker}
+        create={target => dispatch(target.key, { kind: "query", sessionId: target.sessionId })}
+        history={sqlLibraries ? () => dispatch(sqlLibraries, { kind: "history" }) : undefined}
+        drafts={sqlLibraries ? () => dispatch(sqlLibraries, { kind: "drafts" }) : undefined}
+        connect={() => handleMenu("connect")}/> :
+        <ActivityNavigation activity={activity} attention={{ count: assistantInbox.inbox?.pending ?? 0, open: openAiIntegrations }} openMovement={mode => movement.open({ mode })}/>}
+    </aside>}
+    {explorerOpen && <Splitter side label={area + " width"} controls={area === "Explorer" ? "window-explorer" : "window-navigation"}
       min={explorerMin} max={explorerMax} value={explorerWidth} onResize={setSavedExplorerWidth}/>}
     <div className="connection-content">
-      {!explorerOpen && <button className="window-show-explorer icon-button" aria-label="Show Explorer" onClick={() => setExplorerOpen(true)}><Icon name="side"/></button>}
+      {(!active || movementActive) && <header className="window-home-header top-bar">
+        <strong className="wordmark">DataStratum</strong>
+        <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
+        <div className="header-actions"><button id="open-commands" className="command-button"
+          aria-haspopup="dialog" aria-expanded={windowPalette} aria-keyshortcuts={shortcutAria(shortcuts.palette)}
+          onClick={() => setWindowPalette(true)}><Icon name="search"/>Find a command{shortcuts.palette && <kbd>{shortcutText(shortcuts.palette)}</kbd>}</button></div>
+      </header>}
       <div className="editor-tabs window-document-tabs" role="tablist" aria-label="Workspace documents" ref={setTabHost}>
-        {movement.content && <div className="table-doc-tab" onKeyDown={event => navigateTabs(event, tabHost ?? event.currentTarget)}><button className="editor-tab" role="tab" id="data-movement-tab"
+        {movement.isOpen && <div className="table-doc-tab" onKeyDown={event => navigateTabs(event, tabHost ?? event.currentTarget)}><button className="editor-tab" role="tab" id="data-movement-tab"
           aria-controls="data-movement-panel" aria-selected={movementActive} tabIndex={movementActive ? 0 : -1} onClick={movement.activate}
           onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); movement.close(); } }}><Icon name="activity"/>{movement.label}</button>
           <button className="table-close-tab" aria-label={"Close " + movement.label.toLowerCase()} onClick={movement.close}><Icon name="close"/></button></div>}
       </div>
       {notice && <p className="connection-notice" role="status">{notice} <button className="text-action" onClick={() => setNotice("")}>Dismiss</button></p>}
-      {keys.map(key => <WorkspaceKey.Provider key={key} value={key}>
+      {connectFailure && <div className="connection-notice" role="status">
+        <span>{connectFailure.profile.fields.name} · {connectFailure.message}</span>{" "}
+        <button className="text-action" onClick={() => {
+          const current = profiles.list.find(profile => profile.id === connectFailure.profile.id);
+          if (current) void connectProfile(current);
+          else setNotice("Reload saved profiles in Explorer to find this connection.");
+        }}>Retry</button>{" "}
+        <button className="text-action" onClick={() => void openProfile(connectFailure.profile.id, connectFailure.message)}>Edit profile</button>{" "}
+        <button className="text-action" onClick={() => setConnectFailure(null)}>Dismiss</button>
+      </div>}
+      <AiAccessConnections.Provider value={transferConnections}>{keys.map(key => <WorkspaceKey.Provider key={key} value={key}>
         <WorkspacePresentation.Provider value={{
           tabHost, active: !movementActive && active === key, activate: () => { movement.deactivate(); setActive(key); }, target: description(confirmed.current.get(key) ?? contexts[key], true),
           request: work[key], clear: () => {
@@ -382,24 +861,92 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
             setWork(old => { if (old[key]?.serial !== consumed) return old; const { [key]: _, ...rest } = old; return rest; });
           },
           dismiss: () => setActive(current => current === key ? anotherDocument(keys.filter(candidate => candidate !== key)) : current),
-          explorerOpen, canOpenConnection: !atLimit, openMovement: (mode, sessionId, object) => openScopedMovement(key, mode, sessionId, object),
+          explorerOpen, home: profilesHome, windowCommands, browse: sessionId => browseDatabase(key, sessionId), canOpenConnection: !atLimit, openMovement: (mode, sessionId, object) => openScopedMovement(key, mode, sessionId, object),
+          aiInbox: { inbox: assistantInbox.inbox, refreshInbox: assistantInbox.refresh, showInbox: key === clientsScope.current ? showInbox : undefined,
+            reviewRequest: reviewAssistant }, openAiIntegrations,
           toggleExplorer: () => setExplorerOpen(value => !value), setExplorerObject, revealExplorerObject,
         }}>
           <div className="connection-pane" id={"workspace-pane-" + key} role="tabpanel" aria-label={description(confirmed.current.get(key) ?? contexts[key], true)} hidden={movementActive || key !== active} inert={movementActive || key !== active}>
-            {pane({ workspace: key, initial: initial[key], report: reportFor(key), request: requests[key] ?? null, profiles, prepareClose: prepareFor(key) })}
+            {pane({ workspace: key, initial: initial[key], connectionUpdate: connectionUpdates[key], report: reportFor(key), request: requests[key] ?? null,
+              finishRequest: serial => finishRequest(key, serial), profiles, prepareClose: prepareFor(key) })}
           </div>
         </WorkspacePresentation.Provider>
-      </WorkspaceKey.Provider>)}
-      {movement.content && <div className="connection-pane" id="data-movement-panel" role="tabpanel" aria-labelledby="data-movement-tab" hidden={!movementActive} inert={!movementActive}>
-        {movement.content}
+      </WorkspaceKey.Provider>)}</AiAccessConnections.Provider>
+      {movement.isOpen && <div className="connection-pane" id="data-movement-panel" role="tabpanel" aria-labelledby="data-movement-tab" hidden={!movementActive} inert={!movementActive}>
+        {movement.content(transferConnections)}
       </div>}
-      {!active && !movementActive && <div className="window-workspace-empty"><Icon name="workspace"/><h2>No document selected</h2><p>Open work from Explorer.</p></div>}
+      {!active && !movementActive && (homeConnection ? <ConnectedHome connection={homeConnection}/> : profilesHome)}
     </div>
+    {assistantRequest && <AssistantRequestReview key={assistantRequest.id} request={assistantRequest} inbox={assistantInbox.inbox} available={approvalAvailable}
+      close={() => reviewAssistant(null)} handoff={openApproved} refresh={assistantInbox.refresh}/>}
+    {windowPalette && <CommandPalette commands={windowCommands} dismiss={() => setWindowPalette(false)}/>}
+    {profileAction && <CommandPalette commands={profileList.list.map(profile => ({
+      label: profile.fields.name + " · " + profile.fields.host, run: () => runProfileAction(profileAction, profile),
+    }))} dismiss={() => setProfileAction(null)}/>}
+    {guide && <CloseReview title="Workbench guide" body="Use Explorer to browse databases, SQL to open and switch editors, and Activity to review local runs. Join DuckDB & Parquet joins local copies and charts grouped totals. Export formatters manages optional local formatter packages. AI integrations pairs assistants such as Codex and lets you review and revoke grants. Pairing alone grants no database access."
+      action="Done" keep="Back" dismiss={() => setGuide(false)} apply={() => setGuide(false)}/>}
     {movement.review}
+    {mutation && <ProfileMutationDialog mutation={mutation} close={() => setMutation(null)} apply={async name => {
+      try {
+        if (mutation.kind === "rename") {
+          await savedProfileApi.rename(mutation.profile, name);
+          setNotice("Renamed connection to " + name + ".");
+        } else {
+          const pending = await savedProfileApi.remove(mutation.profile);
+          setNotice(pending ? "Saved connection removed. Its password is queued for cleanup in system credential storage." : "Saved connection removed.");
+        }
+        setConnectFailure(old => old?.profile.id === mutation.profile.id ? null : old);
+      } finally {
+        await profileList.reload();
+      }
+    }}/>}
     {closing && <CloseReview title={"Disconnect " + description(contexts[closing], children.current.has(closing)) + "?"} action="Disconnect"
       body={(affected.length > 1 ? `This closes the server connection and its ${affected.length - 1} open ${affected.length === 2 ? "database" : "databases"}.`
         : children.current.has(closing) ? "This closes sessions for the selected database." : "This closes sessions for the selected connection.") + closingDocumentSummary
         + (unsavedDocuments ? " Any unsaved work and results in these documents will be lost. Open transactions may roll back. Verify any write still awaiting confirmation before retrying." : "")}
       dismiss={() => setClosing(null)} apply={() => void close(closing)}/>}
   </div>;
+}
+
+function ProfileMutationDialog({ mutation, close, apply }: {
+  mutation: ProfileMutation; close: () => void; apply: (name: string) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const busy = useRef(false);
+  const [name, setName] = useState(mutation.profile.fields.name);
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+  const rename = mutation.kind === "rename";
+  const title = rename ? "Rename connection" : "Remove saved connection?";
+  useEffect(() => {
+    const node = dialog.current!;
+    const previous = document.activeElement;
+    node.showModal();
+    return () => { node.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  async function submit() {
+    if (busy.current) return;
+    busy.current = true;
+    setWaiting(true);
+    setError("");
+    try { await apply(name.trim()); close(); }
+    catch (reason) { setError(nativeMessage(reason, "The saved connection could not be updated.")); }
+    finally { busy.current = false; setWaiting(false); }
+  }
+  return <dialog ref={dialog} className="sql-dialog profile-mutation" aria-labelledby="profile-mutation-title" onCancel={event => {
+    event.preventDefault(); if (!busy.current) close();
+  }}>
+    <form onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <h2 id="profile-mutation-title">{title}</h2>
+      {rename ? <label>Connection name<input autoFocus value={name} required maxLength={140} disabled={waiting}
+        onChange={event => setName(event.currentTarget.value)}/></label> : <p>Remove “{mutation.profile.fields.name}” and its attached password from this device? The database and its data stay intact.</p>}
+      {error && <p role="alert">{error}</p>}
+      <footer>
+        <button type="button" className="sql-button" autoFocus={!rename} disabled={waiting} onClick={close}>Cancel</button>
+        <button className="sql-button sql-primary" type="submit" disabled={waiting || rename && (!name.trim() || name.trim() === mutation.profile.fields.name)}>
+          {rename ? "Rename" : "Remove saved connection"}
+        </button>
+      </footer>
+    </form>
+  </dialog>;
 }

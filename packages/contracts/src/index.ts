@@ -28,6 +28,77 @@ export type IndexProposal = { id: string, turnId: string, digest: string, connec
 
 export type AiColumn = { name: string, nativeType: string, nullable: boolean, };
 
+export type McpSetupPreview = { id: string, assistant: string, path: string, remove: boolean,
+/**
+ * Only DataStratum's entry. Other server configuration can contain secrets.
+ */
+configuration: string, notice: string, canApply: boolean, };
+
+export type McpAccessObject = { namespace: string, name: string, kind: string, };
+
+export type McpAccessPage = { objects: Array<McpAccessObject>, next: string | null, };
+
+export type McpAccessScope = { id: string, clientId: string, workspaceId: string, sessionId: string, connectionName: string, connectionId: string, connectionRevision: number, database: string, engine: string, environment: string, role: string, capabilities: Array<string>, warnings: Array<string>, productionEnabled: boolean, };
+
+export type McpGrantBound = "session" | "persistent";
+
+export type McpGrantDuration = number | McpGrantBound;
+
+export type McpPermission = "block" | "ask" | "allow";
+
+export type McpPermissions = { schema: McpPermission, sql: McpPermission, explain: McpPermission, monitoring: McpPermission, navigate: McpPermission, propose: McpPermission, };
+
+export type McpAccessOptions = { capabilities: Array<string>,
+/**
+ * An older desktop requests the original capability-specific behavior.
+ */
+permissions?: McpPermissions,
+/**
+ * None means all eligible objects. An explicit list is never SQL authority.
+ */
+objects: Array<McpAccessObject> | null, minutes: McpGrantDuration, caps: RestrictedReadCaps, automaticRelease: boolean, };
+
+export type McpAccessReview = { id: string, scope: McpAccessScope, options: McpAccessOptions, sql: McpSqlReview | null, warnings: Array<string>, operations: Array<string>, };
+
+export type McpAccessGrant = { id: string, clientId: string, scope: McpAccessScope, options: McpAccessOptions, operations: Array<string>, expiresAt: string | null, sqlGrantId: string | null, };
+
+export type McpSetMode = "selected" | "current" | "future";
+
+export type McpSetDatabase = { name: string, system: boolean, shared: boolean, };
+
+export type McpSetScope = { server: McpAccessScope, databases: Array<McpSetDatabase>, remaining: number, };
+
+export type McpSetOverride = { database: string, options: McpAccessOptions, };
+
+export type McpSetSelection = { mode: McpSetMode,
+/**
+ * Only Selected accepts a list. All other modes use the reviewed native inventory.
+ */
+databases: Array<string>, defaults: McpAccessOptions, overrides: Array<McpSetOverride>, };
+
+export type McpProfileEntry = { connectionId: string, connectionRevision: number, connectionName: string, engine: string, environment: string, database: string | null, options: McpAccessOptions | null, selection: McpSetSelection | null, };
+
+export type McpAccessProfile = { id: string, name: string, entries: Array<McpProfileEntry>, };
+
+export type McpSetReview = { id: string, server: McpAccessScope, selection: McpSetSelection, members: Array<McpAccessReview>, warnings: Array<string>, };
+
+export type McpSetGrant = { id: string, server: McpAccessScope, mode: McpSetMode, defaults: McpAccessOptions, expiresAt: string | null, grantIds: Array<string>, excluded: Array<string>, notice: string | null, };
+
+export type McpAssistantRequest = { id: string, clientId: string, grantId: string, operation: string, preflight: boolean, automatic: boolean, connectionName: string, database: string, expiresAt: string, };
+
+export type McpRequestReview = { request: McpAssistantRequest, scope: McpAccessScope, object: McpAccessObject | null, sql: string | null, reason: string, digest: string, };
+
+export type McpSessionAllowance = { grantIds: Array<string>, operation: string, };
+
+export type McpAssistantSummary = { clientId: string, clientLabel: string, paused: boolean, queryCount: number, sessionAllowances: Array<McpSessionAllowance>,
+/**
+ * A context receipt belongs to a single live bridge. Reconnectable
+ * registrations with several sessions cannot verify a specific one.
+ */
+verificationKey: string | null, contextRequests: number, catalog: McpCatalogGrant | null, access: Array<McpAccessGrant>, sets: Array<McpSetGrant>, sql: Array<McpSqlGrant>, pendingSql: number, requests: Array<McpAssistantRequest>, };
+
+export type McpInbox = { paired: number, pending: number, clients: Array<McpAssistantSummary>, };
+
 export type McpPending = { id: string, label: string, keyFingerprint: string, remainingSeconds: number, attemptsLeft: number, clientKeyFingerprint: string | null, };
 
 export type McpGrant = { connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<string>, expiresAt: string, reconnect: boolean, };
@@ -93,8 +164,8 @@ role: string, superuser: boolean,
  */
 canWrite: boolean, writePrivileges: Array<string>,
 /**
- * Other roles this login may assume. A statement can switch to them, so
- * their privileges are part of the effective authority.
+ * Other roles this login may assume. Reviewed elevated reads disable
+ * role changes and use a restricted SELECT grammar.
  */
 assumableRoles: Array<string>,
 /**
@@ -108,8 +179,8 @@ signalsSessions: boolean,
  * replication and binlog monitoring privileges, or SELECT on all
  * databases or on `mysql`, `sys` or `performance_schema`; PostgreSQL
  * `pg_read_all_stats`, `pg_monitor`, or SELECT on `pg_authid`,
- * `pg_shadow` or `pg_user_mapping`, as `pg_read_all_data` grants). Such
- * a login cannot run restricted reads.
+ * `pg_shadow` or `pg_user_mapping`, as `pg_read_all_data` grants).
+ * Such a login needs explicit approval and restricted SELECT.
  */
 readsOtherSessions: boolean, };
 
@@ -141,7 +212,8 @@ supported: boolean, };
 
 export type McpSqlReview = { id: string, clientId: string, connectionId: string, connectionRevision: number, connectionName: string, environment: ProfileEnvironment, identity: RestrictedIdentity, warnings: Array<string>,
 /**
- * A superuser or another ineligible role cannot receive an SQL grant.
+ * Eligibility under the current target and production policy. Elevated
+ * privileges require informed operator consent during issuance.
  */
 grantable: boolean, };
 
@@ -149,7 +221,7 @@ export type McpSqlGrant = { id: string, clientId: string, clientLabel: string, c
 /**
  * Release results inside the caps without a per-result desktop review.
  */
-automaticRelease: boolean, expiresAt: string,
+automaticRelease: boolean, duration: McpGrantDuration, expiresAt: string | null,
 /**
  * active, suspended, expired, revoked, ended or stale
  */
@@ -222,7 +294,9 @@ export type McpClient = { id: string, label: string, keyFingerprint: string, cli
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
 
-export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, activity: Array<string>, changeReceipts: Array<McpChangeReceipt>, };
+export type McpPersistentAccess = { id: string, clientId: string, connectionName: string, database: string | null, engine: string, environment: string, active: boolean, paused: boolean, databases: Array<string>, future: boolean, };
+
+export type McpClientsState = { configuration: string | null, message: string, pending: Array<McpPending>, clients: Array<McpClient>, persistent: Array<McpPersistentAccess>, activity: Array<string>, changeReceipts: Array<McpChangeReceipt>, };
 
 export type AiProviderKind = "ollama" | "openAiCompatible" | "anthropic" | "codex";
 
@@ -685,7 +759,11 @@ export type MovementDestinationObservation = { matched: number, different: numbe
 
 export type MovementReceipt = { id: string, phase: MovementPhase, rowsCommitted: string, rowsVerified: string, stepsCommitted: number, stepsVerified: number, message: string, tables?: Array<MovementTableReceipt>, resumable?: boolean, verificationTarget?: MovementVerificationTarget, destinationObservation?: MovementDestinationObservation, };
 
-export type MovementHistory = { mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, request?: MovementRequest | null, };
+export type MovementHistory = {
+/**
+ * Unix milliseconds. Older receipts do not record their start time.
+ */
+startedAtMs?: number, mode: MovementMode, source: string, destination: string, receipt: MovementReceipt, request?: MovementRequest | null, };
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
@@ -886,9 +964,17 @@ export type SqliteTableObservation = "proposed" | "original" | "different" | "mi
 
 export type SqliteTableReceipt = { state: SqliteTableOutcome, reviewId: string, message: string, code: number | null, current: Array<Value> | null, verification: SqliteTableObservation | null, verificationSession: string | null, };
 
-export type SqliteTableSnapshot = { sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+export type SqliteTableSnapshot = {
+/**
+ * Exact filtered count, returned only for an explicit count request.
+ */
+rowCount?: string,
+/**
+ * Zero-based position of the first row in the filtered order, when known.
+ */
+rowStart?: number, sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type SqliteTableDirection = "refresh" | "next" | "previous";
+export type SqliteTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
 
 export type SqliteTableResolution = "discard" | "rebase";
 
@@ -928,7 +1014,15 @@ export type DuckdbSourceReceipt = { sessionId: string, selectionId: string, requ
 
 export type DuckdbSourcePreview = { sessionId: string, tableId: string | null, columns: Array<Column>, rows: Array<Array<Value>>, limited: boolean, };
 
-export type DuckdbDataPage = { sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+export type DuckdbDataPage = {
+/**
+ * Exact filtered count, returned only for an explicit count request.
+ */
+rowCount?: string,
+/**
+ * Zero-based position of the first row in the filtered order, when known.
+ */
+rowStart?: number, sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
 export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
@@ -1174,13 +1268,21 @@ export type MysqlTableObservation = "proposed" | "original" | "different" | "mis
 
 export type MysqlTableReceipt = { state: MysqlTableOutcome, reviewId: string, message: string, code: number | null, sqlstate: string | null, current: Array<Value | null> | null, observed: boolean, verification: MysqlTableObservation | null, verificationSession: string | null, affectedRows: number | null, changeId: string | null, observations: Array<MysqlGridObservation>, };
 
-export type MysqlTableSnapshot = { source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
+export type MysqlTableSnapshot = {
+/**
+ * Exact filtered count, returned only for an explicit count request.
+ */
+rowCount?: string,
+/**
+ * Zero-based position of the first row in the filtered order, when known.
+ */
+rowStart?: number, source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
 /**
  * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
  */
 rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, keyColumns: Array<number>, canInsert: boolean, canDelete: boolean, query: TableQuery, batch: MysqlGridBatch | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
 
-export type MysqlTableDirection = "refresh" | "next" | "previous";
+export type MysqlTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
 
 export type MysqlTableResolution = "discard" | "discard_conflict" | "rebase" | "archive" | "resume";
 
@@ -1408,7 +1510,11 @@ export type TableDataRow = {
  */
 rowId: string, values: Array<Value>, hasEditIdentity: boolean, };
 
-export type TableDataPage = { rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null, };
+export type TableDataPage = {
+/**
+ * Exact filtered count, returned only for an explicit count request.
+ */
+rowCount?: string, rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null, };
 
 export type TableReadError = { "kind": "session_closed", message: string, } | { "kind": "read_failed", message: string, };
 

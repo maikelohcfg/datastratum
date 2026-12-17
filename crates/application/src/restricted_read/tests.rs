@@ -185,3 +185,47 @@ async fn cancelling_the_caller_interrupts_sqlite() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert_eq!(journal.0.lock().unwrap()[0].outcome, "cancelled");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn approved_run_keeps_the_exact_audit_and_rechecks_the_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let mut observed = sqlite_target(&dir);
+    let mut identity = observed.inspect().await.unwrap();
+    observed.close();
+    let request = request(
+        RestrictedOperation::Execute,
+        "SELECT id FROM t ORDER BY id ",
+    );
+    let journal = Journal::default();
+    let approved = run_guided(
+        sqlite_target(&dir),
+        &request,
+        std::future::pending(),
+        &journal,
+        &identity,
+    )
+    .await;
+    assert!(
+        matches!(approved.result, Ok(RestrictedOutput::Rows(_))),
+        "{:?}",
+        approved.result
+    );
+    identity.database.push_str("-different");
+    let stale = run_guided(
+        sqlite_target(&dir),
+        &request,
+        std::future::pending(),
+        &journal,
+        &identity,
+    )
+    .await;
+    let error = stale.result.unwrap_err();
+    assert_eq!(error.kind, Kind::SessionChanged);
+    assert!(error.infrastructure);
+    let events = journal.0.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].statement_digest, statement_digest(&request.sql));
+    assert_eq!(events[1].statement_digest, events[0].statement_digest);
+    assert_eq!(events[1].outcome, "session_changed");
+}

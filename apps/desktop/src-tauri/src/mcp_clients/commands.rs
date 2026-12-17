@@ -211,9 +211,10 @@ pub(crate) async fn mcp_clients_grant(
                     None
                 };
                 if let Some(key) = key.as_ref()
-                    && r.clients.values().any(|c| {
+                    && r.clients.iter().any(|(id, c)| {
                         c.key.as_ref() == Some(key)
-                            && c.grant.as_ref().is_some_and(|g| g.view.reconnect)
+                            && (c.grant.as_ref().is_some_and(|g| g.view.reconnect)
+                                || id != &client_id && r.remembers(id))
                     })
                 {
                     return Err("Revoke the existing grant for this registered key first.".into());

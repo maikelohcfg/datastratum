@@ -21,7 +21,7 @@ The Vite development server binds to the loopback address on port 1420. The pack
 1. In **Explorer**, choose **New connection → PostgreSQL**. Enter a profile name, environment, database host, port and user. You can also set an initial database. **Transport & trust** shows the logical hostname that PostgreSQL TLS must verify against the operating system’s trust store.
 2. For a tunneled connection, enable **Use bastion** and enter its host, port and SSH user. Install OpenSSH’s `ssh` and `ssh-keyscan` and load the login key into your local SSH agent. On first use, choose **Test connection** to inspect the presented ED25519 host key. Obtain the full SHA256 fingerprint independently from the bastion administrator, then use **Compare and trust this host**. The pin applies to that bastion host and port on this device. A changed key blocks the connection. With verified TLS, PostgreSQL checks the logical database hostname through the tunnel.
 3. **Test connection** reads catalog metadata, reports any error and closes its temporary session. **Save profile** persists the settings locally. Choose **Connect** to open the saved revision. Explorer lists visible objects, and the footer shows the active session and transaction state.
-4. Reopen a profile under **Saved profiles** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections. [Approved profile design](../../docs/design/connection-setup-v1/review.md)
+4. Open the **…** menu beside a saved connection and choose **Edit profile** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections. [Approved profile design](../../docs/design/connection-setup-v1/review.md)
 
 **Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Native credential approval](../../docs/design/native-credential-v1/review.md) · [Platform verification](../../docs/verification/m0.md)
 
@@ -38,7 +38,15 @@ Each database session opens its own private OpenSSH channel. This includes MySQL
 
 ## Work with several connections
 
-From the disconnected workbench, choose **Create connection** to open connection setup. Drag the right edge of Explorer to see longer names. You can also focus the **Explorer width** separator and use the arrow keys. The workbench remembers the width and adjusts it to fit smaller windows.
+On first launch, choose **Create a connection** on Home or **New connection** in Explorer. If you already saved a connection, select its name in Home or Explorer and press **Enter**, or click **Connect**. Check the server and environment first. Connecting opens the session without running an editor statement. If setup needs attention, check the error and open **Edit profile**.
+
+Right-click a connection or use **…** or **Shift+F10** to manage it. Disconnect before changing the profile, renaming it or removing it. **Remove saved connection** asks for confirmation before it removes the local profile and its attached credential. The database and its contents stay intact.
+
+Use **SQL** to switch editors or choose **New SQL** for a database. **Activity** shows local export jobs and transfer receipts. Running jobs can outlive the tab where you started them. Check the target, progress and outcome before repeating a task.
+
+Use **Find a command** or the desktop menus to open less frequent tools. **Tools → Join DuckDB & Parquet** combines two local copies and can chart totals. **Tools → Export formatters** manages optional export packages. **Tools → AI integrations** lets you pair an app and review or revoke access. Pairing alone grants no database access.
+
+Drag the right edge of Explorer to see longer names. You can also focus the **Explorer width** separator and use the arrow keys. The workbench remembers the width and adjusts it to fit smaller windows.
 
 Explorer shows the saved servers in one tree. Connect a server and expand it to see the databases visible to the login. Expand a database to browse its schemas, tables, collections or keys, as supported by the engine. If a login can use a known database but cannot list it, enter its name directly. Standalone Redis and Valkey take a logical database number.
 
@@ -104,7 +112,7 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 
 ### Reopen a query from history
 
-1. Choose **Queries → Query history** on a connected PostgreSQL workbench. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
+1. Choose **SQL → Query history** on a connected PostgreSQL workbench. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
 2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
 
@@ -114,7 +122,7 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
 2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.
-3. After restarting, reconnect the saved profile and choose **Queries → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
+3. After restarting, reconnect the saved profile and choose **SQL → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
 4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary. [Design approval](../../docs/design/sql-drafts-v1/review.md) · [Verification](../../docs/verification/sql-drafts.md)
 
 ## Use Table Data
@@ -125,16 +133,32 @@ Right-click an Explorer object or press **Shift+F10** to open its actions. Depen
 
 Use **Filter** and **Sort** on supported relational columns. Active filter and sort chips let you edit or remove individual conditions. From a column menu, choose **Filter this column…**, **Sort ascending** or **Sort descending**. A supported cell menu offers **Filter by this value…** or **Filter by SQL NULL…**. Drag a column header to reorder it, press **Alt+Left Arrow** or **Alt+Right Arrow** on a focused header, or use **Move column left** and **Move column right** in its menu. **Reset column order** restores the catalog order.
 
-Use **Next page** and **Previous page** to browse bounded results. When Table Data shows **Best-effort paging**, each page reads the current source at a bounded offset. Tied sort values or changes to the source between reads can repeat or skip rows. Sorting on distinguishing columns helps. Keyless tables and views support browsing, filtering and sorting. Table Data explains why row changes are disabled. Parquet sources are read-only.
+To find a field in a wide table, type a name or unique fragment in **Jump to column**. Drag the edge of a header to resize it, or double-click the edge to fit. Pin or unpin important columns from the header menu. Use **Grid layout** to hide fields or switch to compact rows. Hiding a field here leaves it in the query, so its filters, sort and edit eligibility stay intact. When a source exceeds the engine’s read limit, choosing a smaller set of columns to load can make the result read-only.
 
-Where row edits are available, double-click a cell or press **F2**. **Enter** stages the value and **Escape** cancels the inline edit. Use **Insert row** to supply values or let the database fill eligible defaults. Use row checkboxes to select rows before staging a deletion. Review the displayed target and changes before applying them. The engine, permissions, field types and available row identity determine which actions are enabled.
+Choose **Rows per page** beside **Previous** and **Next**. The default is 100. Choose 25, 50, 100, 250, 500 or 1,000. A new page size starts a new read from page 1. MySQL and MariaDB can combine several reads into one page on keyed InnoDB tables. If the data limit is reached before the requested count, the footer shows how many rows loaded. **Next** continues after the last displayed row. A large page can take several steps to read.
+
+The footer shows positions in the current sort order. Use **First**, **Previous** or **Next** to browse. When a table has a stable key, type a page number and press **Enter** or choose **Go**. A jump does not count rows.
+
+Choose **Count matching rows** to get an exact total for the current filters. You can **Cancel count** while it runs. On keyed tables the footer then shows the page total and enables **Last** when it can reach the last page. Direct jumps and **Last** can skip at most 500,000 rows. For tables without a stable key, browse sequentially. To see the newest records first, sort by a creation timestamp in descending order.
+
+The count describes the data when the count ran. Other sessions can change the table. Refresh and count again for an updated total.
+
+When Table Data shows **Best-effort paging**, each page reads the current source at a bounded offset. Tied sort values or changes to the source between reads can repeat or skip rows. Sorting on distinguishing columns helps. Keyless tables and views support browsing, filtering and sorting. Table Data explains why row changes are disabled. Parquet sources are read-only.
+
+In **Filter**, search for a column by name or data type. The available comparisons depend on the field and engine. **Between** includes both bounds. Date and time controls let you pick a value or type it precisely. Use **Add filter** to narrow the result further. Rows must match every condition.
+
+In **Sort**, choose the first column and direction. Add a second column to break ties. The numbered rows show priority. Move a row up or down to change it, and choose where SQL NULLs appear for nullable columns. Removing all rules and applying restores the default order.
+
+Double-click an editable cell or press **F2**. Check the field and row shown in the editor. Choose **Save cell** or press **⌘+Enter** on macOS or **Ctrl+Enter** on Windows and Linux to save that value. You can also use **⌘+S** or **Ctrl+S** in the editor. Press **Escape** to cancel. Moving focus does not write to the database. On a connection marked **Production**, review the change and confirm before it is applied. For long text, choose **Expand editor**. On a nullable field, **Set NULL** is different from clearing a text value.
+
+Choose **Insert row** and type directly into the fields. Required fields come first. Search by name or type, or choose **Set** to check the fields you have filled. Changing the search preserves your entries. Leave optional fields untouched to omit them, or explicitly choose **SQL NULL** or **Empty text** where supported. **Review insert** opens the changes for confirmation. Check the target and all listed changes before saving. For deletions, select rows with the row checkboxes. The engine, permissions, field types and available row identity determine which actions are enabled.
 
 ### PostgreSQL Table Data
 
 Select a table or view in **Explorer**. **Data** shows the columns visible to the current role. **Structure** shows their native types and editing capabilities. If a read retires the session, **Reopen Data tab** opens a fresh session while you can still inspect or discard the old draft. The tab has its own connection to PostgreSQL. The target bar identifies the database role, and the footer identifies the Data session.
 
-- **Browse.** Use **Filter** and **Sort** to change the native query. A primary key or an eligible non-null unique index supplies a stable tie-breaker. **Next page** and **Previous page** move between bounded reads. **Inspect value** shows the full value received for the selected cell. The foreign-key arrow opens the related object on a separate session and **Back** returns to the original tab.
-- **Stage.** Select a cell and choose **Edit row** or **Delete row**, or choose **Insert row**. An edit stays in the tab until Apply. The form distinguishes an omitted field, an explicit SQL NULL and an empty string. Writability depends on relation type, reliable identity, supported field types and the current role.
+- **Browse.** Use **Filter** and **Sort** to change the native query. A primary key or an eligible non-null unique index supplies a stable tie-breaker. **Next** and **Previous** move between bounded reads. **Inspect value** shows the full value received for the selected cell. The foreign-key arrow opens the related object on a separate session and **Back** returns to the original tab.
+- **Edit a whole row.** Select a cell and choose **Edit row** or **Delete row**, or choose **Insert row**. Changes from the row form stay in the tab until Apply. The form distinguishes an omitted field, an explicit SQL NULL and an empty string. Writability depends on relation type, reliable identity, supported field types and the current role.
 - **Apply.** Choose **Review changes** to inspect the target, statement order, parameterized SQL and exact bound values. **Apply** submits that reviewed batch once in one transaction. A committed receipt includes the affected row count for each statement.
 - **Resolve a conflict.** A changed row rolls back the group. **Resolve conflict** compares the original, the current visible row and the staged values. **Rebase draft** captures a new version and requires a new review. A deleted or newly invisible row can be discarded from the draft.
 - **Check an uncertain commit.** If the server’s commit acknowledgement is lost, **Verify on fresh session** looks up the reviewed keys through a new connection to the same target. The original receipt remains unknown. A server-generated key that was never returned is marked unavailable for verification. Complete this check before closing the affected tab. The private journal retains operation status while row contents and review parameters live in the open session.
@@ -177,7 +201,7 @@ Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Se
 | JSON | A UTF-8 array of row objects. PostgreSQL bigint and exact numeric values use strings. SQL NULL is JSON null. |
 | Parquet | Typed columnar row groups. Fixed-scale PostgreSQL numeric values with a representable precision up to 38 use DECIMAL. Timestamps with a time zone use UTC-adjusted microseconds. |
 
-Each format shows its availability for the table’s visible columns. A value that cannot be represented ends the job with an explanation. **Background jobs** shows how many rows and bytes the writer has flushed, including while it waits for more rows. **Cancel export** asks PostgreSQL to stop the dedicated read. **Cancelled** confirms that the read has ended and the temporary file is gone. The job keeps the final counters in **Activity**. If the server stops responding, **Interrupted** records the uncertainty and preserves the existing destination. Once publication starts, the job reports the file outcome. Use **Check local files** after a restart to verify a destination or identify a partial file for cleanup. Local history keeps filter columns and operators. Filter values are visible during the originating desktop session. [Verification and supported mappings](../../docs/verification/export-jobs.md)
+Each format shows its availability for the table’s visible columns. A value that cannot be represented ends the job with an explanation. **Activity** shows how many rows and bytes the writer has flushed, including while it waits for more rows. **Cancel export** asks PostgreSQL to stop the dedicated read. **Cancelled** confirms that the read has ended and the temporary file is gone. The job keeps the final counters in **Activity**. If the server stops responding, **Interrupted** records the uncertainty and preserves the existing destination. Once publication starts, the job reports the file outcome. Use **Check local files** after a restart to verify a destination or identify a partial file for cleanup. Local history keeps filter columns and operators. Filter values are visible during the originating desktop session. [Verification and supported mappings](../../docs/verification/export-jobs.md)
 
 ## Open PostgreSQL from the native launcher
 
@@ -340,11 +364,13 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 
 ## Browse and edit MySQL or MariaDB Table Data
 
-1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. Use the arrows beneath the grid to page, and **Filter** and **Sort** to narrow or order the query. In a narrow window, select the row to see its fields.
+1. Connect a saved profile, choose **Browse objects**, select a table or view, and choose **Open Table Data**. Each Data tab has its own database connection. Use the page controls beneath the grid to browse, and **Filter** and **Sort** to narrow or order the query. In a narrow window, select the row to see its fields.
 2. Select a cell and choose **Inspect value** to read its native type and captured value. Unsigned integers and fixed-point decimals keep all their digits. SQL NULL, an empty string, zero bytes and values beyond the capture limit appear separately.
-3. Double-click an editable field or press F2 to edit inline. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **SQL NULL** to set it to NULL. You can also stage inserts and deletions on eligible InnoDB tables. Review the target, exact values and SQL before applying the staged changes.
+3. Double-click an editable field or press F2, change the value and choose **Save cell**. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **Set NULL** to set it to NULL. For inserts and deletions on eligible InnoDB tables, review the target, exact values and SQL before applying the changes.
 4. The update requires the original key and field value to match. **Keep database values** discards the staged edit after a conflict. **Use current value as base** lets you review a new attempt. A confirmed commit is followed by an exact-key read and a refresh of the displayed page.
 5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Approved design](../../docs/design/mysql-mariadb-table-data-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-table-data.md)
+
+If the database rejects a sort, the last successful page stays visible when the session is still usable. If a read loses its connection, the page controls disappear. Choose **Open fresh Table Data** to start again when there are no staged changes or unresolved writes. This opens a new tab and leaves the original tab available for reference.
 
 ## Open or create a SQLite file
 
@@ -376,7 +402,7 @@ Select a result cell to inspect its actual SQLite storage class and value. An in
 
 Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Use **Filter rows** and **Sort rows** to control the read.
 
-In a read/write file session, choose **Edit cell**, **Insert row**, or use the row checkboxes to stage a deletion when the table and row are eligible. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
+In a read/write file session, double-click an eligible cell to edit and save it. For row operations, choose **Insert row** or select rows for deletion. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
 
 If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown. [Approved SQLite Table Data design](../../docs/design/sqlite-table-data-v1/review.md)
 
@@ -386,7 +412,7 @@ Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or
 
 The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview. [Approved DuckDB workflow](../../docs/design/duckdb-local-sources-v1/review.md)
 
-Choose **Browse data** for filtering, sorting and paging. A DuckDB database opened **Read and write** supports reviewed cell edits, inserts and deletions on eligible keyed tables. Parquet browsing and its **File diagram** are read-only.
+Choose **Browse data** for filtering, sorting and paging. A DuckDB database opened **Read and write** supports single-cell saves and reviewed inserts and deletions on eligible keyed tables. Parquet browsing and its **File diagram** are read-only.
 
 The build prepares the checksum-pinned DuckDB 1.4.2 C runtime for the target OS. To prime a build without network access, run `python3 scripts/prepare_duckdb.py` once while connected. For a cross-build, pass the Rust target triple with `--target`. The desktop package includes the runtime and its notices. [Build preparation](../../scripts/prepare_duckdb.py)
 
@@ -400,11 +426,11 @@ Each statement has its own outcome, retained result and messages. Use **Inspect 
 
 ## Join a DuckDB table with a Parquet file
 
-From the disconnected **Explorer**, choose **Local analytics → New analytics workspace**. Choose a Parquet file and a DuckDB database in either order. For the database, select a base table. Review the native columns and the name for each copy, then choose **Copy dataset**. Once the copy completes, DataStratum releases that source file. The in-memory copy remains usable if the file moves or closes.
+Choose **Tools → Join DuckDB & Parquet → New analytics workspace**. Choose a Parquet file and a DuckDB database in either order. For the database, select a base table. Review the native columns and the name for each copy, then choose **Copy dataset**. Once the copy completes, DataStratum releases that source file. The in-memory copy remains usable if the file moves or closes.
 
 Select an equality column on each input with matching DuckDB types. Choose the numeric column to sum from the Parquet copy and the grouping column from the database copy. **Run join** shows a bar chart, an exact **Chart data** table, **Joined rows**, and the generated **SQL**. The integer and decimal labels retain their full precision. NULL and empty text have distinct labels. A limit or interruption discards the pending output. **Cancel** waits for DuckDB's receipt, including when the job finishes first.
 
-**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Local analytics**, choose both sources again and check their schemas, then explicitly run the join. [Approved concept](../../docs/design/duckdb-analytics-v1/review.md) · [Implementation and verification](../../docs/verification/duckdb-analytics.md)
+**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join. [Approved concept](../../docs/design/duckdb-analytics-v1/review.md) · [Implementation and verification](../../docs/verification/duckdb-analytics.md)
 
 ## Import a local file into PostgreSQL
 
@@ -418,7 +444,7 @@ Check the database, table, mapped fields and row count, then choose **Append**. 
 
 Select the current schema in Explorer, or choose **Browse schemas** to find a different one. Choose **Capture snapshot…**, check the database and schema, then choose **Capture snapshot**. Select a captured table to inspect its **Columns**, **Keys** or **Indexes**. The capture includes native definitions such as a composite foreign key, a descending index or a column default.
 
-**Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Saved schema snapshots** from Explorer while disconnected. [Verification](../../docs/verification/postgres-schema-snapshots.md)
+**Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Data → Saved schema snapshots** while disconnected. [Verification](../../docs/verification/postgres-schema-snapshots.md)
 
 ### Explore a physical ER diagram
 
@@ -524,7 +550,7 @@ Choose **New table…** under the schema in Explorer, or run **New table…** fr
 
 ### Compare two saved PostgreSQL schemas
 
-Open **Saved schema snapshots** in Explorer, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
+Open **Data → Saved schema snapshots**, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
 
 Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison. [Verification and platform checks](../../docs/verification/postgres-schema-comparison.md)
 
@@ -558,7 +584,11 @@ If a CHECK validation fails on existing rows, the run ends as **First transactio
 
 ### Transfer data or migrate schema and data
 
-Open the source and destination in the same workbench window. In Explorer, choose **Transfer data…** from a database or table. Select the destination database once, search the source catalog, and check up to 64 objects. Selecting a different search filter keeps the tables already checked. Review the proposed destination for each source. You can map to an existing table, create a supported missing table, or skip it.
+Choose **Data → Transfer data…** or start from a database or table in Explorer to fill in the source. For both **Source** and **Destination**, choose a **Connection**, then a **Database**. Selecting a saved connection opens it in this window if needed. You can choose two databases on the same server. The table list loads after you choose the source database.
+
+Use **More databases** to continue through a long list. If your account can access a database that the server does not list, use **Enter database name…**. The server still checks your access. Use **New connection…** to set up another profile. If a session closes, reconnect, choose the database again and review the transfer before approving it.
+
+Search the source catalog and check up to 64 objects. Changing the search keeps the tables already checked. Review the proposed destination for each source. You can map to an existing table, create a supported missing table, or skip it.
 
 Choose **Transfer data…** again to return to an open transfer with its selections, mappings and review. If you choose a different source or switch between a transfer and a migration, the workbench asks before replacing configured work. Switching opens the setup. Starting a database write still requires its own review and approval.
 
@@ -609,7 +639,11 @@ Choose **Refresh** for a new observation. The timestamp identifies when PostgreS
 
 ## Pair an external MCP client
 
-Open **Explorer → External clients → Configure client**. Copy the STDIO configuration into your MCP client and keep DataStratum open. Clients that use TOML, including Codex, take the same absolute executable path and argument array in their server configuration. When the client starts, its bridge opens a separate local window. Select the pending request in DataStratum and enter the six-digit code within 90 seconds. Three incorrect entries retire the request.
+Open **Tools → AI integrations → Connect assistant**. Choose your app and follow its setup instructions. When the client starts, its bridge opens a separate local window. Select the pending request in DataStratum and enter the six-digit code within 90 seconds. Three incorrect entries retire the request.
+
+Choose **Verify it works** and send the test prompt to your assistant. Then use **Choose database access** to select a saved connection. Use **One database** for object-level choices, including SQLite. With **Multiple databases**, check specific names, share all current user databases or explicitly include future user databases. Check the default permissions, exceptions and expiry before confirming. **Add another connection** shares another server with the same paired assistant.
+
+Review requests in the workbench. In **Manage**, inspect a database set to refresh future access, revoke one grant or end the set. Ordinary MySQL and MariaDB readers can read across databases where their privileges allow it. Privileged SQL stays within the reviewed database. See [AI integrations](../../docs/ai-integrations.md) for setup, supported engines, prompt examples and revocation. The following specialized grants remain available under **Manage**.
 
 Pairing starts with zero database permissions. To share PostgreSQL metadata, connect a saved profile, select a base table in Explorer, then choose the paired client and **Review metadata grant**. Review the database, profile revision and role. Choose one to three columns, set the duration to 15 minutes or one hour and confirm disclosure. The client can request the approved column names, native types and nullability through `describe_object`. It can keep or forward definitions it receives. Each grant is limited to a single table, zero data rows and 4 KiB per response. The database login needs access to the dedicated `ds_ai_meta` role described above.
 
@@ -617,7 +651,7 @@ Pairing starts with zero database permissions. To share PostgreSQL metadata, con
 
 ### Share a PostgreSQL schema comparison with a paired MCP client
 
-Capture the same schema from two saved PostgreSQL connections using **Browse schemas → Capture snapshot**. In **External clients**, choose the paired session and **Review comparison grant**. Select the reference capture first and the target second. DataStratum uses their saved credentials to check both current schemas against the captures. The selector can also use two compatible captures from the same saved profile.
+Capture the same schema from two saved PostgreSQL connections using **Browse schemas → Capture snapshot**. In **AI integrations**, choose the paired session and **Review comparison grant**. Select the reference capture first and the target second. DataStratum uses their saved credentials to check both current schemas against the captures. The selector can also use two compatible captures from the same saved profile.
 
 Expand **Exact comparison result** to inspect what the client will receive. The disclosure includes the capture IDs, schema, confirmed object names and classifications, and a count of uncertain observations. A limited capture can leave a difference uncertain. Names seen only in those uncertain observations stay local. The complete result must fit within 32 observations and 4 KiB. Choose 15 minutes or one hour, accept the disclosure and grant access.
 
@@ -627,7 +661,7 @@ The paired client uses `list_comparison_grants` to find its grant and `compare_s
 
 ### Share one PostgreSQL row page with a paired MCP client
 
-Select a table in Explorer, open **External clients**, choose the paired session and select **Review row-read grant**. The table needs a single bigint primary key. The key is always included. Choose up to two other eligible bigint, boolean or text columns, an optional exclusive starting key, and a limit of one, three or five rows. Select **Preview rows locally** to see the actual cells and exact UTF-8 JSON. An oversized page must be narrowed and previewed again.
+Select a table in Explorer, open **AI integrations**, choose the paired session and select **Review row-read grant**. The table needs a single bigint primary key. The key is always included. Choose up to two other eligible bigint, boolean or text columns, an optional exclusive starting key, and a limit of one, three or five rows. Select **Preview rows locally** to see the actual cells and exact UTF-8 JSON. An oversized page must be narrowed and previewed again.
 
 Choose a 15-minute or one-hour expiry and confirm disclosure. The paired client can use `list_row_read_grants` to discover the handle and `execute_read_query` to receive that page once. **Revoke row grant…** withdraws unused access. A changed page or a change in the selected connection or database privileges requires a fresh review. An unconfirmed delivery can have reached the client and consumes the grant. The client may retain the delivered page.
 
@@ -644,7 +678,7 @@ The reader must have only explicit column read privileges on the table, must be 
 
 ### Share an estimate or open its SQL in a desktop tab
 
-Select an eligible PostgreSQL table in Explorer. Under **External clients**, choose a paired client and **Review query plan**. Choose the primary key and up to two other supported columns, enter a bigint starting key and choose **Preview estimate locally**. DataStratum estimates the generated five-row query through the same dedicated `ds_mcp_reader` role used for row-page reviews.
+Select an eligible PostgreSQL table in Explorer. Under **AI integrations**, choose a paired client and **Review query plan**. Choose the primary key and up to two other supported columns, enter a bigint starting key and choose **Preview estimate locally**. DataStratum estimates the generated five-row query through the same dedicated `ds_mcp_reader` role used for row-page reviews.
 
 Review the complete plan the client would receive. It contains node types, planner costs, estimated row counts and widths. Estimated counts can reveal table size or selectivity. The SQL text and bound value are displayed locally. To allow an editor handoff as well, check **Also allow opening this SQL as an unsent desktop draft**. Confirm the disclosure and choose **Grant access**.
 
@@ -652,7 +686,7 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 
 ### Review a staging row change from a paired client
 
-1. Connect to a saved PostgreSQL profile classified as **Staging**. Pair the MCP client in **External clients**. In **Table Data**, select a text cell and choose **Allow a row change proposal…**. Check the client, original value and row key before allowing one proposal. The scope lasts up to 15 minutes on that paired session.
+1. Connect to a saved PostgreSQL profile classified as **Staging**. Pair the MCP client in **AI integrations**. In **Table Data**, select a text cell and choose **Allow a row change proposal…**. Check the client, original value and row key before allowing one proposal. The scope lasts up to 15 minutes on that paired session.
 2. The client calls `list_change_grants`, submits one typed replacement with `propose_data_changes` and queues its proposal with `request_execution`. You can continue working while the proposal waits. The desktop shows the expected and proposed values, saved connection, restricted writer, exact statement and six typed parameters.
 3. Choose **Review approval…**. **Approve and apply once** admits one transaction on the reviewed staging connection. If the proposed text already matches the current value, the desktop offers **Decline** and keeps the request pending until you decide or it expires. **Decline** ends the request. The decision expires after five minutes or when its parent scope expires, whichever comes first. The client can read its own approval and job status while its pairing and grant are valid.
 4. If someone changed the row, inspect the conflict and use **Keep database value**. If the commit acknowledgement was lost, choose **Verify on fresh session**. Verification records what another connection sees once the original writer has ended. The original commit receipt remains uncertain.
@@ -662,24 +696,17 @@ This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 b
 
 ### Let a paired client run its own read-only SQL
 
-Save a PostgreSQL, MySQL or MariaDB connection whose login holds only the reads you intend to share, for example a role with `SELECT` on specific tables. Under **External clients**, choose the paired client and **Review SQL query grants**. Choose **Inspect role** next to the connection. DataStratum connects natively and shows the login and effective role. It also reports whether the role is a superuser, any privileges that could change data or schema, and the roles the login can assume.
+Save a PostgreSQL, MySQL or MariaDB connection whose login holds only the reads you intend to share, for example a role with `SELECT` on specific tables. Under **AI integrations**, choose the paired client and **Review SQL query grants**. Choose **Inspect role** next to the connection. DataStratum connects natively and shows the login and effective role. It also reports whether the role is a superuser, any privileges that could change data or schema, and the roles the login can assume.
 
-- The connection must be open in the desktop. Inspection, the grant and every query need a connection tab that holds this revision of the profile. While it is closed, the client's queries are refused, and they work again when you reopen the same revision.
-- A superuser login, or one that can become a superuser, cannot receive a grant.
-- Neither can a login that can read other accounts' statements, the binary log or the account table's password hashes. On MySQL and MariaDB that is an account with PROCESS or replication privileges, or with SELECT on all databases (`GRANT SELECT ON *.*`) or on `mysql`, `sys` or `performance_schema`. On PostgreSQL it is a member of `pg_read_all_stats`, `pg_monitor` or `pg_read_all_data`, or a login that can read `pg_authid`. The review says why. Grant SELECT on the specific databases or tables you mean to share instead.
-- On MySQL and MariaDB an account with any granted role cannot receive a grant either. A MySQL server that sets `mandatory_roles` gives every account a role, so no account on it is eligible.
-- A login with write privileges needs a separate acknowledgement. Statements still run in a read-only transaction. On MySQL and MariaDB, EXECUTE on routines counts as a write privilege, because a stored procedure can commit its own changes. Only statements that start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE`, `TABLE` or `VALUES` are accepted there, so `CALL` is refused. Optimizer hints such as `/*+ MAX_EXECUTION_TIME(…) */` and executable comments are refused anywhere in a statement, because they could override the time limit. `EXPLAIN FOR CONNECTION`, `SHOW EXPLAIN FOR`, `SHOW ANALYZE FOR`, the process list, `performance_schema`, `SHOW ENGINE` and binary or relay log events are refused because they show other sessions' statements. A single row can be up to 1 MiB; the result-size limit decides whether it is returned or the result is truncated. These names are refused wherever they appear, even in a string or a column alias, and such a refusal counts toward the failure limit below.
-- On PostgreSQL, a client can cancel or end other sessions of the same login, including DataStratum's own editor sessions on that connection. The review warns when this is possible. A client can also read the statement text of those sessions in `pg_stat_activity`. DataStratum refuses statements that name `pg_terminate_backend`, `pg_cancel_backend`, `pg_stat_activity` and similar functions, or that spell names with `U&` escapes, but a determined client can still get around that. To prevent it, have an administrator revoke EXECUTE in each database the login uses, then grant it back only to roles that need it:
-
-  ```sql
-  REVOKE EXECUTE ON FUNCTION pg_catalog.pg_terminate_backend(integer, bigint),
-                             pg_catalog.pg_cancel_backend(integer) FROM PUBLIC;
-  ```
-
-  Inspect the connection again; the warning disappears once the login can no longer call these functions. On every engine, only a dedicated low-privilege login for each grant keeps your editor sessions, and other grants, out of the client's reach.
+- Inspection, the grant and every query require the same open database session. Disconnecting ends the grant and withdraws undelivered results. After reconnecting, review the login and grant access again, even if the saved profile is unchanged.
+- The role review distinguishes ordinary readers from privileged logins. PostgreSQL readers may read across schemas in the selected database. For ordinary MySQL and MariaDB readers, the reviewed database is the default and native privileges can permit reads in other databases.
+- Write privileges, superuser authority, visibility into other sessions or assumable roles trigger restricted SQL. MySQL and MariaDB classify applicable granted roles as administrative. For an explicitly approved privileged login, DataStratum permits SELECT on ordinary application tables in the reviewed database, including simple joins, grouping and `COUNT(*)`. System objects, views, arbitrary functions and switching roles are excluded. A changed identity or privilege snapshot invalidates the reviewed authority. PostgreSQL also requires the login to match the effective role.
+- Ordinary application tables can contain sensitive data. Prefer a dedicated read-only login with privileges on just the tables you intend to share. MySQL and MariaDB also screen statements for executable comments, optimizer hints and access to session or binary log information. Review the native eligibility and warnings before granting access.
 - Production connections are excluded until you select **Allow SQL grants on** that connection. The setting is not saved. It covers this revision of the profile until DataStratum restarts, so allow it again after each restart, and again after you edit the profile. Clearing it revokes that connection's grants.
 
-Set the duration to 15 or 60 minutes. Set limits on rows (up to 200), result size (8–256 KiB) and time (1–30 seconds). Choose how results are released. By default each result waits for you. **Release results automatically within the limits** sends rows without a review. Confirm and choose **Grant SQL access**.
+Choose **15 minutes**, **1 hour**, **8 hours** or **No time limit for this session**. Set limits on rows (up to 200), result size (8–256 KiB in this form) and time (1–30 seconds). **Review each result before release** holds the response locally. **Release results automatically within the limits** sends it to the assistant without a desktop review. **Grant access as** followed by the inspected role name confirms the grant, including the displayed restrictions for an administrator login.
+
+For independent SQL execution and explain permissions, choose **Manage → Choose database access**. **Ask first** applies before execution. The result sharing setting applies after execution. Guided server grants also offer **Until revoked** to clients with a verified signing key. Restoring that approval requires the original verified registration and an already open, matching connection and login. Use **Restore access** in its window when needed. [Manage access, duration and revocation](../../docs/ai-integrations.md#review-revoke-and-recover)
 
 The client calls `list_sql_grants` to find its grant handle. It then sends one statement at a time with `execute_read_query` or `explain_query`, each taking `{"grant", "sql"}`. Each statement runs alone on a fresh connection in a read-only transaction. A write, DDL statement, data-modifying function, second statement or transaction change is refused by the database. The client never receives the server's message. `explain_query` returns the planner's estimate without executing the statement.
 
@@ -691,7 +718,7 @@ A failed statement is held for review in the same way, because an error code can
 
 ### Open a portable workspace
 
-In Explorer, choose **Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
+Choose **File → Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
 
 To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../docs/design/portable-workspace-v1/example/ecommerce-database/datastratum.yaml)
 
@@ -713,4 +740,4 @@ If you choose **Run** while the SQL editor is still looking up completion sugges
 
 The environment launcher remains available with `datastratum-desktop --connect-env --engine sqlserver`. The Linux x64 workbench fixture uses SQL Server 2022 CU20. SQL Server 2025 qualification remains open. [Environment settings](../cli/README.md) · [Driver limits and conformance](../../crates/sqlserver/README.md)
 
-Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. For eligible rows, stage cell edits, inserts or deletions and use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows.
+Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. Double-click an eligible cell to edit and save it. For inserts or deletions, use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows.

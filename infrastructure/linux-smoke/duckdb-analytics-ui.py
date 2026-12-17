@@ -1,4 +1,4 @@
-"""Exercise Explorer and the native GTK picker in the installed analytics workspace."""
+"""Exercise the command palette and the native GTK picker in the installed analytics workspace."""
 
 import importlib.util
 import json
@@ -43,7 +43,9 @@ class Analytics(sources.Sources):
         self.launch()
         for op, *args in json.loads((self.root / "steps.json").read_text()):
             print("GTK analytics:", op, *args, flush=True)
-            if op == "option":
+            if op == "press" and args == ["Find a command"]:
+                self.key_action(args[0])
+            elif op == "option":
                 self.option(*args)
             elif op == "enabled":
                 self.wait(

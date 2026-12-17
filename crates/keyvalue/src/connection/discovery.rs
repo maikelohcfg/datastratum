@@ -1,5 +1,6 @@
-use super::{Error, Header, IO_DEADLINE, KeyConnection, Wire, timeout};
+use super::{CatalogKeyspace, Error, Header, IO_DEADLINE, KeyConnection, Wire, timeout};
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
 const LOOKAHEAD: usize = 41;
 const KEYSPACE_BYTES: u64 = 64 * 1024;
@@ -7,6 +8,27 @@ const KEYSPACE_BYTES: u64 = 64 * 1024;
 pub struct DatabaseIndexes {
     pub indexes: Vec<u32>,
     pub limitation: Option<String>,
+}
+
+impl CatalogKeyspace {
+    /// Discover the configured logical database range. INFO keyspace only
+    /// reports occupied indexes, so it cannot authorize an all-databases scope.
+    pub async fn database_count(&self) -> Result<Option<u32>, Error> {
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        let (mut wire, identity) = self.endpoint.open().await?;
+        if identity != self.identity {
+            return Err(Error::IdentityChanged);
+        }
+        let count = timeout(IO_DEADLINE, configured_databases(&mut wire))
+            .await
+            .map_err(|_| Error::TimedOut)??;
+        if self.session.0.load(Ordering::Acquire) {
+            return Err(Error::SessionEnded);
+        }
+        Ok(count.filter(|count| *count > self.endpoint.database))
+    }
 }
 
 impl KeyConnection {

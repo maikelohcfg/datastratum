@@ -56,6 +56,50 @@ pub async fn mongo_live_diagram(
 }
 
 impl MongoBrowser {
+    pub(crate) async fn ai_server_scope(
+        &self,
+        session_id: &str,
+        native: Uuid,
+        discovery: Option<Option<&str>>,
+    ) -> Result<(datastratum_mongodb::CatalogAuthority, Vec<String>), String> {
+        let connection = self
+            .connection(session_id)
+            .await
+            .map_err(|error| error.message)?;
+        let guard = connection.client.lock().await;
+        connection.ensure_open().map_err(|error| error.message)?;
+        let client = guard
+            .as_ref()
+            .filter(|client| client.identity() == native)
+            .ok_or_else(|| stale().message)?;
+        let origin = client
+            .ai_catalog_authority()
+            .await
+            .map_err(|error| error.to_string())?;
+        let databases = if let Some(exact) = discovery {
+            let databases = client
+                .ai_catalog_databases(exact)
+                .await
+                .map_err(|error| error.to_string())?;
+            if client
+                .ai_catalog_authority()
+                .await
+                .map_err(|error| error.to_string())?
+                != origin
+            {
+                return Err(stale().message);
+            }
+            databases
+        } else {
+            Vec::new()
+        };
+        drop(guard);
+        self.validate(&connection)
+            .await
+            .map_err(|error| error.message)?;
+        Ok((origin, databases))
+    }
+
     pub(crate) async fn discover_databases(
         &self,
         session_id: &str,

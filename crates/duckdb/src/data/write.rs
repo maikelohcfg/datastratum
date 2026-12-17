@@ -39,7 +39,7 @@ impl Statement {
             })
             .collect::<Result<Vec<_>>>()?;
         let sql = format!("SELECT {}", casts.join(", "));
-        let projected = preview::bounded_projection_with(
+        let projected = preview::bounded_grid_projection(
             engine,
             &sql,
             columns,
@@ -71,7 +71,8 @@ impl Session {
             .chain(&self.data_tables)
             .find(|table| table.schema == schema && table.name == name)
             .ok_or(Kind::Stale)?;
-        let relation = self.resolve_relation(&self.engine, Some(table))?;
+        let relation =
+            self.resolve_relation_bounded(&self.engine, Some(table), super::COLUMN_LIMIT)?;
         let key = primary_key(&self.engine, table, &relation.columns)?;
         if relation.limited
             || key.is_empty()
@@ -403,7 +404,7 @@ impl Shape {
             self.from,
             self.predicate()?
         );
-        let page = preview::bounded_projection_with(
+        let page = preview::bounded_grid_projection(
             engine,
             &sql,
             self.columns.clone(),

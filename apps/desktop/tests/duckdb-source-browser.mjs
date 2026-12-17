@@ -65,7 +65,7 @@ export function sourceHost() {
         if(command.kind==="open"){
           if(receipt.kind==="parquet" && command.tableId!==null)throw "Wrong relation";
           grid={sessionId:receipt.sessionId,tableId:command.tableId,dataId:args.dataId,version:1,page:1,
-            query:{filters:[],order:[],limit:25},
+            query:{filters:[],order:[],limit:100},
             columns:columns.map((column,number)=>({...column,number,comparable:true,nullable:true,hasDefault:false,
               generated:false,identity:false,insertable:false,updatable:false,enumOptions:null})),
             keyColumns:[],rows:values,rowIds:["row-1","row-2"],hasNext:false,hasPrevious:false,limited:false,
@@ -145,11 +145,16 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     await page.setViewportSize({width:1440,height:900});
     await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
     const parq=page.getByRole("tabpanel",{name:/Table Data · samples.parquet/});
+    const pager=parq.getByRole("combobox",{name:"Rows per page",exact:true});
+    assert.equal(await pager.inputValue(),"100");
+    await pager.selectOption("1000");
+    assert.equal((await calls("duckdb_source_data")).at(-1).command.query.limit,1000);
     await parq.getByRole("gridcell",{name:exact,exact:true}).waitFor();
     assert.equal(await parq.getByRole("button",{name:"Insert row",exact:true}).count(),0);
     await parq.getByRole("button",{name:"Filter rows",exact:true}).click();
-    await dlg.getByRole("button",{name:"Add filter",exact:true}).click();
-    await dlg.getByRole("combobox",{name:"Filter column 1"}).selectOption("2");
+    await dlg.getByRole("button",{name:"Filter column 1",exact:true}).click();
+    await dlg.getByRole("combobox",{name:"Search filter column 1",exact:true}).fill("amount");
+    await dlg.getByRole("option",{name:/^amount /}).click();
     await dlg.getByRole("textbox",{name:"Filter value 1"}).fill("-0.00000001");
     await dlg.getByRole("button",{name:"Apply filter",exact:true}).click();
     await parq.getByRole("gridcell",{name:"amount, row 1, DECIMAL(30,8) · -0.00000001",exact:true}).waitFor();
@@ -256,21 +261,19 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
     const cell=page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9007199254740993",exact:true});
     await cell.press("F2");
-    const edit=page.getByRole("textbox",{name:"Edit exact_integer",exact:true});
+    const edit=page.getByRole("textbox",{name:"Value for exact_integer",exact:true});
     await edit.fill("9223372036854775806");
     await edit.press("Enter");
-    await button("Review changes").click();
-    const review=page.getByRole("dialog",{name:"Review staged changes"});
-    await review.getByText("9223372036854775806",{exact:true}).waitFor();
-    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,0);
-    await review.getByRole("button",{name:"Apply 1 change",exact:true}).click();
+    await edit.press("Tab");
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,0);
+    await edit.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+s":"Control+s");
     await page.getByText("DuckDB committed the reviewed transaction.",{exact:true}).waitFor();
     await page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9223372036854775806",exact:true}).waitFor();
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,1);
     await page.getByRole("gridcell",{name:"notes, row 1, VARCHAR · NULL",exact:true}).press("F2");
-    await page.getByRole("checkbox",{name:"NULL",exact:true}).press("Alt+n");
-    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Edit notes");
-    await page.getByRole("textbox",{name:"Edit notes",exact:true}).press("Escape");
+    await page.getByRole("checkbox",{name:"Set NULL",exact:true}).uncheck();
+    await page.getByRole("textbox",{name:"Value for notes",exact:true}).press("Escape");
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,1);
-    console.log("DuckDB opt-in, keyboard edit, exact parameter and reviewed apply browser workflow passed");
+    console.log("DuckDB opt-in, explicit keyboard save and exact cell value browser workflow passed");
   } finally { await page.close(); }
 }

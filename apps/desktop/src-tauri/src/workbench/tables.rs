@@ -484,7 +484,7 @@ impl Workbench {
         fk: u32,
         limit: u16,
     ) -> Result<Option<TableNavigation>, String> {
-        if !(1..=500).contains(&limit) {
+        if !(1..=1000).contains(&limit) {
             return Err("Invalid foreign-key page size.".into());
         }
         match self

@@ -138,6 +138,7 @@ def pair(sequence):
 
 def resume(sequence, result, remaining, *, check_observations=False):
     return [
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         *pair(sequence),
         ["press", "Return to apply"],

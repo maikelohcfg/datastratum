@@ -33,7 +33,7 @@ export function LoadScope({client,target,preferred,title,load,children}:CatalogP
   },[client.id,target?.sessionId,target?.connectionRevision,target?.environmentLaunched,preferred?.schema,preferred?.name,retry,load]);
   if(scope)return children(scope,()=>setRetry(r=>r+1));
   return <><Heading title={title} description={!target || target.environmentLaunched || !preferred ?
-    "Select a base table in a saved PostgreSQL connection in Explorer, then open External clients." : error || "Checking columns available to the restricted role…"}/>
+    "Select a base table in a saved PostgreSQL connection in Explorer, then open AI integrations." : error || "Checking columns available to the restricted role…"}/>
     {error && <button onClick={()=>setRetry(r=>r+1)}>Check selected table</button>}</>;
 }
 

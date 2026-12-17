@@ -1,7 +1,21 @@
+import {expiryLabel,DurationEdit} from "./ai-access-duration";
+import type {Replacement} from "./ai-access-replacement";
+import {AccessPreferences} from "./ai-preferences";
+import {SavedAccessReview} from "./ai-saved-review";
+import {PolicySummary} from "./ai-permissions-editor";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useOnScreen } from "./native";
-import type { McpClientsState } from "../../../packages/contracts/src/index";
-import { Configuration, Identity, Pair, RevokeDialog, Session, statusName } from "./mcp-client-panels";
+import { invoke,useOnScreen } from "./native";
+import { catalogText } from "./catalog-identifier";
+import type { McpAccessProfile, McpAccessGrant, McpAssistantRequest, McpAssistantSummary, McpClientsState, McpInbox } from "../../../packages/contracts/src/index";
+import { AiDatabaseAccess } from "./ai-access-workspace";
+import { accessSetNative, aiAccessNative } from "./ai-access-native";
+import { SqlDatabaseBoundary, SqlReleasePolicy } from "./ai-access-review";
+import { AssistantSetup, Progress } from "./ai-integration-setup";
+import { Dashboard, PairingList, accessStatus, interactionName } from "./ai-integration-dashboard";
+import { DatabaseSet, DatabaseSetConfirmation, setSqlReachWarning, type DatabaseSetAction } from "./ai-integration-sets";
+import { PromptLibrary, Verification, live, paired } from "./ai-integration-prompts";
+import { Icon } from "./icons";
+import { Identity, Pair, RevokeDialog, Session } from "./mcp-client-panels";
 import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
 import type { ProposalCell } from "./mcp-change-native";
 import { McpCatalogWorkspace } from "./mcp-catalog-workspace";
@@ -14,29 +28,130 @@ import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-revi
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
 
-type Selection = { type: "configure" } | { type: "pending" | "client"; id: string };
-export default function ExternalClientsWorkspace(props: CatalogProps & {active:boolean;proposalCell:ProposalCell|null;reviewClient:{clientId:string}|null}) {
+const restoreFailure = "Restore was not confirmed. Verify the assistant is connected and open the original saved database before retrying.";
+
+// Match entire native messages. Unknown driver errors can contain private connection details.
+const restoreHints = new Map<string,string>([
+  ["This approval no longer matches the connection, account or assistant. Review access again.", "The connection, account or assistant no longer matches. Review access again."],
+  ["This assistant has no unique verified client key. Choose No time limit for this session.", "Reconnect the original verified assistant or review new session access."],
+  ["Restore this approval in the original workbench window.", "Choose Restore access in the original workbench window."],
+  ["More than one database session matches this approval. Keep one open and try again.", "More than one database session matches. Keep the intended session open, then restore access again."],
+  ["Open the original saved connection in its workbench window, then try restoring access again.", "Open the original saved connection and sign in before restoring access."],
+  ["Open the original workspace connection before restoring assistant access.", "Open the original saved connection and sign in before restoring access."],
+  ["The saved settings no longer match the established server login.", "The saved settings no longer match the open server login. Check the connection and review access again."],
+  ["Enable SQL access for this production connection before restoring the approval.", "Enable SQL grants on the original production connection, then restore access again."],
+  ["This assistant is paused in DataStratum.", "Resume assistant access in Manage before restoring this approval."],
+]);
+class RestoreFailure extends Error {
+  constructor(reason:unknown) {
+    const message = typeof reason==="string" ? reason : reason instanceof Error ? reason.message : "";
+    super(restoreHints.get(message) ?? restoreFailure);
+  }
+}
+
+const capabilities:Record<string,string> = {
+  schema:"Schema", monitoring:"Monitoring", navigate:"Navigation", propose:"Proposals",
+};
+const sqlOperations = new Set(["execute_read_query","explain_query","get_query_result"]);
+
+function ObjectField({value}:{value:string}) {
+  const display = catalogText(value);
+  return <td><bdi aria-label={display.label} style={{whiteSpace:"pre-wrap"}}>{display.text}</bdi></td>;
+}
+
+function GrantDetails({grant:g,summary,reviewSql,busy,inSet=false}:{
+  grant:McpAccessGrant; summary:McpAssistantSummary; reviewSql:()=>void; busy:boolean; inSet?:boolean;
+}) {
+  const sql = summary.sql.find(item=>item.id===g.sqlGrantId && item.clientId===g.clientId);
+  const sqlStatus = !sql ? "unavailable" : !live(sql.expiresAt) ? "expired" : sql.status;
+  const operations = g.operations.filter(op=>!sqlOperations.has(op) || sqlStatus==="active");
+  const active = g.options.capabilities.filter(cap=>cap!=="sql").map(cap=>capabilities[cap] ?? text(cap));
+  if (sqlStatus==="active") {
+    if(g.options.permissions?.sql!=="block")active.push("Read-only SQL");
+    if(g.options.permissions && g.options.permissions.explain!=="block")active.push("Explain query plan");
+  }
+  return <>
+    <h3>{inSet ? <bdi>{text(g.scope.database)}</bdi> : <>{text(g.scope.connectionName)} / {text(g.scope.database)}</>}</h3>
+    <p>{text(g.scope.engine)} · {text(g.scope.environment)} · {text(g.scope.role)} · {expiryLabel(g.expiresAt,g.options.minutes)}</p>
+    {!!active.length && <p>{summary.paused ? "Paused permissions" : "Active permissions"} · {active.join(" · ")}</p>}
+    {g.options.capabilities.includes("sql") && sqlStatus!=="active" &&
+      <div className="ai-buttons"><strong>Read-only SQL {text(sqlStatus)}</strong>
+        <button disabled={busy} onClick={reviewSql}>Review SQL status</button></div>}
+    <details><summary>Scope and operations</summary>
+      <PolicySummary permissions={g.options.permissions}/><h4>Connection handle</h4>
+      <pre className="ai-handle" tabIndex={0} dir="ltr">{g.id}</pre>
+      {g.sqlGrantId && sqlStatus==="active" && <>
+        <h4>SQL grant handle</h4>
+        <pre className="ai-handle" tabIndex={0} dir="ltr">{g.sqlGrantId}</pre>
+      </>}
+      <p>For databases with the same name, ask the assistant to call <code>get_session_context</code>.
+        Start with the first page, then pass <code>nextAfter</code> as <code>after</code> to the same tool to find more handles.
+        Match <code>connection</code> to the connection handle{g.sqlGrantId && sqlStatus==="active" ? <> and <code>sqlGrant</code> to the SQL grant handle</> : null} before choosing a target.</p>
+      {(g.options.capabilities.includes("schema") || g.options.objects) && <>
+        <h4>{g.options.capabilities.includes("schema") ? "Metadata scope" : "Object scope"}</h4>
+        {g.options.objects ? <table className="mcp-table" aria-label="Shared objects">
+          <thead><tr><th scope="col">Namespace</th><th scope="col">Name</th><th scope="col">Kind</th></tr></thead>
+          <tbody>{g.options.objects.map(o=><tr key={JSON.stringify([o.namespace,o.name,o.kind])}>
+            <ObjectField value={o.namespace}/><ObjectField value={o.name}/><ObjectField value={o.kind}/>
+          </tr>)}</tbody>
+        </table> : <p>All eligible objects in this database</p>}
+      </>}
+      {g.sqlGrantId && sqlStatus==="active" && <><SqlDatabaseBoundary engine={g.scope.engine}/><SqlReleasePolicy automatic={g.options.automaticRelease}/></>}
+      {operations.length ? <code>{operations.map(text).join(", ")}</code> : <p>No active operations on this grant.</p>}
+    </details>
+  </>;
+}
+
+type Selection = {type:"home"|"setup"} | {type:"pending"|"client"; id:string};
+type Panel = "saved"|"access"|"verify"|"metadata"|"catalog"|"query"|"row"|"comparison"|"sql"|"change";
+type Props = CatalogProps & {
+  active:boolean; proposalCell:ProposalCell|null; reviewClient:{clientId:string}|null;
+  inbox?:McpInbox; refreshInbox?:()=>void; showInbox?:number; reviewRequest?:(request:McpAssistantRequest)=>void;
+};
+export default function ExternalClientsWorkspace(props:Props) {
+  const [saved,setSaved]=useState<McpAccessProfile|null>(null);
   const [view, setView] = useState<McpClientsState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [selection, select] = useState<Selection>({type:"configure"});
+  const [selection, select] = useState<Selection>({type:"home"});
+  const [panel, setPanel] = useState<Panel|null>(null);
+  const savedIssuing=useRef(false);
+  const reportIssuing=useCallback((value:boolean)=>{savedIssuing.current=value;},[]);
   const usedCells=useRef(new WeakSet<ProposalCell>());
-  const [changeRoute,setChangeRoute]=useState<{clientId:string|null}|null>(null);
+
+  const [replacement,setReplacement]=useState<Replacement>();
+  const [revokingGrant,setRevokingGrant]=useState<string|null>(null);
+  const [setAction,setSetAction]=useState<DatabaseSetAction|null>(null);
   useEffect(()=>{
-    if(props.reviewClient)setChangeRoute(props.reviewClient);
-    else if(props.proposalCell)setChangeRoute({clientId:null});
+    if(!savedIssuing.current && (props.reviewClient || props.proposalCell)) {
+      select(props.reviewClient ? {type:"client",id:props.reviewClient.clientId} : {type:"home"});
+      setPanel("change");
+    }
   },[props.proposalCell,props.reviewClient]);
-  const [catalogClient,setCatalogClient]=useState<string|null>(null);
-  const [queryClient,setQueryClient]=useState<string|null>(null);
-  const [rowClient,setRowClient]=useState<string|null>(null);
-  const [comparisonClient,setComparisonClient] = useState<string|null>(null);
-  const [sqlClient,setSqlClient] = useState<string|null>(null);
-  const [review, setReview] = useState(false);
+  const previousInbox=useRef(props.showInbox);
+  const inboxFocus=useRef(props.showInbox);
+  useEffect(()=>{
+    if(previousInbox.current===props.showInbox) return;
+    previousInbox.current=props.showInbox;
+    inboxFocus.current=props.showInbox;
+    if(props.showInbox && !savedIssuing.current) choose({type:"home"});
+  },[props.showInbox]);
+  const [forgetId,setForgetId]=useState<string|null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [reconnect, setReconnect] = useState(false);
   const sequence = useRef(0), mutating = useRef(false), mounted = useRef(true), reading = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{
+    if(!props.active || !inboxFocus.current || !props.inbox || !view || selection.type!=="home" || panel || busy) return;
+    inboxFocus.current=undefined;
+    if(props.inbox.pending!==1) return;
+    const frame=requestAnimationFrame(()=>{
+      const buttons=heading.current?.closest(".ai-integrations")?.querySelectorAll<HTMLButtonElement>(".ai-inbox-list button:enabled");
+      if(buttons?.length===1) buttons[0].focus();
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[props.active,props.inbox,view,selection,panel,busy]);
   const refresh = useCallback(async () => {
     if (mutating.current || reading.current) return;
     const id = ++sequence.current; reading.current = true;
@@ -44,7 +159,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
       const next = await mcpNative.state();
       if (mounted.current && id === sequence.current) {setView(next); setUnavailable(false);}
     } catch {
-      if (mounted.current && id === sequence.current) {setUnavailable(true); setConfirmRevoke(false); setReview(false);}
+      if (mounted.current && id === sequence.current) {setUnavailable(true); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null);}
     } finally {reading.current = false;}
   }, []);
   const onScreen = useOnScreen();
@@ -63,7 +178,7 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
     mutating.current = true; setBusy(true); setNotice("");
     try {
       const next = await action();
-      if (mounted.current) {setView(next); setUnavailable(false); success?.(next);}
+      if (mounted.current) {setView(next); setUnavailable(false); success?.(next); props.refreshInbox?.();}
     } catch (error) {
       if (mounted.current) {
         // The native mutation may have completed before its receipt was lost.
@@ -71,98 +186,234 @@ export default function ExternalClientsWorkspace(props: CatalogProps & {active:b
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
-            setView(current); setReview(false);
+            setView(current); setRevokingGrant(null); if(panel==="metadata") setPanel(null); props.refreshInbox?.();
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(known ? error : "The action was not confirmed. Check the current request or registration below.");
+            setNotice(known ? error : error instanceof RestoreFailure ? error.message : "The action was not confirmed. Check the current request or registration below.");
           }
-        } catch {if (mounted.current) {setUnavailable(true); setReview(false); setConfirmRevoke(false);}}
+        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false);}}
       }
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };
-  function choose(next: Selection) {
+  function choose(next: Selection, nextPanel: Panel|null=null) {
     if (mutating.current) return;
-    select(next); setCatalogClient(null); setChangeRoute(null); setQueryClient(null); setRowClient(null); setComparisonClient(null); setSqlClient(null); setConfirmRevoke(false); setReview(false); setReconnect(false); setNotice("");
+    setReplacement(undefined);setForgetId(null);
+    select(next); setPanel(nextPanel); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null); setReconnect(false); setNotice("");
+    props.refreshInbox?.();
     requestAnimationFrame(() => heading.current?.focus());
   }
+  const manage=(id:string)=>choose({type:"client",id});
+  const pair=(id:string)=>choose({type:"pending",id});
+  const home=()=>choose({type:"home"});
   const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
   const client = selection.type === "client" || (selection.type === "pending" && !request) ? view?.clients.find(c => c.id === selection.id) : undefined;
-  const activeReview = review && client?.status === "paired" && client.connected && !unavailable;
-  const step = selection.type === "configure" ? 0 : request ? 1 : activeReview ? 2 : 3;
+  const summary = client ? props.inbox?.clients.find(s=>s.clientId===client.id) : undefined;
+  const dormant = (view?.persistent ?? []).filter(item=>item.clientId===client?.id && !item.active);
+  const forgetting = dormant.find(item=>item.id===forgetId);
+  const connected = client && paired(client);
   const canRevoke = client && ["active","paired"].includes(client.status) && !unavailable;
-  if(changeRoute && view && !unavailable) return <McpChangeWorkspace key={JSON.stringify([changeRoute.clientId,props.proposalCell?.rowId,props.proposalCell?.column,props.proposalCell?.tabId])}
-    cell={props.proposalCell} usedCells={usedCells.current} clients={view.clients} receipts={view.changeReceipts ?? []} initialClient={changeRoute.clientId} busy={busy} run={run} notice={notice}
-    back={()=>choose(changeRoute.clientId ? {type:"client",id:changeRoute.clientId} : {type:"configure"})}/>;
-  if(props.active && client && catalogClient===client.id && client.connected && ["paired","active"].includes(client.status) && !unavailable)
-    return <McpCatalogWorkspace key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
-      client={client} target={props.target} preferred={props.preferred} back={()=>choose({type:"client",id:client.id})}/>;
-  if(client && queryClient===client.id && (client.connected || client.query) && !unavailable) return <McpQueryWorkspace {...props} key={client.id}
-    client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
-  if(client && rowClient===client.id && (client.connected || client.rowRead) && !unavailable) return <McpRowWorkspace {...props} key={client.id}
-    client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
-  if(client && comparisonClient===client.id && client.connected && !unavailable) return <McpComparisonWorkspace key={client.id}
-    client={client} busy={busy} run={run} notice={notice} back={()=>choose({type:"client",id:client.id})}/>;
-  if(client && sqlClient===client.id && !unavailable) return <McpSqlWorkspace key={client.id}
-    client={client} back={()=>choose({type:"client",id:client.id})}/>;
-  return <div className="mcp-scroll"><div className="mcp-layout">
-    <div className="mcp-crumb">Workspace / External clients</div><h1 ref={heading} tabIndex={-1}>External MCP clients</h1>
-    <ol className="mcp-steps" aria-label="Pairing progress">{["Configure","Pair","Grant","Session"].map((name,i) => <li key={name} aria-current={i === step ? "step" : undefined}>{name}</li>)}</ol>
-    <div className="mcp-grid"><aside className="mcp-card" aria-label="Client identity and transport">
-      <Identity client={unavailable ? undefined : request ?? client}/>
-      <nav className="mcp-section mcp-clients" aria-label="Client registrations">
-        <button disabled={busy} aria-current={selection.type === "configure" ? "page" : undefined} onClick={() => choose({type:"configure"})}>Configure client</button>
-        {!!view?.pending.length && <h3>Pending requests</h3>}
-        {view?.pending.map(p => <button key={p.id} disabled={busy || unavailable} aria-current={request?.id === p.id ? "page" : undefined}
-          onClick={() => choose({type:"pending",id:p.id})}><bdi>{text(p.label)}</bdi> · {p.keyFingerprint.slice(-6)}<small>Confirm pairing code</small></button>)}
-        {!!view?.clients.length && <h3>Registrations</h3>}{view?.clients.map(c => <button key={c.id} disabled={busy || unavailable}
-          aria-current={client?.id === c.id ? "page" : undefined} onClick={() => choose({type:"client",id:c.id})}>
-          <bdi>{text(c.label)}</bdi> · {c.id.slice(0,8)}<small>{statusName[c.status] ?? "Status unavailable"}</small></button>)}
-      </nav></aside>
-      <section className="mcp-card" aria-label="Pairing and grant">
-        {notice && <p className="mcp-notice" role="status">{notice}</p>}
-        {unavailable ? <><header><h2>Client status unavailable</h2></header><div className="mcp-section"><p>DataStratum could not confirm the current local bridge state.</p><button onClick={() => void refresh()}>Refresh clients</button></div></> :
-          !view ? <p className="mcp-section" role="status">Checking local bridge…</p> :
-          selection.type === "configure" ? <Configuration configuration={view.configuration} message={view.message}/> :
-          request ? <Pair key={request.id} request={request} busy={busy} reconnect={reconnect && !!request.clientKeyFingerprint} setReconnect={setReconnect}
+  const activeReview = !summary?.paused && panel==="metadata" && client?.status==="paired" && connected && !unavailable;
+  const pg = props.target && !props.target.environmentLaunched && /^postgres(ql)?\b/i.test(props.target.engine);
+  const clientSets = connected ? (summary?.sets ?? []).filter(set=>set.server.clientId===client.id) : [];
+  const activeSets = clientSets.filter(set=>live(set.expiresAt));
+  const memberIds = new Set(clientSets.flatMap(set=>set.grantIds));
+  const grants = connected ? (summary?.access ?? []).filter(grant=>grant.clientId===client.id && live(grant.expiresAt)) : [];
+  const byGrantId = new Map(grants.map(grant=>[grant.id,grant]));
+  const independentGrants = grants.filter(grant=>!memberIds.has(grant.id));
+  const currentGrant = independentGrants.find(grant=>grant.id===revokingGrant);
+  const currentSet = activeSets.find(set=>set.id===setAction?.setId);
+  const currentMember = setAction?.kind==="exclude" && currentSet?.grantIds.includes(setAction.grantId)
+    ? byGrantId.get(setAction.grantId) : undefined;
+  const visibleSetAction = currentSet && setAction && (setAction.kind!=="exclude" || currentMember);
+  const manageCurrent = ()=>client ? manage(client.id) : home();
+  function open(kind:Panel) {
+    setPanel(kind); setNotice("");
+    requestAnimationFrame(()=>heading.current?.focus());
+  }
+  function confirmSetAction() {
+    if (!client || !currentSet || !visibleSetAction || !setAction || busy || unavailable) return;
+    setSetAction(null);
+    const { kind } = setAction;
+    void run(async () => {
+      if (kind==="refresh") await accessSetNative.refresh(currentSet);
+      else if (kind==="revoke") await accessSetNative.revoke(client.id,currentSet.id);
+      else if (currentMember) await aiAccessNative.revoke(client.id,currentMember.id);
+      return mcpNative.state();
+    },()=>{
+      if (kind==="refresh") {setNotice("Database set checked for changes.");return;}
+      const warning = setSqlReachWarning(currentSet.server.engine);
+      const connection = text(currentSet.server.connectionName);
+      let receipt = `Revoked the database set on ${connection}.`;
+      if (kind==="exclude" && currentMember) {
+        const grant = `Revoked the ${text(currentMember.scope.database)} database grant on ${connection}`;
+        receipt = currentSet.mode==="future" ? `${grant} and excluded it from future sharing by this set.`
+          : currentSet.grantIds.length===1 ? `${grant}. The database set ended with its last grant.`
+            : `${grant} from this set.`;
+      }
+      setNotice([receipt,warning].filter(Boolean).join(" "));
+    });
+  }
+  if(panel==="change" && view && !unavailable && !summary?.paused) return <McpChangeWorkspace key={JSON.stringify([client?.id,props.proposalCell?.rowId,props.proposalCell?.column,props.proposalCell?.tabId])}
+    cell={props.proposalCell} usedCells={usedCells.current} clients={view.clients} receipts={view.changeReceipts ?? []} initialClient={client?.id ?? null} busy={busy} run={run} notice={notice}
+    back={manageCurrent}/>;
+  if(client && !unavailable) {
+    if(panel==="saved" && saved && connected && (!summary?.paused || savedIssuing.current)) return <SavedAccessReview key={client.id+saved.id} clientId={client.id} clientLabel={client.label} canPersist={!!client.clientKeyFingerprint} profile={saved} onIssuing={reportIssuing}
+      close={manageCurrent} granted={()=>{props.refreshInbox?.();manageCurrent();}}/>;
+    if(panel==="access" && connected && !summary?.paused) return <AiDatabaseAccess key={client.id} client={client} active={props.active} replacement={replacement}
+      target={props.target} back={manageCurrent} openSpecialized={open} canPropose={!!props.proposalCell}
+      onGranted={()=>{props.refreshInbox?.();open("verify");}}/>;
+    if(!summary?.paused && props.active && panel==="catalog" && connected) return <McpCatalogWorkspace key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
+      client={client} target={props.target} preferred={props.preferred} back={manageCurrent}/>;
+    if(!summary?.paused && panel==="query" && (connected || client.query)) return <McpQueryWorkspace {...props} key={client.id}
+      client={client} busy={busy} run={run} notice={notice} back={manageCurrent}/>;
+    if(!summary?.paused && panel==="row" && (connected || client.rowRead)) return <McpRowWorkspace {...props} key={client.id}
+      client={client} busy={busy} run={run} notice={notice} back={manageCurrent}/>;
+    if(!summary?.paused && panel==="comparison" && connected) return <McpComparisonWorkspace key={client.id}
+      client={client} busy={busy} run={run} notice={notice} back={manageCurrent}/>;
+    if(!summary?.paused && panel==="sql") return <McpSqlWorkspace linked={summary?.access.flatMap(g=>g.sqlGrantId?[g.sqlGrantId]:[])} key={client.id} client={client} back={manageCurrent} active={props.active}/>;
+  }
+  return <div className="mcp-scroll"><div className="mcp-layout ai-integrations">
+    <div className="ai-top">
+      <div>{selection.type!=="home" && <button disabled={busy} className="ai-back" onClick={home}>← All assistants</button>}
+        <h1 ref={heading} tabIndex={-1}>AI integrations</h1></div>
+      {selection.type==="home" && <button className="mcp-primary" disabled={busy || !view || unavailable}
+        onClick={()=>choose({type:"setup"})}><Icon name="plus"/>Connect assistant</button>}
+    </div>
+    {notice && <p className="mcp-notice" role="status">{notice}</p>}
+    {unavailable ? <section className="mcp-card"><header><h2>Client status unavailable</h2></header><div className="mcp-section">
+      <p>DataStratum could not confirm the current local bridge state.</p><button onClick={() => void refresh()}>Refresh clients</button></div></section> :
+      !view ? <p className="mcp-section" role="status">Checking local bridge…</p> :
+      selection.type==="home" ? <Dashboard state={view} inbox={props.inbox} busy={busy} connect={()=>choose({type:"setup"})}
+        manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}/> :
+      selection.type==="setup" ? <AssistantSetup view={view} busy={busy} selectRequest={pair}/> :
+      request ? <>
+        <Progress step={1}/>
+        <div className="mcp-grid">
+          <aside className="mcp-card"><Identity client={request}/>
+            {view.pending.length>1 && <nav aria-label="Client registrations"><PairingList state={view} busy={busy} pair={pair}/></nav>}</aside>
+          <section className="mcp-card"><Pair key={request.id} request={request} busy={busy} reconnect={reconnect && !!request.clientKeyFingerprint} setReconnect={setReconnect}
             confirm={code => void run(() => mcpNative.confirm(request.id,code), next => {
-              if (next.clients.some(c => c.id === request.id)) {select({type:"client",id:request.id}); setNotice("Pairing confirmed."); heading.current?.focus();}
-              else if (next.pending.some(p => p.id === request.id)) setNotice("The code did not match. Check the local pairing window.");
+              if (next.clients.some(c => c.id === request.id && paired(c))) {
+                select({type:"client",id:request.id}); setNotice("Pairing confirmed. Choose what to share."); heading.current?.focus();
+              } else if (next.pending.some(p => p.id === request.id)) setNotice("The code did not match. Check the local pairing window.");
             })}
-            decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/> :
-          client ? <>{activeReview ? <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
-            client={client} reconnect={reconnect} busy={busy} run={run}/> : <Session client={client}/>}
-            {canRevoke && client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy}
-              onClick={()=>{setNotice("");setCatalogClient(client.id);}}>Review catalog access</button></div>}
-            {client.connected && !activeReview && <div className="mcp-actions"><button disabled={busy || unavailable} onClick={()=>{
-              setNotice("");setComparisonClient(client.id);
-            }}>{client.comparison ? "View comparison grant" : "Review comparison grant"}</button></div>}
-            {!activeReview && (client.connected || client.rowRead) && <div className="mcp-actions">
-              <button disabled={busy || unavailable} onClick={()=>{setRowClient(client.id);setNotice("");}}>
-                {client.rowRead ? "View row grant" : "Review row-read grant"}</button></div>}
-            {!activeReview && client.connected && <div className="mcp-actions">
-              <button disabled={busy || unavailable} onClick={()=>{setSqlClient(client.id);setNotice("");}}>Review SQL query grants</button></div>}
-            {!activeReview && (client.connected || client.query) && <div className="mcp-actions">
-              <button disabled={busy || unavailable} onClick={()=>{setQueryClient(client.id);setNotice("");}}>
-                {client.query ? "View query grant" : "Review query plan"}</button></div>}
-            {!activeReview && (client.change || props.proposalCell && client.connected) && <div className="mcp-actions">
-              <button disabled={busy || unavailable} onClick={()=>{setChangeRoute({clientId:client.id});setNotice("");}}>{client.change ? "View staging row proposal" : "Review selected staging cell"}</button></div>}
-            {canRevoke && <div className="mcp-actions">{client.status === "paired" && !activeReview &&
-              <button className="mcp-primary" disabled={busy || !client.connected} onClick={() => {setReview(true); setNotice(""); heading.current?.focus();}}>Review metadata grant</button>}
-              {activeReview ? <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
-                setReview(false); setNotice("Metadata grant declined."); heading.current?.focus();
-              })}>Decline</button> : <button disabled={busy} onClick={() => setConfirmRevoke(true)}>Revoke client access…</button>}</div>}</> :
-          <><header><h2>{selection.type === "pending" ? "Pairing request ended" : "Registration ended"}</h2></header><div className="mcp-section">
-            <p>{selection.type === "pending" ? "The code expired, the request was declined, or the bridge disconnected. Start a new connection from the external client to pair." : "Choose an available registration to review its current state."}</p>
-            <button onClick={() => choose({type:"configure"})}>Configure a client</button></div></>}
-      </section></div>
-    {view && !unavailable && <ChangeHistory items={view.changeReceipts ?? []} busy={busy} run={run}/>}
-    {view && <details className="mcp-audit"><summary>Local activity · {view.activity.length} {view.activity.length === 1 ? "event" : "events"}</summary>
-      <ol>{view.activity.map((entry,i) => <li key={i}>{text(entry)}</li>)}</ol>
-      <p>Recorded locally. Activity contains administrative outcomes and counts.</p></details>}
+            decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/></section>
+        </div></> :
+      client ? panel==="verify" ? <Verification key={client.id+client.keyFingerprint} client={client} summary={summary} done={manageCurrent}/> :
+      <>
+        {connected && <Progress step={2}/>}
+        <div className="mcp-grid ai-manage-grid">
+          <div className="ai-stack ai-manage-controls">
+            <section className="mcp-card">
+              {activeReview ? <>
+                <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
+                  client={client} reconnect={reconnect} busy={busy} run={run}/>
+                <div className="mcp-actions"><button disabled={busy} onClick={manageCurrent}>Back to assistant</button>
+                  <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
+                    setPanel(null); setNotice("Metadata grant declined."); heading.current?.focus();
+                  })}>Decline</button></div>
+              </> : <>
+                <Session client={client}/>
+                {connected && <div className="mcp-actions">
+                  <button className="mcp-primary" disabled={busy || summary?.paused} onClick={()=>{setReplacement(undefined);open("access");}}>Choose database access</button>
+                  <button disabled={busy} onClick={()=>open("verify")}>Verify it works</button>
+                  <span className="ai-access-tag">{accessStatus(client,summary)}</span>
+                </div>}
+                {connected && summary && <div className="mcp-section ai-buttons">
+                  <span>{summary.paused ? "Access stays paused until you resume it. " : ""}{Number.isSafeInteger(summary.queryCount) && summary.queryCount + " SQL requests by this assistant"}</span>
+                  <button disabled={busy} onClick={()=>void run(async()=>{
+                    await invoke<void>("mcp_client_pause",{clientId:client.id,paused:!summary.paused});
+                    return mcpNative.state();
+                  })}>{summary.paused ? "Resume assistant access" : "Pause assistant access"}</button>
+                </div>}
+                {connected && summary && !!summary.sessionAllowances?.length && <section className="mcp-section">
+                  <h3>Allowed for this session</h3><p>Pausing this assistant clears these choices.</p>
+                  <ul>{summary.sessionAllowances.map(allowance=><li key={JSON.stringify([allowance.operation,...allowance.grantIds])}>
+                    <strong>{interactionName(allowance.operation)}</strong>
+                    <ul>{allowance.grantIds.map(id=>{
+                      const target=summary.access.find(g=>g.id===id && g.clientId===client.id)?.scope;
+                      return <li key={id}>{target ? <><bdi>{text(target.connectionName)}</bdi> / <bdi>{text(target.database)}</bdi></> : "Database grant unavailable"}</li>;
+                    })}</ul>
+                  </li>)}</ul>
+                </section>}
+                {connected && summary && independentGrants.map(g=><div className="mcp-section ai-grant" key={g.id}>
+                  <GrantDetails grant={g} summary={summary} busy={busy} reviewSql={()=>open("sql")}/>
+                  <DurationEdit value={g.options.minutes} disabled={busy || summary.paused} persistent={!!client.clientKeyFingerprint && g.scope.engine!=="sqlite"}
+                    save={async value=>{await aiAccessNative.duration(client.id,g.id,value);props.refreshInbox?.();}}/>
+                  <button disabled={busy || summary.paused} onClick={()=>{setReplacement({kind:"database",grant:g});open("access");}}>Change permissions…</button>
+                  <button disabled={busy} onClick={()=>setRevokingGrant(g.id)}>Revoke database access…</button>
+                </div>)}
+                {!!dormant.length && <section className="mcp-section"><h3>Remembered access</h3>
+                  {dormant.map(item=><div className="ai-grant" key={item.id}>
+                    <h4><bdi>{text(item.connectionName)}</bdi> · {text(item.environment)}</h4>
+                    <p>{text(item.engine)} · {item.database ? text(item.database) : item.databases.map(text).join(", ") || "No current databases"}{item.future && " · Includes future databases"}</p>
+                    <p>{item.paused && "Paused · "}Until revoked · Waiting for the verified assistant and the original open connection.</p>
+                    <div className="ai-buttons">{!connected && <small>Reconnect the verified assistant to restore access.</small>}{item.paused && connected && <small>Resume assistant access before restoring.</small>}{connected && <button disabled={busy || item.paused || summary?.paused} onClick={()=>void run(async()=>{
+                      try { await aiAccessNative.restore(client.id,item.id); } catch (reason) { throw new RestoreFailure(reason); }
+                      return mcpNative.state();
+                    },()=>setNotice("Restore requested. Check active access for confirmation."))}>Restore access</button>}
+                    <button disabled={busy} onClick={()=>setForgetId(item.id)}>Revoke remembered access…</button></div>
+                  </div>)}</section>}
+                {canRevoke && <div className="mcp-actions"><button disabled={busy} onClick={()=>setConfirmRevoke(true)}>Revoke client access…</button></div>}
+              </>}
+            </section>
+            {connected && summary && !activeReview && <AccessPreferences key={client.id} clientId={client.id} paused={summary.paused}
+              grants={independentGrants.filter(g=>g.scope.engine.toLowerCase()!=="sqlite").map(g=>({id:g.id,label:g.scope.connectionName+" / "+g.scope.database}))}
+              sets={activeSets.map(s=>({id:s.id,label:"Database set · "+s.server.connectionName}))} review={profile=>{setSaved(profile);open("saved");}}/>}
+            {connected && summary && !activeReview && activeSets.map(set=><DatabaseSet durationEditor={<DurationEdit value={set.defaults.minutes} disabled={busy || summary.paused} persistent={!!client.clientKeyFingerprint}
+              save={async value=>{await accessSetNative.duration(client.id,set.id,value);props.refreshInbox?.();}}/>} key={set.id} set={set} busy={busy}
+              replace={summary.paused ? undefined : ()=>{setReplacement({kind:"set",set,members:set.grantIds.flatMap(id=>byGrantId.get(id) ?? [])});open("access");}}
+              members={set.grantIds.flatMap(id=>byGrantId.get(id) ?? [])} action={setSetAction}
+              grantDetails={grant=><GrantDetails grant={grant} summary={summary} busy={busy} reviewSql={()=>open("sql")} inSet/>}/>)}
+            {!activeReview && !summary?.paused && (connected || client.change || client.query || client.rowRead || !!summary?.sql.length) &&
+              <section className="mcp-card"><header><h2>Specialized access and reviews</h2></header>
+                <div className="mcp-section ai-buttons">
+                  {(connected || !!summary?.sql.length) && <button disabled={busy} onClick={()=>open("sql")}>Review SQL query grants</button>}
+                  {connected && <button disabled={busy} onClick={()=>open("comparison")}>{client.comparison ? "View comparison grant" : "Review comparison grant"}</button>}
+                  {connected && (pg || summary?.catalog) && <button disabled={busy} onClick={()=>open("catalog")}>Review catalog access</button>}
+                  {connected && pg && client.status==="paired" && <button disabled={busy} onClick={()=>open("metadata")}>Review metadata grant</button>}
+                  {(connected && pg || client.rowRead) && <button disabled={busy} onClick={()=>open("row")}>{client.rowRead ? "View row grant" : "Review row-read grant"}</button>}
+                  {(connected && pg || client.query) && <button disabled={busy} onClick={()=>open("query")}>{client.query ? "View query grant" : "Review query plan"}</button>}
+                  {(client.change || connected && props.proposalCell) && <button disabled={busy} onClick={()=>open("change")}>{client.change ? "View staging row proposal" : "Review selected staging cell"}</button>}
+                </div>
+                {connected && !pg && <p className="mcp-section">Open a saved PostgreSQL connection to review individual table, row and query plan grants.</p>}
+              </section>}
+          </div>
+          <aside className="ai-stack ai-manage-context"><section className="mcp-card"><Identity client={client}/></section>
+            {connected && !activeReview && <PromptLibrary client={client} summary={summary}/>}</aside>
+        </div>
+      </> :
+      <section className="mcp-card"><header><h2>{selection.type === "pending" ? "Pairing request ended" : "Registration ended"}</h2></header>
+        <div className="mcp-section">
+          <p>{selection.type === "pending" ? "The code expired, the request was declined, or the bridge disconnected. Start a new connection from the external client to pair." : "Choose an available registration to review its current state."}</p>
+          <button onClick={() => choose({type:"setup"})}>Connect assistant</button>
+        </div></section>}
+    {view && !unavailable && selection.type!=="setup" && <>
+      <ChangeHistory items={view.changeReceipts ?? []} busy={busy} run={run}/>
+      {!!view.activity.length && <details className="mcp-audit"><summary>Local activity · {view.activity.length} {view.activity.length === 1 ? "event" : "events"}</summary>
+        <ol>{view.activity.map((entry,i)=><li key={i}>{text(entry)}</li>)}</ol>
+        <p>Recorded locally. Activity contains administrative outcomes and counts.</p>
+      </details>}
+    </>}
+    {forgetting && client && !unavailable && <RevokeDialog scope="remembered" label={forgetting.connectionName+" / "+(forgetting.database ?? forgetting.databases.join(", "))} close={yes=>{
+      setForgetId(null);
+      if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
+    }}/>}
     {confirmRevoke && canRevoke && <RevokeDialog label={client.label} close={yes => {
       setConfirmRevoke(false);
-      if (yes) void run(() => mcpNative.revoke(client.id), () => {setReview(false); setNotice("Revocation recorded."); heading.current?.focus();});
+      if (yes) void run(() => mcpNative.revoke(client.id), () => {setPanel(null); setNotice("Revocation recorded."); heading.current?.focus();});
     }}/>}
+    {currentGrant && client && !unavailable && <RevokeDialog scope="access"
+      label={[client.label,currentGrant.scope.connectionName,currentGrant.scope.database].join(" / ")} close={yes=>{
+        setRevokingGrant(null);
+        if(yes)void run(async()=>{
+          await aiAccessNative.revoke(client.id,currentGrant.id);
+          return mcpNative.state();
+        },()=>setNotice("Database access revoked."));
+      }}/>}
+    {visibleSetAction && setAction && currentSet && client && !unavailable && <DatabaseSetConfirmation
+      kind={setAction.kind} set={currentSet} member={currentMember} assistant={client.label}
+      dismiss={()=>setSetAction(null)} confirm={confirmSetAction}/>}
   </div></div>;
 }

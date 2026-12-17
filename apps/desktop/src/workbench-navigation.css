@@ -1,0 +1,69 @@
+.connection-shell > .window-rail {
+  grid-column: 1; grid-row: 1; z-index: 4; width: var(--window-rail-width); min-height: 0;
+}
+.connection-shell .connection-pane .workbench > .rail { display: none; }
+.connection-shell .connection-pane .workbench > :is(.side-panel, .side-splitter) { display: none; }
+.connection-shell .connection-pane .workbench { --side-width: 0px !important; }
+.connection-shell:has(.workbench) > .window-rail { display: flex; }
+.window-rail .rail-button { max-width: calc(var(--window-rail-width, 64px) - 6px); }
+.window-rail .rail-button { position: relative; }
+.window-job-count {
+  position: absolute; top: 1px; right: 1px; min-width: 16px; border-radius: 10px;
+  background: var(--action); color: var(--on-action, white); padding: 0 3px; font-size: 10px; line-height: 16px;
+}
+.window-nav-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 9px 8px; }
+.window-nav-actions .sql-button { display: inline-flex; align-items: center; gap: 6px; }
+.window-nav-actions .text-action { text-align: left; }
+.window-sql-group { margin: 0 0 9px; }
+.window-sql-group h3, .window-receipts small {
+  font-size: 11px; color: var(--muted); overflow-wrap: anywhere;
+}
+.window-sql-group h3 { margin: 7px 9px 3px; font-weight: 600; }
+.window-receipts { list-style: none; margin: 0 9px 9px; padding: 0; }
+.window-receipts li { display: grid; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.window-receipts strong { font-size: 12px; }
+.workbench-home {
+  display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 24px clamp(12px, 4vw, 45px);
+  color: var(--ink);
+}
+.home-inner { align-self: safe center; width: min(100%, 36rem); margin-inline: auto; }
+.home-symbol {
+  display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 8px;
+  background: var(--active); color: var(--emphasis);
+}
+.home-symbol .icon { width: 22px; height: 22px; }
+.home-inner h2 { margin: 10px 0 5px; font-size: clamp(20px, 3vw, 28px); line-height: 1.17; overflow-wrap: anywhere; }
+.home-inner p { color: var(--sub); overflow-wrap: anywhere; margin: 6px 0 13px; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.home-actions .sql-button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.home-profiles { list-style: none; margin: 20px 0 0; padding: 0; border-block-start: 1px solid var(--line); }
+.home-profiles li { border-bottom: 1px solid var(--line); }
+.home-profile-line { display: flex; align-items: center; gap: 5px; }
+.home-profile { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; text-align: left; padding: 9px 5px; }
+.home-profile:hover { background: var(--active); }
+.home-profile > .icon { flex-shrink: 0; color: var(--emphasis); }
+.home-profile > span { min-width: 0; overflow-wrap: anywhere; }
+.home-profile small { display: block; color: var(--sub); }
+.home-profile-action { margin-inline-start: auto; color: var(--emphasis); font-weight: 600; }
+.home-inner .home-profile-error { margin: 0 5px 8px; }
+.workbench-guide ul { padding-inline-start: 19px; display: grid; gap: 8px; }
+@media (max-width: 760px) {
+  .workbench-home { padding-block: 13px; }
+  .home-symbol { width: 32px; height: 32px; }
+}
+.connection-content > .window-home-header { flex: 0 0 53px; }
+
+.window-explorer > section + .side-section,
+.window-explorer > section:has(.window-receipts) { margin-top: 15px; }
+.window-explorer .window-sql-group .tree-item,
+.window-explorer > section:has(.side-section) > .tree-item { padding-inline: 15px; overflow-wrap: anywhere; }
+.window-explorer .window-sql-group .tree-item[aria-current=page] {
+  background: var(--active); color: var(--emphasis); box-shadow: inset 2px 0 var(--rule);
+}
+.window-nav-actions .text-action { min-height: 26px; }
+.window-receipts { margin-inline: 16px; }
+.window-receipts li { padding-block: 4px 9px; }
+.window-receipts small { line-height: 1.5; }
+.home-profile:focus-visible { background: var(--tint); }
+.home-profile .home-profile-action { flex-shrink: 0; }
+.home-profile small { margin-top: 2px; line-height: 1.4; }

@@ -19,7 +19,7 @@ const FIELDS: usize = 24;
 const INDEXES: usize = 12;
 const COMMAND_TIME: Duration = Duration::from_millis(600);
 
-fn search_pattern(search: &str) -> String {
+pub(crate) fn search_pattern(search: &str) -> String {
     let mut pattern = String::new();
     for ch in search.chars() {
         if ".^$*+?()[]{}|\\".contains(ch) {

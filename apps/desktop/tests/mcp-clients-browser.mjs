@@ -8,7 +8,7 @@ function bridge() {
   const columns = ["id","customer_id","placed_at","total"].map((name,i) => ({name,nativeType:i === 2 ? "timestamp with time zone" : "bigint",nullable:i === 3}));
   const view = {pending:[],clients:[],activity:[],message:"",configuration:JSON.stringify({mcpServers:{datastratum:{
     command:"/installed/DataStratum/bin/datastratum-mcp",args:["serve","--transport","stdio"]}}},null,2)};
-  const f = window.mcpFixture = { view, target, calls:[], scopes:[], unavailable:false, loseReply:false, connected:true,
+  const f = window.mcpFixture = { view, target, calls:[], scopes:[], unavailable:false, loseReply:false, connected:true, contextRequests:4, verificationAmbiguous:false, setupCalls:[], canApply:true, invalidPreview:false,
     add(id,label,independent=false) {view.pending.push({id,label,keyFingerprint:"b".repeat(58)+id.padEnd(6,"0"),clientKeyFingerprint:independent?"a".repeat(64):null,
       attemptsLeft:3,remainingSeconds:90});}
   };
@@ -17,6 +17,42 @@ function bridge() {
     if (cmd === "workbench_context") return f.connected ? {state:"connected",target} : {state:"disconnected"};
     if (["profiles_list","shell_ready","export_list"].includes(cmd)) return [];
     if (cmd === "schema_objects") return {context:target,schema:"public",objects:["orders","archived"].map(name=>({kind:"BASE TABLE",name})),nextAfter:null};
+    if (cmd === "mcp_inbox") {
+      f.lastContextSent=f.contextRequests;
+      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,
+        clients:view.clients.map(c=>({clientId:c.id,paused:c.id==="agentA" && !!f.paused,queryCount:c.id==="agentA"?3:0,
+          access:c.id==="agentA" && c.connected ? f.access ?? [] : [],contextRequests:c.id==="agentA"?f.contextRequests:0,
+          verificationKey:f.verificationAmbiguous?null:c.keyFingerprint,catalog:null,sql:c.id==="agentA" && c.connected ? f.sql ?? [] : [],pendingSql:0,requests:[]})) };
+    }
+    if (cmd === "mcp_client_pause") {
+      if (a.clientId !== "agentA" || typeof a.paused !== "boolean") throw Error("Wrong pause authority");
+      f.calls.push({op:"pause",...a});
+      f.paused=a.paused;
+      return;
+    }
+    if (cmd === "mcp_preferences_list") return [];
+    if (cmd === "mcp_setup_preview") {
+      f.setupCalls.push({cmd,...a});
+      const id = "review-"+f.setupCalls.length;
+      f.setupReview = {
+        id,assistant:f.invalidPreview?"other":a.assistant,remove:a.remove,
+        path:f.canApply?"/isolated/assistant/config":"/fixture/private-setup-path/config.json",
+        configuration:f.canApply?"datastratum = fixture":"unrelated_fixture_token = sample_secret",
+        canApply:f.canApply,
+        notice:f.canApply?"Only the DataStratum entry will change.":"A different entry already uses the name datastratum. Review it in your assistant’s settings.",
+      };
+      return f.setupReview;
+    }
+    if (cmd === "mcp_setup_apply") {
+      f.setupCalls.push({cmd,...a});
+      if (a.reviewId!==f.setupReview?.id || a.consent!==true || !f.setupReview?.canApply || f.setupReview?.assistant==="other") throw Error("Wrong setup authority");
+      const remove=f.setupReview.remove;
+      f.setupReview=null;
+      if (f.setupApplyError) throw f.setupApplyError;
+      if (f.setupApplyResult) return f.setupApplyResult;
+      return remove?"The local DataStratum entry was removed. Existing client access can be revoked separately."
+        :"The local DataStratum entry was installed. Restart your assistant to load it.";
+    }
     if (!cmd.startsWith("mcp_clients_")) throw new Error(cmd);
     const op = cmd.slice("mcp_clients_".length);
     if (op === "state") {if (f.unavailable) throw Error("Disconnected"); return structuredClone(view);}
@@ -30,7 +66,7 @@ function bridge() {
         c.status="disconnected";c.connected=false;return structuredClone(view);
       }
       if (!p) throw Error("Request ended");
-      if (op === "confirm" && a.code !== "024680") {--p.attemptsLeft; throw Error("Code mismatch");}
+      if (op === "confirm" && a.code !== "024680") {--p.attemptsLeft; throw "The code did not match. "+p.attemptsLeft+" attempts remain.";}
       view.pending = view.pending.filter(item=>item!==p);
       if (op === "confirm") view.clients.push({id:p.id,label:p.label,keyFingerprint:p.keyFingerprint,clientKeyFingerprint:p.clientKeyFingerprint,connected:true,status:"paired",grant:null});
     } else {
@@ -64,11 +100,82 @@ export async function verifyMcpClients(browser, origin, watch) {
     const h=name=>p.getByRole("heading",{name,exact:true});
     const cb=name=>p.getByRole("checkbox",{name,exact:true});
     const roster=p.getByRole("navigation",{name:"Client registrations"});
-    const entry=b("External clients");
-    await entry.focus(); await p.keyboard.press("Enter"); await h("Configure client").waitFor();
-    await b("Copy configuration").click();
-    assert.match(await p.locator(".mcp-card pre").innerText(),/\/installed\/DataStratum\/bin\/datastratum-mcp/);
-    await p.getByText(/Configuration (copied|selected)/).waitFor();
+    const entry=b("AI integrations");
+    const all=()=>b("← All assistants").click();
+    const chooseSetup=async()=>{await b("Connect assistant").click();await h("Choose assistant").waitFor();};
+    const setupCalls=()=>p.evaluate(()=>window.mcpFixture.setupCalls);
+    await entry.focus(); await p.keyboard.press("Enter"); await h("AI integrations").waitFor();
+    const assistantStatus = p.locator('footer[aria-label="Assistant status"]');
+    await assistantStatus.getByText("0 paired assistants", {exact:true}).waitFor();
+    await assistantStatus.getByText("No requests pending", {exact:true}).waitFor();
+    await chooseSetup();
+    assert.equal(await b("Codex").getAttribute("aria-pressed"),"true");
+    await b("Copy command").click();
+    await p.getByRole("status").filter({hasText:/Copied\.|Use your system copy shortcut/}).waitFor();
+    await p.getByText("Advanced · Local STDIO configuration",{exact:true}).click();
+    assert.match(await p.locator(".ai-copy pre").filter({hasText:/mcpServers/}).innerText(),/\/installed\/DataStratum\/bin\/datastratum-mcp/);
+    assert.deepEqual(await setupCalls(),[]);
+    const install=p.getByRole("region",{name:"Local installation",exact:true});
+    const action=name=>install.getByRole("button",{name,exact:true});
+    await p.evaluate(()=>{window.mcpFixture.canApply=false;});
+    await action("Preview install").click();
+    await install.getByRole("status").getByText("A different entry already uses the name datastratum. Review it in your assistant’s settings.").waitFor();
+    await action("Go to manual setup").waitFor();
+    assert.equal(await action("Install configuration").count(),0);
+    assert.equal(await install.locator("pre").count(),0);
+    assert.equal(await p.getByText(/private-setup-path|unrelated_fixture_token|sample_secret/).count(),0);
+    assert.equal((await setupCalls()).length,1);
+    await p.evaluate(()=>{window.mcpFixture.invalidPreview=true;});
+    await action("Preview install").click();
+    await install.getByRole("status").getByText("DataStratum could not preview the assistant’s settings.").waitFor();
+    assert.equal(await action("Install configuration").count(),0);
+    await p.evaluate(()=>{window.mcpFixture.canApply=true;window.mcpFixture.invalidPreview=false;});
+    await action("Preview install").click();
+    await action("Install configuration").waitFor();
+    await b("Cursor").click();
+    assert.equal(await action("Install configuration").count(),0,"switching assistants invalidates the visible install preview");
+    await action("Preview install").click();
+    await action("Install configuration").click();
+    await install.getByRole("status").getByText("The local DataStratum entry was installed. Restart your assistant to load it.").waitFor();
+    await action("Preview removal").click();
+    await action("Cancel").click();
+    assert.equal((await setupCalls()).filter(c=>c.cmd==="mcp_setup_apply").length,1);
+    await action("Preview removal").click();
+    await action("Remove configuration").click();
+    await install.getByRole("status").getByText("The local DataStratum entry was removed. Existing client access can be revoked separately.").waitFor();
+    assert.deepEqual((await setupCalls()).filter(c=>c.cmd==="mcp_setup_apply"),[
+      {cmd:"mcp_setup_apply",reviewId:"review-4",consent:true},
+      {cmd:"mcp_setup_apply",reviewId:"review-7",consent:true},
+    ]);
+    const recoveryNotice=entry=>`A concurrent configuration change could not be reconciled. Compare the configuration and the recovery entry ${entry} in the same directory before retrying. Keep the recovery entry until the intended settings are restored.`;
+    const safeRecovery=recoveryNotice(".datastratum-aabbccdd-1234-4000-8000-aabbccddeeff.tmp");
+    await p.evaluate(message=>{window.mcpFixture.setupApplyError=message;},safeRecovery);
+    await action("Preview install").click();
+    await install.getByText("Save your edits and close other editors for this file before applying.").waitFor();
+    await action("Install configuration").click();
+    await install.getByRole("status").getByText(safeRecovery,{exact:true}).waitFor();
+    await install.getByRole("status").getByText("/isolated/assistant/config",{exact:true}).waitFor();
+    const leaked="/fixture/private-setup-path/config.json";
+    await p.evaluate(message=>{window.mcpFixture.setupApplyError=message;},recoveryNotice(leaked));
+    await action("Preview install").click();
+    await action("Install configuration").click();
+    const applyFallback="The change was not confirmed. Check the assistant’s settings before trying again.";
+    await install.getByRole("status").getByText(applyFallback,{exact:true}).waitFor();
+    assert.equal(await install.getByText(leaked,{exact:false}).count(),0);
+    await p.evaluate(message=>{
+      window.mcpFixture.setupApplyError=null;
+      window.mcpFixture.setupApplyResult=message;
+    },leaked);
+    await action("Preview install").click();
+    await action("Install configuration").click();
+    await install.getByRole("status").getByText(applyFallback,{exact:true}).waitFor();
+    assert.equal(await install.getByText(leaked,{exact:false}).count(),0);
+    await b("Claude Code").click(); await b("Copy command").waitFor(); assert.equal(await install.count(),0);
+    await b("Claude Desktop").click(); await b("Copy configuration").waitFor(); await install.waitFor();
+    await b("VS Code").click();
+    await p.getByLabel("Configuration format").selectOption("local");
+    await b("Copy configuration").waitFor();
+    await b("Other MCP client").click(); await b("Copy configuration").waitFor();
     await p.evaluate(()=>{window.mcpFixture.add("agentA","External <img>",true);window.mcpFixture.add("agentB","Client B");});
     await roster.getByRole("button",{name:/Client B/}).click();
     const remember=cb("Allow reconnect with the verified client key until grant expiry");
@@ -78,8 +185,10 @@ export async function verifyMcpClients(browser, origin, watch) {
     assert.equal(await p.getByLabel("One-time code").inputValue(),"");
     assert.equal(await p.locator(".mcp-scroll img").count(),0);
     await p.getByLabel("One-time code").fill("000000"); await b("Confirm pairing").click();
-    await p.getByText(/2 attempts remaining/).waitFor();
+    await p.getByText(/2 attempts remain/).first().waitFor();
     await remember.check(); await p.getByLabel("One-time code").fill("024680");await p.keyboard.press("Enter"); await h("Paired").waitFor();
+    await assistantStatus.getByText("1 paired assistant", {exact:true}).waitFor();
+    await assistantStatus.getByText("1 awaiting review", {exact:true}).waitFor();
     await b("Review metadata grant").click(); await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"});
     const allow=cb("Allow this client to receive the selected metadata.");
     await cb("id").check(); await allow.check(); await cb("customer_id").check(); assert(!(await allow.isChecked()));
@@ -102,29 +211,88 @@ export async function verifyMcpClients(browser, origin, watch) {
     const grants=await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="grant"));
     assert.deepEqual(grants,[{op:"grant",clientId:"agentA",scopeId:"scope-3",columns:["id","placed_at"],minutes:60,reconnect:true,consent:true}]);
     await p.getByRole("cell",{name:"id, placed_at",exact:true}).waitFor();
+    await b("Pause assistant access").click();
+    await b("Resume assistant access").waitFor();
+    assert(await b("Choose database access").isDisabled());
+    await p.getByText(/Access stays paused until you resume it.*3 SQL requests by this assistant/).waitFor();
+    await b("Resume assistant access").click();
+    await b("Pause assistant access").waitFor();
+    assert(await b("Choose database access").isEnabled());
+    if(process.env.DS_MCP_SET_EVIDENCE_DIR) {
+      await p.screenshot({path:process.env.DS_MCP_SET_EVIDENCE_DIR+"/assistant-manage.png"});
+    }
+    assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="pause")), [
+      {op:"pause",clientId:"agentA",paused:true}, {op:"pause",clientId:"agentA",paused:false},
+    ]);
+    await b("Verify it works").click();
+    await p.getByText(/Waiting for a new get_session_context request/).waitFor();
+    await b("Copy test prompt").click();
+    await p.getByRole("status").filter({hasText:/Copied\.|Use your system copy shortcut/}).waitFor();
+    assert.equal(await p.getByText(/Verified\. This session requested/).count(),0);
+    await p.evaluate(()=>{window.mcpFixture.contextRequests++;window.dispatchEvent(new Event("focus"));});
+    await p.getByText(/Verified\. This session requested/).waitFor();
+    await b("Done").click();
+    await p.evaluate(()=>{window.mcpFixture.verificationAmbiguous=true;window.mcpFixture.contextRequests++;window.dispatchEvent(new Event("focus"));});
+    await b("Verify it works").click();
+    const ambiguous=p.getByRole("status").getByText("Keep one session for this assistant open to verify it.",{exact:true});
+    await ambiguous.waitFor();
+    assert.equal(await b("Copy test prompt").count(),0);
+    await p.evaluate(()=>{window.mcpFixture.contextRequests++;window.dispatchEvent(new Event("focus"));});
+    await p.waitForFunction(()=>window.mcpFixture.lastContextSent===window.mcpFixture.contextRequests);
+    assert(await ambiguous.isVisible());
+    assert.equal(await p.getByText(/Verified\. This session requested/).count(),0);
+    await p.evaluate(()=>{window.mcpFixture.verificationAmbiguous=false;window.dispatchEvent(new Event("focus"));});
+    await p.getByText(/Waiting for a new get_session_context request/).waitFor();
+    assert.equal(await p.getByText(/Verified\. This session requested/).count(),0);
+    await p.evaluate(()=>{window.mcpFixture.contextRequests++;window.dispatchEvent(new Event("focus"));});
+    await p.getByText(/Verified\. This session requested/).waitFor();
+    await b("Done").click();
+    // Same-name databases must be distinguishable without including local profile names in prompts.
+    await p.evaluate(()=>{
+      const f=window.mcpFixture, expiresAt=new Date(Date.now()+900000).toISOString();
+      f.access=["east","west"].map(name=>({
+        clientId:"agentA",id:"connection-"+name,sqlGrantId:"sql-"+name,expiresAt,
+        scope:{connectionName:"private-profile-"+name,database:"orders",engine:"postgresql",environment:"development",role:"reader"},
+        options:{capabilities:["schema","sql"],objects:null,automaticRelease:false},
+        operations:["list_objects","compare_schemas","execute_read_query"],
+      }));
+      f.sql=f.access.map(g=>({clientId:g.clientId,id:g.sqlGrantId,expiresAt,status:g.id==="connection-east"?"active":"suspended"}));
+      window.dispatchEvent(new Event("focus"));
+    });
+    for (const name of ["east","west"]) {
+      const grant=p.locator(".ai-grant").filter({hasText:"private-profile-"+name});
+      await grant.getByText("Scope and operations",{exact:true}).click();
+      assert.deepEqual(await grant.locator(".ai-handle").allTextContents(),
+        name==="east"?["connection-east","sql-east"]:["connection-west"]);
+    }
+    await p.getByText("Compare schemas",{exact:true}).click();
+    const prompt=await p.locator("details[open] .ai-copy pre").filter({hasText:"compare_schemas"}).innerText();
+    assert.match(prompt,/choose two by handle/i);
+    assert.match(prompt,/Never guess/);
+    assert.doesNotMatch(prompt,/private-profile-|connection-east|sql-east/);
     await b("Revoke client access…").click(); assert.equal(await p.evaluate(()=>document.activeElement?.textContent),"Cancel");
     await p.keyboard.press("Escape"); assert.equal(await p.getByRole("dialog").count(),0);assert(await b("Revoke client access…").evaluate(e=>e===document.activeElement));
     await b("Revoke client access…").click();await b("Revoke access").click();await h("Client access revoked").waitFor();
     await p.getByText("Local activity · 2 events").click();await p.getByText("registration revoked",{exact:true}).waitFor();
     assert(!(await p.locator(".mcp-audit").innerText()).includes("024680"));
-    await roster.getByRole("button",{name:/Client B/}).click();
+    await all(); await roster.getByRole("button",{name:/Client B/}).click();
     await p.evaluate(()=>{window.mcpFixture.view.pending=[];}); await h("Pairing request ended").waitFor();
     for(const [status,title] of [["expired","Grant expired"],["stale","Connection or object changed"],["disconnected","Bridge disconnected"]]) {
       await p.evaluate(s=>{window.mcpFixture.view.clients[0].status=s;},status);
-      await roster.getByRole("button",{name:/External <img>/}).click(); await h(title).waitFor();
+      await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h(title).waitFor();
     }
     await p.evaluate(()=>{window.mcpFixture.unavailable=true;});await h("Client status unavailable").waitFor();
     await p.evaluate(()=>{window.mcpFixture.unavailable=false;});await b("Refresh clients").click();await h("Bridge disconnected").waitFor();
     await p.setViewportSize({width:1440,height:900});
-    await p.evaluate(()=>window.mcpFixture.add("agentC","Standard"));
+    await all(); await p.evaluate(()=>window.mcpFixture.add("agentC","Standard"));
     await roster.getByRole("button",{name:/Standard/}).click();await p.getByLabel("One-time code").fill("024680");
     await b("Confirm pairing").click();await b("Review metadata grant").click();await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"});
     await cb("id").check();assert.equal(await remember.count(),0);await b("Decline").click();await h("Bridge disconnected").waitFor();
     assert.equal(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="grant").length),1);
-    await b("Close external clients").click();
+    await b("Close AI integrations").click();
     await p.evaluate(()=>{window.mcpFixture.connected=false;window.dispatchEvent(new Event("focus"));});
-    await entry.click(); await h("Configure client").waitFor();
+    await entry.click(); await h("AI integrations").waitFor();
     assert.equal(await p.getByRole("button",{name:"Request metadata"}).count(),0);
-    console.log("External clients: configuration, concurrent pairing, scoped disclosure, expiry, lost receipt, revoke, keyboard and 7 viewport sizes.");
+    console.log("AI integrations passed · setup previews and explicit apply, concurrent pairing, receipt-based verification, metadata consent, expiry, lost receipt, revoke and keyboard.");
   } finally {await p.close();}
 }

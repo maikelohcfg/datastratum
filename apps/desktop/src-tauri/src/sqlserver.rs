@@ -127,7 +127,13 @@ impl SqlServer {
             });
         }
         if let Ok(mut grids) = self.grids.lock() {
-            grids.retain(|_, tab| tab.owner != owner);
+            grids.retain(|_, tab| {
+                if tab.owner != owner {
+                    return true;
+                }
+                tab.cancel_count();
+                false
+            });
         }
     }
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {

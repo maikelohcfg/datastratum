@@ -295,6 +295,10 @@ pub struct MovementTableReceipt {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MovementHistory {
+    /// Unix milliseconds. Older receipts do not record their start time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub started_at_ms: Option<u64>,
     pub mode: MovementMode,
     pub source: String,
     pub destination: String,

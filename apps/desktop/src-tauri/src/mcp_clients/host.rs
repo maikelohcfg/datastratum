@@ -7,6 +7,19 @@ struct Host<R: Runtime>(AppHandle<R>);
 pub(crate) fn start_mcp_host<R: Runtime>(
     app: AppHandle<R>,
 ) -> tauri::async_runtime::JoinHandle<()> {
+    // Do not retain an app handle from its own state. Binding checks still run
+    // at admission and publication, including if the bridge is inactive.
+    let registry = Arc::downgrade(&app.state::<McpClients>().inner);
+    if let Some(workspaces) = app.try_state::<crate::workspaces::Workspaces>() {
+        workspaces.observe_disconnect(move |workspace| {
+            if let Some(registry) = registry.upgrade()
+                && let Ok(mut state) = registry.lock()
+                && let Some(r) = state.as_mut()
+            {
+                r.close_workspace_access(workspace);
+            }
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let state = app.state::<McpClients>();
         if let Err(reason) = state.access(|_, _| Ok(())) {
@@ -34,9 +47,23 @@ struct Admission {
     owner: String,
     grant: Grant,
     binding: Option<String>,
+    epoch: u64,
 }
 
 impl<R: Runtime> Host<R> {
+    fn require_active(&self, session: &str) -> std::result::Result<(), Denial> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| r.activity_epoch(session).map(|_| ()))
+            .map_err(|error| {
+                if error == policy::PAUSED {
+                    Denial::new("client_paused")
+                } else {
+                    denied()
+                }
+            })
+    }
+
     async fn read(
         &self,
         session: &str,
@@ -117,6 +144,7 @@ impl<R: Runtime> Host<R> {
         Ok((source, columns))
     }
     fn check(r: &mut Registry, session: &str, a: &Admission, source: &Source) -> Result<()> {
+        r.check_activity(session, a.epoch)?;
         let (owner, client, grant) = r.admitted(session)?;
         if owner != a.owner
             || grant.id != a.grant.id
@@ -137,6 +165,7 @@ impl<R: Runtime> Host<R> {
             owner: id.into(),
             grant: g.clone(),
             binding: client.binding.clone(),
+            epoch: r.activity_epoch(session)?,
         })
     }
     fn failure(&self, session: &str, admission: &Admission, ticket: &str, why: &str) -> Denial {
@@ -217,15 +246,42 @@ impl<R: Runtime> Broker for Host<R> {
             Ok(())
         });
     }
+    async fn assistant(
+        &self,
+        session: &str,
+        request: datastratum_mcp_bridge::AssistantTool,
+        send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
+    ) -> std::result::Result<(), Denial> {
+        use datastratum_mcp_bridge::AssistantTool::*;
+        if !request.valid() {
+            return Err(denied());
+        }
+        self.require_active(session)?;
+        if matches!(
+            request,
+            GetSessionContext { after: None, .. } | ListDatabases { after: None, .. }
+        ) {
+            durable::restore_session(&self.0, session).await;
+            self.require_active(session)?;
+        }
+        match request {
+            OpenTable(_)
+            | OpenDiagram { .. }
+            | OpenInEditor(_)
+            | ProposeIndex { .. }
+            | ProposeMigration(_)
+            | ProposeDataChanges(_) => requests::dispatch(&self.0, session, request, send).await,
+            _ => access::dispatch::dispatch(&self.0, session, request, send).await,
+        }
+    }
     async fn catalog(
         &self,
         session: &str,
         request: datastratum_mcp_bridge::CatalogTool,
         send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> std::result::Result<(), Denial> {
-        catalog::dispatch(&self.0, session, request, send)
-            .await
-            .map_err(|_| denied())
+        self.require_active(session)?;
+        access::dispatch::catalog(&self.0, session, request, send).await
     }
     async fn change(
         &self,
@@ -233,6 +289,22 @@ impl<R: Runtime> Broker for Host<R> {
         request: datastratum_mcp_bridge::ChangeTool,
         send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> std::result::Result<(), Denial> {
+        if let datastratum_mcp_bridge::ChangeTool::Approval { approval } = &request
+            && self
+                .0
+                .state::<McpClients>()
+                .access(|r, _| r.send_request_status(session, approval, send))
+                .map_err(|_| denied())?
+        {
+            return Ok(());
+        }
+        if !matches!(
+            request,
+            datastratum_mcp_bridge::ChangeTool::Approval { .. }
+                | datastratum_mcp_bridge::ChangeTool::Job { .. }
+        ) {
+            self.require_active(session)?;
+        }
         changes::invoke(&self.0, session, request, send)
             .await
             .map_err(|_| denied())
@@ -243,6 +315,7 @@ impl<R: Runtime> Broker for Host<R> {
         request: datastratum_mcp_bridge::QueryTool,
         send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> std::result::Result<(), Denial> {
+        self.require_active(session)?;
         queries::invoke(&self.0, session, request, send)
             .await
             .map_err(|_| denied())
@@ -264,6 +337,7 @@ impl<R: Runtime> Broker for Host<R> {
         request: datastratum_mcp_bridge::RowTool,
         send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
     ) -> std::result::Result<(), Denial> {
+        self.require_active(session)?;
         rows::invoke(&self.0, session, request, send)
             .await
             .map_err(|_| denied())
@@ -273,9 +347,25 @@ impl<R: Runtime> Broker for Host<R> {
         session: &str,
         request: datastratum_mcp_bridge::SqlTool,
     ) -> std::result::Result<String, Denial> {
+        self.require_active(session)?;
+        use datastratum_mcp_bridge::SqlTool;
+        if matches!(
+            request,
+            SqlTool::Discover | SqlTool::DiscoverPage { after: None, .. }
+        ) {
+            durable::restore_session(&self.0, session).await;
+            self.require_active(session)?;
+        }
+        let discovery = matches!(request, SqlTool::Discover | SqlTool::DiscoverPage { .. });
         sql::invoke(&self.0, session, request)
             .await
-            .map_err(|_| denied())
+            .map_err(|error| {
+                if discovery {
+                    access::dispatch::pages::sql_error(&error)
+                } else {
+                    denied()
+                }
+            })
     }
     fn sql_flushed(&self, session: &str, result: &str) -> std::result::Result<(), Denial> {
         sql::flushed(&self.0.state::<McpClients>(), session, result).map_err(|_| denied())
@@ -292,6 +382,7 @@ impl<R: Runtime> Broker for Host<R> {
         request: datastratum_mcp_bridge::ComparisonTool,
         send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
     ) -> std::result::Result<(), Denial> {
+        self.require_active(session)?;
         comparison::dispatch::invoke(&self.0, session, request, send)
             .await
             .map_err(|_| denied())

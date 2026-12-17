@@ -209,17 +209,17 @@ class Profile(saved.Profile):
 
     def reopen(self, profile_id, keyring):
         self.launch()
-        self.action("Open profile " + self.name)
+        self.edit_saved_profile(self.name)
         self.label("Device credential attached")
         self.label("Profile revision 1")
         self.connect(1, "connected")
         self.disconnect("disconnected")
-        self.action("Open profile " + self.name)
+        self.edit_saved_profile(self.name)
         self.label("Profile revision 1")
         second = saved.Profile(self.binary)
         try:
             second.launch()
-            second.action("Open profile " + self.name)
+            second.edit_saved_profile(self.name)
             second.field("Profile name", "profile-name", self.name + " revised")
             second.action("Save profile")
             second.label("Profile saved")

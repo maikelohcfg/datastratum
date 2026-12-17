@@ -470,3 +470,55 @@ fn unfinished_read_rollback_retires_handle_and_close_releases_lock() {
     s.close().unwrap();
     f.writer.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").unwrap();
 }
+
+#[test]
+fn ai_catalog_uses_read_only_handle_and_native_structure_without_literals() {
+    let file = Files::new();
+    file.writer.execute_batch(r#"
+        CREATE TABLE "Exact Parent" (id INTEGER PRIMARY KEY, sample TEXT DEFAULT 'private-literal');
+        CREATE TABLE "Child Table" (id INTEGER, parent_id INTEGER,
+            FOREIGN KEY(parent_id) REFERENCES "EXACT PARENT"(id));
+        CREATE INDEX "Filtered" ON "Child Table"(parent_id) WHERE id <> 'private-literal';
+        CREATE INDEX "Full Table" ON "Child Table"(id);
+        CREATE VIEW exposed_columns AS SELECT sample FROM "Exact Parent" WHERE sample <> 'private-view';
+        INSERT INTO "Exact Parent"(id) VALUES (1);
+        INSERT INTO "Child Table" VALUES (2,1);
+        ANALYZE;
+    "#).unwrap();
+    let active = file.session(Access::ReadWrite);
+    let mut reader = active.open_ai_catalog().unwrap();
+    assert_eq!(reader.access(), Access::ReadOnly);
+    let page = reader
+        .ai_catalog_objects("", Some("Child Table"), None)
+        .unwrap();
+    assert_eq!(page.items[0].name, "Child Table");
+    assert!(
+        reader
+            .ai_catalog_objects("", Some("child table"), None)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let indexes = reader
+        .ai_catalog_indexes("Child Table", page.version)
+        .unwrap();
+    assert_eq!(indexes[0]["column"], "parent_id");
+    assert_eq!(indexes[0]["partial"], true);
+    assert!(
+        !serde_json::to_string(&indexes)
+            .unwrap()
+            .contains("private-literal")
+    );
+    let references = reader
+        .ai_catalog_relationships("Child Table", page.version)
+        .unwrap();
+    assert_eq!(references[0]["to"]["name"], "Exact Parent");
+    assert_eq!(references[0]["toColumn"], "id");
+    assert_eq!(
+        reader
+            .ai_catalog_statistics("Child Table", page.version)
+            .unwrap()["estimatedRows"],
+        "1"
+    );
+    reader.close().unwrap();
+}

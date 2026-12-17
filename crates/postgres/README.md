@@ -14,6 +14,12 @@ Once PostgreSQL confirms the command, a failure to deliver the final page produc
 
 Native database errors carry SQLSTATE, severity, message and an available external statement position. The adapter's error and debug output omits the server message, which may contain data. The I/O task consumes asynchronous NOTICE and NOTIFY messages without logging their payloads. The current result stream emits column descriptions and pages. Configure the host application's logging filter to keep upstream `tokio_postgres` debug and trace targets disabled. The upstream driver's debug messages can contain query text and bound values.
 
+## Approved AI reads
+
+The approved read and estimated plan entry points consume a dedicated session. They compare the observed PostgreSQL identity and privilege summary with the approval inside the native read-only transaction. Elevated accounts use a limited SELECT grammar, including comparisons, arithmetic, COUNT(*), joins, grouping, sorting and LIMIT. Unqualified table names use the connection's native search path. Explicitly qualified names identify an application schema directly.
+
+PostgreSQL resolves expressions with a pg_catalog search path. Each application heap table is verified under an access-share lock and selected with ONLY. The driver refuses inheritance parents because selecting ONLY would omit descendant rows. Tables with row-security policies, generated columns, custom types, custom or expression indexes, or expression statistics are outside this path. Use a dedicated restricted native login for queries that need inheritance, views or a wider SQL vocabulary.
+
 ## Fixture checks
 
 After starting and seeding the repository's development PostgreSQL fixture, run these checks from the workspace root.
@@ -21,6 +27,7 @@ After starting and seeding the repository's development PostgreSQL fixture, run 
 ```sh
 cargo test --locked -p datastratum-postgres --features fixtures
 python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test fixture -- --ignored --test-threads=1 --nocapture
+cargo test --locked -p datastratum-postgres --features fixtures --test restricted_read -- --ignored
 python3 scripts/check-postgres-tls.py
 ```
 

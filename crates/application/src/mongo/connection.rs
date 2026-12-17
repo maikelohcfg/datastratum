@@ -573,6 +573,19 @@ impl MongoConnection {
         datastratum_mongodb::discover_databases(&self.database, after).await
     }
 
+    pub async fn ai_catalog_authority(
+        &self,
+    ) -> Result<datastratum_mongodb::CatalogAuthority, datastratum_mongodb::Error> {
+        datastratum_mongodb::catalog_authority(&self.database).await
+    }
+
+    pub async fn ai_catalog_databases(
+        &self,
+        exact: Option<&str>,
+    ) -> Result<Vec<String>, datastratum_mongodb::Error> {
+        datastratum_mongodb::catalog_databases(&self.database, exact).await
+    }
+
     pub async fn live_diagram(
         &self,
         page: &datastratum_core::DiagramPage,
@@ -585,8 +598,16 @@ impl MongoConnection {
     }
 
     pub fn movement_verifier(&self) -> Result<datastratum_mongodb::movement::Independent, Error> {
-        let database = GuardedDatabase::open(self.options.clone(), self.database_name())
-            .map_err(|_| Error::Configuration)?;
+        self.movement_verifier_for_database(self.database_name())
+    }
+
+    pub fn movement_verifier_for_database(
+        &self,
+        name: &str,
+    ) -> Result<datastratum_mongodb::movement::Independent, Error> {
+        let name = database_name(name.to_owned(), "database")?;
+        let database =
+            GuardedDatabase::open(self.options.clone(), &name).map_err(|_| Error::Configuration)?;
         Ok(datastratum_mongodb::movement::Independent::new(database))
     }
 

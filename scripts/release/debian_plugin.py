@@ -51,7 +51,8 @@ def guest():
         # The launch option connects asynchronously after the first workbench render.
         # Wait for the selected target before navigating away from its initial tab.
         app.enabled("New SQL editor", True)
-        app.key_action("Export plugins")
+        app.key_action("Find a command")
+        app.key_action("Export formatters")
         app.label("No local export plugins installed.")
         pick(
             "Choose plugin package…",
@@ -98,7 +99,8 @@ def guest():
                 "The native Go formatter did not preserve the expected typed values and escaping"
             )
         app.press("Close receipt")
-        app.key_action("Export plugins")
+        app.key_action("Find a command")
+        app.key_action("Export formatters")
         app.press("Remove formatter…")
         app.press("Remove formatter")
         app.label("No local export plugins installed.")

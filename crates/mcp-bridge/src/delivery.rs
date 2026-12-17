@@ -1,10 +1,14 @@
 use super::{
     Broker, Denial, FlushReceipt, MAX_SESSION_FRAME, QueryTool, Reply, Request, Socket, SqlTool,
-    encode, write_within,
+    encode_within, write_within,
 };
 use serde_json::value::RawValue;
 use std::{io, time::Duration};
 use tokio::time::timeout;
+
+// Fetch may reverify the native connection and role for up to 20 seconds.
+// Leave time for the desktop to check authority and record the disclosure.
+pub(crate) const SQL_RESULT_FETCH_SECONDS: u64 = 25;
 
 // The broker calls this synchronously under its final authority locks. A partially written
 // frame invalidates the connection, even if the handler later returns success or times out.
@@ -21,11 +25,18 @@ impl<S: Socket> Handoff<'_, S> {
         RawValue::from_string(text.to_owned())
             .is_ok_and(|raw| self.send(&frame(raw), super::MAX_FRAME + 4))
     }
+    fn assistant(&mut self, text: &str, frame: fn(Box<RawValue>) -> Reply) -> bool {
+        text.len() <= super::MAX_ASSISTANT_RESPONSE
+            && text.starts_with('{')
+            && text.ends_with('}')
+            && RawValue::from_string(text.to_owned())
+                .is_ok_and(|raw| self.send(&frame(raw), super::MAX_ASSISTANT_RESPONSE + 64))
+    }
     fn send(&mut self, frame: &Reply, max: usize) -> bool {
         if self.started {
             return false;
         }
-        let Ok(bytes) = encode(frame) else {
+        let Ok(bytes) = encode_within(frame, max) else {
             return false;
         };
         if bytes.len() > max {
@@ -57,7 +68,7 @@ pub(super) async fn publish(
     };
     let limit = if matches!(
         request,
-        Request::Comparison(_) | Request::Query(QueryTool::Open { .. })
+        Request::Assistant(_) | Request::Comparison(_) | Request::Query(QueryTool::Open { .. })
     ) {
         60
     } else {
@@ -88,6 +99,17 @@ pub(super) async fn publish(
                     })
                     .await
             }
+            Request::Assistant(request) if request.valid() => {
+                socket
+                    .writable()
+                    .await
+                    .map_err(|_| Denial::new("connection_closed"))?;
+                broker
+                    .assistant(session, request, &mut |text| {
+                        handoff.assistant(text, Reply::Assistant)
+                    })
+                    .await
+            }
             Request::Catalog(request) if request.valid() => {
                 socket
                     .writable()
@@ -95,7 +117,7 @@ pub(super) async fn publish(
                     .map_err(|_| Denial::new("connection_closed"))?;
                 broker
                     .catalog(session, request, &mut |text| {
-                        handoff.json(text, Reply::Catalog)
+                        handoff.assistant(text, Reply::Catalog)
                     })
                     .await
             }
@@ -192,7 +214,8 @@ async fn deliver_sql(
     }
     let limit = match request {
         SqlTool::Execute { .. } | SqlTool::Explain { .. } => 75,
-        _ => 15,
+        SqlTool::Result { .. } => SQL_RESULT_FETCH_SECONDS,
+        SqlTool::Discover | SqlTool::DiscoverPage { .. } => 15,
     };
     let payload = match timeout(Duration::from_secs(limit), broker.sql(session, request)).await {
         Ok(Ok(payload)) => payload,

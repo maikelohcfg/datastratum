@@ -1,5 +1,9 @@
 //! Natively enforced restricted reads of caller-supplied SQL on MySQL and MariaDB.
 //!
+//! The explicitly approved API rechecks the reviewed identity in this transaction
+//! and applies a positive SELECT grammar with native InnoDB table bindings to
+//! elevated accounts.
+//!
 //! * The caller supplies a dedicated, freshly authenticated [`MysqlConnection`]
 //!   and this module consumes it, so session variables, temporary tables,
 //!   user-level locks and prepared statements cannot reach a later request.
@@ -7,7 +11,7 @@
 //!   read-only, including one implicitly started after a statement commits.
 //!   `START TRANSACTION READ ONLY` then rejects writes, DDL and stored routines
 //!   that modify non-temporary tables (MySQL/MariaDB error 1792, SQLSTATE 25006).
-//! * Defence in depth, not the guarantee: only statements whose first keyword
+//! * The standard SQL screen accepts statements whose first keyword
 //!   (after whitespace, comments and opening parentheses) is `SELECT`, `WITH`,
 //!   `SHOW`, `EXPLAIN`, `DESCRIBE`/`DESC`, `TABLE` or `VALUES` reach the server.
 //!   `CALL` matters most: a procedure can run `START TRANSACTION READ WRITE` and
@@ -16,7 +20,8 @@
 //!   anywhere in the statement, because a hint such as `MAX_EXECUTION_TIME` or
 //!   `SET_VAR` overrides the session's limits. `EXPLAIN FOR CONNECTION`, `SHOW
 //!   EXPLAIN FOR` and `SHOW ANALYZE FOR` are refused because they report
-//!   another session's running statement.
+//!   another session's running statement. The explicitly approved elevated
+//!   path uses the positive SELECT grammar instead of this screen.
 //! * The prepared-statement protocol accepts exactly one statement.
 //! * `MAX_EXECUTION_TIME` (MySQL, SELECT only) or `max_statement_time`
 //!   (MariaDB, every statement) bound execution natively. A client deadline or
@@ -31,10 +36,13 @@
 //!
 //! MySQL and MariaDB permit `CREATE TEMPORARY TABLE`, `GET_LOCK()`, `SLEEP()` and
 //! locking reads in read-only transactions. They end with the discarded session
-//! and the time limit. `SELECT … INTO OUTFILE` requires the FILE privilege, which
-//! makes the account ineligible. `EXECUTE` is reported as write-capable: a
-//! routine can write in its own transaction when called directly.
-use crate::{Family, MysqlConnection, editor::values};
+//! and the time limit. `SELECT … INTO OUTFILE` requires FILE, which makes the
+//! account ineligible for the standard path. The approved grammar refuses
+//! `INTO OUTFILE` and routine calls. EXECUTE is reported as write-capable
+//! because a routine can write in its own transaction when called directly.
+use crate::catalog::{CatalogAuthority, observe_authority};
+use crate::{Family, MysqlConnection, Report, editor::values};
+use datastratum_core::approved;
 use datastratum_core::{
     Column, RESTRICTED_READ_MAX_PLAN_BYTES, RestrictedEngine, RestrictedExplain,
     RestrictedIdentity, RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind,
@@ -426,14 +434,50 @@ pub async fn inspect(conn: &mut MysqlConnection) -> Result<RestrictedIdentity> {
         return Err(changed("The dedicated read connection is unavailable."));
     }
     let engine = engine(conn);
-    timeout(Duration::from_secs(10), identity(&mut conn.conn, engine))
-        .await
-        .map_err(|_| {
-            RestrictedReadError::new(
-                RestrictedReadErrorKind::Timeout,
-                "Inspecting the account exceeded ten seconds.",
+    let expected = conn.ai_catalog_authority().cloned();
+    let report = conn.report().clone();
+    let reader = &mut conn.conn;
+    timeout(Duration::from_secs(10), async {
+        if expected.is_some() {
+            reader
+                .query_drop("START TRANSACTION READ ONLY")
+                .await
+                .map_err(native)?;
+            let observed = async {
+                confirm_authority(reader, &report, expected.as_ref()).await?;
+                identity(reader, engine).await
+            }
+            .await;
+            reader.query_drop("ROLLBACK").await.map_err(native)?;
+            observed
+        } else {
+            identity(reader, engine).await
+        }
+    })
+    .await
+    .map_err(|_| {
+        RestrictedReadError::new(
+            RestrictedReadErrorKind::Timeout,
+            "Inspecting the account exceeded ten seconds.",
+        )
+    })?
+}
+
+async fn confirm_authority(
+    conn: &mut Conn,
+    report: &Report,
+    expected: Option<&CatalogAuthority>,
+) -> Result<()> {
+    if let Some(expected) = expected {
+        let current = observe_authority(conn, report).await.ok().flatten();
+        if current.as_ref() != Some(expected) {
+            return Err(changed(
+                "The server or authenticated account of the restricted read changed.",
             )
-        })?
+            .infrastructure());
+        }
+    }
+    Ok(())
 }
 
 fn in_read_only_transaction(conn: &Conn) -> bool {
@@ -446,7 +490,13 @@ fn in_read_only_transaction(conn: &Conn) -> bool {
     })
 }
 
-async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCaps) -> Result<u32> {
+async fn begin(
+    conn: &mut Conn,
+    engine: RestrictedEngine,
+    caps: RestrictedReadCaps,
+    target: &CancellationTarget,
+    expected: Option<&RestrictedIdentity>,
+) -> Result<(u32, bool)> {
     let seconds = caps.timeout_seconds;
     let limit = match engine {
         RestrictedEngine::Mariadb => format!("SET SESSION max_statement_time = {seconds}"),
@@ -465,7 +515,26 @@ async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCa
     ] {
         conn.query_drop(statement).await.map_err(native)?;
     }
+    confirm_authority(conn, &target.report, target.authority.as_ref()).await?;
     let id = identity(conn, engine).await?;
+    let elevated = if let Some(expected) = expected {
+        approved::verify(expected, &id)?
+    } else {
+        eligible(&id)?;
+        false
+    };
+    let (read_only,): (i64,) = conn
+        .query_first("SELECT @@session.transaction_read_only")
+        .await
+        .map_err(native)?
+        .ok_or_else(|| changed("The server did not report the transaction mode."))?;
+    if read_only != 1 || !in_read_only_transaction(conn) {
+        return Err(changed("The server did not start a read-only transaction."));
+    }
+    Ok((conn.id(), elevated))
+}
+
+fn eligible(id: &RestrictedIdentity) -> Result<()> {
     if id.superuser {
         return Err(RestrictedReadError::new(
             RestrictedReadErrorKind::Ineligible,
@@ -478,42 +547,62 @@ async fn begin(conn: &mut Conn, engine: RestrictedEngine, caps: RestrictedReadCa
             "An account that can read other accounts' statements, the binary log or the account table (PROCESS, replication privileges, or SELECT on all databases or on mysql, sys or performance_schema) cannot run restricted reads.",
         ));
     }
-    let (read_only,): (i64,) = conn
-        .query_first("SELECT @@session.transaction_read_only")
-        .await
-        .map_err(native)?
-        .ok_or_else(|| changed("The server did not report the transaction mode."))?;
-    if read_only != 1 || !in_read_only_transaction(conn) {
-        return Err(changed("The server did not start a read-only transaction."));
-    }
-    Ok(conn.id())
+    Ok(())
 }
 
-async fn kill(opts: Opts, thread: u32) {
-    let _ = timeout(Duration::from_secs(5), async {
-        let mut control = Conn::new(opts).await?;
-        let killed = control.query_drop(format!("KILL QUERY {thread}")).await;
-        let _ = control.disconnect().await;
-        killed
-    })
-    .await;
+struct CancellationTarget {
+    opts: Opts,
+    report: Report,
+    authority: Option<CatalogAuthority>,
+    thread: u32,
+}
+
+impl CancellationTarget {
+    async fn interrupt(&self) {
+        let Some(expected) = &self.authority else {
+            return;
+        };
+        let _ = timeout(Duration::from_secs(5), async {
+            let Ok(mut control) = Conn::new(self.opts.clone()).await else {
+                return;
+            };
+            // Thread IDs are local to a server. The control socket can land on a
+            // different server through the same hostname or private route.
+            if observe_authority(&mut control, &self.report)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|observed| observed.same_reader(expected))
+            {
+                let _ = control
+                    .query_drop(format!("KILL QUERY {}", self.thread))
+                    .await;
+            }
+            let _ = control.disconnect().await;
+        })
+        .await;
+    }
 }
 
 async fn guarded<T>(
     mut conn: MysqlConnection,
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
-    work: impl AsyncFnOnce(&mut Conn, RestrictedEngine) -> Result<(T, bool)>,
+    work: impl AsyncFnOnce(&mut Conn, RestrictedEngine, &CancellationTarget) -> Result<(T, bool)>,
 ) -> Result<T> {
     if !conn.usable {
         return Err(changed("The dedicated read connection is unavailable.").infrastructure());
     }
     let engine = engine(&conn);
-    let opts = conn.conn.opts().clone();
-    let thread = conn.conn.id();
+    let target = CancellationTarget {
+        opts: conn.conn.opts().clone(),
+        report: conn.report().clone(),
+        authority: conn.ai_catalog_authority().cloned(),
+        thread: conn.conn.id(),
+    };
     let deadline = Duration::from_secs(u64::from(caps.timeout_seconds)) + GRACE;
     let outcome = {
-        let mut run = std::pin::pin!(timeout(deadline, work(&mut conn.conn, engine)));
+        let mut run = std::pin::pin!(timeout(deadline, work(&mut conn.conn, engine, &target)));
         let mut cancel = std::pin::pin!(cancel);
         std::future::poll_fn(|cx| {
             if cancel.as_mut().poll(cx).is_ready() {
@@ -533,17 +622,17 @@ async fn guarded<T>(
         }
         Ok(Ok((result, true))) => {
             // Stop the server instead of draining a result past the caps.
-            kill(opts, thread).await;
+            target.interrupt().await;
             drop(conn);
             Ok(result)
         }
         Ok(Err(e)) => {
-            kill(opts, thread).await;
+            target.interrupt().await;
             drop(conn);
             Err(e)
         }
         Err(kind) => {
-            kill(opts, thread).await;
+            target.interrupt().await;
             drop(conn);
             Err(RestrictedReadError::new(
                 kind,
@@ -568,6 +657,65 @@ async fn prepare(conn: &mut Conn, sql: &str) -> Result<mysql_async::Statement> {
     Ok(statement)
 }
 
+async fn ordinary_relation(conn: &mut Conn, relation: &approved::Relation) -> Result<bool> {
+    let result: Option<(u8,)> = conn
+        .exec_first(
+            "SELECT 1 FROM information_schema.TABLES t
+             WHERE BINARY t.TABLE_SCHEMA=BINARY ? AND BINARY t.TABLE_NAME=BINARY ?
+               AND t.TABLE_TYPE='BASE TABLE' AND t.ENGINE='InnoDB'
+               AND NOT EXISTS (
+                   SELECT 1 FROM information_schema.COLUMNS c
+                   WHERE BINARY c.TABLE_SCHEMA=BINARY t.TABLE_SCHEMA
+                     AND BINARY c.TABLE_NAME=BINARY t.TABLE_NAME
+                     AND COALESCE(OCTET_LENGTH(c.GENERATION_EXPRESSION),0)>0)
+             LIMIT 1",
+            (&relation.schema, &relation.name),
+        )
+        .await
+        .map_err(native)?;
+    Ok(result.is_some())
+}
+
+async fn checked_sql<'a>(
+    conn: &mut Conn,
+    sql: &'a str,
+    elevated: bool,
+    expected: Option<&RestrictedIdentity>,
+    screened: bool,
+) -> Result<std::borrow::Cow<'a, str>> {
+    if !elevated {
+        if screened {
+            screen(sql)?;
+        }
+        return Ok(std::borrow::Cow::Borrowed(sql));
+    }
+    let dialect = approved::Dialect::Mysql;
+    let database = &expected.ok_or_else(approved::unsupported)?.database;
+    let select = approved::select(sql, dialect, database)?;
+    for (index, relation) in select.relations.iter().enumerate() {
+        if !ordinary_relation(conn, relation).await? {
+            return Err(approved::unsupported());
+        }
+        let qualified = format!(
+            "{}.{}",
+            dialect.quote(&relation.schema),
+            dialect.quote(&relation.name)
+        );
+        // HANDLER OPEN accepts base tables and holds their metadata. Use a
+        // no-row read to pin the normal transactional lock before validation.
+        conn.query_drop(format!("HANDLER {qualified} OPEN AS ds_guard_{index}"))
+            .await
+            .map_err(native)?;
+        conn.query_drop(format!("SELECT 1 FROM {qualified} LIMIT 0"))
+            .await
+            .map_err(native)?;
+        if !ordinary_relation(conn, relation).await? || !in_read_only_transaction(conn) {
+            return Err(approved::unsupported());
+        }
+    }
+    Ok(std::borrow::Cow::Owned(select.sql))
+}
+
 /// Execute one caller-supplied statement and return at most `caps` of its result.
 pub async fn execute(
     conn: MysqlConnection,
@@ -576,7 +724,18 @@ pub async fn execute(
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedReadResult> {
     screen(sql)?;
-    execute_statement(conn, sql, caps, cancel).await
+    execute_statement(conn, sql, caps, cancel, None, true).await
+}
+
+/// Run under the identity explicitly reviewed for an AI SQL grant.
+pub async fn execute_approved(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: &RestrictedIdentity,
+) -> Result<RestrictedReadResult> {
+    execute_statement(conn, sql, caps, cancel, Some(expected), true).await
 }
 
 /// [`execute`] without the keyword screen, so conformance tests can show that
@@ -588,7 +747,7 @@ pub async fn execute_unscreened(
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedReadResult> {
-    execute_statement(conn, sql, caps, cancel).await
+    execute_statement(conn, sql, caps, cancel, None, false).await
 }
 
 async fn execute_statement(
@@ -596,16 +755,18 @@ async fn execute_statement(
     sql: &str,
     caps: RestrictedReadCaps,
     cancel: impl Future<Output = ()>,
+    expected: Option<&RestrictedIdentity>,
+    screened: bool,
 ) -> Result<RestrictedReadResult> {
     let caps = caps.checked()?;
-    guarded(conn, caps, cancel, async move |conn, engine| {
+    guarded(conn, caps, cancel, async move |conn, engine, target| {
         let started = Instant::now();
-        let conn_opts = conn.opts().clone();
         // Everything before the submitted statement's prepare is infrastructure.
-        let thread = begin(conn, engine, caps)
+        let (thread, elevated) = begin(conn, engine, caps, target, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
-        let statement = prepare(conn, sql).await?;
+        let sql = checked_sql(conn, sql, elevated, expected, screened).await?;
+        let statement = prepare(conn, sql.as_ref()).await?;
         let mut result = conn.exec_iter(&statement, ()).await.map_err(native)?;
         let fields = result.columns().unwrap_or_default();
         let columns: Vec<Column> = fields.iter().map(values::descriptor).collect();
@@ -639,7 +800,7 @@ async fn execute_statement(
         if !complete {
             // Stop the server, then discard what remains so the session's
             // transaction state can be read before anything is released.
-            kill(conn_opts.clone(), thread).await;
+            target.interrupt().await;
             let drained = timeout(Duration::from_secs(5), async {
                 while let Ok(Some(_)) = result.next().await {}
             })
@@ -667,6 +828,7 @@ async fn execute_statement(
                 "The statement changed the session transaction mode.",
             ));
         }
+        confirm_authority(conn, &target.report, target.authority.as_ref()).await?;
         conn.query_drop("ROLLBACK").await.map_err(native)?;
         let result = RestrictedReadResult {
             columns,
@@ -689,18 +851,46 @@ pub async fn explain(
     cancel: impl Future<Output = ()>,
 ) -> Result<RestrictedExplain> {
     screen(sql)?;
+    explain_statement(conn, sql, caps, cancel, None).await
+}
+
+/// Return an estimated plan under the identity reviewed for an AI SQL grant.
+pub async fn explain_approved(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: &RestrictedIdentity,
+) -> Result<RestrictedExplain> {
+    explain_statement(conn, sql, caps, cancel, Some(expected)).await
+}
+
+async fn explain_statement(
+    conn: MysqlConnection,
+    sql: &str,
+    caps: RestrictedReadCaps,
+    cancel: impl Future<Output = ()>,
+    expected: Option<&RestrictedIdentity>,
+) -> Result<RestrictedExplain> {
     let caps = caps.checked()?;
-    guarded(conn, caps, cancel, async move |conn, engine| {
+    guarded(conn, caps, cancel, async move |conn, engine, target| {
         let started = Instant::now();
-        begin(conn, engine, caps)
+        let (thread, elevated) = begin(conn, engine, caps, target, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
+        let sql = checked_sql(conn, sql, elevated, expected, true).await?;
         // The statement alone must prepare as exactly one statement first.
-        drop(prepare(conn, sql).await?);
+        drop(prepare(conn, sql.as_ref()).await?);
         let plan: Option<String> = conn
             .exec_first(format!("EXPLAIN FORMAT=JSON {sql}"), ())
             .await
             .map_err(native)?;
+        if conn.id() != thread || !in_read_only_transaction(conn) {
+            return Err(changed(
+                "The estimated plan left the restricted read-only transaction.",
+            ));
+        }
+        confirm_authority(conn, &target.report, target.authority.as_ref()).await?;
         conn.query_drop("ROLLBACK").await.map_err(native)?;
         let plan = plan.ok_or_else(|| changed("The server returned no plan."))?;
         if plan.contains("\"actual_") || plan.contains("\"r_loops\"") {

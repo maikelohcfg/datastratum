@@ -343,6 +343,7 @@ async fn grid_batch_data() {
     let mut writer = open().await.unwrap();
     let mut fresh = open().await.unwrap();
     check_wide_tables(&mut writer).await;
+    check_page_budgets(&mut writer).await;
     let object = table("fixture_grid");
     let text = |value: &str| Value::Text(value.into());
     let temporal = |value: &str| Value::Temporal(value.into());
@@ -385,6 +386,18 @@ async fn grid_batch_data() {
         .unwrap();
     assert_eq!(results.rows.len(), 1);
     assert_eq!(results.rows[0][2], Some(text("beta %_ literal")));
+    assert_eq!(
+        writer
+            .table_grid_count(&object, &filtered, None, None)
+            .await
+            .unwrap(),
+        1
+    );
+    let jump = writer
+        .table_grid_window(&object, &ordered, None, Some(2), None, 2)
+        .await
+        .unwrap();
+    assert_eq!(jump.rows, second.rows);
 
     let simple = TableQuery::default();
     let page = writer
@@ -482,22 +495,45 @@ async fn grid_batch_data() {
 }
 
 async fn check_wide_tables(client: &mut MysqlConnection) {
-    use datastratum_core::{FilterOperator, TableFilter, TableQuery};
+    use datastratum_core::{FilterOperator, MysqlGridFieldEdit, TableFilter, TableQuery};
+    use datastratum_mysql::TableGridApply;
 
     let query = TableQuery {
         limit: 1,
         ..Default::default()
     };
-    for width in [65, 129, 257] {
+    for width in [69, 150, 300] {
         let target = table(&format!("fixture_wide_{width}"));
         let page = client.table_grid_page(&target, &query, None).await.unwrap();
         assert_eq!(page.column_options.len(), width);
-        assert_eq!(page.columns.len(), 64);
-        assert_eq!(page.columns[63].name, "id");
-        assert_eq!(page.grid_keys(), &[63]);
-        assert!(page.read_only.is_some());
-        assert!(page.grid_batch().is_err());
-        assert!(page.columns.iter().all(|field| !field.editable));
+        assert_eq!(page.columns.len(), width);
+        assert_eq!(page.columns[width - 1].name, "id");
+        assert_eq!(page.grid_keys(), &[width - 1]);
+        assert!(page.read_only.is_none());
+        let late_index = width - 4;
+        assert!(page.columns[late_index].editable);
+        let mut edit = page.grid_batch().unwrap();
+        edit.update(
+            &page,
+            0,
+            MysqlGridFieldEdit {
+                column: late_index,
+                value: Value::Int64("6".into()),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            client
+                .table_grid_apply(&edit, || async { true })
+                .await
+                .unwrap(),
+            TableGridApply::Committed { affected_rows: 1 }
+        ));
+        let reread = client.table_grid_page(&target, &query, None).await.unwrap();
+        assert_eq!(reread.rows[0][late_index], Some(Value::Int64("6".into())));
+        assert!(
+            matches!(&reread.rows[0][width - 3], Some(Value::Text(text)) if text.len() == 16000)
+        );
         let late = format!("c{}", width - 3);
         let selection = [late, "large_value".into(), "weight".into()];
         let cursor = page.grid_next.as_ref();
@@ -514,7 +550,7 @@ async fn check_wide_tables(client: &mut MysqlConnection) {
             .await
             .unwrap();
         assert_eq!(page.grid_keys(), &[3]);
-        assert_eq!(page.rows[0][0], Some(Value::Int64("7".into())));
+        assert_eq!(page.rows[0][0], Some(Value::Int64("6".into())));
         assert!(matches!(&page.rows[0][1], Some(Value::Text(text))
             if text.len() == 16_000 && text.bytes().all(|byte| byte == b'x')));
         assert_eq!(page.rows[0][2], None);
@@ -575,6 +611,317 @@ async fn check_wide_tables(client: &mut MysqlConnection) {
         .await
         .unwrap_err();
     assert_eq!(rejected.kind, TableFailure::Invalid);
+}
+
+#[tokio::test]
+#[ignore = "requires scripts/check-mysql-table-native.py and its verified-TLS database fixture"]
+async fn wide_datetime_sort() {
+    use datastratum_core::{TableQuery, TableSort};
+
+    let directory = env::var("DS_TABLE_ROOT").unwrap();
+    let root = Path::new(&directory);
+    let family = if env::var("DS_TABLE_FAMILY").unwrap() == "mysql" {
+        Family::Mysql
+    } else {
+        Family::Mariadb
+    };
+    let ca = fs::read(root.join("ca.crt")).unwrap();
+    let password = fs::read_to_string(root.join("reader")).unwrap();
+    let port = env::var("DS_TABLE_PORT").unwrap().parse().unwrap();
+    let mut client = MysqlConnection::connect_for_editor(
+        family,
+        "127.0.0.1",
+        port,
+        "datastratum_fixture",
+        "ds_profile_reader",
+        password.trim_end().as_bytes(),
+        Some(&ca),
+    )
+    .await
+    .unwrap();
+    let target = table("fixture_sort");
+    let plain = TableQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let before = client.table_grid_page(&target, &plain, None).await.unwrap();
+    assert_eq!(before.rows.len(), 1000);
+    assert_eq!(before.columns.len(), 69);
+    let column = before
+        .columns
+        .iter()
+        .position(|field| field.name == "created")
+        .unwrap();
+    let count = client
+        .table_grid_count(&target, &plain, None, None)
+        .await
+        .unwrap();
+    let base = u64::MAX - count;
+    let id = |index: u64| Some(Value::UInt64((base + index).to_string()));
+    let sort = TableSort {
+        column: column as i16,
+        descending: true,
+        nulls_first: false,
+    };
+    let query = TableQuery {
+        limit: 1000,
+        order: vec![sort.clone()],
+        ..Default::default()
+    };
+    let mut indices: Vec<_> = (1..=count).collect();
+    indices.sort_by_key(|index| match index % 5 {
+        0 => (2, std::cmp::Reverse(0), *index),
+        1 => (1, std::cmp::Reverse(0), *index),
+        _ => (0, std::cmp::Reverse(index / 7), *index),
+    });
+    let assert_rows = |page: &datastratum_mysql::TablePage, expected: &[u64]| {
+        assert_eq!(page.rows.len(), expected.len());
+        for (row, &index) in page.rows.iter().zip(expected) {
+            assert_eq!(row[0], id(index));
+            match index % 5 {
+                0 => assert_eq!(row[column], Some(Value::Null)),
+                1 => assert!(
+                    matches!(&row[column], Some(Value::Temporal(s)) if s.starts_with("0000-00-00 "))
+                ),
+                _ => assert!(
+                    matches!(&row[column], Some(Value::Temporal(s)) if s.starts_with("2024-03-01 "))
+                ),
+            }
+        }
+    };
+    let now = std::time::Instant::now();
+    let first = client.table_grid_page(&target, &query, None).await.unwrap();
+    eprintln!("Wide datetime sort took {:?}", now.elapsed());
+    assert_rows(&first, &indices[..1000]);
+    let second = client
+        .table_grid_page(&target, &query, first.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_rows(&second, &indices[1000..2000]);
+    let third = client
+        .table_grid_page(&target, &query, second.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_rows(&third, &indices[2000..(count as usize).min(3000)]);
+    assert_eq!(third.grid_next.is_none(), count <= 3000);
+    let first_zero = indices.iter().position(|index| index % 5 == 1).unwrap();
+    let one = TableQuery {
+        limit: 1,
+        order: vec![sort],
+        ..Default::default()
+    };
+    let zero = client
+        .table_grid_window(&target, &one, None, Some(first_zero), None, 1)
+        .await
+        .unwrap();
+    assert_rows(&zero, &indices[first_zero..=first_zero]);
+    let after_zero = client
+        .table_grid_page(&target, &one, zero.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_rows(&after_zero, &indices[first_zero + 1..=first_zero + 1]);
+    let nulls_first = TableQuery {
+        limit: 1000,
+        order: vec![TableSort {
+            nulls_first: true,
+            ..one.order[0].clone()
+        }],
+        ..Default::default()
+    };
+    indices.rotate_right((count / 5) as usize);
+    let first = client
+        .table_grid_page(&target, &nulls_first, None)
+        .await
+        .unwrap();
+    assert_rows(&first, &indices[..1000]);
+    client.close().await.unwrap();
+}
+
+async fn check_page_budgets(client: &mut MysqlConnection) {
+    use datastratum_core::{MysqlGridFieldEdit, TableQuery};
+    use datastratum_mysql::TableGridApply;
+
+    let id = |number: usize| Some(Value::Int64(number.to_string()));
+    let target = table("fixture_grid_pages");
+    for limit in [25, 50, 100, 250, 500, 1000] {
+        let query = TableQuery {
+            limit,
+            ..Default::default()
+        };
+        let first = client.table_grid_page(&target, &query, None).await.unwrap();
+        assert_eq!(first.rows.len(), usize::from(limit));
+        let next = client
+            .table_grid_page(&target, &query, first.grid_next.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(next.rows[0][0], id(usize::from(limit) + 1));
+    }
+    let query = TableQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let sparse = table("fixture_grid_sparse");
+    let first = client.table_grid_page(&sparse, &query, None).await.unwrap();
+    assert_eq!(first.columns.len(), 69);
+    assert_eq!(first.grid_keys(), &[0]);
+    let second = client
+        .table_grid_page(&sparse, &query, first.grid_next.as_ref())
+        .await
+        .unwrap();
+    let third = client
+        .table_grid_page(&sparse, &query, second.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        [first.rows.len(), second.rows.len(), third.rows.len()],
+        [1000, 1000, 307]
+    );
+    assert!(third.grid_next.is_none());
+    for (index, row) in first
+        .rows
+        .iter()
+        .chain(&second.rows)
+        .chain(&third.rows)
+        .enumerate()
+    {
+        assert_eq!(row.len(), 69);
+        assert_eq!(row[0], id(index + 1));
+    }
+    let by_name = |name| {
+        first
+            .columns
+            .iter()
+            .position(|field| field.name == name)
+            .unwrap()
+    };
+    assert_eq!(first.rows[0][by_name("units1")], Some(Value::Null));
+    assert_eq!(first.rows[1][by_name("units1")], id(2));
+    assert_eq!(
+        first.rows[2][by_name("scheduled1")],
+        Some(Value::Temporal("2025-11-18 09:35:00.123456".into()))
+    );
+    assert!(
+        matches!(&first.rows[3][by_name("body1")], Some(Value::Text(body)) if body == &"booking note ".repeat(80))
+    );
+    assert!(
+        matches!(&first.rows[4][by_name("attributes1")], Some(Value::Json(json))
+        if serde_json::from_str::<serde_json::Value>(json).unwrap()["sequence"] == 5)
+    );
+    assert_eq!(
+        client
+            .table_grid_page(&sparse, &query, None)
+            .await
+            .unwrap()
+            .rows,
+        first.rows
+    );
+    assert_eq!(
+        client
+            .table_grid_page(&sparse, &query, first.grid_next.as_ref())
+            .await
+            .unwrap()
+            .rows,
+        second.rows
+    );
+
+    // A guarded write late in page two uses the original row at that key.
+    let mut edit = second.grid_batch().unwrap();
+    let label = by_name("label1");
+    let updated = Value::Text("edited on page two".into());
+    edit.update(
+        &second,
+        999,
+        MysqlGridFieldEdit {
+            column: label,
+            value: updated.clone(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        client
+            .table_grid_apply(&edit, || async { true })
+            .await
+            .unwrap(),
+        TableGridApply::Committed { affected_rows: 1 }
+    ));
+    let reread = client
+        .table_grid_page(&sparse, &query, first.grid_next.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(&reread.rows[..999], &second.rows[..999]);
+    assert_eq!(reread.rows[999][0], id(2000));
+    assert_eq!(reread.rows[999][label], Some(updated));
+
+    let target = table("fixture_grid_byte_pages");
+    let first = client.table_grid_page(&target, &query, None).await.unwrap();
+    let next = client
+        .table_grid_page(&target, &query, first.grid_next.as_ref())
+        .await
+        .unwrap();
+    let first_bytes = serde_json::to_vec(&first.rows).unwrap().len();
+    assert!(first_bytes < 8 * 1024 * 1024);
+    assert!(first_bytes + serde_json::to_vec(&next.rows[0]).unwrap().len() > 8 * 1024 * 1024);
+    assert_eq!(first.rows.len() + next.rows.len(), 172);
+    for (index, row) in first.rows.iter().chain(&next.rows).enumerate() {
+        assert_eq!(row[0], id(index + 1));
+        assert!(matches!(&row[1], Some(Value::Bytes(bytes)) if bytes.len() == 16_000));
+    }
+    assert!(next.grid_next.is_none());
+    assert_eq!(
+        client
+            .table_grid_count(&target, &query, None, None)
+            .await
+            .unwrap(),
+        172
+    );
+    let window = TableQuery {
+        limit: 160,
+        ..query.clone()
+    };
+    let first = client
+        .table_grid_page(&target, &window, None)
+        .await
+        .unwrap();
+    let remaining = 160 - first.rows.len();
+    assert!(remaining > 0);
+    let continuation = client
+        .table_grid_window(
+            &target,
+            &window,
+            first.grid_next.as_ref(),
+            None,
+            None,
+            remaining,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        continuation.rows.first().unwrap()[0],
+        id(first.rows.len() + 1)
+    );
+    assert_eq!(continuation.rows.last().unwrap()[0], id(160));
+    let last = client
+        .table_grid_window(&target, &window, None, Some(160), None, 160)
+        .await
+        .unwrap();
+    assert_eq!(last.rows.first().unwrap()[0], id(161));
+    assert_eq!(last.rows.last().unwrap()[0], id(172));
+
+    let target = table("fixture_grid_large_row");
+    let first = client.table_grid_page(&target, &query, None).await.unwrap();
+    assert!(first.rows[0][..48].iter().any(Option::is_none));
+    assert_eq!(first.rows[0][48], id(1));
+    assert!(serde_json::to_vec(&first.rows[0]).unwrap().len() < 512 * 1024);
+    let last = if first.rows.len() == 2 {
+        first.rows[1][48].clone()
+    } else {
+        let second = client
+            .table_grid_page(&target, &query, first.grid_next.as_ref())
+            .await
+            .unwrap();
+        second.rows[0][48].clone()
+    };
+    assert_eq!(last, id(2));
 }
 
 #[tokio::test]

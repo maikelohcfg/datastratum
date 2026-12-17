@@ -1,5 +1,7 @@
 # ADR-021 · Restricted read service and client-submitted SQL
 
+[ADR-025](0025-assistant-grant-lifetime.md) updates grant duration, result handling and account eligibility for explicitly approved external MCP grants.
+
 Status: Accepted · 2026-12-03 · Workstream S3
 
 ## Context

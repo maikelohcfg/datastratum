@@ -20,7 +20,8 @@ class RowSurface(paired.Surface):
         finally:
             secret[:] = bytes(len(secret))
         self.press_schema_action("public", "orders")
-        self.press("External clients")
+        self.key_action("Find a command")
+        self.key_action("App access (MCP)")
         client = paired.ExternalClient(self.read_config())
         def tool(name, args):
             return client.send("tools/call", {"name":name,"arguments":args})["result"]

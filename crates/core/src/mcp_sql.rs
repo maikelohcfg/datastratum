@@ -35,7 +35,8 @@ pub struct McpSqlReview {
     pub environment: ProfileEnvironment,
     pub identity: RestrictedIdentity,
     pub warnings: Vec<String>,
-    /// A superuser or another ineligible role cannot receive an SQL grant.
+    /// Eligibility under the current target and production policy. Elevated
+    /// privileges require informed operator consent during issuance.
     pub grantable: bool,
 }
 
@@ -56,7 +57,8 @@ pub struct McpSqlGrant {
     pub caps: RestrictedReadCaps,
     /// Release results inside the caps without a per-result desktop review.
     pub automatic_release: bool,
-    pub expires_at: String,
+    pub duration: crate::McpGrantDuration,
+    pub expires_at: Option<String>,
     /// active, suspended, expired, revoked, ended or stale
     pub status: String,
     pub warnings: Vec<String>,

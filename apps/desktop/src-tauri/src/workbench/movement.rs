@@ -41,7 +41,9 @@ impl Workbench {
                     profiles,
                 )
             }
-            State::Mysql(connection) => {
+            // A server-only login can discover databases, but has no catalog
+            // for a transfer. Only the selected database session is eligible.
+            State::Mysql(connection) if !connection.target.database.is_empty() => {
                 let engine = match connection.client.report().family? {
                     Family::Mysql => MovementEngine::Mysql,
                     Family::Mariadb => MovementEngine::Mariadb,

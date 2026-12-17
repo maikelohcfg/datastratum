@@ -62,6 +62,7 @@ pub(crate) struct Proof {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Assistant(super::AssistantTool),
     Catalog(CatalogTool),
     Describe(Describe),
     Comparison(ComparisonTool),
@@ -75,6 +76,7 @@ pub(crate) enum Request {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
+    Assistant(Box<serde_json::value::RawValue>),
     Catalog(Box<serde_json::value::RawValue>),
     Opened(Pairing),
     Denied(String),
@@ -88,9 +90,6 @@ pub(crate) enum Reply {
     Sql(Box<serde_json::value::RawValue>),
 }
 
-pub(crate) fn encode(value: &impl Serialize) -> io::Result<Vec<u8>> {
-    encode_within(value, MAX_FRAME)
-}
 pub(crate) fn encode_within(value: &impl Serialize, max: usize) -> io::Result<Vec<u8>> {
     let payload = serde_json::to_vec(value).map_err(|_| invalid())?;
     if payload.len() > max {

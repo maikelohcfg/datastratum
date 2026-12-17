@@ -43,6 +43,10 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn view(&self) -> Option<McpCatalogGrant> {
+        self.active.as_ref().map(|grant| grant.view.clone())
+    }
+
     pub(super) fn current(&self) -> bool {
         self.active.is_some() || self.review.is_some() || self.scope.is_some()
     }
@@ -164,7 +168,117 @@ impl Registry {
                 .is_err();
         }
     }
+
+    /// Context can name the legacy discovery tool without reading the relationship.
+    pub(super) fn can_discover_relationship(&self, session: &str, clock: &Clock, now: Now) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|owner| self.comparison_session(owner).ok().as_deref() == Some(session))
+            && self
+                .catalogs
+                .get(session)
+                .and_then(|slot| slot.active.as_ref())
+                .is_some_and(|grant| clock.remaining(&grant.deadline, now) > 0)
+    }
 }
+
+/// A mixed discovery response prepares the reviewed relationship without handing
+/// its payload to a temporary sink. The final send still owns the original checks.
+pub(super) struct ConnectionDiscovery {
+    owner: String,
+    review: Arc<Review>,
+    pub(super) binding: crate::workbench::ai_catalog::CatalogBinding,
+}
+
+impl ConnectionDiscovery {
+    pub(super) async fn prepare<R: Runtime>(
+        app: &AppHandle<R>,
+        session: &str,
+    ) -> Result<Option<Self>> {
+        let clients = app.state::<McpClients>();
+        let candidate = clients.access(|registry, _| {
+            let owner = registry.sessions.get(session).ok_or(UNPAIRED)?;
+            if registry.comparison_session(owner).ok().as_deref() != Some(session) {
+                return Ok(None);
+            }
+            Ok(registry
+                .catalogs
+                .get(session)
+                .and_then(|slot| slot.active.as_ref())
+                .map(|active| (owner.clone(), active.review.clone())))
+        })?;
+        let Some((owner, review)) = candidate else {
+            return Ok(None);
+        };
+        let src = &review.scope.source;
+        let workspaces = app.state::<crate::workspaces::Workspaces>();
+        let workspace = workspaces.for_session(&src.target.session_id).await;
+        // Capture first, then check the original native authority and exact edge.
+        // A later change in either binding invalidates final publication.
+        let binding = crate::workbench::ai_catalog::bind(
+            &workspaces,
+            workspace.owner(),
+            workspace.key(),
+            &src.target.session_id,
+        )
+        .await;
+        if let Ok(binding) = binding
+            && recheck(app, &review).await.is_ok()
+        {
+            return Ok(Some(Self {
+                owner,
+                review,
+                binding,
+            }));
+        }
+        clients.access(|registry, _| {
+            if let Some(slot) = registry.catalogs.get_mut(session)
+                && slot
+                    .active
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(&current.review, &review))
+            {
+                receipt(slot, "changed");
+                registry
+                    .store
+                    .event(&owner, "Relationship disclosure withheld", 0)?;
+            }
+            Ok(None)
+        })
+    }
+
+    pub(super) fn entry(
+        &self,
+        registry: &Registry,
+        session: &str,
+        clock: &Clock,
+        now: Now,
+    ) -> Option<Value> {
+        let active = registry.catalogs.get(session)?.active.as_ref()?;
+        if registry.comparison_session(&self.owner).ok().as_deref() != Some(session)
+            || !Arc::ptr_eq(&active.review, &self.review)
+            || clock.remaining(&active.deadline, now) == 0
+        {
+            return None;
+        }
+        self.review.payload["list_connections"]["connections"]
+            .get(0)
+            .cloned()
+    }
+
+    pub(super) fn audit(&self) -> Audit {
+        let src = &self.review.scope.source;
+        Audit {
+            client: self.owner.clone(),
+            grant: self.review.handle.clone(),
+            profile: src.owner.to_string(),
+            revision: src.target.connection_revision,
+            operation: Some(new_id()),
+            tool: Some("list_connections"),
+        }
+    }
+}
+
 pub(super) async fn dispatch<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -173,6 +287,7 @@ pub(super) async fn dispatch<R: Runtime>(
 ) -> Result<()> {
     let clients = app.state::<McpClients>();
     let review = clients.access(|r, _| {
+        let epoch = r.activity_epoch(session)?;
         let owner = r.sessions.get(session).ok_or(UNPAIRED)?;
         if r.comparison_session(owner)? != session {
             return Err(UNPAIRED.into());
@@ -189,9 +304,9 @@ pub(super) async fn dispatch<R: Runtime>(
         if tool.connection().is_some_and(|h| h != g.review.handle) {
             return Err(CHANGED.into());
         }
-        Ok(Some((owner.clone(), g.review.clone())))
+        Ok(Some((owner.clone(), g.review.clone(), epoch)))
     })?;
-    let Some((owner, review)) = review else {
+    let Some((owner, review, epoch)) = review else {
         return Ok(());
     };
     if recheck(app, &review).await.is_err() {
@@ -219,6 +334,7 @@ pub(super) async fn dispatch<R: Runtime>(
         &app.state::<Profiles>(),
         || {
             clients.access(|r, _| {
+                r.check_activity(session, epoch)?;
                 if r.comparison_session(&owner)? != session {
                     return Err(CHANGED.into());
                 }

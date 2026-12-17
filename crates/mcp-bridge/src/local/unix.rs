@@ -112,6 +112,29 @@ fn verify(socket: &UnixStream) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn configure_handoff(socket: &UnixStream) -> io::Result<()> {
+    // Darwin's default AF_UNIX send buffer can split even a modest catalog
+    // reply. The desktop must hand off a whole bounded reply in one write
+    // while it holds disclosure authority. Leave room for the wire envelope.
+    const SEND_BUFFER: libc::c_int = 64 * 1024;
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            std::ptr::from_ref(&SEND_BUFFER).cast(),
+            std::mem::size_of_val(&SEND_BUFFER) as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        // Reject this peer without tearing down the listener or existing peers.
+        Err(private())
+    }
+}
+
 pub(crate) struct Listener {
     socket: UnixListener,
     path: PathBuf,
@@ -151,6 +174,8 @@ impl Listener {
     pub(crate) async fn accept(&mut self) -> io::Result<ServerSocket> {
         let (stream, _) = self.socket.accept().await?;
         verify(&stream)?;
+        #[cfg(target_os = "macos")]
+        configure_handoff(&stream)?;
         Ok(stream)
     }
 }
@@ -163,6 +188,61 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn private_listener_sends_full_disclosure_frames_after_each_drain() {
+        use crate::{
+            MAX_ASSISTANT_RESPONSE,
+            wire::{Reply, encode_within, recv_within},
+        };
+        use serde_json::value::RawValue;
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let state = std::env::temp_dir().join(format!(
+            "ds-mcp-handoff-test-{}",
+            crate::crypto::nonce::<16>().unwrap()
+        ));
+        let endpoint = Endpoint::for_state(&state).unwrap();
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let peer = endpoint.connect().await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        let payload = format!(
+            "{{\"payload\":\"{}\"}}",
+            "x".repeat(MAX_ASSISTANT_RESPONSE - r#"{"payload":""}"#.len())
+        );
+        assert_eq!(payload.len(), MAX_ASSISTANT_RESPONSE);
+        let max = MAX_ASSISTANT_RESPONSE + 64;
+        let frame = encode_within(
+            &Reply::Assistant(RawValue::from_string(payload.clone()).unwrap()),
+            max,
+        )
+        .unwrap();
+        assert!(frame.len() > MAX_ASSISTANT_RESPONSE && frame.len() <= max);
+
+        for _ in 0..2 {
+            timeout(Duration::from_secs(5), accepted.writable())
+                .await
+                .unwrap()
+                .unwrap();
+            // No receiver drains the socket while this single write runs.
+            assert_eq!(accepted.try_write(&frame).unwrap(), frame.len());
+            let reply = timeout(Duration::from_secs(5), recv_within::<Reply>(&peer, max))
+                .await
+                .unwrap()
+                .unwrap();
+            let Reply::Assistant(body) = reply else {
+                panic!("expected a full assistant reply");
+            };
+            assert_eq!(body.get(), payload);
+        }
+
+        drop(accepted);
+        drop(peer);
+        drop(listener);
+        fs::remove_dir_all(&endpoint.0).unwrap();
+    }
 
     #[tokio::test]
     async fn private_listener_isolates_states_and_recovers_an_abandoned_socket() {

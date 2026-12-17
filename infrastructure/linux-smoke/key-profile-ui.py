@@ -117,7 +117,7 @@ class Profile(keys.Keys):
 
     def reopen(self, profile_id):
         self.launch()
-        self.action("Open profile " + self.name)
+        self.edit_saved_profile(self.name)
         self.label("Profile revision 1")
         self.label("Device credential attached")
         self.action("Connect")
@@ -136,7 +136,7 @@ class Profile(keys.Keys):
         self.shown("value-caption", "6 bytes returned")
         self.press("UTF-8")
         self.shown("bytes-panel", "hidden")
-        self.action("Open profile " + self.name)
+        self.edit_saved_profile(self.name)
         self.action("Disconnect")
         self.label("Session disconnected")
         self.action("Close connection setup")

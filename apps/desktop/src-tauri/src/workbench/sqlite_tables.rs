@@ -101,6 +101,7 @@ struct Tab {
     file: Weak<Mutex<Session>>,
     retired: AtomicBool,
     data: AsyncMutex<Data>,
+    count: Mutex<Option<(Uuid, u32, Arc<AtomicBool>)>>,
     #[cfg(test)]
     lose_commit: AtomicBool,
 }
@@ -269,6 +270,8 @@ impl Workbench {
             key_columns: vec![],
             rows: vec![],
             page: 1,
+            row_start: Some(0),
+            row_count: None,
             has_next: false,
             has_previous: false,
             limited: false,
@@ -277,7 +280,7 @@ impl Workbench {
             receipt: None,
             read_error: None,
             query: datastratum_core::TableQuery {
-                limit: 25,
+                limit: 100,
                 ..Default::default()
             },
             can_delete: false,
@@ -306,6 +309,7 @@ impl Workbench {
                         file,
                         retired: Default::default(),
                         data: AsyncMutex::new(data),
+                        count: Mutex::new(None),
                         #[cfg(test)]
                         lose_commit: Default::default(),
                     }),
@@ -367,10 +371,32 @@ pub(crate) async fn sqlite_table_page(
     direction: Direction,
 ) -> Result<Snapshot> {
     let tab = workbench.sqlite_data(&session_id, &data_id).await?;
+    if let Direction::CancelCount(token) = &direction {
+        tab.active()?;
+        let token = Uuid::parse_str(token).map_err(|_| stale())?;
+        let running = tab.count.lock().map_err(|_| worker_error())?;
+        if let Some((_, _, cancel)) = running
+            .as_ref()
+            .filter(|(id, active_version, _)| *id == token && *active_version == version)
+        {
+            cancel.store(true, Ordering::Release);
+        }
+    }
     let mut data = tab.data.lock().await;
     tab.active()?;
     data.check(version)?;
-    data.read(direction).await?;
+    match direction {
+        Direction::Count(token) => {
+            let token = Uuid::parse_str(&token).map_err(|_| stale())?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            *tab.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+            let result = data.count(cancel).await;
+            *tab.count.lock().map_err(|_| worker_error())? = None;
+            result?;
+        }
+        Direction::CancelCount(_) => {}
+        direction => data.read(direction).await?,
+    }
     Ok(data.snapshot.clone())
 }
 #[tauri::command]

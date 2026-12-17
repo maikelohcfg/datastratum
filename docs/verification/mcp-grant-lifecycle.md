@@ -1,0 +1,84 @@
+# MCP grant lifecycle
+
+December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0 · working tree based on `475aeb6`.
+
+The [operator guide](../ai-integrations.md#choose-an-access-duration) describes the choices. [ADR-025](../adr/0025-assistant-grant-lifetime.md) describes the native checks. The tests used disposable project fixtures and isolated application state.
+
+## Duration and replacement
+
+The clock test checked each timed grant one millisecond before expiry and at expiry. Both session and remembered grants had no expiry after **three simulated days**. The test also checked clock regression and deserialization. No connection was left open for three physical days.
+
+The desktop tests changed duration while an SQL operation held a deadline, preserved the earlier retention deadline on a held result, and checked that automatic sharing and result review stayed independent of duration. The SQLite test used a real read-only file. It invalidated a stale edit, kept the existing grant usable and then confirmed a replacement that retired the old SQL handle. Store tests reopened private state, checked pause and signing identity, and exercised a failed revocation.
+
+## SQL through the companion
+
+The native SQL acceptance scripts used the actual STDIO companion, desktop commands on the test runtime and disposable TLS servers. All three passed. Before and after checksums matched and no fixture SQL sessions remained open. The scripts also checked private state for fixture values, credentials and submitted SQL.
+
+| Server | Observed behavior |
+| --- | --- |
+| MariaDB 11.4.8 | The server identified the actual fixture administrator as a superuser. A session grant with automatic sharing returned one application row, refused an update and rejected the handle after revocation. |
+| MySQL 8.4.13 and MariaDB 11.4.8 | Explicit approval worked for administrative, monitoring and broad read privileges. The companion reported `restrictedSelect` and null expiry after switching a timed grant to the session duration. Manual review withheld the row until release. |
+| PostgreSQL 16.16 | An approved administrator read an ordinary application table under the same restricted mode. The separate native driver test covered relation binding, views, row policies and inherited tables. |
+
+The suites also exercised ordinary readers, production opt-in, query limits, held failures, suspension, disconnect and revocation during a running query. The MySQL and MariaDB driver checks separately exercised generated columns and non-InnoDB tables.
+
+## Signed reconnects and database sets
+
+Both `--ai` and `--ai-sets` passed on all seven fixture configurations. These tests used native desktop commands on the test runtime, a local bridge and real servers on loopback. The signing client in these checks is a test peer. It holds its own Ed25519 key.
+
+| Server | What the checks covered |
+| --- | --- |
+| PostgreSQL 16.16 | A single database, SQL, database sets and native object identity. Dropping and recreating a selected database under the same name during disconnection prevented restoration. |
+| MySQL 8.4.13 and MariaDB 11.4.8 | A single database, SQL, database sets and exclusions. Revoking just the SQL handle retained schema access on reconnect. |
+| MongoDB 8.0.20 with and without authentication | Collection metadata, reconnects and database sets. |
+| Redis 7.4.12 and Valkey 8.1.3 | Logical database scopes, reconnects and database sets. |
+
+On each server the operator upgraded a session grant to remembered access, paused the client and closed the bridge. A different key with the same client label still required pairing. The original key stayed paused until resumed. Discovery issued fresh handles and refused the old ones. A removed set member stayed excluded on reconnect. Revoking the dormant registration required fresh pairing on the next connection. Separate set checks covered explicit current and future membership.
+
+## Renderer
+
+Thirteen browser groups passed in Chromium 149.0.7827.55 against the built renderer and a simulated desktop bridge. The checks covered administrator consent, timed and untimed choices, production guidance, permission edits, recovery from a failed restore, saved preferences, result review and revocation. A native message with extra private text fell back to a generic recovery message.
+
+After the final scope correction, `ai-access` and `ai-native-choices` passed again. Returning to **Edit access** from **Use schema only** preserved the all-objects choice and a separate explicit two-object selection. Development PostgreSQL and MariaDB omitted the staging action.
+
+## Packaged macOS application
+
+The debug app used the bundled STDIO companion, AppKit's session-only password field, a temporary client configuration and the installed Codex CLI 0.159.2. The harness invoked tools through Codex's app server with a loopback model endpoint. These are actual client calls, with no model conversation or customer data.
+
+On a separate disposable MariaDB 11.4.8 server, the harness reviewed one database as `root@%`, chose **Allow**, **Share automatically** and **No time limit for this session**, then pressed **Grant access as root@%**. Codex discovered exactly one grant. It reported the correct database and role, `restrictedSelect`, `session`, null expiry and caps of 50 rows, 16 KiB and 10 seconds.
+
+The harness changed the live grant to **8 hours** and then back to **No time limit for this session**. Codex reported a deadline eight hours from the first save and no deadline after the second. Both the connection and SQL handles stayed the same, as did the permissions and limits. Three queries, one before the edits and one after each save, returned the expected typed value automatically with distinct result IDs. Revoking access from the workbench cleared discovery and the old handle failed on reuse.
+
+The administrator check passed twice on the rebuilt renderer after the scope correction. On the first run, macOS Accessibility retried one menu selection before saving the exact requested value. The second run needed no retries. Three additional checks used the first debug bundle with the same client and a fresh isolated configuration each time.
+
+- Guided setup installed an entry, verified discovery, revoked access and removed the entry without changing unrelated fixture settings.
+- A read-only file opened with bundled SQLite 3.54.1 exposed one object. The test exercised **Ask first**, one-use and session decisions, pause, resume and denial. The withheld object and revoked handle were refused. The original file bytes matched.
+- Two separate MariaDB servers exposed identically named databases. Each database had a distinct handle. Revocation of the first set preserved the second. Both sets were then removed.
+
+## Scope of the evidence
+
+The non-desktop Rust workspace passed 413 enabled tests, including 13 STDIO tests. The desktop passed 231 enabled tests in its normal configuration. The fixture build passed 234 enabled tests across the main run and a rerun of five cases that needed local socket permission. These runs overlap. The separately invoked server suites above are independent of these counts. Both Rust-to-TypeScript checks, non-desktop workspace Clippy with warnings denied, formatting and the desktop frontend build passed.
+
+An additional desktop Clippy run reported four warnings outside the grant changes, in data movement, profile removal, the SQL Server grid and table commands. It also flagged a clone in a grant test. The test now uses a borrowed slice. The frontend build warned about the size of the application bundle.
+
+SQL Server coverage was limited to the Rust checks, generated contracts and simulated desktop flows. No live SQL Server or Linux or Windows desktop was exercised. Database replacement evidence applies to PostgreSQL. Reusing a name or number on a different engine can still refer to new data. Revoke the old approval before such reuse.
+
+## Repeat the checks
+
+Use the [fixture instructions](../../fixtures/README.md) and the [contributor checks](../../CONTRIBUTING.md#run-the-checks). The server runner accepts `--test-binary` with the matching DuckDB runtime on the library path to reuse a desktop fixture build.
+
+```sh
+cargo test --locked -p datastratum-desktop --bin datastratum-desktop
+python3 scripts/check-server-explorer.py --ai --engine all
+python3 scripts/check-server-explorer.py --ai-sets --engine all
+python3 scripts/mcp_sql_acceptance.py
+python3 scripts/mcp_sql_acceptance_mysql.py
+pnpm desktop:build
+pnpm desktop:test shell ai-access ai-database-sets assistant-inbox assistant-engines ai-native-choices mcp-clients mcp-catalog mcp-comparison mcp-query mcp-rows mcp-change mcp-sql
+pnpm tauri build --debug --bundles app --ci -- --locked --offline
+app=target/debug/bundle/macos/DataStratum.app/Contents/MacOS/datastratum-desktop
+python3 scripts/macos_mcp_desktop.py "$app" --administrator-codex
+python3 scripts/macos_mcp_desktop.py "$app" --guided-codex
+python3 scripts/macos_mcp_desktop.py "$app" --sqlite-codex
+python3 scripts/macos_mcp_desktop.py "$app" --server-codex
+```

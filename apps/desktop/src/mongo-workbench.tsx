@@ -1,10 +1,11 @@
+import { ConnectedHome } from "./workbench-home";
+import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { networkObject } from "./explorer-identity";
-import {ShortcutPreferences,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DiagramObjectRef, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
-import { RailBrand } from "./brand";
 import { CommandPalette, type Command } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { ErrorState, MongoCollection, MongoIcon, MongoState } from "./mongo-collection";
@@ -187,13 +188,9 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     if (document === "collection") edit.beforeLeave(close);
     else close();
   }
-  return <div className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
-    <nav className="rail" aria-label="Workbench areas">
-      <RailBrand/>
-      <button className="rail-button" aria-pressed={shared?.explorerOpen ?? side} onClick={toggleSide}><Icon name="database" />Explorer</button>
-      <button className="rail-button" disabled title="SQL editors are unavailable for this target"><Icon name="code" />Queries</button>
-      <button className="rail-button" disabled><Icon name="activity" />Activity</button>
-    <ShortcutPreferences/></nav>
+  const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setPalette(true), unavailable: "MongoDB uses collections and aggregation instead of SQL." });
+  return <div ref={localNav.root} className="workbench mg-shell" data-side={side} data-shared-explorer={!!shared}>
+    {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider" />
       <span className="workspace-name"><Icon name="workspace" />Local workspace</span>
       <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)}
@@ -201,7 +198,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side}
           aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
     </header>
-    <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>
+    <aside id="mg-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>{localNav.panel || <>
       <SideHeading name="Explorer"><div className="side-actions">{profiles && <NewConnection profiles={profiles}/>}
         <button className="icon-button" aria-label="Refresh collection names" title="Refresh collection names"
           disabled={hold || catalog.busy} onClick={refreshCatalog}><Icon name="refresh" /></button></div></SideHeading>
@@ -222,8 +219,13 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           </ul></li></ul>
       </li></ul>
       {profiles && <SavedProfiles profiles={profiles} activeId={target.connectionId} />}
-    </aside>
-    <main className="workspace-main">
+    </>}</aside>
+    <main className="workspace-main">{localNav.notice}
+      {!catalogOpen && name === null && !aggregation && !diagramOpen && <ConnectedHome connection={{
+        name: target.connectionName, database: target.database, engine: "MongoDB", environment: target.environment,
+        icon: "collection", browse: showCatalog,
+        transfer: shared ? () => shared.openMovement("copy", target.sessionId) : undefined,
+      }}/>}
       <DocumentTabs label="Open documents" explorerObjects={name === null ? undefined : new Map([["tab-collection", identity(name)]])}>
         {catalogOpen && <div className="table-doc-tab"><button className="editor-tab" id="tab-catalog" role="tab" aria-controls="catalog-view" aria-selected={view === "catalog"}
           tabIndex={view === "catalog" ? 0 : -1} onClick={showCatalog}><Icon name="folder" /><span>Collections</span></button>
@@ -278,7 +280,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       <span className="status-field session-status" title={session}><Icon name="session" /><span>{view === "aggregation" ? lease ? "Aggregation session" : "Target session" : view === "collection" ? "Collection session" : "Catalog session"}</span>
         <span className="session-id" title={session}>{session}</span></span>
     </footer>
-    {palette && <CommandPalette commands={commands} dismiss={() => setPalette(false)} />}
+    {palette && <CommandPalette commands={mergeCommands(commands, shared?.windowCommands)} dismiss={() => setPalette(false)} />}
     {edit.confirmation && <ConfirmEdit title={edit.confirmation.title} body={edit.confirmation.body} action={edit.confirmation.action}
       proceed={edit.confirmation.proceed} keep={edit.keep}/>}
   </div>;

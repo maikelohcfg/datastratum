@@ -1,4 +1,5 @@
 //! Account-authenticated, process-scoped IPC between the desktop and its STDIO companion.
+mod assistant;
 mod client;
 mod crypto;
 mod delivery;
@@ -11,6 +12,7 @@ use std::{io, sync::Arc, time::Duration};
 use tokio::{sync::Semaphore, task::JoinSet, time::timeout};
 use wire::*;
 
+pub use assistant::*;
 pub use client::{Challenge, Client};
 pub use local::Endpoint;
 
@@ -184,9 +186,21 @@ impl ChangeTool {
 #[serde(deny_unknown_fields)]
 pub enum SqlTool {
     Discover,
-    Execute { grant: String, sql: String },
-    Explain { grant: String, sql: String },
-    Result { result: String },
+    DiscoverPage {
+        after: Option<String>,
+        limit: Option<u16>,
+    },
+    Execute {
+        grant: String,
+        sql: String,
+    },
+    Explain {
+        grant: String,
+        sql: String,
+    },
+    Result {
+        result: String,
+    },
 }
 /// Submitted SQL in UTF-8 bytes, as enforced again by the desktop service.
 pub const MAX_SQL_TEXT: usize = 16 * 1024;
@@ -194,6 +208,10 @@ impl SqlTool {
     pub fn valid(&self) -> bool {
         match self {
             Self::Discover => true,
+            Self::DiscoverPage { after, limit } => {
+                after.as_deref().is_none_or(valid_grant)
+                    && limit.is_none_or(|n| (1..=MAX_PAGE).contains(&n))
+            }
             Self::Execute { grant, sql } | Self::Explain { grant, sql } => {
                 valid_grant(grant)
                     && !sql.trim().is_empty()
@@ -272,6 +290,15 @@ pub trait Broker: Send + Sync + 'static {
         _session: &str,
         _request: RowTool,
         _send: &mut (dyn for<'json> FnMut(&'json str) -> bool + Send),
+    ) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    /// The desktop validates permission immediately before the bounded handoff.
+    async fn assistant(
+        &self,
+        _session: &str,
+        _request: AssistantTool,
+        _send: &mut (dyn for<'a> FnMut(&'a str) -> bool + Send),
     ) -> Result<(), Denial> {
         Err(Denial::new("permission_denied"))
     }

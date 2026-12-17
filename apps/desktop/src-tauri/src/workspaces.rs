@@ -276,6 +276,9 @@ type KeptOutcomes = HashMap<(String, Uuid), (Instant, Result<(), String>)>;
 /// The registry of open connection workspaces, in the order they were opened.
 pub struct Workspaces {
     shared: Shared,
+    /// Synchronous cancellation of native work scoped to these connections.
+    /// Never called while holding entries, closing, or owner locks.
+    on_disconnect: std::sync::OnceLock<Box<dyn Fn(Uuid) + Send + Sync>>,
     /// Native registrations only. Lock before `entries` when taking both locks.
     owners: Arc<Mutex<HashSet<String>>>,
     entries: Arc<Mutex<Vec<Arc<Workspace>>>>,
@@ -305,6 +308,7 @@ impl Workspaces {
             owners: Arc::new(Mutex::new(HashSet::from([MAIN_WINDOW.into()]))),
             entries: Arc::default(),
             finished: Arc::default(),
+            on_disconnect: Default::default(),
         };
         registry.insert(first.0, first.1);
         registry
@@ -333,6 +337,16 @@ impl Workspaces {
         let entries = self.entries.lock().expect("workspace registry");
         assert_eq!(entries.len(), 1, "the test registry holds one workspace");
         entries[0].clone()
+    }
+
+    pub(crate) fn observe_disconnect(&self, action: impl Fn(Uuid) + Send + Sync + 'static) {
+        let _ = self.on_disconnect.set(Box::new(action));
+    }
+
+    fn disconnected(&self, key: Uuid) {
+        if let Some(action) = self.on_disconnect.get() {
+            action(key);
+        }
     }
 
     pub(crate) fn jobs(&self) -> &Jobs {
@@ -419,6 +433,42 @@ impl Workspaces {
             return None;
         }
         self.get(key).filter(|w| w.owner() == owner)
+    }
+
+    /// Final local publication takes the exact native session guard first,
+    /// then the window registry, workspace close guard, and profile authority.
+    /// The callback must be synchronous and must not enter the workspace registry.
+    pub(crate) fn with_open_workspaces<T>(
+        &self,
+        selected: &[(Uuid, &str)],
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let owners = self.owners.lock().expect("workspace owners");
+        let mut selected = selected.to_vec();
+        selected.sort_unstable();
+        selected.dedup();
+        if selected.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(CLOSED.into());
+        }
+        let workspaces = selected
+            .iter()
+            .map(|(key, owner)| {
+                if !owners.contains(*owner) {
+                    return Err(CLOSED.to_owned());
+                }
+                self.get(*key)
+                    .filter(|workspace| workspace.owner() == *owner)
+                    .ok_or_else(|| CLOSED.to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let closing = workspaces
+            .iter()
+            .map(|workspace| workspace.closing.lock().expect("workspace close"))
+            .collect::<Vec<_>>();
+        if closing.iter().any(|guard| guard.is_some()) {
+            return Err(CLOSED.into());
+        }
+        action()
     }
 
     #[cfg(test)]
@@ -573,6 +623,9 @@ impl Workspaces {
     pub(crate) async fn close_all(&self) {
         self.owners.lock().expect("workspace owners").clear();
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
+        for workspace in &all {
+            self.disconnected(workspace.key());
+        }
         Self::wait_for_closes(
             all.into_iter()
                 .map(|workspace| workspace.begin_close(|_| {}, Vec::new())),

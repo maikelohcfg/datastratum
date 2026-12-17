@@ -4,7 +4,7 @@ WITH reader AS (
       AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
 ), visible AS (
     SELECT c.oid, c.relname::text AS name,
-           c.relname::text COLLATE pg_catalog."C"=ANY($3::text[]) AS approved
+           ($3::text[] IS NULL OR c.relname::text COLLATE pg_catalog."C"=ANY($3)) AS approved
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
     CROSS JOIN reader r
@@ -29,6 +29,7 @@ JOIN pg_catalog.pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=pair.src AN
 JOIN pg_catalog.pg_attribute b ON b.attrelid=k.confrelid AND b.attnum=pair.dst AND NOT b.attisdropped
 WHERE k.contype='f' AND k.convalidated AND k.conparentid=0
   AND cardinality(k.conkey) BETWEEN 1 AND 8 AND cardinality(k.confkey)=cardinality(k.conkey)
+  AND (NOT $5 OR (f.approved AND t.approved))
   AND (($2::text COLLATE pg_catalog."C"=f.name AND f.approved)
     OR ($2::text COLLATE pg_catalog."C"=t.name AND t.approved))
 GROUP BY k.oid,k.conname,f.name,t.name,f.approved,t.approved,k.conkey,k.conrelid,k.confrelid,r.oid
@@ -37,4 +38,4 @@ HAVING count(*)=cardinality(k.conkey)
             AND has_column_privilege(r.oid,k.confrelid,b.attnum,'REFERENCES')
             AND has_column_privilege($4::oid,k.conrelid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES')
             AND has_column_privilege($4::oid,k.confrelid,b.attnum,'SELECT,INSERT,UPDATE,REFERENCES'))
-ORDER BY (f.approved AND t.approved) DESC, k.oid LIMIT 32
+ORDER BY (f.approved AND t.approved) DESC, k.oid LIMIT $6 OFFSET $7

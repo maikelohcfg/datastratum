@@ -20,6 +20,7 @@ fn registry(directory: &Path, native: Option<CredentialVault>) -> Registry {
         drafts: HashMap::new(),
         overrides: HashMap::new(),
         login: None,
+        lease_only: false,
     }
 }
 
@@ -158,6 +159,11 @@ async fn established_login_reuses_only_its_own_windows_live_profile_revision() {
         .profile;
     let owner = (saved.id, saved.revision);
     let login = ServerLogin::capture(owner, &state.saved_material(owner).unwrap());
+    // A remembered MCP approval must never silently resolve a credential,
+    // even when the saved secret is still available.
+    state.lease_only = true;
+    assert!(state.saved_material(owner).is_err());
+    state.lease_only = false;
     // Simulate a vault that no longer answers after the initial login.
     state.session.remove(reference).unwrap();
     *profiles.state.lock().unwrap() = Some(state);
@@ -179,7 +185,9 @@ async fn established_login_reuses_only_its_own_windows_live_profile_revision() {
             .run(move |registry| registry.saved_material_for_database(owner, "other"))
             .await
     };
-    let selected = read(profiles.with_login_from(&main)).await.unwrap();
+    let mut scoped = profiles.with_login_from(&main);
+    scoped.require_established_login();
+    let selected = read(scoped).await.unwrap();
     assert!(
         selected
             .secret

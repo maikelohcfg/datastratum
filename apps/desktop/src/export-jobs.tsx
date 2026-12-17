@@ -78,15 +78,15 @@ function buttons(job: ExportJob, store: ExportJobs) {
   return null;
 }
 
-export function ExportHistory({ store }: { store: ExportJobs }) {
+export function ExportHistory({ store, detailsOnSelect = false }: { store: ExportJobs; detailsOnSelect?: boolean }) {
   const current = chosen(store);
   function select(id: string) {
     store.select(id);
-    store.setExpanded(true);
+    if (detailsOnSelect) store.setDetails(id); else store.setExpanded(true);
   }
   return (
     <section aria-label="Local export history">
-      <h2 className="side-section">Local runs</h2>
+      <h2 className="side-section">Export history</h2>
       {store.listError && (
         <p className="side-note" role="status">
           {store.listError}
@@ -120,6 +120,7 @@ export function ExportHistory({ store }: { store: ExportJobs }) {
                 <small>
                   {formatGuides[job.format].name} · {phaseLabels[job.phase][0]}
                 </small>
+                <small>{job.database} · {job.schema}.{job.table} · {new Date(job.startedAtMs).toLocaleString()}</small>
               </span>
             </button>
           </li>

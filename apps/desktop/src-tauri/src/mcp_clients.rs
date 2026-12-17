@@ -1,25 +1,38 @@
-//! Trusted desktop authority for a verified external bridge's PostgreSQL metadata grant.
+//! Native authority for pairing, revocable database access and approval of assistant requests.
 use crate::private_state::clock;
+mod access;
 pub(crate) mod catalog;
 mod changes;
 mod commands;
 mod comparison;
+mod durable;
 mod host;
+mod inbox;
+mod policy;
+pub(crate) mod preferences;
 mod queries;
+mod requests;
 mod rows;
+mod setup;
 mod sql;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use access::commands::*;
 pub(crate) use changes::commands::*;
 pub(crate) use commands::*;
 pub(crate) use comparison::commands::*;
+pub(crate) use durable::*;
 #[cfg(all(test, feature = "fixtures"))]
 pub(crate) use host::hold_metadata;
 pub(crate) use host::start_mcp_host;
+pub(crate) use inbox::*;
+pub(crate) use policy::*;
 pub(crate) use queries::commands::*;
+pub(crate) use requests::commands::*;
 pub(crate) use rows::commands::*;
+pub(crate) use setup::*;
 pub(crate) use sql::commands::*;
 
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
@@ -99,10 +112,18 @@ struct Registry {
     rows: HashMap<String, rows::Slot>,
     catalogs: HashMap<String, catalog::Slot>,
     queries: HashMap<String, queries::Slot>,
+    access: access::Access,
+    requests: requests::Requests,
+    policy: policy::State,
+    context_receipts: HashMap<String, u32>,
     sql: sql::Sql,
     query_stdout: HashMap<String, HashMap<(String, bool), Audit>>,
     row_stdout: HashMap<String, HashMap<String, store::RowAudit>>,
     clients: HashMap<String, Client>,
+    remembered: HashMap<String, Arc<durable::Registration>>,
+    pending_forget: std::collections::HashSet<String>,
+    pending_pause: std::collections::HashSet<String>,
+    pending_production: std::collections::HashSet<(Uuid, u32)>,
     sessions: HashMap<String, String>,
     // Label and bridge fingerprint belong to a socket. Resumed sockets can share one registered client.
     peers: HashMap<String, (String, String)>,
@@ -113,8 +134,10 @@ struct Registry {
 }
 pub(crate) struct McpClients {
     directory: PathBuf,
+    setup: Mutex<setup::Previews>,
+    restoring: Mutex<HashMap<String, tokio::sync::watch::Receiver<()>>>,
     bridge: Option<PathBuf>,
-    inner: Mutex<Option<Registry>>,
+    inner: Arc<Mutex<Option<Registry>>>,
     clock: Clock,
     readers: Semaphore,
     writers: Arc<Semaphore>,
@@ -240,13 +263,22 @@ impl Registry {
                 },
             );
         }
+        let remembered = durable::load(&store, &mut clients)?;
         Ok(Self {
+            remembered,
+            pending_forget: Default::default(),
+            pending_pause: Default::default(),
+            pending_production: Default::default(),
             pairs: HashMap::new(),
             comparisons: HashMap::new(),
             changes: changes::Changes::default(),
             rows: HashMap::new(),
             catalogs: HashMap::new(),
             queries: HashMap::new(),
+            access: access::Access::default(),
+            requests: requests::Requests::default(),
+            policy: policy::State::default(),
+            context_receipts: HashMap::new(),
             sql: sql::Sql::default(),
             query_stdout: HashMap::new(),
             row_stdout: HashMap::new(),
@@ -288,6 +320,7 @@ impl Registry {
                         .get(&session)
                         .is_some_and(|pending| !pending.is_empty())
                     || self.changes.current(&session)
+                    || self.access.current(&session)
                     || self.sql.current(&session)
                     || self
                         .catalogs
@@ -306,6 +339,9 @@ impl Registry {
                 self.close_catalog(&session);
                 self.close_query(&session);
                 self.close_change(&session);
+                self.close_access(&session);
+                self.close_requests(&session);
+                self.context_receipts.remove(&session);
                 self.close_sql(&session);
                 self.comparisons.remove(&session);
                 self.peers.remove(&session);
@@ -329,6 +365,9 @@ impl Registry {
         // Disable live deliveries before touching disk. If the deletion fails, all
         // subsequent access retries it and no success is reported to the reviewer.
         for (id, (status, event, scope)) in self.retiring.clone() {
+            if status == "revoked" {
+                self.forget_client(&id)?;
+            }
             self.store.end(&id, event, scope.as_ref())?;
             self.retiring.remove(&id);
             self.clients.get_mut(&id).ok_or(UNPAIRED)?.view.status = status.into();
@@ -338,12 +377,26 @@ impl Registry {
     fn prune(&mut self, clock: &Clock, now: Now) -> Result<()> {
         self.retry_job_receipts();
         self.settle_retirements()?;
+        for id in self.pending_pause.clone() {
+            self.remember_pause(&id, true)?;
+            self.pending_pause.remove(&id);
+        }
+        for (owner, revision) in self.pending_production.clone() {
+            self.forget_production_sql(owner, revision)?;
+        }
+        for id in self.pending_forget.clone() {
+            self.forget_persistent(&id)?;
+            self.pending_forget.remove(&id);
+        }
         self.prune_changes(clock, now)?;
         self.prune_queries(clock, now)?;
         self.prune_sql(clock, now)?;
+        self.prune_access(clock, now)?;
+        self.prune_requests(clock, now)?;
         self.prune_rows(clock, now)?;
         self.prune_catalog(clock, now)?;
         self.prune_comparisons(clock, now)?;
+        self.prune_client_activity();
         let expired_pairs: Vec<_> = self
             .pairs
             .iter()
@@ -393,11 +446,19 @@ impl Registry {
             return Err(UNPAIRED.into());
         }
         if let Some(key) = peer.client_key.as_ref()
-            && let Some((id, c)) = self.clients.iter_mut().find(|(_, c)| {
-                c.key.as_ref() == Some(key) && c.grant.as_ref().is_some_and(|g| g.view.reconnect)
+            && let Some((id, c)) = self.clients.iter_mut().find(|(id, c)| {
+                c.key.as_ref() == Some(key)
+                    && (c.grant.as_ref().is_some_and(|g| g.view.reconnect)
+                        || self.remembered.values().any(|item| item.client == **id))
             })
         {
+            if c.view.connected && self.remembered.values().any(|item| item.client == *id) {
+                return Err("Use one session for a remembered assistant.".into());
+            }
             self.store.event(id, "Verified client reconnected", 0)?;
+            if c.grant.is_none() {
+                c.view.status = "paired".into();
+            }
             self.sessions.insert(peer.session.clone(), id.clone());
             c.view.connected = true;
             c.view.label = peer.label.clone();
@@ -450,7 +511,7 @@ impl Registry {
             let old = self
                 .clients
                 .iter()
-                .find(|(_, c)| !c.view.connected && c.grant.is_none())
+                .find(|(id, c)| !c.view.connected && c.grant.is_none() && !self.remembers(id))
                 .map(|(k, _)| k.clone())
                 .ok_or("Revoke an unused client before pairing another.")?;
             self.clients.remove(&old);
@@ -499,6 +560,9 @@ impl Registry {
         }
     }
     fn close(&mut self, session: &str) -> Result<()> {
+        self.close_access(session);
+        self.close_requests(session);
+        self.context_receipts.remove(session);
         self.close_sql(session);
         self.peers.remove(session);
         self.close_row(session);
@@ -538,7 +602,9 @@ impl McpClients {
         Self {
             directory,
             bridge: None,
-            inner: Mutex::new(None),
+            setup: Mutex::default(),
+            restoring: Mutex::default(),
+            inner: Arc::default(),
             clock: Clock::new(),
             readers: Semaphore::new(4),
             writers: Arc::new(Semaphore::new(4)),
@@ -631,6 +697,7 @@ impl McpClients {
                 configuration: config,
                 pending,
                 clients,
+                persistent: r.persistent_views(),
                 activity: r.store.activity()?,
                 change_receipts: r.store.change_receipts()?,
             })

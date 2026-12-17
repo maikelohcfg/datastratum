@@ -20,7 +20,8 @@ class ChangeSurface(paired.Surface):
                               "postgres", "ds_shell_reader", secret, environment="Staging")
         finally:
             secret[:] = bytes(len(secret))
-        self.press("External clients")
+        self.key_action("Find a command")
+        self.key_action("App access (MCP)")
         client = paired.ExternalClient(self.read_config())
 
         def call(name, arguments):

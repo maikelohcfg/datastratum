@@ -73,6 +73,41 @@ pub async fn profile_save(
 }
 
 #[tauri::command]
+pub async fn profile_rename(
+    profiles: State<'_, Profiles>,
+    workspaces: State<'_, Workspaces>,
+    _owner: WindowOwner,
+    profile_id: String,
+    revision: u32,
+    name: String,
+) -> Result<(), String> {
+    let profile = id(&profile_id)?;
+    let _action = profiles.actions.lock().await;
+    if workspaces.has_active(Some(profile)).await {
+        return Err("Disconnect this profile before renaming it.".into());
+    }
+    profiles
+        .run(move |r| r.rename((profile, revision), name))
+        .await
+}
+
+#[tauri::command]
+pub async fn profile_remove(
+    profiles: State<'_, Profiles>,
+    workspaces: State<'_, Workspaces>,
+    _owner: WindowOwner,
+    profile_id: String,
+    revision: u32,
+) -> Result<bool, String> {
+    let profile = id(&profile_id)?;
+    let _action = profiles.actions.lock().await;
+    if workspaces.has_active(Some(profile)).await {
+        return Err("Disconnect this profile before removing it.".into());
+    }
+    profiles.run(move |r| r.remove((profile, revision))).await
+}
+
+#[tauri::command]
 pub async fn profile_discard(
     profiles: State<'_, Profiles>,
     owner: WindowOwner,
@@ -275,6 +310,52 @@ pub(crate) async fn connect_workspace(
     draft_id: String,
     fields: ProfileFields,
 ) -> Result<WorkbenchContext, serde_json::Value> {
+    connect_with(
+        profiles,
+        workspaces,
+        workspace,
+        move |registry, window_owner| {
+            let draft = id(&draft_id)?;
+            registry.require_window_draft(draft, &window_owner)?;
+            let (material, owner) = registry.material(draft, &fields, true)?;
+            Ok((
+                material,
+                owner.ok_or("Save the profile before connecting.")?,
+            ))
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn profile_connect_saved(
+    profiles: State<'_, Profiles>,
+    workspaces: State<'_, Workspaces>,
+    workbench: Scoped<Workbench>,
+    profile_id: String,
+    revision: u32,
+) -> Result<WorkbenchContext, serde_json::Value> {
+    let owner = (id(&profile_id)?, revision);
+    connect_with(
+        &profiles,
+        &workspaces,
+        workbench.workspace(),
+        move |registry, _| Ok((registry.material_to_connect(owner)?, owner)),
+    )
+    .await
+}
+
+async fn connect_with(
+    profiles: &Profiles,
+    workspaces: &Workspaces,
+    workspace: &std::sync::Arc<crate::workspaces::Workspace>,
+    material: impl FnOnce(
+        &mut crate::profiles::Registry,
+        String,
+    ) -> Result<(crate::profile_network::Material, (Uuid, u32)), String>
+    + Send
+    + 'static,
+) -> Result<WorkbenchContext, serde_json::Value> {
     let _action = workspace.profile_action(&profiles.actions).await;
     let _route = workspace.mongo.route.lock().await;
     if workspace.is_closing() {
@@ -287,15 +368,8 @@ pub(crate) async fn connect_workspace(
         return Err("Disconnect the active session before connecting to this profile.".into());
     }
     workspace.clear_server_login();
-    let draft = id(&draft_id)?;
     let window_owner = workspace.owner().to_owned();
-    let (material, owner) = profiles
-        .run(move |r| {
-            r.require_window_draft(draft, &window_owner)?;
-            r.material(draft, &fields, true)
-        })
-        .await?;
-    let owner = owner.ok_or("Save the profile before connecting.")?;
+    let (material, owner) = profiles.run(move |r| material(r, window_owner)).await?;
     workspaces.check_database_owner(workspace.key(), owner)?;
     if workspaces.open_elsewhere(owner.0, workspace.key()).await {
         return Err("This server is already connected in this window.".into());

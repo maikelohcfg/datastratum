@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 const PAGE_ROWS: usize = 25;
 const CELL_BYTES: usize = 64 * 1024;
-const MAX_OFFSET: usize = 500_000;
+pub(super) const MAX_OFFSET: usize = 500_000;
 // A BLOB octet can occupy four JSON bytes. Account for this before retaining it.
 const PAGE_BYTES: usize = 512 * 1024;
 
@@ -116,16 +116,35 @@ pub(super) fn capture(
     shape: &Shape,
     budget: &mut usize,
 ) -> Result<Vec<Option<Value>>> {
-    let mut result = Vec::with_capacity(shape.columns.len());
-    for i in 0..shape.columns.len() {
+    capture_ordered(row, shape, budget, &[])
+}
+
+fn capture_ordered(
+    row: &rusqlite::Row<'_>,
+    shape: &Shape,
+    budget: &mut usize,
+    order: &[usize],
+) -> Result<Vec<Option<Value>>> {
+    // Reserve omission markers and array delimiters. Capture order keys first
+    // so wide rows can continue paging even when other cells exceed the budget.
+    let width = shape.columns.len();
+    *budget = budget.checked_sub(width * 5 + 3).ok_or(Failure::Limit)?;
+    let mut result = vec![None; width];
+    for i in order
+        .iter()
+        .copied()
+        .chain((0..width).filter(|i| !order.contains(i)))
+    {
         let v = cell(row, i, shape)?;
         if let Some(v) = v
-            && let Some(left) = budget.checked_sub(cost(&v))
+            && let Some(left) = budget.checked_sub(if matches!(v, Value::Null) {
+                11
+            } else {
+                cost(&v) - 5
+            })
         {
             *budget = left;
-            result.push(Some(v))
-        } else {
-            result.push(None)
+            result[i] = Some(v);
         }
     }
     Ok(result)
@@ -135,15 +154,20 @@ pub(super) fn page(
     owner: &Arc<Owner>,
     query: Option<&TableQuery>,
     after: Option<&Cursor>,
+    seek: Option<usize>,
+    remaining: Option<usize>,
 ) -> Result<Page> {
     let shape = &owner.shape;
+    if seek.is_some_and(|seek| seek > MAX_OFFSET || shape.key.is_empty() || after.is_some()) {
+        return Err(Failure::Invalid.into());
+    }
     let mut sql = format!("SELECT {} FROM {}", projection(shape), shape.table_sql());
     let fallback = TableQuery {
         limit: PAGE_ROWS as u16,
         ..Default::default()
     };
     let effective_query = query.or_else(|| shape.key.is_empty().then_some(&fallback));
-    let (values, order, offset, mut limit) = if let Some(query) = effective_query {
+    let (values, order, offset, limit) = if let Some(query) = effective_query {
         let clauses = super::query::clauses(shape, query, after)?;
         sql.push_str(&clauses.sql);
         (
@@ -171,26 +195,28 @@ pub(super) fn page(
     if offset.is_some_and(|offset| offset > MAX_OFFSET) {
         return Err(Failure::Limit.into());
     }
-    // The public query and the existing 25-row preview both use bounded capture.
-    limit = limit.min(200);
+    let limit = remaining.unwrap_or(limit);
+    if limit == 0 || limit > 1000 {
+        return Err(Failure::Invalid.into());
+    }
     sql.push_str(&format!(" LIMIT {}", limit + 1));
-    if let Some(offset) = offset {
+    if let Some(offset) = seek.or(offset) {
         sql.push_str(&format!(" OFFSET {offset}"));
     }
     let bound = params(&values)?;
     let mut stmt = db.prepare(&sql)?;
     let mut cursor = stmt.query(params_from_iter(bound))?;
     let mut rows = Vec::with_capacity(limit);
-    let mut budget = PAGE_BYTES;
+    let mut budget = PAGE_BYTES - 2;
     let mut more = false;
     while let Some(row) = cursor.next()? {
         if rows.len() == limit {
             more = true;
             break;
         }
-        let mut row_budget = PAGE_BYTES;
-        let values = capture(row, shape, &mut row_budget)?;
-        let used = PAGE_BYTES - row_budget;
+        let mut row_budget = PAGE_BYTES - 2;
+        let values = capture_ordered(row, shape, &mut row_budget, &order)?;
+        let used = PAGE_BYTES - 2 - row_budget;
         if used > budget {
             more = true;
             break;
@@ -252,6 +278,18 @@ pub(super) fn page(
         limited,
         owner: owner.clone(),
     })
+}
+
+pub(super) fn count(db: &Connection, shape: &Shape, query: &TableQuery) -> Result<u64> {
+    let clauses = super::query::clauses(shape, query, None)?;
+    let sql = format!(
+        "SELECT COUNT(*) FROM {}{}",
+        shape.table_sql(),
+        &clauses.sql[..clauses.predicate_len]
+    );
+    let bound = params(&clauses.values)?;
+    let count: i64 = db.query_row(&sql, params_from_iter(bound), |row| row.get(0))?;
+    u64::try_from(count).map_err(|_| Failure::Limit.into())
 }
 pub(super) fn lookup(db: &Connection, review: &Review) -> Result<Option<Vec<Value>>> {
     lookup_key(db, &review.owner.shape, &review.key_values())

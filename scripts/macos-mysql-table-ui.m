@@ -50,6 +50,24 @@ static void exerciseMysqlTable(NSString *shot) {
                     return within(@[modal], ^BOOL(AXUIElementRef e) { return named(e, expected, NO); }, YES).firstObject;
                 });
             }
+        } else if ([op isEqualToString:@"dialog-sql"]) {
+            step(@"Checking the reviewed parameterized SQL");
+            id modal = waitName(action[1], @"AXGroup", NO);
+            NSArray<NSString *> *fragments = action[2];
+            await(@"the complete reviewed SQL statement", ^id {
+                return within(@[modal], ^BOOL(AXUIElementRef e) {
+                    for (NSString *label in names(e)) {
+                        NSString *statement = [label stringByReplacingOccurrencesOfString:@"\\s+" withString:@" "
+                            options:NSRegularExpressionSearch range:NSMakeRange(0, label.length)];
+                        BOOL complete = YES;
+                        for (NSString *fragment in fragments) {
+                            if (![statement containsString:fragment]) { complete = NO; break; }
+                        }
+                        if (complete) return YES;
+                    }
+                    return NO;
+                }, YES).firstObject;
+            });
         } else if ([op isEqualToString:@"disclose"]) {
             id summary = await(action[1], ^id {
                 return lookup(action[1], @"AXDisclosureTriangle", NO) ?: lookup(action[1], @"AXButton", NO);
@@ -67,8 +85,26 @@ static void exerciseMysqlTable(NSString *shot) {
             key(53, 0);
         } else if ([op isEqualToString:@"text"]) {
             waitName(action[1], nil, NO);
-        } else if ([op isEqualToString:@"tab"]) {
-            press(await(action[1], ^id {return lookup(action[1], @"AXRadioButton", NO) ?: lookup(action[1], @"AXTabButton", NO);}));
+        } else if ([op isEqualToString:@"command"]) {
+            NSString *command = action[1];
+            step([@"Opening the command palette for " stringByAppendingString:command]);
+            await(@"the saved change review to close", ^id {
+                return lookup(@"Review staged changes", @"AXGroup", NO) ? nil : @YES;
+            });
+            raiseWorkbench();
+            key(40, kCGEventFlagMaskCommand);  // Command+K opens the active workbench palette.
+            id search = await(@"the command palette search field", ^id {
+                id focused = attribute(app, kAXFocusedUIElementAttribute);
+                if (named((__bridge AXUIElementRef)focused, @"Search commands", YES)) return focused;
+                return lookup(@"Search commands", @"AXTextField", YES);
+            });
+            fill(search, command);
+            id palette = waitName(@"Command palette", @"AXGroup", NO);
+            press(await(command, ^id {
+                return within(@[palette], ^BOOL(AXUIElementRef e) {
+                    return [role(e) isEqualToString:@"AXButton"] && named(e, command, NO);
+                }, YES).firstObject;
+            }));
         } else if ([op isEqualToString:@"checkpoint"]) {
             databaseCheckpoint(directory, action[1]);
         } else if ([op isEqualToString:@"screenshot"]) {

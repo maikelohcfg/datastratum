@@ -73,7 +73,7 @@ def check_journal():
 class RecoverySurface(base.TransferSurface):
     def reattach(self, profile, secret):
         engine, name, host, database, role = profile
-        self.action("Open profile " + name)
+        self.edit_saved_profile(name)
         self.key_action("Open native entry")
         self.enter_secret(secret, False, (name, host, database, role))
         if engine == "PostgreSQL":

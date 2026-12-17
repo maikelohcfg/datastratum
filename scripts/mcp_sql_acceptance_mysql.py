@@ -84,6 +84,7 @@ def run(engines):
             root = Path(temp)
             with profile.start(root, engine) as fixture:
                 password = (root / "reader").read_text().removesuffix("\n")
+                owner = (root / "server" / "owner").read_text().removesuffix("\n")
                 seed(fixture, password)
                 before = checksum(fixture)
                 (root / "port").write_text(str(fixture.port))
@@ -101,7 +102,7 @@ def run(engines):
                 for file in (root / "state").rglob("*"):
                     if file.is_file():
                         contents = file.read_bytes()
-                        for marker in (SHARED, PRIVATE, password, "18446744073709551615", "acc_orders",
+                        for marker in (SHARED, PRIVATE, password, owner, "18446744073709551615", "acc_orders",
                                        "acc_private", "information_schema", "SLEEP("):
                             assert marker.encode() not in contents, f"{marker!r} persisted in {file.name}"
                 print(f"{engine} {fixture.version} on 127.0.0.1:{fixture.port}: checksum {before} unchanged; "

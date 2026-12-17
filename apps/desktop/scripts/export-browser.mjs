@@ -245,8 +245,9 @@ export async function verifyExports(browser, origin, watch) {
     await page.getByRole("grid", { name: "Table data" }).getByText("1042", { exact: true }).waitFor();
     await button("Filter").click();
     let d = page.getByRole("dialog", { name: "Filter rows" });
-    await d.getByRole("button", { name: "Add filter" }).click();
-    await d.getByLabel("Filter column 1").selectOption("2");
+    await d.getByRole("button", { name: "Filter column 1", exact: true }).click();
+    await d.getByRole("combobox", { name: "Search filter column 1", exact: true }).fill("status");
+    await d.getByRole("option", { name: /^status / }).click();
     await d.getByLabel("Filter value 1").fill("paid");
     await d.getByRole("button", { name: "Apply filter" }).click();
     await button("Export…").click();

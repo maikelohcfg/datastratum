@@ -98,6 +98,7 @@ def walk(root, db, command, env, password=None):
         ]
     steps += [
         ["offline"],
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         ["checkpoint", "disconnected"],
         ["press", "Compare captures…"],

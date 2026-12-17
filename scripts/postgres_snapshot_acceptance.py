@@ -139,6 +139,7 @@ def steps():
         ["contains", "Schema access denied"],
         ["checkpoint", "denied"],
         ["offline"],
+        ["press", "Find a command"],
         ["press", "Saved schema snapshots"],
         ["contains", "Limited visibility"],
         ["contains", hash_button("limited")],

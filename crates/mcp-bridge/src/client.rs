@@ -94,9 +94,24 @@ impl Client {
         }
     }
 
+    pub async fn assistant(
+        &mut self,
+        request: crate::AssistantTool,
+    ) -> io::Result<Result<String, String>> {
+        match self.exchange(Request::Assistant(request)).await? {
+            Ok(Reply::Assistant(raw)) if raw.get().len() <= crate::MAX_ASSISTANT_RESPONSE => {
+                Ok(Ok(raw.get().to_owned()))
+            }
+            Err(code) => Ok(Err(code)),
+            _ => Err(invalid()),
+        }
+    }
+
     pub async fn catalog(&mut self, request: CatalogTool) -> io::Result<Result<String, String>> {
         match self.exchange(Request::Catalog(request)).await? {
-            Ok(Reply::Catalog(raw)) if raw.get().len() <= 4096 => Ok(Ok(raw.get().to_owned())),
+            Ok(Reply::Catalog(raw)) if raw.get().len() <= crate::MAX_ASSISTANT_RESPONSE => {
+                Ok(Ok(raw.get().to_owned()))
+            }
             Err(code) => Ok(Err(code)),
             _ => Err(invalid()),
         }
@@ -148,8 +163,11 @@ impl Client {
             return Ok(Err(code.clone()));
         }
         let wait = match &request {
-            Request::Comparison(_) | Request::Query(QueryTool::Open { .. }) => 65,
+            Request::Assistant(_)
+            | Request::Comparison(_)
+            | Request::Query(QueryTool::Open { .. }) => 65,
             Request::Sql(SqlTool::Execute { .. } | SqlTool::Explain { .. }) => 80,
+            Request::Sql(SqlTool::Result { .. }) => crate::delivery::SQL_RESULT_FETCH_SECONDS + 5,
             _ => 20,
         };
         let reply = match write_within(&self.socket, &request, MAX_SESSION_FRAME).await {
@@ -172,6 +190,7 @@ impl Client {
         match reply {
             value @ (Reply::Columns(_)
             | Reply::Catalog(_)
+            | Reply::Assistant(_)
             | Reply::Comparison(_)
             | Reply::Row(_)
             | Reply::Query(_)

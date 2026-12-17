@@ -1,6 +1,6 @@
 static void exerciseHistory(NSString *screenshotPath) {
     step(@"Enabling local query history for the current fixture connection");
-    press(waitName(@"Queries", nil, NO));
+    press(waitName(@"SQL", nil, NO));
     press(waitName(@"Query history", @"AXButton", NO));
     press(waitName(@"Set up recording…", nil, NO));
     waitName(@"Set up query history", nil, NO);

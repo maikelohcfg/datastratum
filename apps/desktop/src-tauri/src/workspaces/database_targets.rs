@@ -15,6 +15,38 @@ impl Workspace {
         self.database.is_some()
     }
 
+    pub(crate) fn is_database_child_of(
+        &self,
+        parent: Uuid,
+        owner: (Uuid, u32),
+        database: &str,
+    ) -> bool {
+        self.database.as_ref().is_some_and(|target| {
+            target.parent == parent && target.owner == owner && target.name == database
+        })
+    }
+
+    /// Reuse a live session only. This lookup never connects or resolves a credential.
+    pub(crate) fn matching_session(
+        &self,
+        profile: &str,
+        revision: u32,
+        database: Option<&str>,
+    ) -> Option<String> {
+        self.held()
+            .into_iter()
+            .find(|held| {
+                held.saved
+                    && held
+                        .profile
+                        .as_ref()
+                        .is_some_and(|(id, rev)| id == profile && *rev == revision)
+                    && database
+                        .is_none_or(|db| held.database.as_deref().is_none_or(|actual| actual == db))
+            })?
+            .session
+    }
+
     pub(crate) fn saved_session(&self, session: &str) -> Option<(Uuid, u32)> {
         let held = self
             .held()
@@ -75,11 +107,10 @@ impl Workspaces {
             if parent.is_closing() {
                 return Err(CLOSING.into());
             }
-            if let Some(child) = entries.iter().find(|entry| {
-                entry.database.as_ref().is_some_and(|target| {
-                    target.parent == parent.key && target.owner == owner && target.name == name
-                })
-            }) {
+            if let Some(child) = entries
+                .iter()
+                .find(|entry| entry.is_database_child_of(parent.key, owner, name))
+            {
                 if child.is_closing() {
                     return Err(CLOSING.into());
                 }
@@ -112,8 +143,14 @@ impl Workspaces {
         workspace: &Arc<Workspace>,
     ) -> watch::Receiver<Outcome> {
         let entries = self.entries.lock().expect("workspace registry");
-        let children = self.begin_child_closes(workspace.key, &entries);
-        workspace.begin_close(self.retirement(workspace), children)
+        let (keys, children) = self.begin_child_closes(workspace.key, &entries);
+        let result = workspace.begin_close(self.retirement(workspace), children);
+        drop(entries);
+        for key in keys {
+            self.disconnected(key);
+        }
+        self.disconnected(workspace.key);
+        result
     }
 
     /// Refuse further invokes before the opener drops the child's connection lock.
@@ -123,10 +160,14 @@ impl Workspaces {
     }
 
     pub(crate) async fn disconnect_children(&self, parent: Uuid) -> Result<(), String> {
-        let children = {
+        let (keys, children) = {
             let entries = self.entries.lock().expect("workspace registry");
             self.begin_child_closes(parent, &entries)
         };
+        for key in keys {
+            self.disconnected(key);
+        }
+        self.disconnected(parent);
         wait_for(children).await
     }
 
@@ -134,7 +175,7 @@ impl Workspaces {
         &self,
         parent: Uuid,
         entries: &[Arc<Workspace>],
-    ) -> Vec<watch::Receiver<Outcome>> {
+    ) -> (Vec<Uuid>, Vec<watch::Receiver<Outcome>>) {
         entries
             .iter()
             .filter(|entry| {
@@ -143,8 +184,13 @@ impl Workspaces {
                     .as_ref()
                     .is_some_and(|target| target.parent == parent)
             })
-            .map(|entry| entry.begin_close(self.retirement(entry), Vec::new()))
-            .collect()
+            .map(|entry| {
+                (
+                    entry.key,
+                    entry.begin_close(self.retirement(entry), Vec::new()),
+                )
+            })
+            .unzip()
     }
 }
 

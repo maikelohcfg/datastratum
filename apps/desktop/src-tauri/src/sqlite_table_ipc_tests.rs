@@ -17,15 +17,18 @@ struct Fixture {
 }
 impl Fixture {
     fn new(access: &str) -> Self {
+        Self::with_rows(access, 58)
+    }
+    fn with_rows(access: &str, count: u32) -> Self {
         let desktop = Desktop::new();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("table-data.sqlite3");
-        Connection::open(&path).unwrap().execute_batch(
+        Connection::open(&path).unwrap().execute_batch(&format!(
             "CREATE TABLE events(id INTEGER PRIMARY KEY, n, payload, notes);
-             WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<58)
+             WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<{count})
              INSERT INTO events SELECT x,CASE x WHEN 1 THEN 9007199254740993 ELSE x END,X'00FF',NULL FROM c;
              CREATE VIEW observed AS SELECT * FROM events;"
-        ).unwrap();
+        )).unwrap();
         let selection = desktop.capture(&path, SqliteFileIntent::Open);
         let session = invoke(
             &desktop.main,
@@ -109,7 +112,7 @@ impl Fixture {
 }
 #[test]
 fn open_row_and_page_grants_are_bound_to_the_file_session() {
-    let f = Fixture::new("read_write");
+    let f = Fixture::with_rows("read_write", 158);
     let args = f.opening("events");
     let other = WebviewWindowBuilder::new(&f.desktop.app, "other", Default::default())
         .build()
@@ -123,7 +126,8 @@ fn open_row_and_page_grants_are_bound_to_the_file_session() {
         invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap(),
         first
     );
-    assert_eq!(first["rows"].as_array().unwrap().len(), 25);
+    assert_eq!(first["query"]["limit"], 100);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 100);
     assert_eq!(
         first["rows"][0]["values"][1],
         json!({"kind":"int64","value":"9007199254740993"})
@@ -161,18 +165,52 @@ fn open_row_and_page_grants_are_bound_to_the_file_session() {
     );
     let staged = f.stage(&first);
     assert!(f.call(&first, "review", json!({})).is_err());
+    let count = f
+        .call(
+            &staged,
+            "page",
+            json!({"direction":{"count":Uuid::new_v4().to_string()}}),
+        )
+        .unwrap();
+    assert_eq!(count["version"], staged["version"]);
+    assert_eq!(count["draft"], staged["draft"]);
+    assert_eq!(count["rows"], staged["rows"]);
+    assert!(count["rowCount"].as_str().unwrap().parse::<u64>().unwrap() > 100);
+    let jump = f
+        .call(&count, "page", json!({"direction":{"seek":100}}))
+        .unwrap();
+    assert_eq!(jump["rowStart"], 100);
+    assert_eq!(jump["page"], 2);
+    assert_eq!(jump["rows"][0]["values"][0]["value"], "101");
+    let staged = f.call(&jump, "page", json!({"direction":"first"})).unwrap();
+    assert_eq!(staged["rowStart"], 0);
     let next = f
         .call(&staged, "page", json!({"direction":"next"}))
         .unwrap();
     assert_eq!(next["draft"], staged["draft"]);
-    assert_eq!(next["rows"][0]["values"][0]["value"], "26");
+    assert_eq!(next["rows"][0]["values"][0]["value"], "101");
     let back = f
         .call(&next, "page", json!({"direction":"previous"}))
         .unwrap();
     assert_ne!(back["rows"][0]["rowId"], first["rows"][0]["rowId"]);
     assert_eq!(back["rows"][0]["values"], first["rows"][0]["values"]);
-    f.call(&back, "close", json!({})).unwrap();
-    f.call(&back, "close", json!({})).unwrap();
+    let resized = f
+        .call(
+            &back,
+            "grid",
+            json!({"command":{"kind":"query","query":{"limit":50,"filters":[],"order":[]}}}),
+        )
+        .unwrap();
+    assert_eq!(resized["page"], 1);
+    assert_eq!(resized["query"]["limit"], 50);
+    assert_eq!(resized["rows"].as_array().unwrap().len(), 50);
+    assert_eq!(resized["draft"], staged["draft"]);
+    let next = f
+        .call(&resized, "page", json!({"direction":"next"}))
+        .unwrap();
+    assert_eq!(next["rows"][0]["values"][0]["value"], "51");
+    f.call(&next, "close", json!({})).unwrap();
+    f.call(&next, "close", json!({})).unwrap();
     assert!(invoke(&f.desktop.main, "sqlite_table_open", args).is_err());
     f.desktop.close(&f.session).unwrap();
     assert!(f.call(&another, "status", json!({})).is_err());

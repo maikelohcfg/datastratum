@@ -11,7 +11,6 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
         && [env[@"DS_KEY_HOST"] isEqualToString:@"127.0.0.1"] && [env[@"DS_PROOF_CA_DIGEST"] length] == 64 &&
         [source.lastPathComponent isEqualToString:@"selected-fixture.pem"] &&
         [NSFileManager.defaultManager fileExistsAtPath:source] != reopen, @"Expected the standalone key profile fixture.");
-    NSString *open = [@"Open profile " stringByAppendingString:profile];
     if (!reopen) {
         step(@"Creating a saved key profile on logical database 1");
         press(mongoControl(@"New connection"));
@@ -24,7 +23,7 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
         profilePickCA(source,env[@"DS_PROOF_CA_DIGEST"]);
     } else {
         step(@"Reopening after restart and verifying that the session password expired");
-        press(mongoControl(open));
+        editSavedProfile(profile);
         waitName(@"Profile revision 1",nil,NO);
         waitName(@"No credential attached",nil,NO);
     }
@@ -50,7 +49,7 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
     await(@"the exact value in the selected logical database", ^id {
         return [keyText(keyDOM(@"bytes-panel")) isEqualToString:@"aGlkZGVu"] || lookup(@"aGlkZGVu",nil,NO) ? @YES : nil;
     });
-    press(mongoControl(open));
+    editSavedProfile(profile);
     press(mongoControl(@"Disconnect"));
     waitName(@"Disconnected",nil,NO);
 }

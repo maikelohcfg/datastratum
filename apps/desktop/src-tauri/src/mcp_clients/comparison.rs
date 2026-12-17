@@ -48,9 +48,30 @@ impl Slot {
     pub(super) fn current(&self) -> bool {
         self.review.is_some() || self.grant.is_some()
     }
+
+    pub(super) fn discovery_operations(&self, clock: &Clock, now: Now) -> &[&'static str] {
+        let Some(grant) = self
+            .grant
+            .as_ref()
+            .filter(|g| clock.remaining(&g.deadline, now) > 0)
+        else {
+            return &[];
+        };
+        if grant.view.delivered && grant.view.allow_proposal {
+            &["compare_schemas", "propose_migration"]
+        } else {
+            &["compare_schemas"]
+        }
+    }
 }
 
 impl Registry {
+    pub(super) fn pause_comparison(&mut self, session: &str) {
+        if let Some(slot) = self.comparisons.get_mut(session) {
+            slot.open = None;
+        }
+    }
+
     // A reconnectable identity can have two concurrent STDIO sessions. Only issue a fresh
     // grant when the displayed client identifies one unambiguous session.
     pub(super) fn comparison_session(&self, client: &str) -> Result<String> {
