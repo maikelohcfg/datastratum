@@ -70,10 +70,21 @@ December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · branch `claude/mcp
 The maintainer had seen four code dialogs in about five minutes, and three conversations created three sessions before any tool call. The bridge now connects only when a tool is called and shows a code only after **Review request**.
 
 - `cargo test -p datastratum-mcp-bridge`: 19 STDIO tests ran the real companion binary against a test broker with a display-free window seam. Ten conversations plus tool discovery and ping created no connection, request or window; an unregistered signing client proved its key without a request or window. With no desktop, `initialize`, `tools/list` and ping succeeded and tools reported `unavailable`. Repeated protected calls and `request_access` reused one request. Show, Hide, Approved, rejected, expired, exhausted attempts, bridge exit and desktop exit each closed the helper within 1.5 seconds. A second process with the same label stayed unauthorized after the first was approved. A trusted signer resumed without pairing. A looping client created one request and further processes were refused at the limit.
-- `cargo test -p datastratum-desktop --bin datastratum-desktop mcp_clients`: 74 tests, including registry checks that opening sessions creates nothing, review and code expiry, three attempts, the ten-minute request bound, the per-process and total limits, rejection with the one-minute label rule, grouping, and that neither the renderer views nor activity contain a code.
+- `cargo test -p datastratum-desktop --bin datastratum-desktop mcp_clients`: 79 tests. They include registry checks that opening sessions creates nothing, review and code expiry, three attempts, the ten-minute request bound, the per-process and total limits, rejection with the one-minute label rule, grouping, the bounded list of ended requests with each outcome, and that neither the renderer views nor activity contain a code.
 - `python3 scripts/mcp_codex_acceptance.py --pairing`: stock Codex with an isolated `CODEX_HOME` and a loopback model URL, the real companion and the real desktop registry on the test runtime. Three conversations started three companions and no request or window. One protected call returned `pending` in well under five seconds and repeats reused it. After review the companion's window was on screen and not the active application. Confirmation paired the same process. Two more conversations formed one group; dismissing kept a request, rejecting the other closed its window. Quitting Codex removed the remaining request. This session lacks Accessibility permission, so the acceptance took the shown code from the test-only native accessor instead of reading it off the window.
 
-Not run: the packaged guided check (`macos_mcp_desktop.py --guided-codex`), which needs the new **Review request** control, Linux and Windows windows, and the fixture database suites that pair through `mcp_integration.rs`, `mcp_sql_integration.rs` and `mcp_reconnect_integration.rs`.
+The security review's findings for this area were fixed on the same branch and checked with the same commands:
+
+- The bridge unit tests refuse all eight small-order Ed25519 encodings and three non-canonical ones, both as a key and in the handshake. They also refuse the forged identity signature (R = identity, S = 0) for two challenges, and a small-order R with an honest key. They refuse labels with bidirectional overrides or invisible characters.
+- A registry test stores an approval with the identity key. It checks that the desktop withdraws the approval on open, records why, and opens cleanly afterwards.
+- A journal test makes 600 cheap requests after a disclosure. The disclosure stays, and it leaves only once it is older than 30 days, with the removal counted. 16,000 further rows stay within the 4 MiB cap, and the byte total matches the stored rows. The grant summary keeps its totals and is removed only after the grant has ended and the retention age has passed.
+- Other tests check that a database joining a future set later starts with result review, that a disconnected remembered client can be paused and resumed, and that accept retries back off from 10 ms to one second.
+
+Not run:
+- The packaged guided check (`macos_mcp_desktop.py --guided-codex`), which needs the new **Review request** control.
+- The Linux and Windows windows and accept paths.
+- The fixture database suites that pair through `mcp_integration.rs`, `mcp_sql_integration.rs`, `mcp_reconnect_integration.rs`, `mcp_comparison_integration.rs` and `mcp_row_integration.rs`. They compile with the fixtures feature, but no database fixture was started.
+- An exhausted file-descriptor table, which was not provoked.
 
 ## Repeat the checks
 
