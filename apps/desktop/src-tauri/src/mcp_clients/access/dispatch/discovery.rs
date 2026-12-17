@@ -300,7 +300,9 @@ async fn discover<R: Runtime>(
                     .store
                     .event(&owner, "Session context admitted", 0)?;
             }
-            record_audits(registry, &audits, "Catalog disclosure admitted")?;
+            // Repeated discovery has its own small journal window, so it
+            // cannot push other disclosures out; grant summaries count it.
+            record_audits(registry, &audits, "Discovery disclosure admitted")?;
             let now = clients.clock.now()?;
             for share in &shares {
                 current_share(registry, session, &share.view.id, None, &clients.clock, now)?;

@@ -537,14 +537,12 @@ int main(int argc, const char *argv[]) {
                 sendManualConfiguration();
             }
 
-            NSString *code = fixtureLine();
-            require(code.length == 6 &&
-                    [code rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location == NSNotFound,
-                    @"Missing local code.");
+            // The request appears without a code. Review request asks that
+            // bridge to show its code; only then does the fixture read it.
             id pending = await(@"Pending request", ^id {
                 NSArray *requests = matches(^BOOL(AXUIElementRef e) {
                     if (![role(e) isEqualToString:@"AXButton"]) return NO;
-                    for (NSString *s in names(e)) if ([s containsString:@"Confirm code"]) return YES;
+                    for (NSString *s in names(e)) if ([s containsString:@"Review request"]) return YES;
                     return NO;
                 }, !exactClient);
                 if (exactClient && requests.count) {
@@ -555,6 +553,11 @@ int main(int argc, const char *argv[]) {
                 return requests.firstObject;
             });
             press(pending);
+            sendStep("reviewed");
+            NSString *code = fixtureLine();
+            require(code.length == 6 &&
+                    [code rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789"].invertedSet].location == NSNotFound,
+                    @"Missing local code.");
             if (exactClient) waitName(codexLabel, nil, NO);
             focus(waitName(@"One-time code", @"AXTextField", YES));
             insertLine(code);

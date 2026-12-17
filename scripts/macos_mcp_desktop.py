@@ -389,6 +389,10 @@ def run(package, screenshot, *, guided_codex=False, sqlite_codex=False, server_c
                 assert Path(config["mcpServers"]["datastratum"]["command"]) == binary.with_name("datastratum-mcp")
             client = Codex(root, config, use_initialized_config=bool(config_file))
             client.start(root)
+            # Starting Codex asks nothing. Ask deliberately; the code appears
+            # only after the operator chooses Review request.
+            assert client.tool("request_access", {})["structuredContent"]["authorization"] == "pending"
+            expect("reviewed")
             send(pairing_code(client.proc.pid, root / "read-local-code"))
             expect("paired")
             if sqlite_codex:

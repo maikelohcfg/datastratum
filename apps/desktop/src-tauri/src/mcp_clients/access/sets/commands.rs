@@ -408,7 +408,7 @@ pub(in crate::mcp_clients) async fn review<R: Runtime>(
         Vec::new()
     };
     if future && selection.defaults.automatic_release {
-        warnings.push("Eligible future databases can release SQL results automatically within the reviewed limits.".into());
+        warnings.push("Automatic release applies to the databases reviewed now. Databases that join later start with review of each result; review the policy again to release their results automatically.".into());
     }
     let view = McpSetReview {
         id: new_id(),
@@ -743,6 +743,16 @@ async fn refresh_one<R: Runtime>(
     })
 }
 
+/// A database that joins a future set later has had no decision of its own,
+/// so its SQL results start in review (ADR-024) even when the set's default
+/// releases automatically. Reviewing the policy again can change that.
+pub(super) fn future_member_options(defaults: &McpAccessOptions) -> McpAccessOptions {
+    McpAccessOptions {
+        automatic_release: false,
+        ..defaults.clone()
+    }
+}
+
 async fn refresh_members<R: Runtime>(
     app: &AppHandle<R>,
     original: &SetGrant,
@@ -798,7 +808,7 @@ async fn refresh_members<R: Runtime>(
                                 share.set.as_deref() == Some(id) && share.binding.database == *name
                             })
                     })
-                    .map(|name| (name, set.view.defaults.clone()))
+                    .map(|name| (name, future_member_options(&set.view.defaults)))
                     .collect();
                 r.check_share_capacity(bridge, additions.len())?;
                 Ok(additions)

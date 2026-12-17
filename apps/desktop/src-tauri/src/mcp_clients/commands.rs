@@ -59,14 +59,42 @@ pub(crate) fn mcp_clients_confirm(
     state.access(|r, _| r.confirm(&request_id, &code))?;
     state.view()
 }
+/// Create a fresh six-digit code for this pending request and ask its own
+/// bridge process to show it. The code is never returned to the renderer.
+#[tauri::command]
+pub(crate) fn mcp_clients_review(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    state.access(|r, now| r.review_pair(&state.clock, now, &request_id))?;
+    state.view()
+}
+/// End this pending request. Only this command ends a request on purpose.
+#[tauri::command]
+pub(crate) fn mcp_clients_reject(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    state.access(|r, now| r.reject_pair(&state.clock, now, &request_id, "Pairing rejected"))?;
+    state.view()
+}
+/// Hide the in-app notice for this request. The request stays pending.
+#[tauri::command]
+pub(crate) fn mcp_clients_dismiss(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    state.access(|r, _| r.dismiss_pair(&request_id))?;
+    state.view()
+}
 #[tauri::command]
 pub(crate) fn mcp_clients_decline(
     state: State<'_, McpClients>,
     request_id: String,
 ) -> Result<McpClientsState> {
-    state.access(|r, _| {
-        if r.pairs.remove(&request_id).is_some() {
-            r.store.event(&request_id, "Pairing declined", 0)
+    state.access(|r, now| {
+        if r.pairs.contains_key(&request_id) {
+            r.reject_pair(&state.clock, now, &request_id, "Pairing declined")
         } else if r.paired(&request_id).is_ok() {
             r.finish(&request_id, "disconnected", "Grant declined")
         } else {

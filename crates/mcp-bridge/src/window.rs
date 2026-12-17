@@ -43,6 +43,17 @@ pub(crate) fn present() -> i32 {
         std::thread::sleep(Duration::from_secs(90));
         std::process::exit(0)
     });
+    // Test seam for automated checks without a display: record that this
+    // helper would show a window (never the code) and wait to be closed.
+    if let Some(directory) = std::env::var_os("DATASTRATUM_MCP_TEST_WINDOW_DIR") {
+        let marker = std::path::Path::new(&directory).join(std::process::id().to_string());
+        if std::fs::write(marker, b"").is_err() {
+            return 1;
+        }
+        loop {
+            std::thread::park();
+        }
+    }
     #[cfg(unix)]
     {
         unsafe extern "C" {
@@ -53,7 +64,7 @@ pub(crate) fn present() -> i32 {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+            MB_ICONINFORMATION, MB_OK, MB_TOPMOST, MessageBoxW,
         };
         let text = format!(
             "Enter this code in DataStratum\n\n{}\n\nExpires in 90 seconds.",
@@ -69,7 +80,7 @@ pub(crate) fn present() -> i32 {
                 std::ptr::null_mut(),
                 message.as_ptr(),
                 title.as_ptr(),
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                MB_OK | MB_ICONINFORMATION | MB_TOPMOST,
             );
         }
         0

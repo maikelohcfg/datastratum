@@ -382,10 +382,11 @@ mod tests {
             bridge_key: "02".repeat(32),
             client_key: None,
         };
-        let Pairing::Code(code) = r.opened(&clock, now, &p).unwrap() else {
-            panic!("new pairing expected")
-        };
-        let owner = r.pairs.values().next().unwrap().view.id.clone();
+        assert!(matches!(
+            r.opened(&clock, now, &p).unwrap(),
+            Pairing::Unpaired
+        ));
+        let (owner, code) = r.test_code(&clock, now, &p.session);
         r.confirm(&owner, &code).unwrap();
         let id = new_id();
         let audit = Audit {
