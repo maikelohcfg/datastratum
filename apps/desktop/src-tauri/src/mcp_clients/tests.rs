@@ -226,6 +226,65 @@ fn rejection_and_flooding_are_bounded() {
         same[0].group
     );
 }
+#[test]
+fn every_window_learns_how_a_request_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let outcome = |r: &Registry, id: &str| {
+        r.ended_pairs()
+            .into_iter()
+            .find(|o| o.request_id == id)
+            .map(|o| (o.outcome, o.client_id))
+    };
+    let (confirmed, code) = pair(&mut r, &c, now, &labelled(1, &format!("Ended {}", 1)));
+    r.confirm(&confirmed, &code).unwrap();
+    let (rejected, _) = pair(&mut r, &c, now, &labelled(2, &format!("Ended {}", 2)));
+    r.reject_pair(&c, now, &rejected, "Pairing rejected")
+        .unwrap();
+    let (exhausted, _) = pair(&mut r, &c, now, &labelled(3, &format!("Ended {}", 3)));
+    for _ in 0..3 {
+        assert!(r.confirm(&exhausted, "invalid").is_err());
+    }
+    let (disconnected, _) = pair(&mut r, &c, now, &labelled(4, &format!("Ended {}", 4)));
+    r.close(&peer(4, None).session).unwrap();
+    let (expired, code) = pair(&mut r, &c, now, &labelled(5, &format!("Ended {}", 5)));
+    r.prune(&c, later(now, 600)).unwrap();
+    assert_eq!(
+        outcome(&r, &confirmed),
+        Some(("confirmed".into(), Some(confirmed.clone())))
+    );
+    assert_eq!(outcome(&r, &rejected), Some(("rejected".into(), None)));
+    assert_eq!(
+        outcome(&r, &exhausted),
+        Some(("attemptsExhausted".into(), None))
+    );
+    assert_eq!(
+        outcome(&r, &disconnected),
+        Some(("disconnected".into(), None))
+    );
+    assert_eq!(outcome(&r, &expired), Some(("expired".into(), None)));
+    assert_eq!(r.ended_pairs()[0].request_id, expired, "newest first");
+    let payload = serde_json::to_string(&r.ended_pairs()).unwrap();
+    assert!(!payload.contains(&code) && !payload.contains("Ended"));
+    // Bounded by count and age.
+    for n in 10..40 {
+        let (id, _) = pair(
+            &mut r,
+            &c,
+            later(now, 600),
+            &labelled(n, &format!("Ended {}", n)),
+        );
+        r.close(&peer(n, None).session).unwrap();
+        assert_eq!(r.ended_pairs()[0].request_id, id);
+    }
+    assert_eq!(r.ended_pairs().len(), 16);
+    r.prune(&c, later(now, 601)).unwrap();
+    assert_eq!(r.ended_pairs().len(), 16);
+    r.prune(&c, later(now, 901)).unwrap();
+    assert!(r.ended_pairs().is_empty());
+}
 fn grant(clock: &Clock, now: Now) -> Grant {
     let deadline = clock.deadline(now, Duration::from_secs(900));
     Grant {

@@ -40,7 +40,7 @@ pub(crate) use sql::commands::*;
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
 use clock::{Clock, Deadline, Now};
 use datastratum_core::{
-    McpClient, McpClientsState, McpGrant, McpPending, McpScope, WorkbenchTarget,
+    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, WorkbenchTarget,
 };
 use datastratum_mcp_bridge::{Denial, Notice, Pairing, Peer};
 use datastratum_postgres::{administration::Identity, ai_context::Table};
@@ -72,6 +72,9 @@ const MAX_PENDING: usize = 16;
 const MAX_SESSION_REQUESTS: u8 = 3;
 /// After a rejection, other processes with the same client label wait this long.
 const REJECT_COOLDOWN: Duration = Duration::from_secs(60);
+// Ended pairing requests stay visible to every window this long, at most this many.
+const ENDED_LIFETIME: Duration = Duration::from_secs(300);
+const MAX_ENDED: usize = 16;
 const NO_CODE: &str = "Choose Review request to show a code in the assistant's pairing window.";
 
 /// A code exists only after the operator chooses Review request, only in
@@ -141,6 +144,8 @@ struct Registry {
     unpaired: HashMap<String, Unpaired>,
     // Final pairing outcome per bridge session, awaiting delivery as a notice.
     outcomes: HashMap<String, &'static str>,
+    // Recently ended requests, newest first. The deadline is set at the next prune.
+    ended: std::collections::VecDeque<(McpPairingOutcome, Option<Deadline>)>,
     rejected_labels: Vec<(String, Deadline)>,
     pair_sequence: u32,
     pairing_changed: bool,
@@ -313,6 +318,7 @@ impl Registry {
             pairs: HashMap::new(),
             unpaired: HashMap::new(),
             outcomes: HashMap::new(),
+            ended: Default::default(),
             rejected_labels: Vec::new(),
             pair_sequence: 0,
             pairing_changed: false,
@@ -466,6 +472,16 @@ impl Registry {
         }
         self.rejected_labels
             .retain(|(_, until)| clock.remaining(until, now) > 0);
+        for (_, deadline) in &mut self.ended {
+            deadline.get_or_insert_with(|| clock.deadline(now, ENDED_LIFETIME));
+        }
+        let before = self.ended.len();
+        self.ended.retain(|(_, until)| {
+            until
+                .as_ref()
+                .is_some_and(|until| clock.remaining(until, now) > 0)
+        });
+        self.pairing_changed |= before != self.ended.len();
         let expired: Vec<_> = self
             .clients
             .iter()
@@ -649,9 +665,32 @@ impl Registry {
     /// End a request and record the outcome for its bridge.
     fn end_pair(&mut self, id: &str, outcome: &'static str, event: &'static str) -> Result<()> {
         let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        self.record_end(id, outcome);
         self.outcomes.insert(pair.session.clone(), outcome);
         self.pairing_changed = true;
         self.store.event(id, event, 0)
+    }
+    /// Remember how a request ended so other windows can close its review.
+    fn record_end(&mut self, id: &str, outcome: &str) {
+        let (outcome, client_id) = match outcome {
+            "approved" => ("confirmed", Some(id.to_string())),
+            "attempts_exhausted" => ("attemptsExhausted", None),
+            "rejected" => ("rejected", None),
+            "expired" => ("expired", None),
+            _ => ("disconnected", None),
+        };
+        self.ended.push_front((
+            McpPairingOutcome {
+                request_id: id.into(),
+                outcome: outcome.into(),
+                client_id,
+            },
+            None,
+        ));
+        self.ended.truncate(MAX_ENDED);
+    }
+    fn ended_pairs(&self) -> Vec<McpPairingOutcome> {
+        self.ended.iter().map(|(o, _)| o.clone()).collect()
     }
     /// Rejection ends the request, keeps that process from asking again and
     /// holds back new requests with the same client label for a minute.
@@ -734,6 +773,7 @@ impl Registry {
         self.store.event(id, "Pairing confirmed", 0)?;
         let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
         self.unpaired.remove(&pair.session);
+        self.record_end(id, "approved");
         self.outcomes.insert(pair.session.clone(), "approved");
         self.pairing_changed = true;
         self.peers.insert(
@@ -795,9 +835,21 @@ impl Registry {
                 .scoped(&grant.audit(owner, None), "Comparison session closed", 0)
                 .is_err();
         }
-        let before = self.pairs.len();
-        self.pairs.retain(|_, p| p.session != session);
-        self.pairing_changed |= before != self.pairs.len();
+        let gone: Vec<_> = self
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.session == session)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.pairs.remove(&id);
+            self.record_end(&id, "disconnected");
+            self.pairing_changed = true;
+            self.receipt_warning |= self
+                .store
+                .event(&id, "Pairing ended by disconnect", 0)
+                .is_err();
+        }
         self.unpaired.remove(session);
         self.outcomes.remove(session);
         if let Some(held) = self.held.remove(session) {

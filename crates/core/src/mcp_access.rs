@@ -306,4 +306,7 @@ pub struct McpInbox {
     pub clients: Vec<McpAssistantSummary>,
     /// Assistant processes waiting for pairing, oldest first. No codes.
     pub pairing: Vec<crate::McpPending>,
+    /// Recently ended pairing requests, newest first: at most 16, each kept
+    /// for about five minutes.
+    pub pairing_ended: Vec<crate::McpPairingOutcome>,
 }
