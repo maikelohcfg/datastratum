@@ -1133,3 +1133,49 @@ fn movement_spool_validates_chunked_text_and_shares_the_snapshot_budget() {
     assert!(spool.reserve_inline(1).is_err());
     assert!(spool.limit_reached());
 }
+
+#[test]
+fn postgres_start_time_identities_are_reported_as_legacy() {
+    use super::adapter::{legacy_postgres_identity, same_object_issue, same_physical_identity};
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    let old = "4f".repeat(32);
+    let current = format!("{SYSTEM_IDENTITY}{}", "a1".repeat(32));
+    let start = format!("{START_IDENTITY}{}", "b2".repeat(32));
+    for now in [&current, &start] {
+        assert!(legacy_postgres_identity(
+            MovementEngine::Postgres,
+            &old,
+            now
+        ));
+        assert!(!legacy_postgres_identity(
+            MovementEngine::Postgres,
+            now,
+            now
+        ));
+        assert!(!legacy_postgres_identity(MovementEngine::Mysql, &old, now));
+        assert!(!legacy_postgres_identity(MovementEngine::Postgres, "", now));
+    }
+    assert!(!legacy_postgres_identity(
+        MovementEngine::Postgres,
+        &old,
+        &old
+    ));
+    assert!(!legacy_postgres_identity(
+        MovementEngine::Postgres,
+        &current,
+        &start
+    ));
+    // A role that may not read the system identifier cannot rule out the same table.
+    assert!(same_physical_identity(&current, &start));
+    assert!(same_physical_identity(&start, &current));
+    assert!(!same_physical_identity(&current, &old));
+    assert!(!same_physical_identity(
+        &current,
+        &format!("{SYSTEM_IDENTITY}{old}")
+    ));
+    assert!(
+        same_object_issue(&start, &current, "same")
+            .starts_with("DataStratum cannot tell whether the source and destination")
+    );
+    assert_eq!(same_object_issue(&current, &current, "same"), "same");
+}

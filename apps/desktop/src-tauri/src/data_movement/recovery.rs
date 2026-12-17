@@ -12,6 +12,7 @@ pub(super) const UNAVAILABLE: &str =
     "This receipt has no retained destination check for the uncertain write.";
 pub(super) const CHANGED: &str =
     "The connection or table does not match the destination bound to this receipt.";
+pub(super) const LEGACY_POSTGRES: &str = "This receipt identifies the PostgreSQL table by the server start time, as earlier DataStratum versions did, so it cannot be matched to the destination. Check the destination table directly before making a new write decision.";
 pub(super) const EVIDENCE_BYTES: usize = 128 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -156,6 +157,13 @@ impl Evidence {
         }
         endpoint.check_current().await?;
         let table = endpoint.inspect(&self.object).await?.ok_or(CHANGED)?;
+        if super::adapter::legacy_postgres_identity(
+            self.engine,
+            &self.physical,
+            &table.physical_identity,
+        ) {
+            return Err(LEGACY_POSTGRES.into());
+        }
         if self.physical != table.physical_identity || self.revision != table.revision {
             return Err(CHANGED.into());
         }

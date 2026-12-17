@@ -13,7 +13,7 @@ pub use browse::{
     ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
 };
 pub use builder::{BuilderCatalog, BuilderError};
-pub use movement::{MovementIdentity, UpdateReference};
+pub use movement::{MovementIdentity, START_IDENTITY, SYSTEM_IDENTITY, UpdateReference};
 
 use std::fmt;
 use std::future::ready;

@@ -84,3 +84,87 @@ async fn movement_identity_reports_foreign_keys_that_rewrite_other_tables() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn movement_identity_uses_the_restart_stable_system_identifier() {
+    with_schema(|schema| async move {
+        let mut owner = session().await;
+        rows(
+            &mut owner,
+            &format!("CREATE TABLE {schema}.stable (id BIGINT PRIMARY KEY)"),
+        )
+        .await;
+        let first = identity(&schema, "stable").await;
+        assert!(
+            first
+                .physical
+                .starts_with(datastratum_postgres::table::SYSTEM_IDENTITY)
+        );
+        assert_eq!(identity(&schema, "stable").await.physical, first.physical);
+        // DS_RESTART_IDENTITY_FILE lets a fixture run compare the identity of a
+        // fixed table across a server restart.
+        if let Ok(path) = std::env::var("DS_RESTART_IDENTITY_FILE") {
+            let mut owner = session().await;
+            rows(
+                &mut owner,
+                "CREATE TABLE IF NOT EXISTS public.ds_restart_identity (id BIGINT PRIMARY KEY)",
+            )
+            .await;
+            let current = identity("public", "ds_restart_identity").await.physical;
+            match std::fs::read_to_string(&path) {
+                Ok(saved) => assert_eq!(saved, current),
+                Err(_) => std::fs::write(&path, current).unwrap(),
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture; briefly revokes pg_control_system() from PUBLIC"]
+async fn roles_that_may_not_read_the_system_identifier_get_a_marked_identity() {
+    with_schema(|schema| async move {
+        let role = format!("{schema}_limited");
+        let mut owner = session().await;
+        for statement in [
+            format!("CREATE TABLE {schema}.limited (id BIGINT PRIMARY KEY)"),
+            format!("CREATE ROLE {role} NOLOGIN"),
+            format!("GRANT USAGE ON SCHEMA {schema} TO {role}"),
+            format!("GRANT SELECT ON {schema}.limited TO {role}"),
+        ] {
+            rows(&mut owner, &statement).await;
+        }
+        let system = identity(&schema, "limited").await.physical;
+        let mut reader = session().await;
+        rows(
+            &mut reader,
+            "REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC",
+        )
+        .await;
+        rows(&mut reader, &format!("SET ROLE {role}")).await;
+        let table = Table::describe(&mut reader, &schema, "limited")
+            .await
+            .unwrap();
+        rows(
+            &mut reader,
+            "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        )
+        .await;
+        let limited = table.movement_identity(&mut reader).await;
+        rows(&mut reader, "ROLLBACK").await;
+        rows(&mut reader, "RESET ROLE").await;
+        rows(
+            &mut reader,
+            "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO PUBLIC",
+        )
+        .await;
+        rows(&mut reader, &format!("DROP OWNED BY {role}")).await;
+        rows(&mut reader, &format!("DROP ROLE {role}")).await;
+        let limited = limited.unwrap().physical;
+        assert!(system.starts_with(datastratum_postgres::table::SYSTEM_IDENTITY));
+        assert!(limited.starts_with(datastratum_postgres::table::START_IDENTITY));
+        assert_ne!(limited, system);
+    })
+    .await;
+}

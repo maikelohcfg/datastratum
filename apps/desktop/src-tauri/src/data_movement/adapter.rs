@@ -1,7 +1,8 @@
 //! Native endpoints supply typed rows and independently observable write evidence.
 use datastratum_core::{
     DiagramObjectRef, DiagramReferentialAction, MovementColumnInfo, MovementEndpoint,
-    MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode, Row, Value,
+    MovementEngine, MovementObjects, MovementRow, MovementSpool, MovementStep, MovementWriteMode,
+    Row, Value,
 };
 use tokio::sync::mpsc;
 
@@ -245,8 +246,36 @@ impl Table {
     }
 }
 
+/// PostgreSQL identities saved before they used the system identifier name
+/// the server start time without a marker, so they never match after the upgrade.
+pub(crate) fn legacy_postgres_identity(engine: MovementEngine, saved: &str, current: &str) -> bool {
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    let marked = |identity: &str| {
+        identity.starts_with(SYSTEM_IDENTITY) || identity.starts_with(START_IDENTITY)
+    };
+    engine == MovementEngine::Postgres && !saved.is_empty() && !marked(saved) && marked(current)
+}
+
+/// One PostgreSQL role can read the server's system identifier and the other
+/// cannot, so their identities cannot show whether the tables differ.
+pub(crate) fn unknown_postgres_identity(left: &str, right: &str) -> bool {
+    use datastratum_postgres::table::{START_IDENTITY, SYSTEM_IDENTITY};
+    (left.starts_with(SYSTEM_IDENTITY) && right.starts_with(START_IDENTITY))
+        || (left.starts_with(START_IDENTITY) && right.starts_with(SYSTEM_IDENTITY))
+}
+
+/// Identities that cannot rule out the same object count as the same object.
 pub(crate) fn same_physical_identity(left: &str, right: &str) -> bool {
-    !left.is_empty() && left == right
+    !left.is_empty() && (left == right || unknown_postgres_identity(left, right))
+}
+
+/// The review message for a source and destination that may be one object.
+pub(crate) fn same_object_issue(left: &str, right: &str, same: &str) -> String {
+    if unknown_postgres_identity(left, right) {
+        "DataStratum cannot tell whether the source and destination are the same PostgreSQL table, because one of the two roles may not run pg_control_system(). Connect both sides with roles that may run it.".into()
+    } else {
+        same.into()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

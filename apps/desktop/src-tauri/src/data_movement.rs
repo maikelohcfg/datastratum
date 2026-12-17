@@ -448,7 +448,11 @@ async fn review_relational(
                 || (from.same_physical_object(&to)
                     && review.source.engine == review.destination.engine)
             {
-                issues.push("Source and destination identify the same native table.".into());
+                issues.push(adapter::same_object_issue(
+                    &from.physical_identity,
+                    &to.physical_identity,
+                    "Source and destination identify the same native table.",
+                ));
             }
             review.source_columns = from.columns.iter().map(adapter::Column::info).collect();
             review.destination_columns = to.columns.iter().map(adapter::Column::info).collect();
@@ -615,9 +619,11 @@ async fn review_native(
                 ) || (review.request.source == review.request.destination
                     && pair.from.object == pair.to)
                 {
-                    review
-                        .issues
-                        .push("Source and destination identify the same native object.".into());
+                    review.issues.push(adapter::same_object_issue(
+                        &pair.from.physical_identity,
+                        &existing.physical_identity,
+                        "Source and destination identify the same native object.",
+                    ));
                 }
                 pair.existing = Some(existing);
             }

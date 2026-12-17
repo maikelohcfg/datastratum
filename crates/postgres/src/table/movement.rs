@@ -26,6 +26,13 @@ pub struct UpdateReference {
 
 const UPDATE_REFERENCE_ROWS: usize = 1024;
 
+/// Marks a physical identity built from the cluster's system identifier, which
+/// survives restarts. Earlier identities used the postmaster start time.
+pub const SYSTEM_IDENTITY: &str = "pg-system:";
+/// Marks the start-time identity of a role that may not run pg_control_system().
+/// Compared with a system identity, it cannot rule out the same table.
+pub const START_IDENTITY: &str = "pg-start:";
+
 impl Table {
     /// This check runs with a relation lock on the dedicated movement session.
     /// The physical identity is independent of roles and connection aliases.
@@ -75,19 +82,31 @@ impl Table {
             return Err(TableError::CatalogLimit);
         }
         let update_references = update_references(session, self.oid).await?;
+        let system = system_identifier(session).await?;
         // Tables without update actions keep the revision of earlier receipts.
         let references = if update_references.is_empty() {
             String::new()
         } else {
             format!("\n{update_references:?}")
         };
-        let physical = format!(
-            "{:x}",
-            Sha256::digest(format!(
-                "postgres:{start}:{}:{}",
-                self.database_oid, self.oid
-            ))
-        );
+        // A role that cannot run pg_control_system() keeps the start-time identity.
+        // It still identifies the server, but not across a restart.
+        let physical = match system {
+            Some(system) => format!(
+                "{SYSTEM_IDENTITY}{:x}",
+                Sha256::digest(format!(
+                    "postgres:system:{system}:{}:{}",
+                    self.database_oid, self.oid
+                ))
+            ),
+            None => format!(
+                "{START_IDENTITY}{:x}",
+                Sha256::digest(format!(
+                    "postgres:{start}:{}:{}",
+                    self.database_oid, self.oid
+                ))
+            ),
+        };
         let revision = format!(
             "{:x}",
             Sha256::digest(format!(
@@ -120,6 +139,33 @@ impl Table {
             write_blocker,
             update_references,
         })
+    }
+}
+
+/// The cluster's system identifier, unless the role may not read pg_control.
+async fn system_identifier(session: &mut Session) -> Result<Option<String>, TableError> {
+    let rows = catalog_rows(
+        session,
+        "SELECT pg_catalog.has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE')",
+        &[],
+        1,
+    )
+    .await?;
+    match rows.first().map(Vec::as_slice) {
+        Some([Value::Bool(true)]) => (),
+        Some([Value::Bool(false)]) => return Ok(None),
+        _ => return Err(TableError::Catalog),
+    }
+    let rows = catalog_rows(
+        session,
+        "SELECT system_identifier::pg_catalog.text FROM pg_catalog.pg_control_system()",
+        &[],
+        1,
+    )
+    .await?;
+    match rows.first().map(Vec::as_slice) {
+        Some([Value::Text(system)]) if !system.is_empty() => Ok(Some(system.clone())),
+        _ => Err(TableError::Catalog),
     }
 }
 
