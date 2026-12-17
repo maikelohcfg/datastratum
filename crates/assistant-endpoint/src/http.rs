@@ -49,7 +49,12 @@ pub(crate) async fn start(
         me: Default::default(),
     });
     let _ = shared.me.set(Arc::downgrade(&shared));
-    shared.restore().map_err(StartError::Io)?;
+    // The store may block; keep it off the caller's async thread.
+    let restoring = shared.clone();
+    tokio::task::spawn_blocking(move || restoring.restore())
+        .await
+        .map_err(|_| StartError::Io(std::io::Error::other("restore_failed")))?
+        .map_err(StartError::Io)?;
     let task = tokio::spawn(serve(listener, shared.clone(), peers));
     Ok(Endpoint {
         shared,

@@ -78,6 +78,13 @@ pub trait Store: Send + Sync + 'static {
     fn load(&self) -> io::Result<Vec<FamilyRecord>>;
     fn save(&self, record: &FamilyRecord) -> io::Result<()>;
     fn remove(&self, family: &str) -> io::Result<()>;
+    /// Make a revocation durable without touching the family's record, so it never
+    /// waits behind a slow save. After success, `load` must treat the family as revoked
+    /// and `save` must refuse a live record of it, until `remove` succeeds. Stores
+    /// without such a mark return an error, and the revoked marker is the only copy.
+    fn mark_revoked(&self, _family: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 #[derive(Default)]
@@ -86,9 +93,30 @@ pub struct MemoryStore {
     fail: std::sync::atomic::AtomicBool,
     fail_removals: std::sync::atomic::AtomicBool,
     save_delay: Mutex<Duration>,
+    marked: Mutex<std::collections::HashSet<String>>,
+    no_marks: std::sync::atomic::AtomicBool,
+    log: Mutex<Vec<(String, &'static str)>>,
 }
 impl MemoryStore {
-    /// Make later saves take this long, to exercise the write bound.
+    /// Every write that landed, in order: `live`, `revoked`, `removed` or `marked`.
+    pub fn writes(&self, family: &str) -> Vec<&'static str> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| id == family)
+            .map(|(_, w)| *w)
+            .collect()
+    }
+    /// Behave like a store without a revocation mark, so the revoked marker written
+    /// through the family's slot is the only copy.
+    pub fn without_marks(&self, without: bool) {
+        self.no_marks
+            .store(without, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// Make later saves of live records take this long, to exercise the write bound.
+    /// Revoked markers stay fast, so a revocation would overtake a slow save without
+    /// the family's write slot.
     pub fn delay_saves(&self, delay: Duration) {
         *self.save_delay.lock().unwrap() = delay;
     }
@@ -118,14 +146,19 @@ impl Store for MemoryStore {
     }
     fn save(&self, record: &FamilyRecord) -> io::Result<()> {
         let delay = *self.save_delay.lock().unwrap();
-        if !delay.is_zero() {
+        if !delay.is_zero() && !record.revoked {
             std::thread::sleep(delay);
         }
         self.check()?;
+        if !record.revoked && self.marked.lock().unwrap().contains(&record.id) {
+            return Err(io::Error::other("revoked"));
+        }
         self.records
             .lock()
             .unwrap()
             .insert(record.id.clone(), record.clone());
+        let kind = if record.revoked { "revoked" } else { "live" };
+        self.log.lock().unwrap().push((record.id.clone(), kind));
         Ok(())
     }
     fn remove(&self, family: &str) -> io::Result<()> {
@@ -134,6 +167,20 @@ impl Store for MemoryStore {
             return Err(io::Error::other("store_failed"));
         }
         self.records.lock().unwrap().remove(family);
+        self.marked.lock().unwrap().remove(family);
+        self.log.lock().unwrap().push((family.into(), "removed"));
+        Ok(())
+    }
+    fn mark_revoked(&self, family: &str) -> io::Result<()> {
+        if self.no_marks.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.check()?;
+        self.marked.lock().unwrap().insert(family.into());
+        self.log.lock().unwrap().push((family.into(), "marked"));
+        if let Some(r) = self.records.lock().unwrap().get_mut(family) {
+            r.revoked = true;
+        }
         Ok(())
     }
 }
@@ -253,9 +300,11 @@ pub(crate) struct State {
     pub unsaved_removals: HashSet<String>,
     /// Families whose durable revocation is being written.
     pub revoking: HashSet<String>,
-    /// Revocations whose last write failed, and whether a revoked marker was ever stored
-    /// (if not, a restart would restore the family).
-    pub revocation_failures: HashMap<String, bool>,
+    /// Revocations whose write failure was already reported.
+    pub revocation_failures: HashSet<String>,
+    /// Revoked in memory, with nothing durable yet: neither a mark, nor a marker, nor
+    /// the removal. A restart now would restore the family.
+    pub not_durable: HashSet<String>,
     pub stopped: bool,
 }
 
@@ -443,7 +492,7 @@ impl Shared {
                     .count(),
                 disabled: f.record.revoked,
                 removal_pending: s.unsaved_removals.contains(&f.record.id),
-                restart_restores: s.revocation_failures.get(&f.record.id) == Some(&false),
+                restart_restores: s.not_durable.contains(&f.record.id),
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -524,6 +573,10 @@ impl Shared {
         if persisted {
             // The revoked marker is saved before the removal, so a removal that fails
             // cannot bring the family back after a restart: restore drops revoked records.
+            // Until a mark, the marker or the removal is stored, a restart would.
+            if !already {
+                s.not_durable.insert(family.into());
+            }
             s.unsaved_removals.insert(family.into());
             after.revocations.push(family.into());
         } else {

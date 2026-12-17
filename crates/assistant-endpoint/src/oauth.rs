@@ -578,20 +578,24 @@ async fn refresh(shared: &Arc<Shared>, f: &[(String, String)]) -> Response<Body>
         Decision::Answer(r) => return r,
         Decision::Rotate(r) => r,
     };
-    let persisted = rotation.persisted;
-    if persisted {
-        if let Err(e) = shared
-            .write_held(held, &id, Op::Save(rotation.next.clone()))
+    // The slot stays held until the commit below, so the next refresh of this family
+    // decides against the committed record, never against one only the store holds.
+    let held = if rotation.persisted {
+        match shared
+            .write_keep(held, &id, Op::Save(rotation.next.clone()))
             .await
         {
-            if e != WriteError::TimedOut {
-                shared.broker.notify(Event::StoreFailed { family: id });
+            Ok(held) => held,
+            Err(e) => {
+                if e != WriteError::TimedOut {
+                    shared.broker.notify(Event::StoreFailed { family: id });
+                }
+                return unavailable();
             }
-            return unavailable();
         }
     } else {
-        drop(held);
-    }
+        held
+    };
     // Commit only if the family is still live and unchanged. A revocation meanwhile has
     // already ended it in memory; its durable write follows ours through the slot.
     let mut after = After::default();
@@ -611,6 +615,7 @@ async fn refresh(shared: &Arc<Shared>, f: &[(String, String)]) -> Response<Body>
             None
         }
     };
+    drop(held);
     after.run(shared);
     match response {
         Some(body) => ok(body),

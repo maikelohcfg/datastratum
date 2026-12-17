@@ -1176,7 +1176,10 @@ async fn a_failed_revocation_removal_does_not_return_after_restart() {
     let t = f.login(Trust::UntilRevoked).await;
     let family = f.endpoint.families()[0].id.clone();
     store.fail_removals(true);
-    assert!(f.endpoint.revoke_family(&family).await.is_err());
+    // The revocation is durable once marked; only the removal is still owed.
+    assert!(f.endpoint.revoke_family(&family).await.is_ok());
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.disabled && view.removal_pending && !view.restart_restores);
     // The record stays, but marked revoked before the removal was attempted.
     assert!(store.records().iter().all(|r| r.revoked));
     f.endpoint.stop().await;
@@ -1279,6 +1282,9 @@ async fn a_late_rotation_write_is_replaced_by_the_committed_record() {
 #[tokio::test]
 async fn a_revocation_during_a_late_write_lands_after_it() {
     let store = Arc::new(MemoryStore::default());
+    // Without a mark, only the family's write slot orders the revocation after the
+    // late save.
+    store.without_marks(true);
     let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
     let t = f.login(Trust::UntilRevoked).await;
     let family = f.endpoint.families()[0].id.clone();
@@ -1293,9 +1299,28 @@ async fn a_revocation_during_a_late_write_lands_after_it() {
     };
     let (r, revoked) = tokio::join!(refresh, revoke);
     assert_eq!(r.status, 503);
-    // Once the revocation is reported durable, the store never again holds a live
-    // record of the family, even for a moment: a crash then would restore it.
-    revoked.unwrap();
+    // Waiting for the slot is bounded, so the revocation may not be durable yet. Once
+    // the family view says it is, the store never again holds a live record of the
+    // family, even for a moment: a crash then would restore it.
+    if revoked.is_err() {
+        for _ in 0..300 {
+            if f.endpoint
+                .families()
+                .first()
+                .is_none_or(|v| !v.restart_restores)
+            {
+                break;
+            }
+            f.sweep().await;
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    assert!(
+        f.endpoint
+            .families()
+            .first()
+            .is_none_or(|v| !v.restart_restores)
+    );
     for _ in 0..70 {
         assert!(store.records().iter().all(|r| r.revoked));
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1314,6 +1339,10 @@ async fn a_revocation_during_a_late_write_lands_after_it() {
         g.refresh(&t.client, &t.refresh).await.json()["error"],
         "invalid_grant"
     );
+    // In the order the writes landed, no live save follows the revocation.
+    let writes = store.writes(&family);
+    let revoked = writes.iter().position(|w| *w == "revoked").unwrap();
+    assert!(!writes[revoked..].contains(&"live"), "{writes:?}");
 }
 
 #[tokio::test]
@@ -1423,4 +1452,61 @@ async fn an_unsaved_revocation_stays_disabled_and_visible_until_a_write_succeeds
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
     assert!(f.store.records().is_empty());
+}
+
+#[tokio::test]
+async fn a_revocation_is_durable_at_once_while_a_slow_write_holds_the_slot() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    store.delay_saves(Duration::from_millis(1500));
+    let refresh = f.refresh(&t.client, &t.refresh);
+    let revoke = async {
+        // The refresh's late save now holds the slot.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let revoked = f.endpoint.revoke_family(&family).await;
+        (revoked, started.elapsed())
+    };
+    let (r, (revoked, took)) = tokio::join!(refresh, revoke);
+    assert_eq!(r.status, 503);
+    // Durable through the mark without waiting for the slot, which is still held.
+    revoked.unwrap();
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.disabled && view.removal_pending && !view.restart_restores);
+    assert!(store.records().iter().all(|r| r.revoked));
+    store.delay_saves(Duration::ZERO);
+    until_store(&store, |r| r.is_empty()).await;
+    f.until_no_families().await;
+}
+
+#[tokio::test]
+async fn restart_restores_shows_from_the_decision_until_the_revocation_is_durable() {
+    let store = Arc::new(MemoryStore::default());
+    store.without_marks(true);
+    let f = fixture_with(slow_store_limits(), store.clone(), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    store.delay_saves(Duration::from_millis(1500));
+    let refresh = f.refresh(&t.client, &t.refresh);
+    let revoke = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let revoked = f.endpoint.revoke_family(&family).await;
+        (revoked, started.elapsed())
+    };
+    let (r, (revoked, took)) = tokio::join!(refresh, revoke);
+    assert_eq!(r.status, 503);
+    // Waiting for the slot is bounded: the operator learns it is not durable yet.
+    assert!(revoked.is_err());
+    assert!(took < Duration::from_millis(1000), "{took:?}");
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.disabled && view.restart_restores);
+    assert!(store.records().iter().any(|r| !r.revoked));
+    store.delay_saves(Duration::ZERO);
+    // The late write ends, the slot writes the revocation, and the warning clears.
+    until_store(&store, |r| r.is_empty()).await;
+    f.until_no_families().await;
 }

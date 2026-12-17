@@ -81,10 +81,21 @@ impl Shared {
         family: &str,
         op: Op,
     ) -> Result<(), WriteError> {
+        self.write_keep(held, family, op).await.map(drop)
+    }
+
+    /// As `write_held`, but a successful write hands the slot back, so the caller can
+    /// commit in memory before another write of the family starts.
+    pub(crate) async fn write_keep(
+        self: &Arc<Self>,
+        held: Held,
+        family: &str,
+        op: Op,
+    ) -> Result<Held, WriteError> {
         let store = self.store.clone();
         let mut task = tokio::task::spawn_blocking(move || apply(store.as_ref(), &op));
         match tokio::time::timeout(self.limits.store_timeout, &mut task).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => result.map(|()| held),
             Ok(Err(_)) => Err(WriteError::Failed { marked: false }),
             Err(_) => {
                 self.broker.notify(Event::StoreFailed {
@@ -135,10 +146,38 @@ impl Shared {
         }
     }
 
-    /// Make an in-memory revocation durable. Returns once it is written, failed or
-    /// exceeded the bound; a failed one stays queued and is retried by the sweep.
+    /// Write the store's revocation mark, without waiting for the family's slot. True
+    /// when the store confirms it within the bound.
+    async fn mark(self: &Arc<Self>, family: &str) -> bool {
+        let store = self.store.clone();
+        let id = family.to_owned();
+        let task = tokio::task::spawn_blocking(move || store.mark_revoked(&id));
+        let marked = matches!(
+            tokio::time::timeout(self.limits.store_timeout, task).await,
+            Ok(Ok(Ok(())))
+        );
+        if marked {
+            self.lock().not_durable.remove(family);
+        }
+        marked
+    }
+
+    /// Make an in-memory revocation durable. Returns once it is durable (marked, or
+    /// written through the slot), failed or exceeded the bound. Waiting for the slot is
+    /// bounded too; a revocation that is not yet removed stays queued and is retried by
+    /// the sweep.
     pub(crate) async fn persist_revocation(self: &Arc<Self>, family: &str) -> io::Result<()> {
-        let held = self.hold(family).await;
+        let needs_mark = self.lock().not_durable.contains(family);
+        let marked = needs_mark && self.mark(family).await;
+        let Ok(held) = tokio::time::timeout(self.limits.store_timeout, self.hold(family)).await
+        else {
+            self.revocation_written(family, Err(WriteError::TimedOut));
+            return if marked || !self.lock().not_durable.contains(family) {
+                Ok(())
+            } else {
+                Err(io::Error::other("revocation_not_saved"))
+            };
+        };
         let marker = {
             let s = self.lock();
             match s.families.get(family) {
@@ -164,6 +203,10 @@ impl Shared {
         if result != Err(WriteError::TimedOut) {
             self.revocation_written(family, result);
         }
+        if failed && (marked || !self.lock().not_durable.contains(family)) {
+            // Durable already; only the removal is retried.
+            return Ok(());
+        }
         if failed {
             Err(io::Error::other("revocation_not_saved"))
         } else {
@@ -180,24 +223,24 @@ impl Shared {
                 Ok(()) => {
                     s.unsaved_removals.remove(family);
                     s.revocation_failures.remove(family);
+                    s.not_durable.remove(family);
                     if s.families.get(family).is_none_or(|f| f.record.revoked) {
                         s.families.remove(family);
                     }
                 }
                 Err(e) => {
                     s.unsaved_removals.insert(family.into());
-                    // Once a revoked marker is stored the revocation survives a restart,
-                    // even if later attempts fail. Report each state once, not on every
-                    // retry; the family view shows it until a write succeeds.
-                    let marked = matches!(e, WriteError::Failed { marked: true });
-                    let first = !s.revocation_failures.contains_key(family);
-                    let durable = s.revocation_failures.entry(family.into()).or_insert(false);
-                    *durable |= marked;
-                    if first {
+                    // Once a mark or revoked marker is stored the revocation survives a
+                    // restart, even if later attempts fail. Report each failure once, not
+                    // on every retry; the family view shows it until a write succeeds.
+                    if matches!(e, WriteError::Failed { marked: true }) {
+                        s.not_durable.remove(family);
+                    }
+                    if s.revocation_failures.insert(family.into()) {
                         events.push(Event::StoreFailed {
                             family: family.into(),
                         });
-                        if !*durable {
+                        if s.not_durable.contains(family) {
                             events.push(Event::RevocationNotDurable {
                                 family: family.into(),
                             });
