@@ -1,0 +1,154 @@
+# ADR-027 · Trusted assistants
+
+Proposed December 16, 2026. Stage 2 is blocked until the architect and an independent security reviewer accept this record. This decision amends [ADR-011](0011-external-mcp-pairing.md), [ADR-024](0024-ai-integrations.md) and [ADR-025](0025-assistant-grant-lifetime.md) for standard MCP clients that support authorization over Streamable HTTP.
+
+## Context
+
+Each conversation in a stock client starts a new STDIO companion with a fresh bridge key. The desktop cannot tell that process from any other process of the same OS user, so the operator pairs it again with a six-digit code. The signing-key extension of ADR-011 would let a client prove a lasting identity, but no stock client implements it. Remembered database approvals (ADR-025) are therefore unreachable for stock clients.
+
+The maintainer approved trusted assistants on one condition: this part merges only after an independent security review passes it. The record is written for a hostile audit.
+
+## Decision
+
+1. DataStratum adds an optional **assistant endpoint**: an MCP server over Streamable HTTP on `127.0.0.1`, protected by an OAuth 2.1 authorization server that runs in the desktop. It is off until the operator enables it.
+2. A client registers itself with Dynamic Client Registration and obtains tokens with the authorization code flow, PKCE S256 and the `resource` parameter. The client stores the credential. DataStratum stores only SHA-256 hashes of tokens.
+3. The operator approves every authorization inside DataStratum and chooses one of: **this session only**, **remember for 24 hours**, **remember until revoked**. The approval is bound to the token family it issues. It is never bound to a client name, path, process ID or the shared companion identity.
+4. Trust only identifies the assistant. It grants no database access. Database shares keep their own review, limits and durations (ADR-024, ADR-025).
+5. Every accepted TCP connection must come from a process running as the desktop's OS user. On a platform without verified evidence for that check, the endpoint stays unavailable.
+6. The STDIO companion and six-digit pairing remain for clients without HTTP authorization support, for example Claude Desktop. Option B below is not adopted.
+
+## Evidence from the prototypes
+
+Two throwaway prototypes ran against the installed Codex CLI 0.159.2 (`codex-cli 0.159.2`, macOS arm64, Darwin 27.3) with an isolated temporary `CODEX_HOME`, `mcp_oauth_credentials_store="file"` and a loopback model URL. No model request was made. Tool calls used `codex app-server --stdio` with `mcpServer/tool/call`. Logs recorded only 12-character SHA-256 prefixes of tokens, codes and verifiers. The prototype sources and logs are kept outside the repository with the session notes.
+
+### Option A: OAuth on a loopback HTTP endpoint
+
+| Behaviour | Observed |
+|---|---|
+| Discovery | Codex first sends an unauthenticated `GET /mcp` with `MCP-Protocol-Version: 2024-11-05`. On 401 it reads the `resource_metadata` URL, then the path-based protected resource metadata, then `/.well-known/oauth-authorization-server`. |
+| `codex mcp add --url` | Probes the server and starts the OAuth login immediately when it detects authorization. In the first run this opened the default browser. Use `codex mcp login NAME --no-browser` for unattended tests. |
+| Registration | With `client_id_metadata_document_supported` advertised, `auto` chose a Client ID Metadata Document: `client_id=https://chatgpt.com/oauth/codex/…/client.json`. Validating it would require DataStratum to fetch an OpenAI URL. Without that flag, `auto` used DCR. The DCR request declared `token_endpoint_auth_method: none`, `application_type: native`, grant types `authorization_code` and `refresh_token`, and one redirect URI `http://127.0.0.1:<random port>/callback/<fixed path>`. The callback port differed per login. |
+| Authorization request | `response_type=code`, `state`, `code_challenge_method=S256`, the scope from the `WWW-Authenticate` challenge, and `resource=http://127.0.0.1:<port>/mcp`. The token and refresh requests also carried `resource`. No `Authorization` header was sent to the token endpoint. |
+| Requests | No `Origin` header on any request. `User-Agent: codex-mcp-client/0.159.2`. `Accept: text/event-stream, application/json`. The `initialize` body asked for `2025-06-18` and later headers carried the negotiated `2025-11-25`. Codex opened a `GET` stream after initialization and accepted 405. |
+| Sessions | Each Codex thread opened its own MCP session. Two threads in one app-server process held two sessions concurrently with one token. Codex sent `DELETE` with the session ID when a thread or process closed. |
+| Refresh | Codex refreshed proactively from the stored `expires_at`. With a 4-second access token it refreshed before nearly every request, so short lifetimes multiply refreshes. After a server-side expiry it received 401, refreshed once and retried the call transparently. |
+| Session loss | After the server forgot a session and returned 404, Codex sent a new `initialize` and retried. Revoking one MCP session therefore does not stop the assistant from opening another. |
+| Restart | A new app-server process reused the stored tokens with no prompt. |
+| Two processes, one credential store | Both processes refreshed concurrently with the same refresh token. Strict reuse detection revoked the family and both processes lost access. Codex did not coordinate the refresh across processes in file mode. With a 30-second replay window that returns the identical successor pair, both processes continued. |
+| Revocation | A tool call in progress during revocation received the server's error. Later calls returned `Authentication required` with the `WWW-Authenticate` value in `_meta`. A new thread reported `authStatus: notLoggedIn`. Recovery needs `codex mcp login`. |
+| Credential storage | File mode wrote `CODEX_HOME/.credentials.json` with mode 0600, keyed by server name and a URL digest, holding the issuer, client ID, access token, expiry, refresh token and scopes. With a server in a trusted project's `.codex/config.toml`, the tokens still went to `CODEX_HOME`. The project file held only the URL. The default `auto` store (OS keyring when available) was not exercised to keep the maintainer's keychain untouched. |
+| Port squatting | A different process bound the configured port while the prototype was stopped. Codex sent it the access token, initialized a session, listed its tools, sent a tool call and then sent the **refresh token** to the token endpoint named in the squatter's own metadata. |
+| Browser and rebinding probes | `Origin` present: 403. Wrong `Host`: 421. CORS preflight: no CORS headers. A cross-origin `POST /register`: 403. A 70 KB body: 413. |
+| Peer owner | A per-request `lsof -u <uid>` lookup of the client's source port found a same-user owner for every Codex, login and test request, in 75–612 ms. That is proof of feasibility only. Production needs a native lookup per connection. A connection from another OS user was not exercised; this Mac has no second test account. |
+
+### Option B: STDIO companion with a per-installation secret
+
+The prototype desktop listened on a Unix socket in a 0700 directory and checked `getpeereid`. It stored the SHA-256 of a per-installation secret. Setup placed the secret in the client's server entry as `env.DS_INSTALL_SECRET`. The companion presented it over the verified socket.
+
+| Behaviour | Observed |
+|---|---|
+| Sessions | Codex started one companion process per thread. Each process held its own socket, so results could not cross between sessions. |
+| Restart | A new Codex process presented the same secret and was recognized. |
+| Display | `codex mcp list` and `codex mcp get` masked the value as `*****`. |
+| Project install | In a trusted project, `.codex/config.toml` contained the secret. `git status` listed it as untracked and `git add -A -n` would stage it. An untrusted project ignored the entry. |
+| Impostor | A separate same-user script read the Codex configuration, launched the companion with the same environment and was accepted as the trusted installation. |
+
+**What proves possession in Option B.** The desktop can only verify that the peer runs as the same OS user and knows the secret. The secret must reach the companion from something the client launches. In the client configuration it is a static bearer value in a file that users sync with dotfiles and, for a project install, commit. If the companion instead reads a DataStratum-owned file or keychain item, any process that can launch the companion presents it. That is the shared bridge identity this work must not trust. Rotation requires rewriting the client's configuration. A copied secret gives no sign of theft.
+
+## Comparison
+
+| Concern | A: OAuth on loopback HTTP | B: STDIO companion and provisioned secret |
+|---|---|---|
+| Where the secret lives | The client's credential store: OS keyring by default for Codex, otherwise a 0600 file in the client home. The server keeps hashes. | The client's configuration file, or a file any launcher can use. The server keeps a hash. |
+| Other processes of the same OS user | Can read the stored tokens or debug the client. Inside the ADR-011 boundary. | Can read the configuration or launch the companion. Inside the same boundary. Demonstrated. |
+| Other OS users | Can bind the port while DataStratum is not listening and harvest tokens and tool traffic (demonstrated with a same-user stand-in). They cannot use stolen tokens because every connection must come from the desktop's user. They can feed false tool results to the assistant. | Cannot reach the 0700 socket directory or the 0600 socket. |
+| Web pages | Can reach the port. Host and Origin checks, no CORS, bearer-only authentication and unguessable client IDs block them. | Not reachable. |
+| DNS rebinding | Exact `Host` check and the literal `127.0.0.1` URL. | Not applicable. |
+| Synced or committed configuration | Holds a URL only. A committed project file discloses an installation-specific port. | Holds the secret. A project install puts it in the repository. |
+| Theft detection and rotation | Short access tokens, rotating refresh tokens, reuse detection. | None without rewriting client configuration. |
+| Revocation | Server-side, immediate. The client must log in again. | Server-side, immediate. Setup must replace the secret. |
+| Reliability | Needs a stable port. Concurrent refresh from several processes needs a replay window. Login opens a browser. | Unchanged companion lifecycle. No port, no browser. |
+| Cross-platform | One TCP code path. The peer-owner check is separate native work on macOS, Linux and Windows. | Existing Unix socket and named pipe code. |
+| Other clients | Only Codex was exercised. Any client that implements MCP authorization over HTTP can use it; which ones do must be checked per client. Clients limited to local STDIO servers, such as Claude Desktop, keep pairing. | Any STDIO client with environment variables. |
+| Effort | Large: HTTP server, authorization server, session routing, persistence, native peer checks, desktop review. | Small. |
+
+Option A is adopted. Option B would make a configuration file the trust anchor. That file is shared in exactly the ways the rules forbid, it cannot rotate, and a project install would commit it. Option A keeps the secret in a store built for secrets and adds rotation and theft detection. Its real cost is a TCP surface reachable by other OS users. The peer-owner requirement keeps the OS account as the trust boundary for every action against DataStratum. What remains is the residual risk below.
+
+## Trust rules
+
+### Enabling the endpoint
+
+- The endpoint is off by default. Enabling it is an explicit operator action in DataStratum settings. Disabling it closes the listener, ends every HTTP session and cancels in-flight work. Stored trust stays revocable while the endpoint is off.
+- On first enable, DataStratum picks a random port in the dynamic range and keeps it for the installation. The resource URL is `http://127.0.0.1:<port>/mcp`. Changing the port invalidates every token, because their audience includes the port.
+- Bind only `127.0.0.1`. Never `0.0.0.0`, `::` or a name. If the port is in use at startup, keep the endpoint unavailable and tell the operator that another program holds the assistant port.
+- Setup offers **all projects** (the client's user configuration) or **only the current trusted project** (its project configuration), with the preview and confirmation rules of ADR-024. The entry contains only the URL. The preview says that a project file names this installation's port and should not be committed. Setup never runs the client's login command. It shows it.
+
+### Every connection and request
+
+- Before reading a request, look up the owner of the peer socket and close the connection unless it runs as the desktop's OS user. Linux: socket diagnostics or `/proc/net/tcp` UID. macOS: enumerate the current user's processes with `libproc` for a socket with the matching address pair; a process of another user cannot be inspected without privilege, so no match means reject. Windows: `GetExtendedTcpTable` owning PID, then its token's user SID. Cache the result per connection. A lookup failure rejects.
+- `Host` must equal `127.0.0.1:<port>`, otherwise 421. Any `Origin` header is rejected with 403. Send no CORS headers. `OPTIONS` returns 405.
+- Limits: 8 KiB of request headers, 256 KiB request body, 512 KiB response body, 32 connections, 5 seconds to receive headers, 60 seconds idle keep-alive.
+- Tokens are accepted only in the `Authorization` header and the token endpoint body. Never in a query string. Never log a token, code, verifier, `state`, session ID or query string. Responses carry `Cache-Control: no-store`.
+
+### Authorization server
+
+- Publish protected resource metadata at both well-known paths and authorization server metadata (RFC 8414) with `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]` and a `registration_endpoint`. Do not advertise Client ID Metadata Documents. Fetching a client's metadata from its vendor would disclose this installation and authenticates nothing for a loopback redirect.
+- DCR accepts only public native clients with one to four `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…` redirect URIs. Issue a random client ID. The `client_name` is an unverified label everywhere it appears. Keep at most 64 registrations that have no trust. Discard them after 10 minutes unused.
+- `GET /authorize` requires a registered client ID, an exactly matching redirect URI, `response_type=code`, an S256 challenge and `resource` equal to the resource URL. It never redirects to an unregistered URI. It answers with a static page: no script, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and `X-Frame-Options: DENY`. The page shows a short verification code and refreshes itself without script until the operator decides. At most four authorization requests wait at a time, for five minutes each.
+- The operator's review in DataStratum shows the same code, the unverified name, the redirect port, and the three trust choices with Deny as the default. Only matching the code and choosing a trust level approves. Approval returns a 302 to the redirect URI with a one-use code bound to the client, redirect URI, challenge and resource, valid for 60 seconds, plus `state` and `iss`.
+- Tokens are 256-bit random values. Store their SHA-256 hashes in the private registration store with the family ID, client ID, resource, trust level and deadlines. Access tokens last 15 minutes. Every refresh rotates the refresh token. Reusing a superseded refresh token revokes the family, except an identical request within 30 seconds of the rotation, which receives the same successor pair. That pair is kept only in memory for those 30 seconds. A refresh never extends a trust deadline.
+
+### Trust levels
+
+| Choice | Ends when |
+|---|---|
+| This session only | The first MCP session opened with the family ends (DELETE, idle timeout, endpoint disabled or desktop exit), or revocation. A later conversation needs a new login. |
+| Remember for 24 hours | 24 hours after approval, measured by both elapsed and wall time, or revocation. |
+| Remember until revoked | Revocation, or the endpoint's port change. |
+
+The trust record is bound to the token family, not to a client label, client ID, process or path. A new login from the same client creates a separate family that needs its own approval.
+
+### Sessions and results
+
+- Each `initialize` creates a new MCP session with a random 192-bit ID and a separate desktop broker session: its own handles, grants, pending approvals, results and audit identity, exactly as one STDIO companion has today. The broker learns the family from the listener in process, never from client-supplied data.
+- A session ID is valid only with a live token of the same family. Otherwise answer 404. The session ID is not an authenticator; the bearer token is checked on every request.
+- The endpoint returns each response in the body of the POST that carried its request, as `application/json`. It opens no server-to-client stream (`GET /mcp` returns 405) and sends no server-initiated requests. A result can only reach the connection that presented the session ID and a valid token of its family.
+- For trusted families, the `opened` rule in `apps/desktop/src-tauri/src/mcp_clients.rs` that allows one session per remembered assistant is replaced by these per-session brokers. Several sessions of one assistant may run at once. The rule stays for the STDIO signing-key path.
+- A database approval belongs to the session where the operator granted it. Making an approval available to every session of the assistant is a separate, explicit choice on that approval. Remembered approvals return to a new session only through the ADR-025 restore checks.
+
+### Revocation, expiry and restart
+
+- **Revoke one session**: end its broker session, cancel its in-flight work, withhold undelivered results and answer 404. The other sessions continue. The client may open a fresh session; it starts with no database grants.
+- **Revoke trust**: mark the family revoked under the authority lock, invalidate its tokens, end every session and cancel in-flight work before any further delivery. Later requests receive 401 `invalid_token`.
+- Expiry of a timed database grant ends that access. Trust remains. Expiry of a trust level behaves like revocation of trust.
+- After a desktop restart, no session survives. Clients reconnect with stored tokens and open new sessions. Remembered approvals return only after ADR-025 verification. A changed saved profile revision, database login or native connection identity requires a new review.
+- A failed durable write of a revocation disables the family in memory and queues a retry before any further access, as ADR-025 requires.
+
+## Threat analysis
+
+| Threat | Control | Residual risk |
+|---|---|---|
+| Malware running as the same OS user | None beyond ADR-011: such software can read the client's tokens or drive the client. | Accepted, as in ADR-011. Revoke trust if the account is compromised. |
+| Another OS user connects to the endpoint | Peer-owner check on every connection. | Depends on the native check per platform. Unavailable where unproven. |
+| Another OS user squats the port while DataStratum is closed | Stolen tokens fail the peer-owner check. Startup refuses a taken port and warns. | The squatter sees tool requests and the client's tokens and can return false tool results to the assistant. Demonstrated. On shared multi-user machines, keep the endpoint off and use STDIO pairing. |
+| Web page sends requests to the port | Origin and Host checks, no CORS, no cookies, bearer tokens only, random client IDs, no script on the authorization page. | A page can navigate a browser to `/authorize` with a guessed client ID; it fails. |
+| DNS rebinding | Exact Host match. | None identified. |
+| Consent phishing by a rogue local client | The review shows the browser's verification code and marks the name unverified. Bounded pending requests. Deny is the default. | An operator who approves an unknown request trusts that client. |
+| Authorization code interception | PKCE S256, exact redirect match, 60-second one-use code, `resource` binding. | None identified. |
+| Token replay against another resource | Audience is the exact resource URL. No other tokens accepted. No token passthrough. | None identified. |
+| Refresh token theft | Rotation and reuse detection revoke the family. | A thief who uses the old token within 30 seconds of a legitimate rotation receives the same pair as the client; detection follows on the next divergence. |
+| Session hijacking or cross-session results | Session ID bound to family; token on every request; responses only on the requesting POST; separate broker per session. | None identified. |
+| Synced or committed configuration | Only the URL is written. | Port disclosure. |
+| Logs and URLs | No tokens in URLs. No secrets or query strings in logs. | The authorization code passes through the client's loopback redirect, as OAuth requires. |
+| Resource exhaustion | Connection, header, body, registration and pending-review limits. | A same-user process can still keep the endpoint busy. |
+
+## Verification for stage 2
+
+Exercise the installed Codex CLI with an isolated `CODEX_HOME` and a loopback model URL through `codex mcp login --no-browser` and `codex app-server`. Cover registration, each trust level, two threads with separate database grants, two processes refreshing at once, refresh reuse outside the window, revoking one session, revoking trust during a running query, desktop restart, a changed database login, an occupied port, Host and Origin rejection and oversized requests. Prove the peer-owner check on each platform it is enabled for, including a connection from a second OS user. A Linux container with two users can provide that evidence. Record which platforms and clients were not exercised.
+
+## Alternatives
+
+- **Option B**, a provisioned secret for the STDIO companion, is rejected for the reasons above.
+- **Client ID Metadata Documents** would require fetching the client vendor's URL and authenticate nothing for loopback redirects.
+- **A static bearer token** in `bearer_token_env_var` or `http_headers` has the weaknesses of Option B over a TCP surface.
+- **Waiting for clients to adopt the signing-key extension** keeps the current friction indefinitely. The extension remains supported.
