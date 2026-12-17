@@ -1,15 +1,61 @@
 name: Native desktop
 
-on: [push, pull_request, workflow_dispatch]
+# Builds, installs and launches the packages on every platform. It runs for
+# pull requests and for pushes to main, but not twice for the same change, and
+# a newer push to a pull request cancels the older run. A change that touches
+# only Markdown or GitHub community files skips the package builds; the
+# "Native desktop result" job reports the outcome either way, so require that
+# job in branch protection rather than the individual platform jobs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 
 # Pull requests from forks run here with a read-only token and no secrets.
 # Keep it that way: no pull_request_target, no secrets, no write permissions.
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    name: Decide whether packages are needed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # list the pull request's changed files
+    outputs:
+      package: ${{ steps.scope.outputs.package }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: List the changed files
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # Pushes to main and manual runs always build, so every main commit
+          # has package evidence.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "package=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename' > "$RUNNER_TEMP/changed" ||
+            : > "$RUNNER_TEMP/changed"
+          python3 scripts/ci/changed-scope.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+
   package:
     name: Package and launch on ${{ matrix.os }}
+    needs: scope
+    if: needs.scope.outputs.package == 'true'
     runs-on: ${{ matrix.os }}
     # Linux also runs Chromium, the desktop host suite and the live database checks.
     timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 105 || 60 }}
@@ -36,7 +82,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
           package-manager-cache: false
@@ -57,7 +103,9 @@ jobs:
           rustc --version --verbose
           pnpm tauri info
       - name: Build the native package
-        run: pnpm tauri build --ci --bundles ${{ matrix.bundles }} -- --locked
+        env:
+          BUNDLES: ${{ matrix.bundles }}
+        run: pnpm tauri build --ci --bundles "$BUNDLES" -- --locked
       - name: Exercise workbench navigation and profile interactions in Chromium
         if: runner.os == 'Linux'
         run: |
@@ -123,9 +171,11 @@ jobs:
           python scripts/release/installed_sidecars.py $destination
       - name: Exercise the Windows protected credential dialog
         if: runner.os == 'Windows'
+        shell: pwsh
         run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
       - name: Verify Windows profile permissions, output publication, and SSH ownership
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           cargo test --release --locked -p datastratum-profiles -p datastratum-plugin-host
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -167,3 +217,20 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
+
+  result:
+    name: Native desktop result
+    needs: [scope, package]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report the package builds
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          PACKAGE: ${{ needs.package.result }}
+        run: |
+          echo "Scope: $SCOPE. Package builds: $PACKAGE."
+          # "skipped" means a documentation-only change; anything else must succeed.
+          [ "$SCOPE" = success ] && { [ "$PACKAGE" = success ] || [ "$PACKAGE" = skipped ]; }
