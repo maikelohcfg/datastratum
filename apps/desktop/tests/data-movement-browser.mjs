@@ -238,6 +238,17 @@ function mappingButton(copy, table) {
   return action("Edit").or(action("Hide"));
 }
 
+// The panel measures itself after a resize, so give the layout a moment to settle.
+const fitsWidth = panel => panel.evaluate(node => new Promise((resolve, reject) => {
+  const started = performance.now();
+  const check = () => {
+    if (node.scrollWidth <= node.clientWidth + 1) resolve();
+    else if (performance.now() - started > 3_000) reject(new Error(`The panel is ${node.scrollWidth}px wide in ${node.clientWidth}px`));
+    else requestAnimationFrame(check);
+  };
+  check();
+}));
+
 async function checkSavedSetup(page, copy, button) {
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
@@ -278,7 +289,7 @@ async function checkSavedSetup(page, copy, button) {
   await copy.getByText("1 of 4 tables changed since saving").waitFor();
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 740 });
-  assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  await fitsWidth(copy);
   await page.setViewportSize(viewport);
   const pair = name => mappingButton(copy, `public.${name}`);
   assert.equal(await pair("items").count(), 0);
@@ -805,7 +816,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     await page.setViewportSize({ width: 795, height: 600 });
     await page.emulateMedia({ colorScheme: "dark" });
     await page.waitForFunction(() => document.documentElement.dataset.appearance === "dark");
-    assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await fitsWidth(copy);
     await button("Approve transfer…", copy).click();
     const dialog = page.getByRole("dialog");
     assert.equal(await button("Back to review", dialog).evaluate(node => node === document.activeElement), true);
@@ -831,7 +842,7 @@ export async function verifyDataMovement(browser, origin, watch) {
     assert.deepEqual(attempt.tables.find(table => table.source.name === "invoices").matchColumns, ["account_id"]);
     assert.notEqual(attempt.source.workspaceId, attempt.destination.workspaceId);
     await page.setViewportSize({ width: 795, height: 600 });
-    assert.ok(await copy.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await fitsWidth(copy);
 
     await checkSavedSetup(page, copy, button);
     await page.reload();
