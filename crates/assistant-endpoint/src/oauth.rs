@@ -458,6 +458,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
                 record,
                 consumed: false,
                 successor: None,
+                replaced: Vec::new(),
                 persisted,
             },
         );
@@ -520,10 +521,15 @@ fn refresh(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
         } else {
             // A superseded token. A client refreshes once per conversation, so several
             // conversations and processes can rotate in a burst and present a token a few
-            // rotations old. Within the window after the latest rotation, every recent
-            // token receives the latest successor unchanged.
+            // rotations old. A token replaced less than the window ago receives the latest
+            // successor unchanged; the window runs from that token's own replacement, never
+            // from a later rotation.
+            let recent = f
+                .replaced
+                .iter()
+                .any(|(d, at)| *d == digest && now < *at + shared.limits.refresh_grace);
             match &f.successor {
-                Some((body, at)) if now < *at + shared.limits.refresh_grace => {
+                Some((body, _)) if recent => {
                     after.events.push(Event::TokenRefresh {
                         family: Some(id.clone()),
                         outcome: "replayed",
@@ -587,6 +593,10 @@ fn rotate(
     let body = token_response(shared, &next, &access, &refresh);
     f.record = next.clone();
     f.successor = Some((body.clone(), now));
+    f.replaced.push((before.refresh, now));
+    if f.replaced.len() > SUPERSEDED {
+        f.replaced.drain(..f.replaced.len() - SUPERSEDED);
+    }
     s.access.retain(|_, v| v != id);
     s.refresh.retain(|_, v| v != id);
     index(s, &next);

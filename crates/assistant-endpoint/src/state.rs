@@ -191,6 +191,10 @@ pub(crate) struct Family {
     pub consumed: bool,
     /// The response for the latest rotation, kept in memory for the replay window only.
     pub successor: Option<(String, Duration)>,
+    /// Refresh token digests superseded in this process, each with the monotonic time it
+    /// was replaced. A superseded token is replayed only within the window after its own
+    /// replacement. Memory only: after a restart every superseded token is reuse.
+    pub replaced: Vec<(String, Duration)>,
     pub persisted: bool,
 }
 pub(crate) struct Session {
@@ -281,6 +285,7 @@ impl Shared {
                     deadline: None,
                     consumed: false,
                     successor: None,
+                    replaced: Vec::new(),
                     persisted: true,
                 },
             );
@@ -429,6 +434,7 @@ impl Shared {
         let already = f.record.revoked;
         f.record.revoked = true;
         f.successor = None;
+        f.replaced.clear();
         let persisted = f.persisted;
         s.access.retain(|_, v| v != family);
         s.refresh.retain(|_, v| v != family);
@@ -533,6 +539,8 @@ impl Shared {
                 {
                     f.successor = None;
                 }
+                f.replaced
+                    .retain(|(_, at)| now < *at + limits.refresh_grace);
             }
             for id in s.unsaved_removals.clone() {
                 if self.store.remove(&id).is_ok() {

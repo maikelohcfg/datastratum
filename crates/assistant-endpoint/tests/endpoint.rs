@@ -1055,3 +1055,35 @@ async fn a_burst_of_rotations_replays_the_latest_successor() {
     );
     assert!(f.endpoint.families().is_empty());
 }
+
+#[tokio::test]
+async fn an_old_listed_token_after_a_new_rotation_revokes() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    // The original token is replaced now and stays in the recent list.
+    let r1 = f.refresh(&t.client, &t.refresh).await.json();
+    f.clock.advance(Duration::from_secs(60));
+    // A legitimate rotation a minute later opens a window for r1's token only.
+    let r2 = f
+        .refresh(&t.client, r1["refresh_token"].as_str().unwrap())
+        .await
+        .json();
+    assert!(r2["refresh_token"].is_string());
+    // The original token, replaced a minute ago, arrives just after that rotation.
+    let stolen = f.refresh(&t.client, &t.refresh).await;
+    assert_eq!(stolen.json()["error"], "invalid_grant");
+    assert!(f.endpoint.families().is_empty());
+    let events = f.broker.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TokenRefresh {
+            outcome: "reuse",
+            ..
+        }
+    )));
+    // Nothing issued to anyone in that family works any more.
+    let live = f
+        .refresh(&t.client, r2["refresh_token"].as_str().unwrap())
+        .await;
+    assert_eq!(live.json()["error"], "invalid_grant");
+}
