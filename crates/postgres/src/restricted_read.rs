@@ -443,25 +443,48 @@ pub fn screen(sql: &str) -> Result<()> {
 }
 
 /// The approved tables of an elevated statement, by name and by the OID that
-/// the checks observed while this transaction held all of them.
+/// the checks observed while this transaction held all of them, and the
+/// qualified names that must be their columns.
 struct Approved {
     relations: Vec<approved::Relation>,
+    columns: Vec<approved::ColumnRef>,
     oids: Vec<u32>,
 }
 
 impl Approved {
-    async fn observe(tx: &Transaction<'_>, relations: &[approved::Relation]) -> Result<Vec<u32>> {
+    async fn observe(
+        tx: &Transaction<'_>,
+        relations: &[approved::Relation],
+        columns: &[approved::ColumnRef],
+    ) -> Result<Vec<u32>> {
         let (schemas, names): (Vec<&str>, Vec<&str>) = relations
             .iter()
             .map(|r| (r.schema.as_str(), r.name.as_str()))
             .unzip();
+        let column_schemas: Vec<&str> =
+            columns.iter().map(|c| c.relation.schema.as_str()).collect();
+        let column_tables: Vec<&str> = columns.iter().map(|c| c.relation.name.as_str()).collect();
+        let column_names: Vec<&str> = columns.iter().map(|c| c.column.as_str()).collect();
         let row = tx
-            .query_one(APPROVED_RELATIONS, &[&schemas, &names])
+            .query_one(
+                APPROVED_RELATIONS,
+                &[
+                    &schemas,
+                    &names,
+                    &column_schemas,
+                    &column_tables,
+                    &column_names,
+                ],
+            )
             .await
             .map_err(refused)?;
         let (oids, approved, alone): (Vec<u32>, bool, bool) = (row.get(0), row.get(1), row.get(2));
         if oids.len() != relations.len() || !approved || !alone {
             return Err(approved::unsupported());
+        }
+        let missing: Option<i64> = row.get(3);
+        if let Some(column) = missing.and_then(|i| columns.get(usize::try_from(i - 1).ok()?)) {
+            return Err(approved::not_a_column(&column.written));
         }
         Ok(oids)
     }
@@ -469,7 +492,7 @@ impl Approved {
     /// Planning may evaluate functions of the tables' indexes and statistics.
     /// Planning must have used exactly the checked tables, still unchanged.
     async fn confirm(&self, tx: &Transaction<'_>) -> Result<()> {
-        match Self::observe(tx, &self.relations).await {
+        match Self::observe(tx, &self.relations, &self.columns).await {
             Ok(oids) if oids == self.oids => Ok(()),
             Ok(_)
             | Err(RestrictedReadError {
@@ -536,9 +559,10 @@ async fn checked_sql<'a>(
         .await
         .map_err(refused)?;
     }
-    let oids = Approved::observe(tx, &select.relations).await?;
+    let oids = Approved::observe(tx, &select.relations, &select.columns).await?;
     let approved = Approved {
         relations: select.relations,
+        columns: select.columns,
         oids,
     };
     Ok((std::borrow::Cow::Owned(select.sql), Some(approved)))

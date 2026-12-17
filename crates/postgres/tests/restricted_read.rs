@@ -1,6 +1,7 @@
 //! Native refusals of the restricted read service against the development fixture.
 //!
-//! Start it with `python3 scripts/fixtures/manage.py up --profile core`, then run
+//! Start and seed it with `python3 scripts/fixtures/manage.py up --profile core`
+//! and `python3 scripts/fixtures/manage.py seed --size small`, then run
 //! `cargo test -p datastratum-postgres --features fixtures --test restricted_read -- --ignored`.
 use datastratum_core::{
     RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedTruncation, Value,
@@ -986,6 +987,47 @@ async fn approved_superuser_reads_use_native_relation_bindings() {
             "{sql}: {error:?}"
         );
     }
+    // Attribute notation would call row_to_json(t) and to_jsonb(t).
+    for sql in [
+        "SELECT t.row_to_json, t.to_jsonb FROM orders t",
+        "SELECT t.id FROM orders t WHERE t.row_to_json IS NOT NULL",
+        "SELECT orders.to_jsonb FROM public.orders",
+        "SELECT public.orders.row_to_json FROM orders",
+        "SELECT a.category FROM rr_approved_items a ORDER BY a.to_json",
+        "SELECT x.id FROM rr_approved_items a",
+        "SELECT rr_approved_items.id FROM rr_approved_items a",
+    ] {
+        for error in [
+            restricted_read::execute_approved(connect().await, sql, caps, pending(), &reviewed)
+                .await
+                .unwrap_err(),
+            restricted_read::explain_approved(connect().await, sql, caps, pending(), &reviewed)
+                .await
+                .map(|_| ())
+                .unwrap_err(),
+        ] {
+            assert_eq!(
+                error.kind,
+                RestrictedReadErrorKind::Unsupported,
+                "{sql}: {error:?}"
+            );
+            assert!(
+                error.message.contains("is not a column"),
+                "{sql}: {error:?}"
+            );
+        }
+    }
+    let qualified = restricted_read::execute_approved(
+        connect().await,
+        "SELECT t.id, public.orders.status, o.total FROM orders o JOIN public.orders ON public.orders.id = o.id JOIN orders t ON t.id = o.id WHERE o.id = 1",
+        caps,
+        pending(),
+        &reviewed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(qualified.columns.len(), 3);
+    assert_eq!(qualified.rows[0][0], Value::Int64("1".into()));
     assert_eq!(
         run(connect().await, "SELECT 1").await.unwrap_err().kind,
         RestrictedReadErrorKind::Ineligible

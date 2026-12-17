@@ -2,7 +2,7 @@
 -- one snapshot, after this transaction holds all of their locks. Run again
 -- after Bind, it confirms that planning used the same relations.
 WITH wanted AS (
-  SELECT w.position, c.oid,
+  SELECT w.position, w.nspname, w.relname, c.oid,
     c.relkind = 'r'
     AND c.relpersistence IN ('p', 'u')
     AND am.amname = 'heap'
@@ -78,5 +78,21 @@ SELECT
         SELECT 1 FROM pg_catalog.pg_index i
         WHERE i.indexrelid = l.relation AND i.indrelid IN (SELECT oid FROM wanted)
       )
+  ),
+  -- The first qualified name that is not a column of the relation it names.
+  -- PostgreSQL would read it as a function call on the whole row.
+  (
+    SELECT q.position
+    FROM ROWS FROM (
+      pg_catalog.unnest($3::pg_catalog.text[]), pg_catalog.unnest($4::pg_catalog.text[]),
+      pg_catalog.unnest($5::pg_catalog.text[])
+    ) WITH ORDINALITY AS q(nspname, relname, attname, position)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM wanted r
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid
+      WHERE r.nspname = q.nspname AND r.relname = q.relname AND a.attname = q.attname
+        AND a.attnum > 0 AND NOT a.attisdropped
+    )
+    ORDER BY q.position LIMIT 1
   )
 FROM wanted w

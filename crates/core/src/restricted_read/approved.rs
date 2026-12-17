@@ -36,9 +36,31 @@ pub struct Relation {
     pub name: String,
 }
 
+/// A qualified name (`t.c` or `s.t.c`) that must be a real column of the
+/// relation its qualifier designates.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ColumnRef {
+    pub relation: Relation,
+    pub column: String,
+    /// The qualified name as normalised from the statement, for messages.
+    pub written: String,
+}
+
 pub struct Select {
     pub sql: String,
     pub relations: Vec<Relation>,
+    /// PostgreSQL only. A qualified name that is not a column would be read as
+    /// a function call on the whole row (`t.row_to_json` is `row_to_json(t)`).
+    pub columns: Vec<ColumnRef>,
+}
+
+pub fn not_a_column(written: &str) -> RestrictedReadError {
+    RestrictedReadError::new(
+        RestrictedReadErrorKind::Unsupported,
+        format!(
+            "`{written}` is not a column of a table in this statement. Approved reads accept qualified names only for existing columns."
+        ),
+    )
 }
 
 pub fn unsupported() -> RestrictedReadError {
@@ -189,6 +211,7 @@ fn lex(sql: &str, dialect: Dialect) -> Result<Vec<Token<'_>>> {
 struct RelationBinding {
     schema: Option<String>,
     name: String,
+    alias: Option<String>,
     edit: usize,
 }
 
@@ -198,6 +221,8 @@ struct Parser<'a> {
     at: usize,
     edits: Vec<(Range<usize>, String)>,
     relations: Vec<RelationBinding>,
+    /// Qualified names: the qualifier's parts and the final name.
+    qualified: Vec<(Vec<String>, String)>,
 }
 
 impl<'a> Parser<'a> {
@@ -239,7 +264,7 @@ impl<'a> Parser<'a> {
         Ok(name)
     }
 
-    fn alias(&mut self) -> Result<()> {
+    fn alias(&mut self) -> Result<Option<String>> {
         const CLAUSES: &[&str] = &[
             "FROM", "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "CROSS", "ON", "WHERE", "GROUP",
             "HAVING", "ORDER", "LIMIT", "OFFSET", "FOR", "LOCK",
@@ -248,9 +273,9 @@ impl<'a> Parser<'a> {
             || matches!(self.kind(), Some(Kind::Ident(_)))
             || matches!(self.kind(), Some(Kind::Word(w)) if !CLAUSES.iter().any(|c| w.eq_ignore_ascii_case(c)))
         {
-            self.identifier()?;
+            return self.identifier().map(Some);
         }
-        Ok(())
+        Ok(None)
     }
 
     fn relation(&mut self) -> Result<()> {
@@ -276,8 +301,14 @@ impl<'a> Parser<'a> {
         if self.relations.len() == 16 {
             return Err(unsupported());
         }
-        self.relations.push(RelationBinding { schema, name, edit });
-        self.alias()
+        let alias = self.alias()?;
+        self.relations.push(RelationBinding {
+            schema,
+            name,
+            alias,
+            edit,
+        });
+        Ok(())
     }
 
     fn atom(&mut self, depth: u8, star: bool) -> Result<()> {
@@ -328,15 +359,18 @@ impl<'a> Parser<'a> {
                 return Err(unsupported());
             }
             _ => {
-                self.identifier()?;
+                let mut parts = vec![self.identifier()?];
                 for _ in 0..2 {
                     if !self.eat(".") {
                         break;
                     }
                     if star && self.eat("*") {
-                        break;
+                        return Ok(());
                     }
-                    self.identifier()?;
+                    parts.push(self.identifier()?);
+                }
+                if let Some(column) = parts.pop().filter(|_| !parts.is_empty()) {
+                    self.qualified.push((parts, column));
                 }
             }
         }
@@ -490,6 +524,7 @@ pub struct ParsedSelect<'a> {
     dialect: Dialect,
     edits: Vec<(Range<usize>, String)>,
     bindings: Vec<RelationBinding>,
+    qualified: Vec<(Vec<String>, String)>,
 }
 
 impl ParsedSelect<'_> {
@@ -508,6 +543,7 @@ impl ParsedSelect<'_> {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Select> {
         let mut relations = Vec::with_capacity(self.bindings.len());
+        let mut bound = Vec::with_capacity(self.bindings.len());
         for binding in self.bindings {
             let unqualified = binding.schema.is_none();
             let schema = binding
@@ -540,10 +576,41 @@ impl ParsedSelect<'_> {
             if matches!(self.dialect, Dialect::Postgres) {
                 edit.insert_str(0, "ONLY ");
             }
+            bound.push((binding.alias, schema.clone(), binding.name.clone()));
             relations.push(Relation {
                 schema,
                 name: binding.name,
             });
+        }
+        let mut columns = Vec::new();
+        if matches!(self.dialect, Dialect::Postgres) {
+            // A qualifier names a FROM entry: its alias, or the table name
+            // (optionally with its schema) when it has no alias.
+            for (qualifier, column) in self.qualified {
+                let written = format!("{}.{column}", qualifier.join("."));
+                let before = columns.len();
+                for (alias, schema, name) in &bound {
+                    let designated = match (qualifier.as_slice(), alias) {
+                        ([q], Some(alias)) => q == alias,
+                        ([q], None) => q == name,
+                        ([s, q], None) => s == schema && q == name,
+                        _ => false,
+                    };
+                    if designated {
+                        columns.push(ColumnRef {
+                            relation: Relation {
+                                schema: schema.clone(),
+                                name: name.clone(),
+                            },
+                            column: column.clone(),
+                            written: written.clone(),
+                        });
+                    }
+                }
+                if columns.len() == before {
+                    return Err(not_a_column(&written));
+                }
+            }
         }
         let mut rendered = String::with_capacity(self.sql.len());
         let mut start = 0;
@@ -558,6 +625,7 @@ impl ParsedSelect<'_> {
         Ok(Select {
             sql: rendered,
             relations,
+            columns,
         })
     }
 }
@@ -570,6 +638,7 @@ pub fn parse(sql: &str, dialect: Dialect) -> Result<ParsedSelect<'_>> {
         at: 0,
         edits: Vec::new(),
         relations: Vec::new(),
+        qualified: Vec::new(),
     };
     parser.select()?;
     Ok(ParsedSelect {
@@ -577,6 +646,7 @@ pub fn parse(sql: &str, dialect: Dialect) -> Result<ParsedSelect<'_>> {
         dialect,
         edits: parser.edits,
         bindings: parser.relations,
+        qualified: parser.qualified,
     })
 }
 
@@ -621,6 +691,57 @@ mod tests {
         .unwrap();
         assert!(mysql.sql.contains("'顧客; O''Neil'"));
         assert!(mysql.sql.contains("FROM `fixture`.`user notes` `u`"));
+    }
+
+    #[test]
+    fn postgres_qualified_names_must_designate_a_relation_of_the_statement() {
+        let read = select(
+            "SELECT t.row_to_json, public.orders.id, x.* FROM orders t, public.orders, items x ORDER BY T.total",
+            Dialect::Postgres,
+            "public",
+        )
+        .unwrap();
+        let columns: Vec<_> = read
+            .columns
+            .iter()
+            .map(|c| {
+                (
+                    c.relation.name.as_str(),
+                    c.column.as_str(),
+                    c.written.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                ("orders", "row_to_json", "t.row_to_json"),
+                ("orders", "id", "public.orders.id"),
+                ("orders", "total", "t.total"),
+            ]
+        );
+        for (sql, written) in [
+            ("SELECT x.id FROM orders t", "x.id"),
+            ("SELECT orders.id FROM orders t", "orders.id"),
+            ("SELECT other.orders.id FROM orders", "other.orders.id"),
+            ("SELECT t.id.text FROM orders t", "t.id.text"),
+        ] {
+            let error = select(sql, Dialect::Postgres, "public").err().unwrap();
+            assert_eq!(error.kind, RestrictedReadErrorKind::Unsupported);
+            assert!(
+                error
+                    .message
+                    .contains(&format!("`{written}` is not a column")),
+                "{sql}"
+            );
+        }
+        // MySQL has no attribute notation for functions.
+        assert!(
+            select("SELECT x.id FROM orders t", Dialect::Mysql, "fixture")
+                .unwrap()
+                .columns
+                .is_empty()
+        );
     }
 
     #[test]
