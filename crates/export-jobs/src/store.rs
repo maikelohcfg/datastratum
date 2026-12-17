@@ -394,8 +394,10 @@ impl Store {
                     {
                         (
                             Phase::PartialIdentified,
-                            "The destination is unchanged. The temporary file matches this job."
-                                .into(),
+                            format!(
+                                "The destination is unchanged. The temporary file at {} matches this job.",
+                                r.destination.partial_path(id).display()
+                            ),
                         )
                     }
                     Ok(false) => (
@@ -409,7 +411,10 @@ impl Store {
                 match r.destination.identify(id, r.partial.as_ref()) {
                     Ok(true) => (
                         Phase::PartialIdentified,
-                        "The private temporary file matches this job.".into(),
+                        format!(
+                            "The private temporary file at {} matches this job.",
+                            r.destination.partial_path(id).display()
+                        ),
                     ),
                     Ok(false) => (
                         Phase::Cleaned,
