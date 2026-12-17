@@ -37,7 +37,7 @@ const FIRST_PORTS: usize = 8;
 const FAILED: &str = "Assistant sign-in could not start. Pairing with a code still works.";
 const IMPOSTOR: &str = "An assistant set up for this port may be talking to another program. Stop assistants that use DataStratum.";
 const NOT_DURABLE: &str = "Revoked for now, but DataStratum could not save the revocation. Keep DataStratum open until it is removed, or it may return after a restart.";
-const OFF_NOT_SAVED: &str = "Assistant sign-in is off, but DataStratum could not save that. It will turn on again when DataStratum next starts unless it can be saved. Turn it off again to retry.";
+const OFF_NOT_SAVED: &str = "Assistant sign-in is off, but DataStratum could not save that. It may turn on again when DataStratum next starts unless it can be saved. Turn it off again to retry.";
 const SETTINGS_UNREADABLE: &str = "DataStratum could not read the saved assistant port. Turning sign-in on chooses a new port, and assistants that signed in before must be set up again.";
 const NEW_PORT: &str = "The saved port could not be read, so DataStratum chose a new one. Assistants that signed in before are no longer trusted: set each one up again.";
 const STORE_UNREADABLE: &str = "DataStratum could not read the saved assistant sign-ins, so none is trusted. Pairing with a code still works.";
@@ -504,6 +504,8 @@ impl AssistantTrust {
             // A pending "off" must not be saved over this decision.
             inner.off_unsaved = false;
             if inner.endpoint.is_none() {
+                // The read may have failed only for a while. Keep the port if so.
+                self.reread_settings(&mut inner).await;
                 let first = inner.settings.is_none();
                 if !first
                     && let Some(s) = inner.settings
@@ -523,31 +525,45 @@ impl AssistantTrust {
             self.outcomes.switching_off.store(true, Ordering::SeqCst);
             if let Some(running) = inner.endpoint.take() {
                 // The endpoint's own retries stop with it.
-                let unsaved: Vec<String> = running
-                    .families()
-                    .into_iter()
-                    .filter(|f| f.removal_pending)
-                    .map(|f| f.id)
-                    .collect();
-                running.stop().await;
-                inner.unsaved.extend(unsaved);
+                inner.unsaved.extend(running.stop().await);
                 self.retry_unsaved(&mut inner).await;
             }
-            if let Some(s) = inner.settings {
-                let off = Settings {
-                    enabled: false,
-                    ..s
-                };
-                inner.off_unsaved = save_settings(self.directory(), off).await.is_err();
-                if !inner.off_unsaved {
-                    inner.settings = Some(off);
-                }
-            }
+            inner.off_unsaved = !self.save_off(&mut inner).await;
             inner.status = Status::Off;
             inner.message = None;
             inner.warning = inner.off_unsaved.then(|| OFF_NOT_SAVED.into());
         }
         Self::endpoint_view(&inner)
+    }
+
+    /// Read settings again after they could not be read at launch.
+    async fn reread_settings(&self, inner: &mut Inner) {
+        if !inner.settings_unreadable {
+            return;
+        }
+        let directory = self.directory();
+        if let Some(Ok(settings)) = blocking(move || read_settings(&directory)).await {
+            inner.settings = settings;
+            inner.settings_unreadable = false;
+        }
+    }
+
+    /// Save that the endpoint stays off at the next launch. False if it may not.
+    async fn save_off(&self, inner: &mut Inner) -> bool {
+        self.reread_settings(inner).await;
+        let Some(s) = inner.settings else {
+            // Never enabled, or enabled in a file that still cannot be read.
+            return !inner.settings_unreadable;
+        };
+        let off = Settings {
+            enabled: false,
+            ..s
+        };
+        let saved = save_settings(self.directory(), off).await.is_ok();
+        if saved {
+            inner.settings = Some(off);
+        }
+        saved
     }
 
     fn endpoint_view(inner: &Inner) -> McpAssistantEndpoint {
@@ -562,19 +578,9 @@ impl AssistantTrust {
 
     pub async fn state(&self) -> McpAssistantsState {
         let mut inner = self.inner.lock().await;
-        if inner.off_unsaved
-            && inner.endpoint.is_none()
-            && let Some(s) = inner.settings
-        {
-            let off = Settings {
-                enabled: false,
-                ..s
-            };
-            if save_settings(self.directory(), off).await.is_ok() {
-                inner.off_unsaved = false;
-                inner.settings = Some(off);
-                inner.warning = None;
-            }
+        if inner.off_unsaved && inner.endpoint.is_none() && self.save_off(&mut inner).await {
+            inner.off_unsaved = false;
+            inner.warning = None;
         }
         let mut logins = Vec::new();
         let trusts = if let Some(running) = &inner.endpoint {

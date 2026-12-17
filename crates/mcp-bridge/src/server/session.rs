@@ -10,7 +10,7 @@ use super::{Bridge, State, receipt};
 use crate::Link;
 use rmcp::{
     RoleServer, ServiceExt,
-    model::{JsonRpcMessage, RequestId},
+    model::{ClientNotification, JsonRpcMessage, RequestId},
     service::{RxJsonRpcMessage, TxJsonRpcMessage},
     transport::Transport,
 };
@@ -176,7 +176,21 @@ impl Session {
             return Some(error(None, -32700, "parse_error"));
         };
         let JsonRpcMessage::Request(request) = &parsed else {
+            let cancelled = match &parsed {
+                JsonRpcMessage::Notification(n) => match &n.notification {
+                    ClientNotification::CancelledNotification(c) => c.params.request_id.clone(),
+                    _ => None,
+                },
+                _ => None,
+            };
             let _ = self.input.send(parsed).await;
+            // The handler answers no cancelled request. Stop waiting for one.
+            if let Some(id) = cancelled {
+                self.waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key(&id));
+            }
             return None;
         };
         let id = request.id.clone();
@@ -195,10 +209,15 @@ impl Session {
         if self.input.send(parsed).await.is_err() {
             return Some(error(Some(&id), -32001, "session_ended"));
         }
-        Some(
-            rx.await
-                .unwrap_or_else(|_| error(Some(&id), -32001, "session_ended")),
-        )
+        Some(rx.await.unwrap_or_else(|_| {
+            let ended = self.task.is_finished();
+            let why = if ended {
+                "session_ended"
+            } else {
+                "request_cancelled"
+            };
+            error(Some(&id), -32001, why)
+        }))
     }
 }
 
@@ -310,11 +329,18 @@ mod tests {
                 .unwrap();
         assert!(transport.send(answer).await.is_err());
         // Answered: the ID waits for its own answer again.
-        assert!(
-            tokio::time::timeout(short, session.handle(list))
-                .await
-                .is_err()
-        );
+        let waits = session.handle(list);
+        // A cancelled request gets no answer from the handler. Its caller stops waiting,
+        // and its ID does not count as unanswered for the rest of the session.
+        let cancel = async {
+            tokio::time::sleep(short).await;
+            let gone =
+                r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":5}}"#;
+            session.handle(gone).await
+        };
+        let (reply, none) = tokio::join!(waits, cancel);
+        assert!(reply.unwrap().body.contains("request_cancelled") && none.is_none());
+        assert!(session.waiting.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

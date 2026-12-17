@@ -171,6 +171,7 @@ export async function verifyAssistantSignIn(browser, origin, watch) {
     await p.getByRole("button", { name: "← All assistants" }).click();
     const inbox = p.getByRole("region", { name: "Approvals inbox" });
     await inbox.getByText("Wants to sign in to DataStratum · Trust").waitFor();
+    await p.getByRole("contentinfo", { name: "Assistant status" }).getByText("1 awaiting review").waitFor();
     await inbox.getByRole("button", { name: "Review sign-in" }).click();
     await review(p).getByRole("button", { name: "Deny sign-in" }).click();
     await notices(p).getByText("Sign-in from Claude Code denied. It can ask again later.").waitFor();
@@ -224,7 +225,7 @@ export async function verifyTrustedAssistants(browser, origin, watch) {
     await page.getByRole("heading", { name: "Trusted assistants · 2", exact: true }).waitFor();
     await trustOf(p, "Codex").getByText(/^Until revoked · Signed in .* · Trust …c0de01$/).waitFor();
     await trustOf(p, "Claude Code").getByText(/^Until .* · Trust …c1a0de$/).waitFor();
-    await trustOf(p, "Claude Code").getByText(/Session with no data request yet/).waitFor();
+    await trustOf(p, "Claude Code").getByText(/Session without database access/).waitFor();
 
     // The name alone never earns trust: the companion has its own card.
     const cards = page.locator("article.ai-assistant").filter({ has: p.getByRole("heading", { name: "Codex", exact: true }) });
@@ -265,9 +266,9 @@ export async function verifyTrustedAssistants(browser, origin, watch) {
     await codexSessions.filter({ hasText: "…0000s5" }).waitFor();
     assert.equal(await notices(p).count(), 0, "a trusted assistant asks for nothing when it reconnects");
 
-    // A session whose desktop link closed is not shown as one that never asked.
-    await host(p, () => { const f = window.trustFixture; f.clients.find(c => c.signedIn?.sessionId === "s5").connected = false; f.poll(); });
-    await codexSessions.filter({ hasText: "Session whose database access ended" }).waitFor();
+    // Once its desktop link closed, the registry no longer lists the session's client.
+    await host(p, () => { const f = window.trustFixture; f.clients = f.clients.filter(c => c.signedIn?.sessionId !== "s5"); f.poll(); });
+    await codexSessions.filter({ hasText: "Session without database access" }).waitFor();
 
     // Revoke trust: asks first, ends that assistant's sessions and no other's.
     await trustOf(p, "Codex").getByRole("button", { name: /^Revoke trust in Codex/ }).click();

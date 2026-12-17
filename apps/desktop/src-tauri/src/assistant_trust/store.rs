@@ -26,6 +26,8 @@ const UNAVAILABLE: &str = "The assistant trust store is unavailable.";
 struct Db {
     connection: Connection,
     /// Families removed by this process, checked under the same lock as each write.
+    /// This is needed, not a second check: `Endpoint::stop` waits only for its write
+    /// bound, so a save that started before it can finish after a later removal.
     removed: HashSet<String>,
 }
 impl std::ops::Deref for Db {

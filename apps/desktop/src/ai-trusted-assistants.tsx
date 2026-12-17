@@ -122,8 +122,9 @@ export function TrustedAssistants({ clients, manage, connect }: { clients: McpCl
             <button type="button" disabled={busy || t.disabled && !t.restartRestores} aria-label={`Revoke trust in ${t.clientName}, trust …${t.id.slice(-6)}`}
               onClick={() => ask({ kind: "revoke", trust: t })}>Revoke trust…</button></div>
           {!t.disabled && (t.sessions.length ? <ul className="ai-assistant-sessions" aria-label={`Sessions of ${name}`}>{t.sessions.map(s => {
-            const known = clients.filter(c => c.signedIn?.sessionId === s.id), client = known.find(c => c.connected);
-            const label = client ? `Session …${text(client.keyFingerprint.slice(-6))}` : known.length ? "Session whose database access ended" : "Session with no data request yet";
+            // Without a client it asked for no data yet, or its link to the databases closed.
+            const client = clients.find(c => c.signedIn?.sessionId === s.id && c.connected);
+            const label = client ? `Session …${text(client.keyFingerprint.slice(-6))}` : "Session without database access";
             return <li key={s.id}><span>{label} · Opened {moment(s.openedAt)}{s.busy && " · Working"}</span>
               <span className="ai-buttons">{client && <button type="button" aria-label={`Manage ${label}`} disabled={busy} onClick={() => manage(client.id)}>Manage</button>}
                 <button type="button" aria-label={`End ${label}, opened ${moment(s.openedAt)}`} disabled={busy} onClick={() => end(t, s.id)}>End session</button></span></li>;

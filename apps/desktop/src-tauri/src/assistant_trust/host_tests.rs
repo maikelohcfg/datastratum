@@ -271,6 +271,46 @@ async fn an_unreadable_port_is_reported_and_ends_the_trust_for_it() {
     host.shutdown().await;
 }
 
+/// A saved port that can be read again later is used, and "off" is saved to it. Until
+/// then the operator is told that "off" may not last.
+#[cfg(unix)]
+#[tokio::test]
+async fn settings_that_become_readable_again_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    let port = host.set_enabled(true).await.port.unwrap();
+    host.shutdown().await;
+    drop(host);
+    let settings = dir.path().join("assistant-trust").join("endpoint.json");
+    let saved = std::fs::read(&settings).unwrap();
+    let hidden = || std::fs::write(&settings, "{").unwrap();
+    let back = || std::fs::write(&settings, &saved).unwrap();
+
+    hidden();
+    let host = launched(dir.path()).await;
+    let off = host.set_enabled(false).await;
+    assert_eq!(off.status, Status::Off);
+    assert!(off.warning.unwrap().contains("may turn on again"));
+    assert!(host.state().await.endpoint.warning.is_some());
+    back();
+    assert!(host.state().await.endpoint.warning.is_none());
+    host.shutdown().await;
+    drop(host);
+    let host = launched(dir.path()).await;
+    assert_eq!(host.state().await.endpoint.status, Status::Off);
+    host.shutdown().await;
+    drop(host);
+
+    hidden();
+    let host = launched(dir.path()).await;
+    assert_eq!(host.state().await.endpoint.status, Status::Failed);
+    back();
+    let on = host.set_enabled(true).await;
+    assert_eq!((on.status, on.port), (Status::On, Some(port)));
+    assert!(on.warning.is_none());
+    host.shutdown().await;
+}
+
 /// The report that stored trust could not be read goes away once it can be.
 #[tokio::test]
 async fn a_repaired_store_is_no_longer_reported() {

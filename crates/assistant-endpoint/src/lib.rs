@@ -313,8 +313,12 @@ impl Endpoint {
 }
 impl Endpoint {
     /// Stop and wait until the listener has closed, so the port can be bound again, and
-    /// until running writes are settled, within the write bound.
-    pub async fn stop(mut self) {
+    /// until running writes are settled, within the write bound. A slower write can still
+    /// land afterwards; the store refuses it for a family removed by then.
+    ///
+    /// Returns the revoked families whose removal is still owed, since nothing retries
+    /// it any more.
+    pub async fn stop(mut self) -> Vec<String> {
         self.shared.shutdown();
         if let Some(task) = self.task.take() {
             task.abort();
@@ -322,6 +326,8 @@ impl Endpoint {
         }
         let _ = tokio::time::timeout(self.shared.limits.store_timeout, self.shared.slots.settle())
             .await;
+        let owed = &self.shared.lock().unsaved_removals;
+        owed.iter().cloned().collect()
     }
 }
 impl Drop for Endpoint {
