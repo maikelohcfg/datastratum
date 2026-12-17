@@ -78,13 +78,13 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
         <ManualSetup key={app+view.configuration} app={app} configuration={view.configuration} message={view.message}/>
       </section>
       <section className="mcp-card"><header><h2>Pair in DataStratum</h2></header>
-        <div className="mcp-section"><p>After setup, restart your assistant or enable the datastratum server in its MCP settings. A separate local window will show a six-digit code for 90 seconds.</p>
-          <p>Match the request below and enter the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
-          {!view.pending.length && <p className="ai-wait" role="status">Waiting for a pairing request…</p>}
-          {!!view.pending.length && <nav aria-label="Client registrations">{view.pending.map(req=><button key={req.id} className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
-            <bdi>{text(req.label)}</bdi> · {req.keyFingerprint.slice(-6)} · Confirm code · {req.remainingSeconds}s</button>)}</nav>}
+        <div className="mcp-section"><p>After setup, restart your assistant or enable the datastratum server in its MCP settings. Nothing opens until the assistant asks DataStratum for data.</p>
+          <p>Then one request appears in this window. Choose Review request, and a DataStratum window opened by the assistant shows a six-digit code. Type the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
+          {!view.pending.length && <p className="ai-wait" role="status">No pairing request yet. Ask your assistant to use DataStratum.</p>}
+          {!!view.pending.length && <ul className="ai-pending-list" aria-label="Pairing requests">{view.pending.map(req=><li key={req.id}><button className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
+            Review request · <bdi>{text(req.label)}</bdi> · Session key …{text(req.keyFingerprint.slice(-6))} · {req.remainingSeconds}s left</button></li>)}</ul>}
           <details><summary>No code appeared?</summary>
-            <p>Check that the server is enabled and uses the local command above. Restart it in the assistant, then return here for a new code.</p>
+            <p>Check that the server is enabled and uses the local command above. Choose Review request again to ask for the code. If the request expired, ask the assistant to use DataStratum again.</p>
           </details>
         </div>
       </section>

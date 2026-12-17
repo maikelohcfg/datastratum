@@ -4,6 +4,7 @@ import {text} from "./mcp-grant-review";
 import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
+import {ActiveSessions, AssistantCard, DatabaseGrants, TrustedAssistants, assistantsFrom, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
   execute_read_query:"Run a read-only query", explain_query:"Explain a query plan", list_objects:"List database objects",
@@ -46,36 +47,33 @@ export function accessStatus(c:McpClient,s?:McpAssistantSummary) {
 type Props = {
   state:McpClientsState; inbox?:McpInbox; busy:boolean; connect:()=>void; manage:(id:string)=>void;
   pair:(id:string)=>void; sql:(id:string)=>void; change:(id:string)=>void; reviewRequest?:(request:McpAssistantRequest)=>void;
+  pause:(assistant:Assistant,paused:boolean)=>void; forget:(assistant:Assistant)=>void;
 };
 
+// Pairing requests wait here until they are confirmed, rejected or expire,
+// including requests whose window notice was dismissed.
 export function PairingList({state,busy,pair}:Pick<Props,"state"|"busy"|"pair">) {
-  return <>{state.pending.map(p=><button className="ai-registration" key={p.id} disabled={busy} onClick={()=>pair(p.id)}>
-    <span><strong><bdi>{text(p.label)}</bdi></strong><small>Pairing · {p.keyFingerprint.slice(-6)} · {p.remainingSeconds}s remaining</small></span>
-    <span>Confirm code</span>
-  </button>)}</>;
+  return <>{state.pending.map(p=><div className="ai-request" key={p.id}>
+    <div><strong><bdi>{text(p.label)}</bdi></strong><p>Requesting access to DataStratum · Pairing</p>
+      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.attemptsLeft} {p.attemptsLeft===1?"attempt":"attempts"} left · {p.remainingSeconds}s left</small></div>
+    <button disabled={busy || p.remainingSeconds<=0 || p.attemptsLeft<=0} onClick={()=>pair(p.id)}>Review request</button>
+  </div>)}</>;
 }
 
-export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,reviewRequest}:Props) {
+export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,reviewRequest,pause,forget}:Props) {
   const [allActivity,setAllActivity]=useState(false);
   const summaries=new Map(inbox?.clients.map(s=>[s.clientId,s]));
   const waiting=state.clients.filter(c=>paired(c) && (c.change?.phase==="review" || summaries.get(c.id)?.pendingSql || summaries.get(c.id)?.requests.some(r=>!r.automatic)));
-  const active=state.clients.filter(c=>paired(c));
-  const inactive=state.clients.filter(c=>!paired(c));
-  const registration=(c:McpClient)=>{
+  const assistants=assistantsFrom(state,inbox);
+  const status=(c:McpClient)=>{
     const summary=summaries.get(c.id);
     const dormant = (state.persistent ?? []).some(item=>item.clientId===c.id && !item.active);
-    const status=dormant ? accessStatus(c,summary)+" · Remembered access" : accessStatus(c,summary);
-    return <button key={c.id} className="ai-registration" disabled={busy} onClick={()=>manage(c.id)}>
-      <span><strong><bdi>{text(c.label)}</bdi></strong>
-        <small>{paired(c) ? "Connected" : "Offline"} · {c.id.slice(0,8)}</small></span>
-      <span className="ai-access-tag" data-live={status==="Access active"}>{status}</span>
-      <span>Manage</span>
-    </button>;
+    return dormant ? accessStatus(c,summary)+" · Remembered access" : accessStatus(c,summary);
   };
   return <div className="ai-overview">
-    <nav aria-label="Client registrations" className="ai-stack">
+    <div className="ai-stack">
       <section className="mcp-card ai-inbox-list" aria-label="Approvals inbox">
-        <header><h2>Requests to review</h2></header>
+        <header><h2>Pending requests</h2></header>
         <PairingList state={state} busy={busy} pair={pair}/>
         {waiting.map(c=>{
           const s=summaries.get(c.id);
@@ -95,25 +93,27 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
           </div>;
         })}
         {!inbox && <p className="mcp-section" role="status">Waiting for the desktop to confirm SQL results and assistant requests.</p>}
-        {inbox && !waiting.length && !state.pending.length && <p className="mcp-section">No requests waiting. Pairing codes, held results and proposed actions appear here.</p>}
+        {inbox && !waiting.length && !state.pending.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
       </section>
-      <section className="mcp-card">
-        <header><h2>Connected assistants · {active.length}</h2></header>
-        {active.map(registration)}
-        {!active.length && <div className="mcp-section"><h3>{inactive.length?"Start another session":"Connect your first assistant"}</h3>
-          <p>Ask your assistant to explain a schema, investigate a slow query or prepare a draft for review. Connect it first, then choose a database and permissions.</p>
-          <p>Standard sessions end when the assistant disconnects. Restart its server to pair again.</p></div>}
-      </section>
-      {!!inactive.length && <section className="mcp-card"><header><h2>Previous sessions</h2></header>{inactive.map(registration)}</section>}
-    </nav>
+      <nav aria-label="Client registrations" className="mcp-card ai-assistants">
+        <header><h2>Installed assistants · {assistants.length}</h2><p>Assistants that have connected to DataStratum on this computer.</p></header>
+        {assistants.map(a=><AssistantCard key={a.key} assistant={a} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
+        {!assistants.length && <div className="mcp-section"><h3>Connect your first assistant</h3>
+          <p>Ask your assistant to explain a schema, investigate a slow query or prepare a draft for review. Connect it first. When it asks for data, DataStratum shows one request here and in the window.</p>
+          <button onClick={connect} disabled={busy}>See setup instructions</button></div>}
+      </nav>
+      <ActiveSessions state={state} busy={busy} manage={manage} status={status}/>
+    </div>
     <aside className="ai-stack">
+      <TrustedAssistants/>
+      <DatabaseGrants assistants={assistants} busy={busy} manage={manage}/>
       <section className="mcp-card"><header><h2>Recent activity</h2></header><div className="mcp-section">
         {state.activity.length ? <ol className="ai-events">{(allActivity ? [...state.activity] : state.activity.slice(-5)).reverse().map((entry,i)=><li key={i}>{text(entry)}</li>)}</ol>
           : <p>No activity recorded yet.</p>}
         {state.activity.length>5 && <button type="button" aria-expanded={allActivity} onClick={()=>setAllActivity(!allActivity)}>{allActivity ? "Show latest five" : "Show all activity ("+state.activity.length+")"}</button>}
       </div></section>
       <section className="ai-guide"><Icon name="database"/><h2>What can I share?</h2>
-        <p>Choose Manage beside a connected assistant to grant access, copy a prompt for an available task or revoke access.</p>
+        <p>Choose Manage permissions beside an assistant to grant access, copy a prompt for an available task or revoke access.</p>
         <p>Pairing alone grants no database access. Your assistant may send shared data to its provider or retain it.</p>
         <details><summary>How does this work?</summary><p>Connect assistant shows how to add DataStratum to Codex, Claude, Cursor, VS Code or another app that supports local MCP servers over STDIO. Your database credentials stay on this device.</p>
           <p>Start with schema access to ask which tables are related. For totals or trends, grant read-only SQL on a supported database and choose whether to review each result before sharing it.</p>

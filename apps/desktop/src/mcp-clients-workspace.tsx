@@ -11,11 +11,13 @@ import { AiDatabaseAccess } from "./ai-access-workspace";
 import { accessSetNative, aiAccessNative } from "./ai-access-native";
 import { SqlDatabaseBoundary, SqlReleasePolicy } from "./ai-access-review";
 import { AssistantSetup, Progress } from "./ai-integration-setup";
-import { Dashboard, PairingList, accessStatus, interactionName } from "./ai-integration-dashboard";
+import { assistantsFrom, type Assistant } from "./ai-assistants";
+import { openPairingReview } from "./ai-pairing-requests";
+import { Dashboard, accessStatus, interactionName } from "./ai-integration-dashboard";
 import { DatabaseSet, DatabaseSetConfirmation, setSqlReachWarning, type DatabaseSetAction } from "./ai-integration-sets";
 import { PromptLibrary, Verification, live, paired } from "./ai-integration-prompts";
 import { Icon } from "./icons";
-import { Identity, Pair, RevokeDialog, Session } from "./mcp-client-panels";
+import { Identity, RevokeDialog, Session } from "./mcp-client-panels";
 import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
 import type { ProposalCell } from "./mcp-change-native";
 import { McpCatalogWorkspace } from "./mcp-catalog-workspace";
@@ -102,7 +104,7 @@ function GrantDetails({grant:g,summary,reviewSql,busy,inSet=false}:{
   </>;
 }
 
-type Selection = {type:"home"|"setup"} | {type:"pending"|"client"; id:string};
+type Selection = {type:"home"|"setup"} | {type:"client"; id:string};
 type Panel = "saved"|"access"|"verify"|"metadata"|"catalog"|"query"|"row"|"comparison"|"sql"|"change";
 type Props = CatalogProps & {
   active:boolean; proposalCell:ProposalCell|null; reviewClient:{clientId:string}|null;
@@ -138,8 +140,8 @@ export default function ExternalClientsWorkspace(props:Props) {
     if(props.showInbox && !savedIssuing.current) choose({type:"home"});
   },[props.showInbox]);
   const [forgetId,setForgetId]=useState<string|null>(null);
+  const [forgetAssistant,setForgetAssistant]=useState<string|null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const [reconnect, setReconnect] = useState(false);
   const sequence = useRef(0), mutating = useRef(false), mounted = useRef(true), reading = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(()=>{
@@ -198,16 +200,31 @@ export default function ExternalClientsWorkspace(props:Props) {
   };
   function choose(next: Selection, nextPanel: Panel|null=null) {
     if (mutating.current) return;
-    setReplacement(undefined);setForgetId(null);
-    select(next); setPanel(nextPanel); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null); setReconnect(false); setNotice("");
+    setReplacement(undefined);setForgetId(null);setForgetAssistant(null);
+    select(next); setPanel(nextPanel); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null); setNotice("");
     props.refreshInbox?.();
     requestAnimationFrame(() => heading.current?.focus());
   }
   const manage=(id:string)=>choose({type:"client",id});
-  const pair=(id:string)=>choose({type:"pending",id});
+  const pair=(id:string)=>openPairingReview(id);
   const home=()=>choose({type:"home"});
-  const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
-  const client = selection.type === "client" || (selection.type === "pending" && !request) ? view?.clients.find(c => c.id === selection.id) : undefined;
+  const client = selection.type === "client" ? view?.clients.find(c => c.id === selection.id) : undefined;
+  const assistants = view ? assistantsFrom(view, props.inbox) : [];
+  const forgetting_assistant = assistants.find(a=>a.key===forgetAssistant);
+  function pauseAssistant(a:Assistant, paused:boolean) {
+    const ids = a.summaries.map(s=>s.clientId);
+    void run(async()=>{
+      for (const clientId of ids) await invoke<void>("mcp_client_pause",{clientId,paused});
+      return mcpNative.state();
+    },()=>setNotice(`${paused ? "Paused" : "Resumed"} access for ${text(a.label)}.`));
+  }
+  function forgetConfirmed(a:Assistant) {
+    void run(async()=>{
+      for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
+      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revoke(c.id);
+      return mcpNative.state();
+    },()=>setNotice(`${text(a.label)} was forgotten. Its sessions and grants ended. It must ask and pair again to connect.`));
+  }
   const summary = client ? props.inbox?.clients.find(s=>s.clientId===client.id) : undefined;
   const dormant = (view?.persistent ?? []).filter(item=>item.clientId===client?.id && !item.active);
   const forgetting = dormant.find(item=>item.id===forgetId);
@@ -285,21 +302,9 @@ export default function ExternalClientsWorkspace(props:Props) {
       <p>DataStratum could not confirm the current local bridge state.</p><button onClick={() => void refresh()}>Refresh clients</button></div></section> :
       !view ? <p className="mcp-section" role="status">Checking local bridge…</p> :
       selection.type==="home" ? <Dashboard state={view} inbox={props.inbox} busy={busy} connect={()=>choose({type:"setup"})}
-        manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}/> :
+        manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}
+        pause={pauseAssistant} forget={a=>setForgetAssistant(a.key)}/> :
       selection.type==="setup" ? <AssistantSetup view={view} busy={busy} selectRequest={pair}/> :
-      request ? <>
-        <Progress step={1}/>
-        <div className="mcp-grid">
-          <aside className="mcp-card"><Identity client={request}/>
-            {view.pending.length>1 && <nav aria-label="Client registrations"><PairingList state={view} busy={busy} pair={pair}/></nav>}</aside>
-          <section className="mcp-card"><Pair key={request.id} request={request} busy={busy} reconnect={reconnect && !!request.clientKeyFingerprint} setReconnect={setReconnect}
-            confirm={code => void run(() => mcpNative.confirm(request.id,code), next => {
-              if (next.clients.some(c => c.id === request.id && paired(c))) {
-                select({type:"client",id:request.id}); setNotice("Pairing confirmed. Choose what to share."); heading.current?.focus();
-              } else if (next.pending.some(p => p.id === request.id)) setNotice("The code did not match. Check the local pairing window.");
-            })}
-            decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/></section>
-        </div></> :
       client ? panel==="verify" ? <Verification key={client.id+client.keyFingerprint} client={client} summary={summary} done={manageCurrent}/> :
       <>
         {connected && <Progress step={2}/>}
@@ -308,7 +313,7 @@ export default function ExternalClientsWorkspace(props:Props) {
             <section className="mcp-card">
               {activeReview ? <>
                 <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
-                  client={client} reconnect={reconnect} busy={busy} run={run}/>
+                  client={client} reconnect={false} busy={busy} run={run}/>
                 <div className="mcp-actions"><button disabled={busy} onClick={manageCurrent}>Back to assistant</button>
                   <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
                     setPanel(null); setNotice("Metadata grant declined."); heading.current?.focus();
@@ -384,9 +389,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             {connected && !activeReview && <PromptLibrary client={client} summary={summary}/>}</aside>
         </div>
       </> :
-      <section className="mcp-card"><header><h2>{selection.type === "pending" ? "Pairing request ended" : "Registration ended"}</h2></header>
+      <section className="mcp-card"><header><h2>Registration ended</h2></header>
         <div className="mcp-section">
-          <p>{selection.type === "pending" ? "The code expired, the request was declined, or the bridge disconnected. Start a new connection from the external client to pair." : "Choose an available registration to review its current state."}</p>
+          <p>Choose an available registration to review its current state.</p>
           <button onClick={() => choose({type:"setup"})}>Connect assistant</button>
         </div></section>}
     {view && !unavailable && selection.type!=="setup" && <>
@@ -399,6 +404,10 @@ export default function ExternalClientsWorkspace(props:Props) {
     {forgetting && client && !unavailable && <RevokeDialog scope="remembered" label={forgetting.connectionName+" / "+(forgetting.database ?? forgetting.databases.join(", "))} close={yes=>{
       setForgetId(null);
       if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
+    }}/>}
+    {forgetting_assistant && !unavailable && <RevokeDialog scope="assistant" label={forgetting_assistant.label} close={yes=>{
+      setForgetAssistant(null);
+      if(yes)forgetConfirmed(forgetting_assistant);
     }}/>}
     {confirmRevoke && canRevoke && <RevokeDialog label={client.label} close={yes => {
       setConfirmRevoke(false);
