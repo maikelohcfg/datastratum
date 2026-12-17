@@ -84,6 +84,19 @@ async fn run(
 ) -> Result<datastratum_core::RestrictedReadResult, RestrictedReadError> {
     restricted_read::execute(session, sql, RestrictedReadCaps::default(), pending()).await
 }
+/// The server ends a cancelled statement or a closed session asynchronously.
+/// Wait a few seconds at most for `count` to reach zero.
+async fn none_within_seconds(admin: &tokio_postgres::Client, count: &str, failure: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left: i64 = admin.query_one(count, &[]).await.unwrap().get(0);
+        if left == 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{failure}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
 fn refused(result: Result<impl std::fmt::Debug, RestrictedReadError>, sqlstate: &str, case: &str) {
     let e = result.expect_err(case);
     assert_eq!(e.kind, RestrictedReadErrorKind::Refused, "{case}: {e:?}");
@@ -296,6 +309,12 @@ async fn restricted_reads_are_enforced_natively() {
     run(reader().await, "SELECT pg_advisory_lock(424242)")
         .await
         .unwrap();
+    none_within_seconds(
+        &admin,
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 424242",
+        "the restricted session's advisory lock outlived it",
+    )
+    .await;
     let free: bool = admin
         .query_one("SELECT pg_try_advisory_lock(424242)", &[])
         .await
@@ -458,15 +477,13 @@ async fn restricted_reads_are_enforced_natively() {
     .unwrap_err();
     assert_eq!(e.kind, RestrictedReadErrorKind::Cancelled);
     assert!(started.elapsed() < Duration::from_secs(4));
-    let busy: i64 = admin
-        .query_one(
-            "SELECT count(*) FROM pg_stat_activity WHERE usename = 'ds_reader' AND query LIKE '%pg_sleep(20)%' AND state = 'active'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(busy, 0, "a cancelled statement kept running");
+    // Far below the 20 s the statement would otherwise run.
+    none_within_seconds(
+        &admin,
+        "SELECT count(*) FROM pg_stat_activity WHERE usename = 'ds_reader' AND query LIKE '%pg_sleep(20)%' AND state = 'active'",
+        "a cancelled statement kept running",
+    )
+    .await;
     println!("caller cancellation stopped the server statement");
 
     // Estimates never execute the statement.
