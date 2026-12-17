@@ -54,7 +54,11 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 ## AI and MCP
 
 - Only local Ollama and the Codex CLI ran against real services. OpenAI-compatible and Anthropic endpoints ran against scripted local servers.
-- Read-only SQL for external clients is available on PostgreSQL, MySQL, MariaDB and SQLite files. Each statement returns at most 200 rows and 256 KiB and runs for at most 30 seconds; the statement text is limited to 16 KiB. Timing is still observable to the client, and a login can always see its own other sessions; use a dedicated login per grant to avoid that.
+- Read-only SQL for external clients is available on PostgreSQL, MySQL, MariaDB and SQLite files. Each statement returns at most 200 rows and 64 KiB by default (up to 256 KiB if the grant allows) and runs for at most 30 seconds; the statement text is limited to 16 KiB.
+- The client's statements run as the saved login. On PostgreSQL that login can cancel or terminate its own other sessions, including your editor sessions on the same connection; a read-only transaction does not prevent this. The grant review warns about it. Save a separate low-privilege login for each grant to avoid it.
+- On PostgreSQL, statements that name functions such as `pg_terminate_backend` or `dblink` are refused, but the check matches names in the statement text only. A function the login can already call that runs dynamic SQL, or an extension, can still reach them.
+- On MySQL and MariaDB, a read-only transaction still allows `GET_LOCK()`, temporary tables and locking reads such as `SELECT … FOR UPDATE`. They end when the session is discarded or the time limit is reached.
+- A client can still learn something from how long a statement takes and whether it fails, even when you hold its result for review.
 - A drafted query over 4,096 bytes is withheld. A drafted SELECT can still call a function that changes data; nothing runs until you run it.
 - On Windows, restarting the app ends saved MCP grants.
 
