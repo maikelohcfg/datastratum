@@ -289,8 +289,7 @@ fn racing_directory_link_cannot_read_an_external_query() {
 fn scheduled_workspaces_bind_definitions_artifacts_and_connections_to_the_review() {
     let (_tmp, folder) = fixture();
     let root = folder.path();
-    let job =
-        include_str!("../../../examples/workspaces/ecommerce-jobs/jobs/daily-backup.yaml");
+    let job = include_str!("../../../examples/workspaces/ecommerce-jobs/jobs/daily-backup.yaml");
     fs::create_dir(root.join("jobs")).unwrap();
     fs::write(root.join("jobs/daily.yaml"), job).unwrap();
     fs::create_dir(root.join("models")).unwrap();
