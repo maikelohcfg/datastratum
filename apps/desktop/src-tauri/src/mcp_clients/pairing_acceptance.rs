@@ -14,8 +14,7 @@ use tauri::{Manager, WebviewWindowBuilder, test::mock_builder};
 #[ignore = "Run scripts/mcp_codex_acceptance.py --pairing on an unlocked macOS desktop"]
 fn stock_codex_pairs_on_demand() {
     let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
-    let conversations: u64 = env::var("DS_MCP_CONVERSATIONS")
-        .map_or(3, |n| n.parse().unwrap());
+    let conversations: u64 = env::var("DS_MCP_CONVERSATIONS").map_or(3, |n| n.parse().unwrap());
     // Without a display the companion's code helper records a marker instead
     // of drawing its window; window presence and focus are then not checked.
     let recorded = env::var_os("DS_MCP_RECORDED_WINDOWS").is_some();
