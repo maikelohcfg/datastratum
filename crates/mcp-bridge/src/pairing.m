@@ -53,7 +53,7 @@ int datastratum_pairing(const char *code) {
         [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                           object:panel
                                                            queue:nil
-                                                      usingBlock:^(NSNotification *note) {
+                                                      usingBlock:^(__unused NSNotification *note) {
             [NSApp terminate:nil];
         }];
         [panel center];
