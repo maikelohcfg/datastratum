@@ -110,7 +110,7 @@ After `pnpm install --frozen-lockfile`, run the command for your system from the
 - **Bounded imports and results.** A PostgreSQL import is limited to 32 MiB and 100,000 rows. Results are paged and limited by rows and bytes.
 - **AI providers.** Only Ollama and the Codex CLI were tested against the real services. OpenAI-compatible and Anthropic endpoints were tested against local test servers.
 - **Jobs run only while the desktop is open.** The command-line tool runs a job only when you start it.
-- **Performance.** Idle memory is above the 150 MB target, and some installers are above 50 MB.
+- **Performance.** Idle memory measured on Apple Silicon and on Debian is above the 150 MB target, and some installers are above 50 MB. Windows and Intel Macs were not measured.
 - **Accessibility.** Only limited keyboard and screen-reader checks have been done.
 
 [Known limits](docs/verification/limits.md) lists every measured bound. The [roadmap](ROADMAP.md) says what comes next.

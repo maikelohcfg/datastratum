@@ -7,13 +7,13 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - No published release. Installers you build are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. There is no automatic update.
 - Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
 - Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
-- Performance targets are not met: idle memory is above 150 MB on every package, and the Intel macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
+- Performance targets are not met where measured. Idle memory was measured only on Apple Silicon (244 MB resident for the process group, 117 MB physical footprint) and on Debian under emulation (about 500 MB); both are above the 150 MB target. Windows and Intel macOS memory were not measured. The Intel macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
 - Accessibility has not been checked with a screen reader.
 
 ## Connections and sessions
 
 - At most 32 open connections in one window.
-- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, with at most 32 channels per route. SQL Server routes have only been tested at the driver level, not through the desktop. MongoDB replica sets and Redis Cluster do not work through a route.
+- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, MySQL, MariaDB and MongoDB reach the server through a local forward that holds at most 32 concurrent channels per database session; the other engines open one channel per session. SQL Server routes have only been tested at the driver level, not through the desktop. MongoDB replica sets and Redis Cluster do not work through a route.
 - Saved network profiles use verified TLS by default, but every engine also offers **Plain text**, which sends database traffic unencrypted. Redis and Valkey support standalone servers only.
 - Closing a connection whose server has stopped answering was exercised on PostgreSQL only.
 - Jobs run only while the desktop is open. The CLI runs a job only when you start it.
@@ -30,7 +30,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 
 ## Engine-specific editing
 
-- PostgreSQL table designer: new tables of up to 64 columns of common native types, constant defaults, a primary key and single-column UNIQUE constraints; on existing tables, one nullable column with an optional UNIQUE constraint. It does not alter or drop columns, and does not create foreign keys, CHECK constraints, secondary indexes, partitions or generated columns.
+- PostgreSQL table designer: new tables of up to 64 columns of common native types, constant defaults or `now()`, `CURRENT_DATE` and `gen_random_uuid()` where the type fits, a primary key and single-column UNIQUE constraints; on existing tables, one nullable column with an optional UNIQUE constraint. It does not alter or drop columns, and does not create foreign keys, CHECK constraints, secondary indexes, partitions or generated columns.
 - PostgreSQL migration planner: columns, indexes, constant defaults and CHECK constraints. It does not plan primary or foreign keys, UNIQUE or EXCLUDE constraints, expression, partial or INCLUDE indexes, type changes or `CONCURRENTLY`. Removals need a separate confirmation.
 - PostgreSQL schema snapshots cover ordinary, non-partitioned tables: up to 500 tables and 8 MiB per capture.
 - MongoDB: documents over 256 KiB are not shown in the browser, and a page holds up to 100 documents. Aggregation builds a match, group and sort pipeline.
