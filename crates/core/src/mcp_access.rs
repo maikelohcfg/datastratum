@@ -304,4 +304,6 @@ pub struct McpInbox {
     pub paired: u32,
     pub pending: u32,
     pub clients: Vec<McpAssistantSummary>,
+    /// Assistant processes waiting for pairing, oldest first. No codes.
+    pub pairing: Vec<crate::McpPending>,
 }
