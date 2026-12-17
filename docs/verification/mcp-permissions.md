@@ -2,7 +2,7 @@
 
 For the subsequent duration, reconnect and privileged-login checks, see [MCP grant lifecycle](mcp-grant-lifecycle.md).
 
-December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0. Local checkout based on `475aeb6`. See the [operator guide](../ai-integrations.md) for the choices shown to the user.
+December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0. See the [operator guide](../ai-integrations.md) for the choices shown to the user.
 
 ## Desktop and companion
 

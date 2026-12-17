@@ -23,7 +23,7 @@ The Vite development server binds to the loopback address on port 1420. The pack
 3. **Test connection** reads catalog metadata, reports any error and closes its temporary session. **Save profile** persists the settings locally. Choose **Connect** to open the saved revision. Explorer lists visible objects, and the footer shows the active session and transaction state.
 4. Open the **…** menu beside a saved connection and choose **Edit profile** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections.
 
-**Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Platform verification](../../docs/verification/m0.md)
+**Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item.
 
 ## Route a MySQL, MariaDB, MongoDB, Redis or Valkey profile through SSH
 
@@ -34,7 +34,7 @@ Saved MySQL, MariaDB, MongoDB, Redis and Valkey profiles can use the same bastio
 3. Choose **Test connection**. On first use, the receipt shows the bastion’s ED25519 fingerprint. Compare it with one obtained independently from the bastion administrator, enter it and choose **Compare and trust this host**. The pin covers that bastion host and port on this device, for every profile that uses it.
 4. Test again, then save. **Connect** opens the workspace through the bastion.
 
-Each database session opens its own private OpenSSH channel. This includes MySQL and MariaDB query and Data tabs and their control connections, SQL Server TDS sessions, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. When using verified TLS, the driver checks the certificate against the profile’s database hostname and CA. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener. [Verification](../../docs/verification/ssh-all-engines.md)
+Each database session opens its own private OpenSSH channel. This includes MySQL and MariaDB query and Data tabs and their control connections, SQL Server TDS sessions, MongoDB’s monitoring and pooled connections, and every Redis or Valkey socket. When using verified TLS, the driver checks the certificate against the profile’s database hostname and CA. MongoDB connects to the one saved server only, so topology discovery cannot reach other hosts through the bastion. A changed bastion key blocks every new session with **SSH host key changed** until you review the profile. If the bastion drops, the affected session reports a connection failure. Nothing is resent automatically. Disconnecting or quitting closes the session’s channels and its private loopback listener.
 
 ## Work with several connections
 
@@ -100,7 +100,7 @@ CSV keeps duplicate headings in order. JSON needs unique headings and preserves 
 2. Enter the exact text for each value. Choose **Empty text** to bind a zero-length string or **SQL NULL** to bind a null. Typing a decimal such as `9007199254740993.0700` preserves all its digits. A repeated key uses the same value in every statement in the reviewed scope.
 3. Choose the inspector’s **Run statement** or **Run N statements** to execute. **Keep editing** dismisses the review and retains the values in this tab. Changes to the SQL, execution range or active tab expire a pending review. Choose **Review again** to inspect the current scope.
 
-Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate. [Binding limits and verification](../../docs/verification/sql-parameters.md)
+Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate.
 
 ### Inspect a PostgreSQL estimated plan
 
@@ -108,7 +108,7 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 2. In **Plan**, select a node to see the relation or index, startup and total costs, estimated rows and average row width. Costs use PostgreSQL planner units. Use the arrow keys to move through the tree, Left or Right to collapse and expand, and Enter for details. **Estimated statement** shows the SQL and range used for that estimate.
 3. Switch back to **Results** or **Messages** to inspect the previous SQL run. Editing the SQL, changing the reviewed range or changing a bound value marks the plan as an earlier estimate. Choose **Estimate again** to request the new plan.
 
-The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, UPDATE, DELETE and MERGE. The workbench uses `EXPLAIN (ANALYZE FALSE, FORMAT JSON)`. Cancelling an active estimate displays the confirmed outcome when PostgreSQL replies. [Estimated plan verification](../../docs/verification/sql-estimate.md)
+The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, UPDATE, DELETE and MERGE. The workbench uses `EXPLAIN (ANALYZE FALSE, FORMAT JSON)`. Cancelling an active estimate displays the confirmed outcome when PostgreSQL replies.
 
 ### Reopen a query from history
 
@@ -116,14 +116,14 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
 
-Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts. [History verification](../../docs/verification/sql-history.md)
+Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts.
 
 ### Keep and recover private SQL drafts
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
 2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.
 3. After restarting, reconnect the saved profile and choose **SQL → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
-4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary. [Verification](../../docs/verification/sql-drafts.md)
+4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary.
 
 ## Use Table Data
 
@@ -163,8 +163,6 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 - **Resolve a conflict.** A changed row rolls back the group. **Resolve conflict** compares the original, the current visible row and the staged values. **Rebase draft** captures a new version and requires a new review. A deleted or newly invisible row can be discarded from the draft.
 - **Check an uncertain commit.** If the server’s commit acknowledgement is lost, **Verify on fresh session** looks up the reviewed keys through a new connection to the same target. The original receipt remains unknown. A server-generated key that was never returned is marked unavailable for verification. Complete this check before closing the affected tab. The private journal retains operation status while row contents and review parameters live in the open session.
 
-[Local verification](../../docs/verification/table-data.md)
-
 ## Explore the live database diagram
 
 Choose **Database diagram** under the connected database in Explorer or on the SQL Server workbench rail. **Find tables** searches the accessible catalog as you type, including tables outside the current canvas. Choose a match to center it, highlight it and open its inspector. The finder displays a notice when results reach its limit. Switch between **Diagram** and **Catalog list** to browse the displayed objects. PostgreSQL shows user tables by default and offers **Include system tables**.
@@ -188,8 +186,6 @@ For a writable relational source, use the inspector to rename a table or add a c
 4. **Edit options** controls grouping, sort direction, NULL placement and the row limit (1–1,000). An aggregate groups by the other selected plain fields. The preview shows the generated SQL and the PostgreSQL type of each output. If access changes, choose **Reload available fields** to refresh the catalog for the current login.
 5. Choose **Open in SQL editor** to make an editable copy on its own connection to the same target. Use the ordinary SQL workspace to format the query and run a statement, a selection or the whole tab. You can return to the builder and make another copy. Each SQL tab keeps its own edits, results and transaction when you close the builder.
 
-[Query builder verification](../../docs/verification/query-builder.md)
-
 ## Export a table
 
 Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Select a format and choose **Entire table** or **Rows matching current filters**. **Choose destination…** opens the system Save As dialog. Changing the format requires choosing its destination again. **Start export** reads all matching committed rows visible to the connected role. The export keeps the selected filters and order while you edit, page, or close the Data tab.
@@ -201,7 +197,7 @@ Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Se
 | JSON | A UTF-8 array of row objects. PostgreSQL bigint and exact numeric values use strings. SQL NULL is JSON null. |
 | Parquet | Typed columnar row groups. Fixed-scale PostgreSQL numeric values with a representable precision up to 38 use DECIMAL. Timestamps with a time zone use UTC-adjusted microseconds. |
 
-Each format shows its availability for the table’s visible columns. A value that cannot be represented ends the job with an explanation. **Activity** shows how many rows and bytes the writer has flushed, including while it waits for more rows. **Cancel export** asks PostgreSQL to stop the dedicated read. **Cancelled** confirms that the read has ended and the temporary file is gone. The job keeps the final counters in **Activity**. If the server stops responding, **Interrupted** records the uncertainty and preserves the existing destination. Once publication starts, the job reports the file outcome. Use **Check local files** after a restart to verify a destination or identify a partial file for cleanup. Local history keeps filter columns and operators. Filter values are visible during the originating desktop session. [Verification and supported mappings](../../docs/verification/export-jobs.md)
+Each format shows its availability for the table’s visible columns. A value that cannot be represented ends the job with an explanation. **Activity** shows how many rows and bytes the writer has flushed, including while it waits for more rows. **Cancel export** asks PostgreSQL to stop the dedicated read. **Cancelled** confirms that the read has ended and the temporary file is gone. The job keeps the final counters in **Activity**. If the server stops responding, **Interrupted** records the uncertainty and preserves the existing destination. Once publication starts, the job reports the file outcome. Use **Check local files** after a restart to verify a destination or identify a partial file for cleanup. Local history keeps filter columns and operators. Filter values are visible during the originating desktop session.
 
 ## Open PostgreSQL from the native launcher
 
@@ -258,7 +254,7 @@ python3 infrastructure/linux-smoke/check.py --arch amd64
 python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb --linux-profile-ui
 ```
 
-The smoke opens the app normally, creates a profile and enters the disposable reader’s password in the GTK protected control. It verifies Test, Save and Connect, opens the fixture table and runs the SQL workspace through its three execution scopes, formatting and Undo. The session-only run checks that the credential expires after restart. A separate desktop with a fresh GNOME keyring saves a device credential and reconnects after restart. PostgreSQL independently records the authenticated TLS sessions. [Focused Linux checks](../../infrastructure/linux-smoke/README.md) · [SQL workspace verification](../../docs/verification/sql-workspace.md)
+The smoke opens the app normally, creates a profile and enters the disposable reader’s password in the GTK protected control. It verifies Test, Save and Connect, opens the fixture table and runs the SQL workspace through its three execution scopes, formatting and Undo. The session-only run checks that the credential expires after restart. A separate desktop with a fresh GNOME keyring saves a device credential and reconnects after restart. PostgreSQL independently records the authenticated TLS sessions. [Focused Linux checks](../../infrastructure/linux-smoke/README.md)
 
 ## Use a saved MongoDB profile
 
@@ -267,7 +263,7 @@ The smoke opens the app normally, creates a profile and enters the disposable re
 3. For password authentication, click **Open native entry**. Check the endpoint, login database, account and trust identity in the native window. Choose device storage to reconnect after restarting the app, or **This session only** to keep the password in memory until exit.
 4. **Test connection** authenticates and closes its temporary session. **Save profile** stores the profile locally and works offline. **Connect** starts a fresh session. Expand the server and a database to browse collections. Disconnect before editing the active profile. Changes to the endpoint, user, authentication database, transport or CA require a matching credential for the new target. Display-name and environment changes preserve a matching attachment.
 
-If another app instance changes this profile, reload its current revision before testing or connecting again. A read tied to the earlier revision expires, including its cached document details. [Verification](../../docs/verification/mongodb-profiles.md)
+If another app instance changes this profile, reload its current revision before testing or connecting again. A read tied to the earlier revision expires, including its cached document details.
 
 ## Browse a MongoDB collection
 
@@ -275,7 +271,7 @@ Connect through a saved MongoDB profile or use the native launcher. To launch fr
 
 Choose a visible collection in **Explorer**. Select a document to see its fields, native BSON types and exact values. **Canonical Extended JSON** opens the textual projection. The **Fields** view uses the original BSON to distinguish a genuine Int64 from an embedded document containing a field named `$numberLong`.
 
-Choose **Filter…** for a literal top-level field and a typed Extended JSON value, or **Find _id…** for an exact document identity. For example, `{"$numberLong":"1"}` matches a BSON Int64 of value 1. A scalar `null` matches a present BSON null. **Sort field** sets the native ordering, with `_id` as the default. **Next page** continues the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Verification](../../docs/verification/mongo-collections.md)
+Choose **Filter…** for a literal top-level field and a typed Extended JSON value, or **Find _id…** for an exact document identity. For example, `{"$numberLong":"1"}` matches a BSON Int64 of value 1. A scalar `null` matches a present BSON null. **Sort field** sets the native ordering, with `_id` as the default. **Next page** continues the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read.
 
 ## Edit a MongoDB document
 
@@ -284,14 +280,14 @@ In the collection grid, double-click an editable cell or press **F2**. Use **Ins
 1. Open a collection, choose a document with an ObjectId, and select an existing top-level Int64 field in **Fields**. Choose **Edit field…** and enter the signed integer in decimal digits. The editor shows the full value, including digits beyond JavaScript’s safe integer range.
 2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value.
 3. If another writer changed the field, compare the observed and proposed values. **Reload and edit** reads the document again and keeps the proposed text for another explicit review. A known read-only grant or a confirmed MongoDB denial makes the collection read-only for that session.
-4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome. [Verification](../../docs/verification/mongodb-document-edit.md)
+4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome.
 
 ## Run a MongoDB aggregation
 
 1. Open a collection and choose **Aggregation…**. The initial pipeline counts all matching documents in one group. Choose **Edit group** to group by a literal top-level field, such as `tag`. Dots and a leading dollar sign are treated as part of the name.
 2. To narrow the input, choose **Add match** and supply a field and one typed value. For example, `{"$numberLong":"7"}` matches BSON Int64 7. Use **Edit sort** for count order and **Edit limit** for the maximum number of output groups, from 1 to 100. The pipeline uses simple collation and orders equal counts by ascending group key.
 3. Review **Generated pipeline** and choose **Run pipeline**. Select a result to see its full canonical Extended JSON. Counts retain all Int64 digits. A size or representation boundary stops the read and keeps the complete groups already returned.
-4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again. [Verification](../../docs/verification/mongodb-aggregation.md)
+4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again.
 
 ## Use a saved Redis or Valkey profile
 
@@ -299,7 +295,7 @@ In the collection grid, double-click an editable cell or press **F2**. Use **Ins
 2. In **Transport & trust**, select plain text or verified TLS. For TLS, keep public certificate authorities or choose a private PEM CA through the native file picker. Verify the displayed SHA-256 fingerprint. The profile stores the selected CA contents on this device.
 3. For an ACL login, choose **Open native entry**. Check the engine, endpoint, database, ACL user and trust shown in the protected window. Choose device storage or **This session only**. A session credential must be entered again after restarting the app.
 4. Choose **Test connection**. A successful test closes its temporary connection. If the server permits `INFO server`, the receipt shows its reported engine and version. If the command returns `NOPERM`, the receipt identifies the engine as configured only. A server that identifies as a different engine or rejects the requested database cannot connect.
-5. **Save profile** stores the settings. **Connect** opens Keys on the saved database. Choose **Start scan** when you want to read keys. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, transport or CA require a matching credential. [Verification](../../docs/verification/redis-valkey-profiles.md)
+5. **Save profile** stores the settings. **Connect** opens Keys on the saved database. Choose **Start scan** when you want to read keys. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, transport or CA require a matching credential.
 
 ## Browse Redis and Valkey keys
 
@@ -319,7 +315,7 @@ Select a key to inspect its exact bytes. **Native type** and **Time to live** sh
 
 Use **Filter…** for a native glob, **Find exact…** for a byte-exact name and **Sort this batch** to order the names already returned. **Insert string…** and **Delete selected** open a review before writing. The **Hash fields** tab offers the same lookup and batch sorting controls for field names, plus **Insert field…** and reviewed field edits and deletions.
 
-The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured. [Verification](../../docs/verification/redis-valkey-keys.md)
+The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured.
 
 ## Edit a Redis or Valkey string
 
@@ -328,7 +324,7 @@ The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured acco
 3. Choose **Apply change** once. DataStratum watches the key, rechecks its type and original bytes, then replaces it on the same connection. The write retains the expiry in effect when it runs. A persistent key stays persistent. A competing change can abort the write.
 4. For a conflict, choose **Inspect again**. An eligible fresh read lets you stage and review a new change. If the connection ended before Apply, open a new session and review the key there. If the server’s acknowledgement was lost, **Verify in fresh session** reads the current bytes independently. The original write keeps its unknown outcome. The fresh read requires the original server run ID to match when available.
 
-Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available. [Verification](../../docs/verification/redis-valkey-string-edit.md)
+Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available.
 
 ## Browse Redis or Valkey hash fields
 
@@ -337,7 +333,7 @@ Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRAN
 3. Click a field or focus it and press Enter to read its current value. The arrow keys move focus without issuing a read. Use Hex, Base64 or UTF-8 for valid text. **Read again** checks the field again. An empty value contains zero bytes. A nil reply means the field or its parent hash may have disappeared.
 4. Values over 4,096 bytes show the declared size. With a verified server identity, the list stays usable after the oversized value's dedicated connection closes. If the account could not establish server identity, an oversized reply closes the shared session. **Reopen key session** restores the pinned key and waits for **Start field scan**.
 
-A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request. [Verification](../../docs/verification/redis-valkey-hash-browser.md)
+A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request.
 
 ## Use a saved MySQL or MariaDB profile
 
@@ -345,14 +341,14 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. Open **Transport & trust** to select plain text or verified TLS. For TLS, use public certificate authorities or select a PEM file of private trust roots. Check the displayed filename and SHA-256 fingerprint. DataStratum saves those certificate bytes locally with the profile.
 3. For password authentication, choose **Open native entry** and verify the family, endpoint, database and account in the protected prompt. Choose device storage or **This session only**. A session credential expires when you quit the app.
 4. **Test connection** opens a temporary connection with the selected encryption. Expand **Identity details** to inspect the server’s version, distribution comment and selected database. Unknown or conflicting software identity, another database family, or a different selected database blocks admission. The diagnostic includes the native database code and SQLSTATE when available.
-5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session. [Verification](../../docs/verification/mysql-mariadb-profiles.md)
+5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session.
 
 ## Browse the MySQL or MariaDB database catalog
 
 1. Connect a saved MySQL or MariaDB profile. On the connection receipt choose **Browse objects** to list tables and views visible to your account in that database.
 2. Select an object to inspect its structure. The columns show ordinal position, native type spelling, nullability and visible primary-key membership. On a narrow window use **Objects** above the selected table to return to the list.
 3. Use the independent object and column pagers to read more. A page contains up to 25 objects or 50 columns. Switching back to the connection receipt keeps your place. **Refresh catalog** clears the selection and reloads the first object page.
-4. If an object disappears or its permissions change, refresh the list. If the session closes or the saved revision changes, reopen the saved profile and explicitly connect again. [Verification](../../docs/verification/mysql-mariadb-catalog.md)
+4. If an object disappears or its permissions change, refresh the list. If the session closes or the saved revision changes, reopen the saved profile and explicitly connect again.
 
 ## Run SQL on MySQL or MariaDB
 
@@ -360,7 +356,7 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. **Run statement** executes the statement at the caret. Highlight complete statements to use **Run selection**. **Run all** sends this tab’s statements in order and stops on an error or a cancellation request. Use ⌘/Ctrl+Enter for the current scope and ⌘/Ctrl+Shift+Enter for the whole tab.
 3. **Format SQL** formats the complete selection or the whole draft. The native dialect check validates the replacement before the editor applies it. Undo restores the previous text and selection. The editor understands client-side delimiter lines and checks quoting against the observed session SQL mode.
 4. In **Results** or **Messages**, select a statement to inspect its outcome. Results can contain multiple result sets and bounded pages. **Inspect value** shows the exact selected value, including large unsigned integers, high-precision decimals, hex bytes and fractional temporal values. Database NULL, empty text and empty binary have separate representations.
-5. The transaction menu acts on the selected tab’s session. **Cancel** requests interruption and waits for the server’s response. If a commit acknowledgement is lost, open a fresh query tab and read the affected row before deciding whether any further action is necessary. [Verification](../../docs/verification/mysql-mariadb-sql.md)
+5. The transaction menu acts on the selected tab’s session. **Cancel** requests interruption and waits for the server’s response. If a commit acknowledgement is lost, open a fresh query tab and read the affected row before deciding whether any further action is necessary.
 
 ## Browse and edit MySQL or MariaDB Table Data
 
@@ -368,7 +364,7 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. Select a cell and choose **Inspect value** to read its native type and captured value. Unsigned integers and fixed-point decimals keep all their digits. SQL NULL, an empty string, zero bytes and values beyond the capture limit appear separately.
 3. Double-click an editable field or press F2, change the value and choose **Save cell**. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **Set NULL** to set it to NULL. For inserts and deletions on eligible InnoDB tables, review the target, exact values and SQL before applying the changes.
 4. The update requires the original key and field value to match. **Keep database values** discards the staged edit after a conflict. **Use current value as base** lets you review a new attempt. A confirmed commit is followed by an exact-key read and a refresh of the displayed page.
-5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Verification](../../docs/verification/mysql-mariadb-table-data.md)
+5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown.
 
 If the database rejects a sort, the last successful page stays visible when the session is still usable. If a read loses its connection, the page controls disappear. Choose **Open fresh Table Data** to start again when there are no staged changes or unresolved writes. This opens a new tab and leaves the original tab available for reference.
 
@@ -430,7 +426,7 @@ Choose **Tools → Join DuckDB & Parquet → New analytics workspace**. Choose a
 
 Select an equality column on each input with matching DuckDB types. Choose the numeric column to sum from the Parquet copy and the grouping column from the database copy. **Run join** shows a bar chart, an exact **Chart data** table, **Joined rows**, and the generated **SQL**. The integer and decimal labels retain their full precision. NULL and empty text have distinct labels. A limit or interruption discards the pending output. **Cancel** waits for DuckDB's receipt, including when the job finishes first.
 
-**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join. [Implementation and verification](../../docs/verification/duckdb-analytics.md)
+**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join.
 
 ## Import a local file into PostgreSQL
 
@@ -438,19 +434,19 @@ Open an existing PostgreSQL table’s **Data** tab and choose **Import…**. Sel
 
 CSV uses a UTF-8 header and comma separators. An unquoted empty field represents SQL NULL and a quoted empty field represents empty text. For JSON, use an array of row objects and encode exact numbers as strings. Parquet carries its own native types. The preview shows up to 20 rows. DataStratum validates the whole file before enabling **Review import**.
 
-Check the database, table, mapped fields and row count, then choose **Append**. A duplicate key rolls back the transaction, including rows already sent. You can switch back to Table Data while the import runs. If the commit acknowledgement is lost, choose **Verify in fresh session**. After a restart, select the reviewed file again. The receipt counts matching, absent and differing rows and shows up to 20 key observations. If the result is mixed, inspect the affected rows in Table Data and run verification again. [Desktop verification](../../docs/verification/postgres-import.md)
+Check the database, table, mapped fields and row count, then choose **Append**. A duplicate key rolls back the transaction, including rows already sent. You can switch back to Table Data while the import runs. If the commit acknowledgement is lost, choose **Verify in fresh session**. After a restart, select the reviewed file again. The receipt counts matching, absent and differing rows and shows up to 20 key observations. If the result is mixed, inspect the affected rows in Table Data and run verification again.
 
 ## Capture a PostgreSQL schema
 
 Select the current schema in Explorer, or choose **Browse schemas** to find a different one. Choose **Capture snapshot…**, check the database and schema, then choose **Capture snapshot**. Select a captured table to inspect its **Columns**, **Keys** or **Indexes**. The capture includes native definitions such as a composite foreign key, a descending index or a column default.
 
-**Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Data → Saved schema snapshots** while disconnected. [Verification](../../docs/verification/postgres-schema-snapshots.md)
+**Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Data → Saved schema snapshots** while disconnected.
 
 ### Explore a physical ER diagram
 
 In **Saved schema snapshots**, select a capture and a table, then choose **Open physical diagram**. Follow the arrows from referencing tables to their targets. Select a foreign key to see its ordered column pairs and native definition. Select a table to see its captured columns and primary key. **Focus table** changes the neighborhood. **Relationships** lets you search and page through every recorded key touching the focused table.
 
-An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it. [Verification and package walkthrough](../../docs/verification/postgres-physical-er.md)
+An external reference names a visible target outside the saved tables. If the capturing role could only see the constraint name, its target stays unavailable. Native definitions the diagram cannot map remain readable in the inspector. The diagram works offline with the same snapshot and records the role and profile revision that produced it.
 
 ### Review an AI request about a PostgreSQL table
 
@@ -469,9 +465,9 @@ GRANT REFERENCES (id, customer_id, placed_at) ON public.orders TO ds_ai_meta;
 GRANT ds_ai_meta TO workbench_login WITH INHERIT FALSE, SET TRUE;
 ```
 
-DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review. [Verification](../../docs/verification/postgres-ai-context.md)
+DataStratum checks the effective PostgreSQL permissions for each turn. The metadata role needs zero row-reading and write privileges on the chosen table. Changes to its selected scope invalidate pending consent. After an interrupted send, read the turn status. A new send requires a fresh review.
 
-While a reviewed request is in flight, **Received so far · not yet checked** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests now ask for a streamed reply, which you can read in the reviewed body as `"stream":true`. [Verification](../../docs/verification/ai-reply-stream.md)
+While a reviewed request is in flight, **Received so far · not yet checked** shows the reply text as it arrives. That text is incomplete and unchecked: the desktop validates the complete reply before the turn continues, and the settled turn replaces it. **Stop waiting** discards it and, after dispatch, still ends the turn as delivery unconfirmed. Under the panel, the provider report shows what the provider stated about this turn: input and output tokens, remaining requests and tokens with their reset time where the provider reports rate limits, and after a failed request its HTTP status, the wait it asked for and a fixed error code. Provider error text is never shown. Ollama requests now ask for a streamed reply, which you can read in the reviewed body as `"stream":true`.
 
 ### Review a proposed PostgreSQL index
 
@@ -481,7 +477,7 @@ If the model requests an index, choose **Open index proposal**. Review the estim
 
 Choose **Verify in fresh session** to check the index definition. If the connection failed during commit, an observed matching index establishes the current database state. Its creation by the original transaction remains unconfirmed. Reopening the assistant on the same table gives access to saved receipts.
 
-This workflow uses the `ds_ai_meta` privileges above. A database administrator also provisions `ds_plan_reader` with schema usage and `SELECT` on the three selected columns, and `ds_index_writer` as the staging table owner with schema usage and creation rights. Both are restricted `NOLOGIN` roles that the saved login can assume. The initial scope covers ordinary PostgreSQL heap tables with supported built-in types and index definitions. The application generates a quoted B-tree statement from the two selected keys. [Index review verification](../../docs/verification/postgres-ai-index-review.md)
+This workflow uses the `ds_ai_meta` privileges above. A database administrator also provisions `ds_plan_reader` with schema usage and `SELECT` on the three selected columns, and `ds_index_writer` as the staging table owner with schema usage and creation rights. Both are restricted `NOLOGIN` roles that the saved login can assume. The initial scope covers ordinary PostgreSQL heap tables with supported built-in types and index definitions. The application generates a quoted B-tree statement from the two selected keys.
 
 ### Draft a query with the assistant
 
@@ -489,7 +485,7 @@ Select a base table in a saved PostgreSQL connection and open **Configure one tu
 
 If the reply is exactly one `SELECT` statement, the assistant shows it under **Drafted query**. **Open in SQL editor** places that text in a new SQL editor tab on the same connection, unsaved and unsent. The assistant never runs it. Read it, supply any `$1` parameters under **Parameters**, and use the editor's ordinary **Estimate** or **Run statement** actions if you want to. The turn keeps no history, but the opened text is an ordinary editor document from then on: it outlives the turn and can be kept as a private draft like anything you type.
 
-DataStratum checks the reply's form, not its meaning. It offers the editor only for a single statement of at most 4 KiB that parses as a `SELECT` and contains none of the words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO` or `SHARE`, so `SELECT … INTO`, row-locking clauses and data-changing `WITH` clauses stay text. Control, invisible format and bidirectional characters, such as a soft hyphen or a tag character, are refused, so the text shown is the text opened. Any other reply is shown as plain text with no editor action. The statement has not been run or checked against the database: it can name a column that does not exist, and a `SELECT` can still call a function that changes data. This turn uses the `ds_ai_meta` privileges described above and reads no rows. [Verification](../../docs/verification/ai-draft-query.md)
+DataStratum checks the reply's form, not its meaning. It offers the editor only for a single statement of at most 4 KiB that parses as a `SELECT` and contains none of the words `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `INTO` or `SHARE`, so `SELECT … INTO`, row-locking clauses and data-changing `WITH` clauses stay text. Control, invisible format and bidirectional characters, such as a soft hyphen or a tag character, are refused, so the text shown is the text opened. Any other reply is shown as plain text with no editor action. The statement has not been run or checked against the database: it can name a column that does not exist, and a `SELECT` can still call a function that changes data. This turn uses the `ds_ai_meta` privileges described above and reads no rows.
 
 ### Explore related tables with the assistant
 
@@ -507,7 +503,7 @@ A turn is limited to six requests and four reads, 4 KiB per tool result and 12,2
 
 When the provider answers, you can ask one follow-up question. **Review follow-up request** shows the exact body, which includes the first answer, and the same limits and approved tables apply to it. **Close turn** ends the turn with the answer kept. Replies are shown as text only.
 
-This task uses the `ds_ai_meta` privileges described above, on every table it should describe. It reads catalog entries only: no rows, no statistics, no comments. It is not offered with the Codex provider, where it has not been exercised. [Verification](../../docs/verification/ai-multi-step-turn.md)
+This task uses the `ds_ai_meta` privileges described above, on every table it should describe. It reads catalog entries only: no rows, no statistics, no comments. It is not offered with the Codex provider, where it has not been exercised.
 
 ### Configure AI providers
 
@@ -528,31 +524,31 @@ From a saved PostgreSQL connection, select the database in Explorer and choose *
 
 Inspect a customer or follow an order’s link to its transformed parent. The same key reproduces aliases for the same source IDs, so separate files made with that key can be linked. Names, email addresses, dates and totals in the output are generated. The SQLite file contains the previewed records in plaintext.
 
-Choose **Create SQLite file…**, confirm the destination, and use **Verify selected file** to reopen the result and check its rows, schema and relationships. If publication was interrupted, reopen the fixture from the same saved connection to verify the existing output. [Verification](../../docs/verification/private-customer-order-fixture.md)
+Choose **Create SQLite file…**, confirm the destination, and use **Verify selected file** to reopen the result and check its rows, schema and relationships. If publication was interrupted, reopen the fixture from the same saved connection to verify the existing output.
 
 ### Compare PostgreSQL and MySQL customers
 
 Open `public.customers` in **Table Data** from a saved PostgreSQL profile, then choose **Compare with MySQL…**. Select the saved MySQL connection for its database’s `customers` table. Review the seven fields, choose UTC interpretation for MySQL’s timezone-free DATETIME(6), and start the read.
 
-Each database supplies its own read-only snapshot. **Differences** shows the number of equal, changed, source-only and target-only keys. Select a retained key to inspect exact field values. **Mapping & snapshots** shows how the native types were compared. A new comparison opens two fresh snapshots. Raw example values are held in memory for the open comparison. [Verification](../../docs/verification/postgres-mysql-customer-comparison.md)
+Each database supplies its own read-only snapshot. **Differences** shows the number of equal, changed, source-only and target-only keys. Select a retained key to inspect exact field values. **Mapping & snapshots** shows how the native types were compared. A new comparison opens two fresh snapshots. Raw example values are held in memory for the open comparison.
 
 ### Add a column to a PostgreSQL table
 
 Select the table in Explorer and choose **Open table designer**. Enter a column name, select text, bigint, integer or boolean, and optionally give the new column a named UNIQUE constraint. **Review SQL…** shows the quoted statements and explains the exclusive table lock and any index build. Choose **Review and apply…** to confirm the database and table. Cancel returns to the SQL review.
 
-After application, choose **Verify from fresh session** to read the actual column, constraint, index and preserved definitions. If the app closes during commit, reconnect to the original database and reopen the same table’s designer. Its saved receipt can distinguish the reviewed shape, the original shape, a different definition and a writer that is still active. [Verification](../../docs/verification/postgres-table-designer.md)
+After application, choose **Verify from fresh session** to read the actual column, constraint, index and preserved definitions. If the app closes during commit, reconnect to the original database and reopen the same table’s designer. Its saved receipt can distinguish the reviewed shape, the original shape, a different definition and a writer that is still active.
 
 ### Create a PostgreSQL table
 
 Choose **New table…** under the schema in Explorer, or run **New table…** from the command palette. Enter the table name and choose **Continue**. DataStratum checks that the name is free and that the effective role may create tables in the schema. Add the columns: each has a name, a native type with its length or precision where the type takes one, an optional default and the **Key**, **Required** and **Unique** rules. Whole-number columns can be identity columns. A default is a typed value, `NULL`, or one of `now()`, `CURRENT_DATE` and `gen_random_uuid()` where the type allows it. A `timestamp with time zone` value needs `Z` or an offset, such as `2026-12-03 09:30+01:00`. **Rename…** returns to the name and keeps the columns.
 
-**Review SQL…** shows the exact `CREATE TABLE` statement and any `COMMENT ON TABLE`, and lists any default privileges PostgreSQL will apply to the new table. Choose **Review and apply…** to confirm the connection, database, table and role. Nothing is sent before that confirmation. Afterwards, **Verify from fresh session** reads the new table on a separate connection, and **Design this table** continues in the ordinary table designer. If the table was renamed in the meantime, the receipt says where it is now. A free name is reported as proof that nothing was created only when the write ended before `COMMIT`. If the app closes during commit, choose **New table…** again and enter the same name to recover the receipt. [Verification](../../docs/verification/postgres-table-create.md)
+**Review SQL…** shows the exact `CREATE TABLE` statement and any `COMMENT ON TABLE`, and lists any default privileges PostgreSQL will apply to the new table. Choose **Review and apply…** to confirm the connection, database, table and role. Nothing is sent before that confirmation. Afterwards, **Verify from fresh session** reads the new table on a separate connection, and **Design this table** continues in the ordinary table designer. If the table was renamed in the meantime, the receipt says where it is now. A free name is reported as proof that nothing was created only when the write ended before `COMMIT`. If the app closes during commit, choose **New table…** again and enter the same name to recover the receipt.
 
 ### Compare two saved PostgreSQL schemas
 
 Open **Data → Saved schema snapshots**, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
 
-Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison. [Verification and platform checks](../../docs/verification/postgres-schema-comparison.md)
+Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison.
 
 ### Review a PostgreSQL migration plan
 
@@ -568,7 +564,7 @@ The review states the direction: the plan changes the target to match the refere
 
 A changed index is built under a temporary name, the old one is dropped and the new one renamed. A new CHECK constraint is added `NOT VALID`, and a second transaction validates it after the first commits. `CREATE INDEX CONCURRENTLY` is not used because it cannot run inside the plan's transaction, and the replacement's `DROP INDEX` holds ACCESS EXCLUSIVE until commit anyway.
 
-Each step shows risk labels in text: which access it blocks, whether it scans or validates existing rows, and whether it is destructive. Every other difference is listed as not planned, with its reason. Recapture a target saved before constraint capture was added. Until then its CHECK constraints count as uncertain. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Desktop verification](../../docs/verification/postgres-migration-plan.md)
+Each step shows risk labels in text: which access it blocks, whether it scans or validates existing rows, and whether it is destructive. Every other difference is listed as not planned, with its reason. Recapture a target saved before constraint capture was added. Until then its CHECK constraints count as uncertain. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures.
 
 ### Apply and verify a reviewed PostgreSQL migration
 
@@ -580,7 +576,7 @@ Progress counts executed statements separately from committed ones. A statement 
 
 If a CHECK validation fails on existing rows, the run ends as **First transaction committed · Validation failed**. The dialog shows PostgreSQL's error. The first transaction's changes stay in place, and the constraint remains `NOT VALID` while it still checks new rows. Correct the rows, capture the target again and review the new comparison. It proposes only the validation. Validation cannot be cancelled. The statement timeout bounds it. A changed target requires a fresh comparison. The first implementation accepts saved development and staging profiles with sufficient native privileges. Production profiles remain protected.
 
-**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If a commit reply was lost, or the desktop stopped while waiting for one, the run says which transaction is unknown. For example, it reports that the main transaction committed and that the validation outcome is unknown. The receipt keeps that uncertainty, and nothing is retried. Verification reports what a fresh session observed for each unknown transaction. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart. [Verification](../../docs/verification/postgres-migration-apply.md) · [Seeded drift](../../docs/verification/postgres-migration-drift.md)
+**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If a commit reply was lost, or the desktop stopped while waiting for one, the run says which transaction is unknown. For example, it reports that the main transaction committed and that the validation outcome is unknown. The receipt keeps that uncertainty, and nothing is retried. Verification reports what a fresh session observed for each unknown transaction. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart.
 
 ### Transfer data or migrate schema and data
 
@@ -615,7 +611,7 @@ Parquet can supply rows. MongoDB matches documents by `_id`. Updating a match se
 
 For a schema migration, choose **Migrate schema and data…** from the database. Review the destination namespace, dependencies, native schema operations, and conversion limits. A keyspace migration requires an empty logical destination.
 
-**Stop after this write** finishes the active write. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown. [Engine verification](../../docs/verification/workbench-data-workflows.md)
+**Stop after this write** finishes the active write. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown.
 
 When a relational transfer stops at one table before any writes to that table, open its receipt and choose **Repair mapping…** where available. Keep or change its mapping, or explicitly skip the table. Review the repaired transfer and its destination, then approve it. The other table mappings and write modes carry forward. The original receipt remains available in **Recent receipts**. A table with an uncertain write needs verification before it can be considered for further work.
 
@@ -623,19 +619,19 @@ When a relational transfer stops at one table before any writes to that table, o
 
 Open the source table from a saved PostgreSQL connection and choose **Transfer to MySQL…** in Table Data. Pick a saved MySQL connection and an existing InnoDB table. Check the seven column mappings, inspect the timestamp and select **Store UTC calendar values** if that is how the destination should represent the instant. **Review transfer…** shows the exact source, destination, row count and transaction limits. Confirm the named destination to begin.
 
-**Stop after current chunk** pauses once MySQL has finished the active transaction. Reopen **Transfer to MySQL…** from the source table to find saved receipts. Check the checkpoint before resuming. If a commit reply is lost, check the uncertain chunk. The desktop verifies its actual keys and values on a fresh connection before it offers a continuation or a new attempt. **Reconcile transfer** compares all seven mapped values and checks the original destination-only rows. [Verification](../../docs/verification/postgres-mysql-transfer.md)
+**Stop after current chunk** pauses once MySQL has finished the active transaction. Reopen **Transfer to MySQL…** from the source table to find saved receipts. Check the checkpoint before resuming. If a commit reply is lost, check the uncertain chunk. The desktop verifies its actual keys and values on a fresh connection before it offers a continuation or a new attempt. **Reconcile transfer** compares all seven mapped values and checks the original destination-only rows.
 
 ### Back up and restore a PostgreSQL database
 
 In Explorer, select the database under a saved PostgreSQL connection and choose **Back up database…**. The workspace shows the source, read role, estimated relation size and detected tools. Choose an unused local filename, then **Create archive**. The receipt records the archive size, SHA-256 and verification baseline from the same PostgreSQL snapshot.
 
-From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. [Verification and supported scope](../../docs/verification/postgres-backup-restore.md)
+From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation.
 
 ## Inspect PostgreSQL administration
 
 From a connected PostgreSQL database, choose **Administration** in Explorer or **Open administration** in the database overview. **Server** shows the native version, recovery state, database encoding and the role of the read-only observation session. **Sessions** lets you search by PID or login and inspect the reported state and wait. PostgreSQL may expose another login’s PID while withholding its details. **Privileges** reports effective access to a selected database, schema or visible table, including column privileges when table-wide access is absent.
 
-Choose **Refresh** for a new observation. The timestamp identifies when PostgreSQL supplied the displayed values. If an earlier selection disappears or its backend start time cannot be confirmed, select a current PID to inspect it. [Desktop verification](../../docs/verification/postgres-administration.md)
+Choose **Refresh** for a new observation. The timestamp identifies when PostgreSQL supplied the displayed values. If an earlier selection disappears or its backend start time cannot be confirmed, select a current PID to inspect it.
 
 ## Pair an external MCP client
 
@@ -657,7 +653,7 @@ Expand **Exact comparison result** to inspect what the client will receive. The 
 
 The paired client uses `list_comparison_grants` to find its grant and `compare_schemas` to receive the reviewed result. To let the client bring the plan to you, also select **Allow the client to open a migration proposal in DataStratum** when granting access. This option requires a complete compatible pair and a plan with at least one step. After receiving the comparison, the client can use `propose_migration` to open or focus the matching **Migration plan** tab. Keep the PostgreSQL or disconnected workbench open for this handoff. Applying the plan is a separate desktop action.
 
-**Revoke comparison grant…** withdraws comparison access for this session. Pairing and other grants have their own controls. The external client can retain results it already received. [Verification](../../docs/verification/mcp-schema-comparison.md) · [Tool arguments and receipts](../../crates/mcp-bridge/README.md)
+**Revoke comparison grant…** withdraws comparison access for this session. Pairing and other grants have their own controls. The external client can retain results it already received. [Tool arguments and receipts](../../crates/mcp-bridge/README.md)
 
 ### Share one PostgreSQL row page with a paired MCP client
 
@@ -674,7 +670,7 @@ GRANT SELECT (id, status, is_gift) ON public.orders TO ds_mcp_reader;
 GRANT ds_mcp_reader TO workbench_login WITH INHERIT FALSE, SET TRUE;
 ```
 
-The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns fall outside this revision. [Row-read verification](../../docs/verification/mcp-postgres-row-read.md)
+The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns fall outside this revision.
 
 ### Share an estimate or open its SQL in a desktop tab
 
@@ -682,7 +678,7 @@ Select an eligible PostgreSQL table in Explorer. Under **AI integrations**, choo
 
 Review the complete plan the client would receive. It contains node types, planner costs, estimated row counts and widths. Estimated counts can reveal table size or selectivity. The SQL text and bound value are displayed locally. To allow an editor handoff as well, check **Also allow opening this SQL as an unsent desktop draft**. Confirm the disclosure and choose **Grant access**.
 
-For 15 minutes, the paired session can discover the opaque handle with `list_query_grants` and call `explain_query` once. With editor permission it can then call `open_in_editor` once. The desktop opens and focuses a fresh SQL tab containing the reviewed statement and an empty parameter. Supply a value and use the ordinary **Run** actions if you want to execute it. Revocation, expiry, source changes and unconfirmed replies retire the affected permission. Check existing tabs after an uncertain handoff. [Verification](../../docs/verification/mcp-postgres-query-review.md)
+For 15 minutes, the paired session can discover the opaque handle with `list_query_grants` and call `explain_query` once. With editor permission it can then call `open_in_editor` once. The desktop opens and focuses a fresh SQL tab containing the reviewed statement and an empty parameter. Supply a value and use the ordinary **Run** actions if you want to execute it. Revocation, expiry, source changes and unconfirmed replies retire the affected permission. Check existing tabs after an uncertain handoff.
 
 ### Review a staging row change from a paired client
 
@@ -691,8 +687,7 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 3. Choose **Review approval…**. **Approve and apply once** admits one transaction on the reviewed staging connection. If the proposed text already matches the current value, the desktop offers **Decline** and keeps the request pending until you decide or it expires. **Decline** ends the request. The decision expires after five minutes or when its parent scope expires, whichever comes first. The client can read its own approval and job status while its pairing and grant are valid.
 4. If someone changed the row, inspect the conflict and use **Keep database value**. If the commit acknowledgement was lost, choose **Verify on fresh session**. Verification records what another connection sees once the original writer has ended. The original commit receipt remains uncertain.
 
-This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local. [Implementation and verification](../../docs/verification/mcp-postgres-row-proposal.md)
-
+This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local.
 
 ### Let a paired client run its own read-only SQL
 
@@ -714,7 +709,7 @@ Results awaiting review appear at the top of the workspace. Each one shows the s
 
 A failed statement is held for review in the same way, because an error code can reveal data the statement read. Until you choose **Release codes to client**, the client sees only that the statement failed. After that it receives the error kind and the native SQLSTATE or error number. Held failures take one of the four review slots per grant. After eight failures the grant is **Suspended after repeated failures**. What counts depends on when the failure happens. A failure before the statement reaches the database does not count: the connection could not open or is closed in the desktop, a connection limit, or the login is no longer eligible. Every failure after that counts, because a statement can choose which error it causes, including a timeout, a row over 1 MiB, or a connection lost during the statement. Only your own cancellation is exempt. The client cannot run SQL until you choose **Resume**, which starts a fresh count. An automatic-release grant returns error codes directly.
 
-**Revoke…** ends the grant, cancels a running statement and withdraws results that have not been sent. The grant also ends when the bridge session closes, when it expires or when the saved connection changes. The client may keep results it already received. The SQL activity log records statement digests, row counts and outcomes, never SQL text or values. [Decision](../../docs/adr/0021-restricted-read-service.md) · [Verification](../../docs/verification/mcp-restricted-sql.md)
+**Revoke…** ends the grant, cancels a running statement and withdraws results that have not been sent. The grant also ends when the bridge session closes, when it expires or when the saved connection changes. The client may keep results it already received. The SQL activity log records statement digests, row counts and outcomes, never SQL text or values. [Decision](../../docs/adr/0021-restricted-read-service.md)
 
 ### Open a portable workspace
 
@@ -724,7 +719,7 @@ To open a saved query, resolve its connection reference to a saved PostgreSQL pr
 
 ### Run and inspect a workspace schedule
 
-Open a portable workspace and choose **Jobs and schedules** beside the workspace name. Inspect a job's schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../examples/workspaces/ecommerce-jobs/datastratum.yaml) · [CLI usage](../cli/README.md) · [Verification](../../docs/verification/workspace-jobs-plugins-cli.md)
+Open a portable workspace and choose **Jobs and schedules** beside the workspace name. Inspect a job's schedule, timezone, database reference and ordered steps. The example captures a schema, writes a PostgreSQL custom backup and checks its table of contents. After trusting the files, map its development reference to a saved profile, select a private output folder and enable it on this device. DataStratum checks the profile again at execution. Missed occurrences and the outcomes of individual steps appear in the local history. Keep the desktop open or minimized for scheduled execution. For a terminal invocation, the packaged `datastratum job` command uses explicit local trust and mapping. [Example](../../examples/workspaces/ecommerce-jobs/datastratum.yaml) · [CLI usage](../cli/README.md)
 
 ### Export a query page with a local formatter
 

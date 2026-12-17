@@ -1,0 +1,36 @@
+# Verification guide
+
+These records say what DataStratum 0.1.0 has been tested against, what it does not do yet, and how to repeat the checks. They describe tests run between 25 November and 16 December 2026; each record names its platform and versions. Nothing here claims support for a platform, engine or version that is not listed.
+
+| Record | Contents |
+| --- | --- |
+| [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |
+| [Known limits](limits.md) | Size bounds, unsupported cases and unverified platforms. |
+| [Platforms and performance](release-candidate.md) | Installers, operating systems, the ten release scenarios and measurements. |
+| [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md), [AI providers](ai-providers.md) | Which assistants, providers and MCP clients were exercised, and how grants and reviews were tested. |
+
+## What CI runs
+
+Every push runs formatting, Clippy, the Rust workspace tests, the TypeScript contract checks and the renderer build ([checks.yml](../../.github/workflows/checks.yml)). It also starts the PostgreSQL fixtures and runs the PostgreSQL driver, editor, table and CLI fixture tests, and checks dependencies and licenses. The [native workflow](../../.github/workflows/native.yml) builds and launches packages on Linux, macOS and Windows and runs the PostgreSQL TLS and SSH check against the Linux package.
+
+## Repeat a check
+
+Run commands from the repository root after [setting up a checkout](../../CONTRIBUTING.md#set-up-a-checkout). Database checks use [disposable fixtures](../../fixtures/README.md); many scripts start their own private container instead. The [scripts guide](../../scripts/README.md) explains the families of checks.
+
+| Engine or area | Start with | Further checks |
+| --- | --- | --- |
+| PostgreSQL | `python3 scripts/check-postgres-tls.py --ssh --profiles` | `python3 scripts/postgres-versions.py` for 15 to 18. Fixture tests as in [CONTRIBUTING](../../CONTRIBUTING.md#use-the-database-fixtures). Schema, backup and import: `scripts/postgres_*_acceptance.py` with a package. |
+| MySQL and MariaDB | `python3 scripts/check-mysql-table-native.py` | `check-mysql-{profile,catalog,editor}-native.py` and the matching `-desktop.py` checks. |
+| SQL Server | [Driver fixture](../../crates/sqlserver/README.md#disposable-x64-conformance) on an x64 Docker host | `python3 crates/sqlserver/tests/fixture.py --desktop` |
+| SQLite | `cargo test --locked -p datastratum-sqlite -- --include-ignored` | `scripts/sqlite_*_acceptance.py` with a package. |
+| DuckDB and Parquet | `cargo test --locked -p datastratum-duckdb -- --include-ignored` | Create the sample files with `uv run --no-project --python 3.13 --with duckdb==1.4.2 python scripts/fixtures/manage.py files --engine duckdb`. |
+| MongoDB | `python3 scripts/check-mongo-browse.py --server 8.0` | `check-mongo-aggregation-native.py`, `check-mongo-edit-native.py`, `check-mongo-edit-desktop.py`. |
+| Redis and Valkey | `python3 scripts/check-key-browser-native.py --engine redis` and `--engine valkey` | `check-key-{hash,profile,string-edit}-native.py` and the matching desktop checks. |
+| Several connections and SSH | `python3 scripts/check-multi-connection-desktop.py` | `check-server-explorer.py`, `check-ssh-engines.py`. |
+| Transfers | `python3 scripts/check-network-data-movement.py --help` | `scripts/fixtures/benchmark-data-movement.py` for timing. |
+| Workspaces, jobs and CLI | `cargo test --locked -p datastratum-workspace` | `python3 apps/cli/tests/workspace_workflow.py` with the PostgreSQL fixture. |
+| Workbench screens | `pnpm desktop:build`, then `pnpm desktop:test --list` | Runs the renderer in Chromium against a simulated desktop bridge. |
+| AI and MCP | `cargo test --locked -p datastratum-ai-provider` and `cargo test --locked -p datastratum-mcp-bridge` | `scripts/mcp_*.py` and `scripts/ai_*.py`; see the AI records above. |
+| Packages | `python3 scripts/release/qualify.py --list` | [Platforms and performance](release-candidate.md) |
+
+When you report a result, include the operating system and architecture, the engine version, the command and the outcome. Keep output synthetic: no real hosts, credentials or data.

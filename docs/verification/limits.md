@@ -1,0 +1,52 @@
+# Known limits
+
+These are the limits of DataStratum 0.1.0 as built from the current source. Most are deliberate bounds that keep memory and disclosure finite; DataStratum reports when it reaches one instead of truncating silently. Values are from the code and the checks recorded in this folder.
+
+## Release and platforms
+
+- No published release. Installers you build are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. There is no automatic update.
+- Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
+- Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
+- Performance targets are not met: idle memory is above 150 MB on every package, and the Intel macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
+- Accessibility has not been checked with a screen reader.
+
+## Connections and sessions
+
+- At most 32 open connections in one window.
+- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, with at most 32 channels per route. SQL Server profiles cannot use a route. MongoDB replica sets and Redis Cluster do not work through a route.
+- MySQL and MariaDB saved profiles require TLS. Redis and Valkey support standalone servers only.
+- Closing a connection whose server has stopped answering was exercised on PostgreSQL only.
+- Jobs run only while the desktop is open. The CLI runs a job only when you start it.
+
+## Query editors and results
+
+- PostgreSQL editor: 512 KiB of SQL and 128 statements per run. Estimated plans with more than 256 nodes or 32 levels are refused.
+- MySQL and MariaDB editor: 1 MiB per statement, 256 columns and 16 result sets per run, a two-minute bound per run.
+- SQLite editor: 512 KiB of SQL and 128 statements, 10,000 rows and 256 columns per statement, 64 KiB per displayed value.
+- DuckDB editor: 128 KiB of SQL and 10,000 rows per result.
+- Table Data pages hold up to 1,000 rows; MySQL and MariaDB show up to 384 fields per row. A PostgreSQL cell edit is limited to 256 KiB.
+- Query history keeps templates of up to 16 KiB with literal values removed, for 1, 7 or 30 days. A private SQL draft holds up to 512 KiB; anyone using your device account can read it.
+
+## Engine-specific editing
+
+- PostgreSQL table designer: new tables of up to 64 columns of common native types, constant defaults, a primary key and single-column UNIQUE constraints; on existing tables, one nullable column with an optional UNIQUE constraint. It does not alter or drop columns, and does not create foreign keys, CHECK constraints, secondary indexes, partitions or generated columns.
+- PostgreSQL migration planner: columns, indexes, constant defaults and CHECK constraints. It does not plan primary or foreign keys, UNIQUE or EXCLUDE constraints, expression, partial or INCLUDE indexes, type changes or `CONCURRENTLY`. Removals need a separate confirmation.
+- PostgreSQL schema snapshots cover ordinary, non-partitioned tables: up to 500 tables and 8 MiB per capture.
+- MongoDB: documents over 256 KiB are not shown in the browser, and a page holds up to 100 documents. Aggregation builds a match, group and sort pipeline.
+- Redis and Valkey: string edits replace an existing key's value up to 4,096 bytes. Scans read 256 keys per page; key names over 4 KiB are refused.
+
+## Data exchange
+
+- PostgreSQL import holds the reviewed file in memory: at most 32 MiB, 100,000 rows and 64 columns.
+- PostgreSQL backups need a `pg_dump` and `pg_restore` with the same major version as the server. Archives are limited to 1 GiB.
+- A transfer copies at most 64 tables, and a source snapshot is limited to 2 GiB.
+- DuckDB analytics joins one Parquet file with one DuckDB table; copies into DuckDB are limited to 100,000 rows.
+
+## AI and MCP
+
+- Only local Ollama and the Codex CLI ran against real services. OpenAI-compatible and Anthropic endpoints ran against scripted local servers.
+- Read-only SQL for external clients is available on PostgreSQL, MySQL, MariaDB and SQLite files. Each statement returns at most 200 rows and 256 KiB and runs for at most 30 seconds; the statement text is limited to 16 KiB. Timing is still observable to the client, and a login can always see its own other sessions; use a dedicated login per grant to avoid that.
+- A drafted query over 4,096 bytes is withheld. A drafted SELECT can still call a function that changes data; nothing runs until you run it.
+- On Windows, restarting the app ends saved MCP grants.
+
+The [verification guide](README.md) explains how these limits were checked and how to repeat the checks.

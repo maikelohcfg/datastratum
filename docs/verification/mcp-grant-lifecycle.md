@@ -1,6 +1,6 @@
 # MCP grant lifecycle
 
-December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0 · working tree based on `475aeb6`.
+December 16, 2026 · macOS 27.3 arm64 · Rust 1.96.1 · Node 24.21.0 · pnpm 9.15.0.
 
 The [operator guide](../ai-integrations.md#choose-an-access-duration) describes the choices. [ADR-025](../adr/0025-assistant-grant-lifetime.md) describes the native checks. The tests used disposable project fixtures and isolated application state.
 

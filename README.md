@@ -6,18 +6,18 @@ DataStratum is an Apache-2.0, local-first desktop database workbench for Postgre
 
 ## Known limitations
 
-- **No published release.** Nothing is available to download yet. The SHA-256 checksums in the [candidate record](docs/verification/desktop-candidate.md) identify the maintainer's own local builds of an earlier revision, which predate later security fixes. They are a record of what was tested, not a distribution channel.
+- **No published release.** Nothing is available to download yet. Local candidate builds of an earlier revision were tested; they predate later security fixes and were never published. [Platforms and performance](docs/verification/release-candidate.md)
 - **Unsigned installers.** Packages you build are not code-signed or notarized. Expect macOS Gatekeeper and Windows SmartScreen warnings.
 - **Windows is not yet qualified.** The Windows x64 installer has been cross-built and inspected, but not yet run on Windows 11. Native Windows file-permission, cleanup and file-sharing behavior is unverified.
-- **SQL Server.** Linux x64 fixture checks cover SQL Server 2022 CU20, including verified TLS, plain TCP, grid operations and relationship changes. SQL Server 2025 qualification remains open. [Workbench verification](docs/verification/workbench-data-workflows.md) · [SQL Server driver](crates/sqlserver/README.md)
+- **SQL Server.** Linux x64 fixture checks cover SQL Server 2022 CU20, including verified TLS, plain TCP, grid operations and relationship changes. SQL Server 2025 qualification remains open. [SQL Server driver](crates/sqlserver/README.md)
 - **Manual upgrades.** There is no automatic update. Install a newer package over the old one yourself.
 - **Feature depth varies by engine.** PostgreSQL has the fullest workflow. MongoDB edits are limited to an existing top-level Int64 field. Redis and Valkey support standalone servers, and string edits up to 4 KiB. The PostgreSQL table designer creates a table from typed columns, keys and defaults, and adds a nullable column with an optional UNIQUE constraint to an existing one; it does not alter or drop. [Engine compatibility](docs/verification/engine-compatibility.md)
 - **Shared Explorer.** Saved server connections appear in one tree. Connect once to browse the databases your account can access, then open a query, table or collection alongside work from other connections. SQL Server profiles share this connection manager. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
-- **Bounded import.** PostgreSQL import holds the reviewed input in memory, limited to 32 MiB and 100,000 rows. [Import limits](docs/verification/postgres-import.md)
+- **Bounded import.** PostgreSQL import holds the reviewed input in memory, limited to 32 MiB and 100,000 rows. [Known limits](docs/verification/limits.md)
 - **AI integrations.** Pair a local MCP client and choose which database, metadata and actions to share. Read-only SQL is available for eligible PostgreSQL, MySQL, MariaDB and SQLite connections. The operator reviews each result by default. A proposed SQL draft opens only after review and stays unsent. [Client setup and permissions](docs/ai-integrations.md)
 - **Built-in assistant.** Select a local Ollama model, an OpenAI-compatible or Anthropic endpoint with your own API key, or your installed Codex CLI (experimental). Only Ollama and Codex have been exercised against the real service. The OpenAI-compatible and Anthropic adapters have run against scripted local servers. [AI providers](docs/verification/ai-providers.md)
-- **SSH routes are agent-only.** PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey profiles can connect through a bastion with a pinned ED25519 host key and a key held by your SSH agent. Routed MongoDB connections use a single saved server. [SSH routes](docs/verification/ssh-all-engines.md)
-- **Platform coverage varies by workflow.** Earlier multi-connection, AI, client SQL and SSH route checks ran on Apple Silicon. The transfer and database workbench checks ran on Linux x64. [Workbench verification](docs/verification/workbench-data-workflows.md)
+- **SSH routes are agent-only.** PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey profiles can connect through a bastion with a pinned ED25519 host key and a key held by your SSH agent. Routed MongoDB connections use a single saved server.
+- **Platform coverage varies by workflow.** Earlier multi-connection, AI, client SQL and SSH route checks ran on Apple Silicon. The transfer and database workbench checks ran on Linux x64. [Verification guide](docs/verification/README.md)
 - **Jobs run only while the desktop is open.** The CLI can run a saved job once on request.
 - **Performance targets are open.** Measured idle memory exceeded the 150 MB target, and the Intel macOS and Linux installers exceeded the 50 MB size target. Accessibility has not yet been checked with a screen reader.
 
@@ -34,7 +34,7 @@ There are no downloadable packages. To evaluate DataStratum, either [run it from
 | Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
 | Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
 
-Run `pnpm install --frozen-lockfile` first. On macOS open the DMG and copy DataStratum into Applications; because the app is unsigned, Gatekeeper asks you to confirm the first launch. On Ubuntu or Debian install the package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`, and on Fedora with `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm`, using the filename from your build. On Windows run the NSIS installer and expect a SmartScreen warning. Each package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Packaging details](apps/desktop/README.md#package-and-launch) · [Backup setup](docs/verification/postgres-backup-restore.md)
+Run `pnpm install --frozen-lockfile` first. On macOS open the DMG and copy DataStratum into Applications; because the app is unsigned, Gatekeeper asks you to confirm the first launch. On Ubuntu or Debian install the package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`, and on Fedora with `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm`, using the filename from your build. On Windows run the NSIS installer and expect a SmartScreen warning. Each package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Packaging details](apps/desktop/README.md#package-and-launch)
 
 ## Run the desktop from source
 
@@ -45,9 +45,9 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md) · [Local verification record](docs/verification/m0.md)
+The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md)
 
-After connecting to PostgreSQL, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace) · [SQL workspace verification](docs/verification/sql-workspace.md)
+After connecting to PostgreSQL, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace)
 
 Use `:name` or `$1` in a PostgreSQL query to supply values separately from the SQL. **Parameters** shows where each value is used. Review the values for the selected statements and choose **Run** in the inspector. [Using SQL parameters](apps/desktop/README.md#use-sql-parameters)
 
@@ -55,13 +55,13 @@ To keep unfinished work, choose **Keep draft on this device…** in the SQL tab.
 
 Choose **Estimate** to see how PostgreSQL would process the statement under the cursor or one complete selected statement. In **Plan**, expand a scan or join to inspect its cost, estimated rows and row width. Your last query result stays available in **Results**. [Using estimated plans](apps/desktop/README.md#inspect-a-postgresql-estimated-plan)
 
-Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. Double-click an editable cell and choose **Save cell** to update just that value. Row operations have a separate review before you apply them. [Using Table Data](apps/desktop/README.md#use-table-data) · [Table Data verification](docs/verification/table-data.md)
+Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. Double-click an editable cell and choose **Save cell** to update just that value. Row operations have a separate review before you apply them. [Using Table Data](apps/desktop/README.md#use-table-data)
 
 Choose **Query builder** in a PostgreSQL Data tab to compose a SELECT from the fields and relationships your login can see. **Open in SQL editor** makes an editable copy. Choose **Run statement** or **Run all** when you are ready to execute it. [Using the query builder](apps/desktop/README.md#build-a-postgresql-query)
 
-Choose **Data → Export…** to write PostgreSQL rows to **CSV**, **JSON**, or **Parquet**. Select the entire table or its current filters, choose a local file in Save As, and continue browsing while the job runs. **Activity** shows progress, cancellations and interrupted exports. [Exporting a table](apps/desktop/README.md#export-a-table) · [Export verification](docs/verification/export-jobs.md)
+Choose **Data → Export…** to write PostgreSQL rows to **CSV**, **JSON**, or **Parquet**. Select the entire table or its current filters, choose a local file in Save As, and continue browsing while the job runs. **Activity** shows progress, cancellations and interrupted exports. [Exporting a table](apps/desktop/README.md#export-a-table)
 
-**Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md) · [Platform verification](docs/verification/m0.md)
+**Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md)
 
 ## Run the first database workflow
 
@@ -121,7 +121,7 @@ cargo run --locked -p datastratum-cli -- documents find activity --limit 25 --pa
 printf '%s\n' '{"$numberLong":"1"}' | cargo run --locked -p datastratum-cli -- documents find activity --field customerId --value-stdin
 ```
 
-Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, emits the preceding complete documents and exits with a failure status. [Browse verification and reproduction](docs/verification/mongo-collections.md)
+Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, emits the preceding complete documents and exits with a failure status.
 
 ## Engineering checks
 

@@ -1,16 +1,33 @@
-# Engine compatibility for the technical preview
+# Engine compatibility
 
-The version column identifies engines exercised through DataStratum. Installed platform coverage and remaining release checks are recorded separately for each package. A successful SQL editor run qualifies the operations exercised on that version. Additional administration, backup and data-change workflows have their own fixture records.
+This matrix lists the server versions DataStratum 0.1.0 was exercised against and what was exercised on each. All checks ran between 25 November and 16 December 2026 against disposable, project-owned containers or files, usually over verified TLS. Most ran on macOS arm64; Linux checks ran on amd64, either natively or in containers emulated on Apple Silicon. See [platforms and performance](release-candidate.md) for operating systems and installers, and [known limits](limits.md) for sizes and unsupported cases.
 
-| Database | Measured versions | Workflows and evidence |
-|---|---|---|
-| PostgreSQL | 15.20, 16.16, 17.12 and 18.7 for the editor and CLI. 16.16 for the full workflow. | Verified TLS, SQL, catalog, plans, transactions, conflict resolution, CSV/JSON/Parquet, schema change and backup/restore. [Four-version qualification](postgres-versions.md) · [Million-order workflow](m2-scale.md) · [Migration verification](postgres-migration-apply.md) · [Seeded drift resolved](postgres-migration-drift.md) · [Restore](postgres-backup-restore.md) Restricted reads of client-submitted SQL, refused natively when they write. [Restricted SQL](mcp-restricted-sql.md) |
-| MySQL | 8.0.46 and 8.4.13 | Distinct engine identity, native types, SQL modes, catalog, transactions, cancellation and table changes. PostgreSQL customer transfer has a separate 100k-row acceptance run. [SQL](mysql-mariadb-sql.md) · [Table Data](mysql-mariadb-table-data.md) · [Transfer](postgres-mysql-transfer.md) Restricted reads of client-submitted SQL. [Restricted SQL](mcp-restricted-sql.md) · SSH route. [SSH](ssh-all-engines.md) |
-| MariaDB | 10.11.19 and 11.4.8 | Authenticated MariaDB connections, native catalog and SQL dialect, typed edits and verification. [Catalog](mysql-mariadb-catalog.md) · [SQL](mysql-mariadb-sql.md) · [Table Data](mysql-mariadb-table-data.md) Restricted reads of client-submitted SQL. [Restricted SQL](mcp-restricted-sql.md) · SSH route. [SSH](ssh-all-engines.md) |
-| SQLite | 3.54.1 | Native file handles, catalog, exact cell types, tab-specific transactions, cancellation and row edits with fresh verification. [Local files](sqlite-local-files.md) · [SQL](sqlite-sql.md) · [Table Data](sqlite-table-data.md) Restricted read handle for the shared service; no client grant. [Restricted SQL](mcp-restricted-sql.md) |
-| DuckDB | 1.4.2 | Read-only local database and Parquet sources, native queries and types, explicit materialization, joins, charts and cancellation. [Local sources](duckdb-local-sources.md) · [SQL](duckdb-sql.md) · [Analytics](duckdb-analytics.md) |
-| MongoDB | 7.0.48 and 8.0.20 | Native BSON browsing, typed filters, staged Int64 edits with fresh verification and bounded aggregation. [Collections](mongo-collections.md) · [Editing](mongodb-document-edit.md) · [Aggregation](mongodb-aggregation.md) SSH route to a single server. [SSH](ssh-all-engines.md) |
-| Redis and Valkey | Redis 7.4.12 and 8.2.11. Valkey 8.1.3 and 9.2.1. | Authenticated cursor traversal, binary inspection, TTL, hash browsing and reviewed string edits with conflict checks. [Key browser](redis-valkey-keys.md) · [Hash fields](redis-valkey-hash-browser.md) · [String editing](redis-valkey-string-edit.md) SSH route to a standalone server. [SSH](ssh-all-engines.md) |
-| SQL Server | 2022 CU20 (16.0.4205.1) on Linux x64. 2025 qualification is open. | TDS driver, TLS configuration, native error fields, ordered result sets, GO batches, exact typed values, attention and transaction states are implemented. The terminal file runner and desktop use the same adapter. Verified TLS and plain TCP cancellation fixtures confirm session reuse after the second-message acknowledgement and retirement after a lost reply. [Workbench fixture results](workbench-data-workflows.md) · [Driver and supported-host test](../../crates/sqlserver/README.md) |
+A version that passed the SQL editor checks is not automatically qualified for every backup, administration or write workflow on that version. Where only one version ran a workflow, the table says so.
 
-[Platform and POC qualification](release-candidate.md) · [Milestone scope](../implementation-plan.md)
+| Engine | Versions exercised | Read and query | Write and change | Engine-specific notes |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | 15.20, 16.16, 17.12, 18.7 (editor and CLI). All other workflows on 16.16 only. | Catalog, SQL editor with parameters, estimated plans, history and drafts, query builder, typed grid with foreign-key navigation, export to CSV, JSON and Parquet. | Reviewed grid edits, append import, table designer (new tables, added columns), schema snapshot, comparison, migration plan, apply and verification, backup and restore with the installed `pg_dump` and `pg_restore`. | The fullest workflow. On 15.20 a numeric literal with separators such as `1_000` is rejected before it is sent. Restore verification excludes rules, policies, routines and non-ordinary relations. |
+| MySQL | 8.0.46, 8.4.13. Grid edits, transfers, SSH and MCP on 8.4.13 only. | Catalog of tables and views, SQL editor with SQL modes, transactions and cancellation, typed grid. | Reviewed grid edits and inserts, transfers to and from PostgreSQL, keyed comparison with PostgreSQL. | Saved profiles require TLS. Foreign keys are replaced by a separate drop and add because MySQL refuses an atomic replacement. |
+| MariaDB | 10.11.19, 11.4.8. Grid, navigation and transfers also on 11.6.2. | As MySQL, with MariaDB detected and named separately. | As MySQL. | A login that can only `SELECT` sees key columns but no constraint definitions. |
+| SQL Server | 2022 CU20 (16.0.4205.1), Linux x64 container under emulation. 2025 not yet qualified. | SQL editor with `GO` batches, ordered result sets, exact typed values and native errors. Typed grid. | Grid writes and transfers over verified TLS and plain TCP. | Cancellation keeps the session after an acknowledged attention and retires it when the acknowledgement is lost. No SSH route. |
+| SQLite | 3.54.1 (bundled) | Open or create a local file, catalog, SQL editor with per-tab transactions, typed grid. | Reviewed grid edits and inserts, transfers between files. | Existing files open read-only unless you choose write access. Hard-linked files are refused. A `COMMIT` that fails while another reader holds a lock leaves the transaction open for you to decide. |
+| DuckDB and Parquet | DuckDB 1.4.2 | DuckDB files and single Parquet files, SQL editor, explicit copies, joins and basic charts. | Reviewed inserts into a DuckDB file opened with write access; transfers to and from DuckDB files. | Files open read-only by default. Parquet is always read-only. Nested types are not shown in previews. |
+| MongoDB | 7.0.48, 8.0.20 (standalone and single-member replica set) | Databases and collections, BSON values with typed filters, bounded aggregation. | Reviewed edits of scalar fields, inserts and deletes, with a fresh read to verify. | Values keep their BSON types, for example Int64 and Decimal128. Through SSH, only a single directly addressed server works. |
+| Redis | 7.4.12, 8.2.11 | Cursor-based key scans, exact key bytes, type, TTL, hash fields. | Reviewed string replacement that keeps the TTL, guarded against concurrent changes. Grid inserts and deletes on 7.4.12. | Standalone servers only; no Cluster or Sentinel. RESP2 over TLS. |
+| Valkey | 8.1.3, 9.2.1 | As Redis. | As Redis. Grid inserts and deletes on 8.1.3. | Tested separately from Redis. If the account cannot run `INFO`, the configured identity is shown instead of the detected one. |
+
+## Shared capabilities
+
+| Capability | PostgreSQL | MySQL / MariaDB | SQL Server | SQLite | DuckDB | MongoDB | Redis / Valkey |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Saved profile with OS credential store | Yes | Yes | Yes | File | File | Yes | Yes |
+| Verified TLS | Yes | Required | Yes | n/a | n/a | Yes | Yes |
+| SSH route through a pinned bastion | Yes | Yes | No | n/a | n/a | Single server | Standalone |
+| Transfers between engines | Yes | Yes | Yes | Yes | Yes (Parquet as source only) | Yes | Yes |
+| Read-only SQL for the assistant and MCP clients | Yes | Yes | No (catalog only) | Read-only file session | No | No (collection metadata) | No (keyspace statistics) |
+
+The SSH routes were exercised on macOS arm64 only. AI and MCP results, including which clients and providers were exercised, are in [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md) and [AI providers](ai-providers.md).
+
+## Reproduce
+
+The [verification guide](README.md) lists the command for each engine. Every check uses the [project fixtures](../../fixtures/README.md) or starts its own disposable container.
