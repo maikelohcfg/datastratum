@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FocusEvent } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import type { McpAccessGrant, McpAssistantSummary, McpClient, McpClientsState, McpInbox, McpPersistentAccess } from "../../../packages/contracts/src/index";
 import { expiryLabel } from "./ai-access-duration";
 import { live, paired } from "./ai-integration-prompts";
@@ -116,6 +116,7 @@ export function useSteadyAssistants(assistants: Assistant[]) {
   const rank = useRef(new Map<string, number>());
   const last = useRef<{ assistant: Assistant; ended: boolean }[]>([]);
   const inside = useRef({ pointer: false, focus: false });
+  const list = useRef<HTMLElement>(null);
   const [holding, setHolding] = useState(false);
   const fresh = assistants.filter(a => !rank.current.has(a.key));
   if (!rank.current.size) fresh.sort((a, b) => text(a.label).localeCompare(text(b.label)));
@@ -125,8 +126,15 @@ export function useSteadyAssistants(assistants: Assistant[]) {
   const cards = [...assistants.map(assistant => ({ assistant, ended: false })), ...kept]
     .sort((x, y) => rank.current.get(x.assistant.key)! - rank.current.get(y.assistant.key)!);
   last.current = cards;
-  const update = () => setHolding(inside.current.pointer || inside.current.focus);
+  const update = () => {
+    // A focused button that becomes disabled can lose the focus without a blur
+    // event, so a remembered focus counts only while it is still in the list.
+    if (!list.current?.contains(document.activeElement)) inside.current.focus = false;
+    setHolding(inside.current.pointer || inside.current.focus);
+  };
+  useEffect(() => { if (holding) update(); });
   const hold = {
+    ref: list,
     onPointerEnter: () => { inside.current.pointer = true; update(); },
     onPointerLeave: () => { inside.current.pointer = false; update(); },
     onFocus: () => { inside.current.focus = true; update(); },
