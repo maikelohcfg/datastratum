@@ -52,7 +52,8 @@ export function multiHost() {
         return args.handler;
       }
       if (cmd === "workbench_window_decide" && host.workChanged && args.discard) throw "Work changed";
-      if (cmd === "plugin:event|unlisten" || cmd === "workbench_window_changes" || cmd === "workbench_window_decide") return;
+      if (cmd === "plugin:event|unlisten" || cmd === "workbench_window_changes" || cmd === "workbench_window_decide"
+        || cmd === "workbench_window_acknowledge") return;
     }
     if (cmd === "sqlserver_launcher") return false;
     if (cmd === "workbench_window_start") return null;
@@ -636,6 +637,9 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.match(await quit.innerText(), /2 windows/);
     await quit.getByRole("button", { name: "Discard and quit" }).click();
     await quit.waitFor({ state: "hidden" });
+    // The page confirms each question it shows, so native code never asks a second time.
+    assert.deepEqual((await calls()).filter(c => c.cmd === "workbench_window_acknowledge").map(c => c.args.ticket),
+      ["first", "first", "second"]);
     assert.deepEqual((await calls()).filter(c => c.cmd === "workbench_window_decide").map(c => c.args),
       [{ ticket: "first", discard: false }, { ticket: "second", discard: true }]);
     assert.equal(await entry.inputValue(), "Pending", "native close can still be canceled by the job review");

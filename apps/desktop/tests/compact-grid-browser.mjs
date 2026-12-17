@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 export async function assertVisibleRows(clip, {
   rows = "tbody tr", header = "thead tr", minimum = 1,
 } = {}) {
-  const geometry = await clip.evaluate((element, { rows, header }) => {
+  // A viewport change re-lays out the grid over a few frames. Measure until
+  // the condition holds or the layout has had time to settle.
+  const measure = () => clip.evaluate((element, { rows, header }) => {
     const bounds = element.getBoundingClientRect();
     let top = Math.max(0, bounds.top + element.clientTop);
     let bottom = Math.min(innerHeight, bounds.top + element.clientTop + element.clientHeight);
@@ -22,6 +24,12 @@ export async function assertVisibleRows(clip, {
     return { top, rowTop, bottom, visible, headerVisible: !header || !!heading && !!sticky &&
       getComputedStyle(sticky).position === "sticky" && heading.top >= top - 1 && heading.bottom < bottom };
   }, { rows, header });
+  const ready = geometry => geometry.headerVisible && geometry.visible >= minimum;
+  let geometry = await measure();
+  for (const deadline = Date.now() + 2000; !ready(geometry) && Date.now() < deadline;) {
+    await clip.page().waitForTimeout(50);
+    geometry = await measure();
+  }
   assert.ok(geometry.headerVisible && geometry.visible >= minimum, "The grid needs its header and " + minimum +
     " fully visible row(s): " + JSON.stringify(geometry));
 }

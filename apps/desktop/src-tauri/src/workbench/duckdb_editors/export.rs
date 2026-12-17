@@ -95,6 +95,7 @@ impl Workbench {
             columns,
             rows,
             entire_unavailable,
+            text_unavailable: None,
             guard,
             read: Arc::new(move |page| {
                 let tab = tab.clone();

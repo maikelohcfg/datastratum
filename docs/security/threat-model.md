@@ -14,3 +14,11 @@ DataStratum’s trusted native process owns credential references and database s
 | Supply chain and release | Pin dependencies and CI actions, audit licenses and advisories, and capture checksums for the signed build validated in M7. |
 
 Store only redacted operation metadata in routine diagnostics. Treat SQL, parameter values, database rows and connection URIs as sensitive. The milestone evidence records which controls have been exercised so far.
+
+## Restricted SELECT
+
+Elevated identities run only the positive SELECT grammar described in [ADR-021](../adr/0021-restricted-read-service.md#restricted-select-for-elevated-identities). The server must read the submitted text the same way as the grammar.
+
+- MySQL and MariaDB connections set and confirm the utf8mb4 client character set when they open, and restricted reads again before any submitted text is sent, because a server can force a multibyte client character set in which a quote or backtick becomes part of a character.
+- PostgreSQL locks every table of a statement before checking any, checks them in one snapshot and confirms after planning that the plan used the same unchanged tables. The owner of an approved table can still add an index or statistics expression, or rename a schema, in the round trip between the check and planning. Planning then runs the owner's function as the login before the result is withheld. Under a superuser login, or one with `pg_execute_server_program`, `pg_write_server_files` or `pg_read_server_files`, that function could run commands on the database server and read or write its files, so such a login reads only tables, schemas and parents that no role without superuser owns or is a member of the owner of; other tables are refused. Under other elevated logins the owner can read what the login can read and disclose it. Grant elevated SQL only over tables whose owners are trusted as much as the login.
+- PostgreSQL accepts a qualified name only for an existing column of a table in the statement, because `t.row_to_json` would call `row_to_json(t)`.

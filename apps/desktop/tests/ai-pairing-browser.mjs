@@ -413,7 +413,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     // The review closes itself on each outcome with a short message.
     const outcomes = [
       ["rejected", "Request from Codex rejected. The assistant can ask again later."],
-      ["attempts", "The request from Codex ended after too many incorrect codes or new codes."],
+      ["attempts", "The request from Codex ended after too many incorrect codes, or a new code was asked for too often."],
       ["expired", "The request from Codex expired. The assistant can ask again."],
       ["disconnected", "Codex disconnected before pairing finished."],
       ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
@@ -491,7 +491,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     // A request that has shown all its codes ends when asked for another.
     await fixture(p, () => { const f = window.pairFixture; f.request("c5", "Cursor", { codes: 5 }); f.poll(); });
     await notice(p, "Cursor").getByRole("button", { name: "Review request" }).click();
-    await notices(p).getByText("The request from Cursor ended after too many incorrect codes or new codes.").waitFor();
+    await notices(p).getByText("The request from Cursor ended after too many incorrect codes, or a new code was asked for too often.").waitFor();
     await review(p).waitFor({ state: "hidden" });
     console.log("Assistant request review passed · keyboard-only review, attempts and time, Escape keeps the request, closes on confirm, reject, expiry and disconnect, no auto-choice after the chosen request ends, no code in the renderer or markup.");
   } finally { await p.close(); }
@@ -529,8 +529,8 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     const page = p.locator(".ai-integrations");
     for (const name of ["Pending requests", "Assistants · 2", "Active sessions · 1", "Database grants · 1", "Recent activity"])
       await page.getByRole("heading", { name, exact: true }).waitFor();
-    // Cards are ordered by name, not by connection, so a connection never
-    // moves a card under the pointer.
+    // Cards present when the list opens are ordered by name once; later
+    // arrivals are added at the end, so nothing moves under the pointer.
     const order = () => page.locator("article.ai-assistant h3").allInnerTexts();
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
     // Trust is not available yet, so nothing on the page mentions it.
@@ -545,6 +545,19 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     assert.equal(await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Remembered access" }) }).locator("dd").innerText(),
       "Warehouse / sales\nResumes without asking you when Claude Code reconnects with its saved key. Pause or Forget to stop that.", "remembered access is shown, not None");
+    // Last activity comes from the host's recent activity lines for exactly
+    // this assistant's client ids; without such a line the row says so.
+    const lastActivity = card => card.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Last activity" }) }).locator("dd");
+    const codexAt = await p.evaluate(() => window.pairFixture.activity.filter(line => /^\S+ · Client codex-no · /.test(line) && !line.startsWith("Summary")).at(-1).split(" · ")[0]);
+    assert.equal(await lastActivity(codex).locator("time").getAttribute("datetime"), codexAt);
+    assert.match(await lastActivity(codex).innerText(), /\d{1,2}:\d{2}/);
+    assert.equal(await lastActivity(claude).innerText(), "None in recent activity");
+    const before = await claude.evaluate(card => card.getBoundingClientRect().height);
+    await fixture(p, () => { window.pairFixture.activity.push(new Date().toISOString() + " · Client claude · Assistant paused"); window.pairFixture.poll(); });
+    await lastActivity(claude).locator("time").waitFor();
+    assert.equal(await claude.evaluate(card => card.getBoundingClientRect().height), before, "the card keeps its height when activity appears");
+    await fixture(p, () => { window.pairFixture.activity.pop(); window.pairFixture.poll(); });
+    await lastActivity(claude).getByText("None in recent activity", { exact: true }).waitFor();
     // Remembered access can be paused while the assistant is offline.
     await claude.getByRole("button", { name: "Pause access" }).click();
     await claude.getByRole("button", { name: "Resume access" }).waitFor();
@@ -564,7 +577,7 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
     assert.equal(await claude.locator(".ai-assistant-facts > div").count(), rows, "a card keeps its rows when the assistant connects");
     const under = await p.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y)?.closest("button");
-      return e ? [e.closest(".ai-assistant")?.querySelector("h3")?.textContent, e.textContent] : null; }, [spot.x + spot.width / 2, spot.y + spot.height / 2]);
+      return e ? [e.closest(".ai-assistant")?.querySelector("h3")?.textContent, e.querySelector(".ai-steady > span")?.textContent ?? e.textContent] : null; }, [spot.x + spot.width / 2, spot.y + spot.height / 2]);
     assert.deepEqual(under, ["Claude Code", "Pause access"], "the pointer is still on the button it rested on");
     await p.mouse.down(); await p.mouse.up();
     await claude.getByRole("button", { name: "Resume access" }).waitFor();
@@ -573,6 +586,40 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await claude.getByRole("button", { name: "Resume access" }).click();
     await claude.getByRole("button", { name: "Pause access" }).waitFor();
     await p.evaluate(() => { window.pairFixture.calls = []; });
+    // A paused card keeps its height, so cards below do not move.
+    const height = await claude.evaluate(card => card.getBoundingClientRect().height);
+    await claude.getByRole("button", { name: "Pause access" }).click();
+    await claude.getByRole("button", { name: "Resume access" }).waitFor();
+    assert.equal(await claude.evaluate(card => card.getBoundingClientRect().height), height, "pausing keeps the card's height");
+    await claude.getByRole("button", { name: "Resume access" }).click();
+    await claude.getByRole("button", { name: "Pause access" }).waitFor();
+    await p.evaluate(() => { window.pairFixture.calls = []; });
+
+    // The review's insertion probe: an assistant whose name sorts first pairs
+    // while the pointer rests on Codex's Pause access. It is added at the end.
+    await codex.getByRole("button", { name: "Pause access" }).scrollIntoViewIfNeeded();
+    const codexPause = await codex.getByRole("button", { name: "Pause access" }).boundingBox();
+    await p.mouse.move(codexPause.x + codexPause.width / 2, codexPause.y + codexPause.height / 2);
+    await fixture(p, () => { window.pairFixture.clients.push({ id: "aider", label: "Aider", keyFingerprint: "c".repeat(58) + "aid004", clientKeyFingerprint: null, connected: true, status: "paired", grant: null }); window.pairFixture.poll(); });
+    const aider = page.getByRole("article", { name: "Aider" });
+    await aider.waitFor();
+    assert.deepEqual(await order(), ["Claude Code", "Codex", "Aider"], "a new assistant is added at the end");
+    await p.mouse.down(); await p.mouse.up();
+    await codex.getByRole("button", { name: "Resume access" }).waitFor();
+    assert.deepEqual((await calls(p, "mcp_client_pause")).map(c => [c.clientId, c.paused]), [["codex-now", true]], "the click pauses the card under the pointer");
+    await codex.getByRole("button", { name: "Resume access" }).click();
+    await codex.getByRole("button", { name: "Pause access" }).waitFor();
+    await p.evaluate(() => { window.pairFixture.calls = []; });
+    // An assistant that leaves the host's list while the pointer is in the
+    // list stays as an ended placeholder until the pointer and focus leave.
+    await fixture(p, () => { const f = window.pairFixture; f.clients = f.clients.filter(c => c.id !== "aider"); f.poll(); });
+    await page.getByRole("heading", { name: "Assistants · 2", exact: true }).waitFor();
+    await aider.locator(".ai-access-tag").getByText("Ended", { exact: true }).waitFor();
+    assert(await aider.getByRole("button", { name: /Manage permissions/ }).isDisabled());
+    await p.mouse.move(2, 2);
+    await p.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    await aider.waitFor({ state: "detached" });
+    assert.deepEqual(await order(), ["Claude Code", "Codex"]);
     await fixture(p, () => { Object.assign(window.pairFixture.clients.find(c => c.id === "claude"), { connected: false, status: "disconnected" }); window.pairFixture.poll(); });
     await claude.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
@@ -610,7 +657,7 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await p.evaluate(() => {
       window.pairFixture.paused["codex-now"] = true;
       [...document.querySelectorAll(".ai-assistant")].find(card => card.querySelector("h3")?.textContent === "Codex")
-        .querySelectorAll("button").forEach(button => { if (button.textContent === "Pause access") button.click(); });
+        .querySelectorAll("button").forEach(button => { if (button.querySelector(".ai-steady > span")?.textContent === "Pause access") button.click(); });
     });
     await page.getByText("Codex changed before your click. Nothing was paused. Check its status and try again.").waitFor();
     assert.deepEqual(await calls(p, "mcp_client_pause"), [], "nothing is sent for a stale button");
@@ -636,7 +683,7 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await p.waitForFunction(() => document.activeElement?.tagName === "H3" && document.activeElement.textContent === "Codex");
     assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-now" }]);
     await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
-    assert.equal(await codex.getByRole("button", { name: "Pause access" }).count(), 0, "with no session and nothing remembered there is nothing to pause");
+    assert(await codex.getByRole("button", { name: "Pause access" }).isDisabled(), "with no session and nothing remembered there is nothing to pause");
     await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
 
     await page.getByRole("button", { name: "Claude Code · Manage permissions" }).click();

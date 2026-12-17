@@ -25,6 +25,9 @@ export function WindowCloseReview() {
       if (!live || deciding.current) return;
       setIssue("");
       setReview(payload);
+      // Confirm the question reached a working page. Without this, a repeated
+      // close or quit asks natively after a few seconds.
+      void invoke("workbench_window_acknowledge", { ticket: payload.ticket }).catch(() => {});
     }, { target: label }).then(remove => {
       if (live) setReady(true);
       return remove;

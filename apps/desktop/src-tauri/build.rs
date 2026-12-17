@@ -33,6 +33,13 @@ fn main() {
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("datastratum_editor_history");
+        let close_alert = "src/workbench_windows/close_alert.m";
+        println!("cargo:rerun-if-changed={close_alert}");
+        cc::Build::new()
+            .file(close_alert)
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("datastratum_close_alert");
         println!("cargo:rustc-link-lib=framework=WebKit");
     }
     let manifest = tauri_build::AppManifest::new().commands(&[
@@ -50,6 +57,7 @@ fn main() {
         "workbench_window_close",
         "workbench_window_changes",
         "workbench_window_decide",
+        "workbench_window_acknowledge",
         "sqlite_table_open",
         "sqlite_table_status",
         "sqlite_table_page",
@@ -144,6 +152,7 @@ fn main() {
         "backup_status",
         "backup_stop",
         "backup_verify",
+        "backup_verify_through",
         "mcp_clients_state",
         "mcp_inbox",
         "mcp_client_pause",

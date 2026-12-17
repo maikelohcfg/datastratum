@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState, type FocusEvent } from "react";
 import type { McpAccessGrant, McpAssistantSummary, McpClient, McpClientsState, McpInbox, McpPersistentAccess } from "../../../packages/contracts/src/index";
 import { expiryLabel } from "./ai-access-duration";
 import { live, paired } from "./ai-integration-prompts";
@@ -38,7 +38,24 @@ function activeSql(summary: McpAssistantSummary, grant: McpAccessGrant) {
   return !!sql && sql.status === "active" && live(sql.expiresAt);
 }
 
+// The latest time per client id prefix in the host's recent activity (the
+// last 48 journal events, each "<UTC time> · Client <first 8 characters of
+// the id> · …"). A prefix counts only if exactly one known client has it.
+function lastSeen(state: McpClientsState) {
+  const owners = new Map<string, number>();
+  for (const c of state.clients) owners.set(c.id.slice(0, 8), (owners.get(c.id.slice(0, 8)) ?? 0) + 1);
+  const latest = new Map<string, string>();
+  for (const line of state.activity) {
+    const m = eventLine.exec(line);
+    if (!m || owners.get(m[2]) !== 1 || !Number.isFinite(Date.parse(m[1]))) continue;
+    const seen = latest.get(m[2]);
+    if (!seen || Date.parse(m[1]) > Date.parse(seen)) latest.set(m[2], m[1]);
+  }
+  return latest;
+}
+
 export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assistant[] {
+  const seen = lastSeen(state);
   const byKey = new Map<string, McpClient[]>();
   for (const client of state.clients) {
     const key = client.clientKeyFingerprint ? "key:" + client.clientKeyFingerprint : "label:" + client.label;
@@ -66,8 +83,8 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
     const remembered = (state.persistent ?? []).filter(item => ids.has(item.clientId));
     const pauseState = new Map(summaries.map(s => [s.clientId, s.paused]));
     for (const item of remembered) if (!pauseState.has(item.clientId)) pauseState.set(item.clientId, item.paused);
-    const times = summaries.map(s => (s as { lastActivityAt?: unknown }).lastActivityAt)
-      .filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).sort();
+    const times = registrations.map(c => seen.get(c.id.slice(0, 8)))
+      .filter((t): t is string => !!t).sort((x, y) => Date.parse(x) - Date.parse(y));
     return {
       key, registrations, sessions, summaries, grants, label: registrations[registrations.length - 1].label,
       primary: sessions[sessions.length - 1] ?? registrations[registrations.length - 1],
@@ -87,11 +104,37 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
       lastActivity: times[times.length - 1],
     };
   });
-  // By name, then in the order first seen. Connecting or pausing changes a
-  // card's status, never its position under the pointer.
-  const first = new Map(assistants.map((a, i) => [a.key, i]));
-  const name = (a: Assistant) => text(a.label).toLocaleLowerCase();
-  return assistants.sort((a, b) => name(a).localeCompare(name(b)) || first.get(a.key)! - first.get(b.key)!);
+  return assistants;
+}
+
+// Cards keep their place under the pointer. The host lists clients by id,
+// so the order is kept here: the assistants present when the list opens are
+// ordered by name once, and every later arrival is added at the end. While
+// the pointer or keyboard focus is in the list, an assistant that leaves the
+// host's list stays as an ended placeholder until both have left.
+export function useSteadyAssistants(assistants: Assistant[]) {
+  const rank = useRef(new Map<string, number>());
+  const last = useRef<{ assistant: Assistant; ended: boolean }[]>([]);
+  const inside = useRef({ pointer: false, focus: false });
+  const [holding, setHolding] = useState(false);
+  const fresh = assistants.filter(a => !rank.current.has(a.key));
+  if (!rank.current.size) fresh.sort((a, b) => text(a.label).localeCompare(text(b.label)));
+  for (const a of fresh) rank.current.set(a.key, rank.current.size);
+  const present = new Set(assistants.map(a => a.key));
+  const kept = holding ? last.current.filter(item => !present.has(item.assistant.key)).map(item => ({ assistant: item.assistant, ended: true })) : [];
+  const cards = [...assistants.map(assistant => ({ assistant, ended: false })), ...kept]
+    .sort((x, y) => rank.current.get(x.assistant.key)! - rank.current.get(y.assistant.key)!);
+  last.current = cards;
+  const update = () => setHolding(inside.current.pointer || inside.current.focus);
+  const hold = {
+    onPointerEnter: () => { inside.current.pointer = true; update(); },
+    onPointerLeave: () => { inside.current.pointer = false; update(); },
+    onFocus: () => { inside.current.focus = true; update(); },
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { inside.current.focus = false; update(); }
+    },
+  };
+  return { cards, hold };
 }
 
 export function forgettable(a: Assistant) {
@@ -102,15 +145,24 @@ function sessionStatus(c: McpClient) {
   return paired(c) ? "Connected" : c.status === "revoked" ? "Access revoked" : c.status === "expired" ? "Grant expired" : "Ended";
 }
 
-export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
+// A label that takes the space of the longest of its alternatives, so a
+// button keeps its width, and the row its wrapping, when the label changes.
+function Steady({ shown, others }: { shown: React.ReactNode; others: React.ReactNode[] }) {
+  return <span className="ai-steady"><span>{shown}</span>{others.map((other, i) => <span key={i} aria-hidden="true">{other}</span>)}</span>;
+}
+
+export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended = false }: {
   assistant: Assistant; busy: boolean; manage: (id: string) => void;
   pause: (a: Assistant, paused: boolean) => void; forget: (a: Assistant) => void;
+  // A placeholder for an assistant that left the list under the pointer.
+  ended?: boolean;
 }) {
   const heading = useId(), list = useId();
   const [showSessions, setShowSessions] = useState(false);
   const name = text(a.label);
-  const connection = a.paused ? "Paused" : a.sessions.length ? "Connected" : "Offline";
-  return <article className="ai-assistant" aria-labelledby={heading}>
+  const connection = ended ? "Ended" : a.paused ? "Paused" : a.sessions.length ? "Connected" : "Offline";
+  const off = busy || ended;
+  return <article className="ai-assistant" aria-labelledby={heading} data-ended={ended || undefined}>
     <header>
       <h3 id={heading} tabIndex={-1}><bdi>{name}</bdi></h3>
       <span className="ai-access-tag" data-live={connection === "Connected"}>{connection}</span>
@@ -123,17 +175,22 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
       {/* The same rows whether connected or not, so cards never move. */}
       <div><dt>Remembered access</dt><dd>{a.rememberedScopes.length ? <>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
         {/* One sentence whether connected or offline, so the card keeps its height. */}
-        <small>{a.paused ? <>Paused. It stays paused when <bdi>{name}</bdi> reconnects with its saved key. Resume or Forget to change that.</>
-          : <>Resumes without asking you when <bdi>{name}</bdi> reconnects with its saved key. Pause or Forget to stop that.</>}</small></>
+        {(() => {
+          const resumes = <>Resumes without asking you when <bdi>{name}</bdi> reconnects with its saved key. Pause or Forget to stop that.</>;
+          const stays = <>Paused. It stays paused when <bdi>{name}</bdi> reconnects with its saved key. Resume or Forget to change that.</>;
+          return <small><Steady shown={a.paused ? stays : resumes} others={[a.paused ? resumes : stays]}/></small>;
+        })()}</>
         : "None"}</dd></div>
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
-      <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time> : "None in this session"}</dd></div>
+      <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{when(a.lastActivity)}</time> : "None in recent activity"}</dd></div>
     </dl>
     <div className="ai-buttons">
-      <button type="button" className="mcp-primary" disabled={busy} aria-label={`${a.label} · Manage permissions`} onClick={() => manage(a.primary.id)}>Manage permissions</button>
-      <button type="button" disabled={busy} aria-expanded={showSessions} aria-controls={list} onClick={() => setShowSessions(v => !v)}>View sessions</button>
-      {a.pauseTargets.length > 0 && <button type="button" disabled={busy} onClick={() => pause(a, !a.paused)}>{a.paused ? "Resume access" : "Pause access"}</button>}
-      {forgettable(a) && <button type="button" disabled={busy} onClick={() => forget(a)}>Forget assistant…</button>}
+      {/* Every button is always present, so the row never rewraps. */}
+      <button type="button" className="mcp-primary" disabled={off} aria-label={`${a.label} · Manage permissions`} onClick={() => manage(a.primary.id)}>Manage permissions</button>
+      <button type="button" disabled={off} aria-expanded={showSessions} aria-controls={list} onClick={() => setShowSessions(v => !v)}>View sessions</button>
+      <button type="button" disabled={off || !a.pauseTargets.length} onClick={() => pause(a, !a.paused)}>
+        <Steady shown={a.paused ? "Resume access" : "Pause access"} others={[a.paused ? "Pause access" : "Resume access"]}/></button>
+      <button type="button" disabled={off || !forgettable(a)} onClick={() => forget(a)}>Forget assistant…</button>
     </div>
     <ul className="ai-assistant-sessions" id={list} hidden={!showSessions} aria-label="Sessions">
       {[...a.registrations].reverse().map(c => <li key={c.id}>

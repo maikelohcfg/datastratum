@@ -227,6 +227,63 @@ async fn query_export_uses_original_session_and_streams_past_preview_quota() {
 
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn query_export_refuses_binary_only_columns_before_the_statement_runs() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let (prior, _) = run(&editor, "CREATE TEMP TABLE ds_binary_export (id int, span interval, note text); INSERT INTO ds_binary_export VALUES (1, '1 day', 'a');").await;
+    let sql =
+        "UPDATE ds_binary_export SET id = id + 1 RETURNING id, span, note, '{1}'::int[] AS list;";
+    let input = QueryRunSource {
+        engine: QueryExportEngine::Postgres,
+        session_id: "fixture-workspace".into(),
+        editor_id: editor.peek().editor_id,
+        previous_run_id: Some(prior.to_string()),
+        sql: sql.into(),
+        start: 0,
+        end: 0,
+        bindings: vec![],
+        sequence: None,
+    };
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = sent.clone();
+    let pipe = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        },
+        |_| unreachable!("PostgreSQL sends asynchronously"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    editor.start_export(input, pipe).await.unwrap();
+    let snapshot = finish(&editor).await;
+    let [receipt] = &snapshot.batch.unwrap().statements[..] else {
+        panic!("one receipt")
+    };
+    assert_eq!(receipt.state, EditorState::NotRun);
+    let message = receipt.message.as_deref().unwrap();
+    assert!(
+        message.contains(r#"2 "span" (interval), 4 "list" (_int4)"#),
+        "{message}"
+    );
+    assert!(!message.contains("note"), "{message}");
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    // The statement did not run, and the grid still shows these types.
+    let (verify, receipt) = run(&editor, "SELECT id, span FROM ds_binary_export;").await;
+    assert_eq!(
+        receipt.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+    let row = &editor.page(verify, 0, 0).await.unwrap().page.rows[0];
+    assert_eq!(row[0], Value::Int64("1".into()));
+    assert!(matches!(row[1], Value::NativeBinary(_)));
+    editor.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn rollback_to_savepoint_in_failed_editor_preserves_earlier_work() {
     let fixture = Fixture::new();
     let editor = fixture.editor(None).await;

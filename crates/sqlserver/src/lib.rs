@@ -23,7 +23,19 @@ use zeroize::Zeroize;
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 const EDITOR_RESPONSE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const PROBE_LIMIT: usize = 1024 * 1024;
+/// The longest statement deadline, used by exports.
+const EXPORT_DEADLINE: Duration = Duration::from_secs(120);
+/// The client's own stall timeout drops the connection without Attention.
+/// Keep it beyond every application deadline, so a deadline or a cancel
+/// sends Attention and settles the session first.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 type Tds = Client<Wire>;
+
+fn client_config() -> Config {
+    let mut config = Config::new();
+    config.command_timeout(Some(COMMAND_TIMEOUT));
+    config
+}
 
 pub struct Connect {
     pub host: String,
@@ -171,10 +183,23 @@ pub enum ExportItem {
     Row(datastratum_core::Row),
 }
 
+#[derive(Clone, Copy)]
 enum ScanMode {
+    /// Catalog, diagram and other bounded reads through `execute`.
     Compact,
     Editor,
     Export,
+}
+
+impl ScanMode {
+    /// The wire limit and the deadline after which the driver sends Attention.
+    fn limits(self) -> (usize, Duration) {
+        match self {
+            Self::Compact => (RESPONSE_LIMIT, Duration::from_secs(30)),
+            Self::Editor => (EDITOR_RESPONSE_LIMIT, Duration::from_secs(30)),
+            Self::Export => (EDITOR_RESPONSE_LIMIT, EXPORT_DEADLINE),
+        }
+    }
 }
 
 pub struct Session {
@@ -221,7 +246,7 @@ impl Session {
             return Err(Error::new(Kind::Invalid));
         }
         timeout(Duration::from_secs(10), async {
-            let mut config = Config::new();
+            let mut config = client_config();
             config.host(&input.host);
             config.port(input.port);
             config.database(&input.database);
@@ -430,16 +455,12 @@ impl Session {
             connection_retired: true,
             ..Error::new(Kind::Closed)
         })?;
-        let (wire_limit, deadline) = match mode {
-            ScanMode::Compact => (RESPONSE_LIMIT, 30),
-            ScanMode::Editor => (EDITOR_RESPONSE_LIMIT, 30),
-            ScanMode::Export => (EDITOR_RESPONSE_LIMIT, 120),
-        };
+        let (wire_limit, deadline) = mode.limits();
         self.budget.reset(wire_limit);
         let mut completed_batches = 0;
         let mut result = tokio::select! {biased;
             ()=cancel_signal(&mut cancel)=>Err(Error::new(Kind::Cancelled)),
-            ()=tokio::time::sleep(Duration::from_secs(deadline))=>Err(Error::new(Kind::TimedOut)),
+            ()=tokio::time::sleep(deadline)=>Err(Error::new(Kind::TimedOut)),
             result=read::scan(&mut client,&self.identity,batches,&self.budget,&mut completed_batches,collection,receive)=>result,
         };
         let mut reusable = result
@@ -551,7 +572,7 @@ async fn observe(client: &mut Tds) -> Result<(Identity, Transaction), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, Kind};
+    use super::*;
 
     #[test]
     fn memory_guidance_preserves_the_number_and_never_overrides_uncertainty() {
@@ -569,5 +590,24 @@ mod tests {
             error.to_string(),
             "SQL Server reported an error (number 50000)."
         );
+    }
+
+    #[test]
+    fn client_stall_timeout_outlasts_every_application_deadline() {
+        // The vendored client's default would end an export before its deadline.
+        assert!(Config::new().get_command_timeout() < Some(EXPORT_DEADLINE));
+        let stall = client_config().get_command_timeout().unwrap();
+        assert!(stall > EXPORT_DEADLINE && stall > grid::READ_TIMEOUT);
+        for mode in [ScanMode::Compact, ScanMode::Editor, ScanMode::Export] {
+            assert!(mode.limits().1 < stall);
+        }
+    }
+
+    #[test]
+    fn catalog_and_diagram_reads_keep_a_thirty_second_deadline() {
+        // `catalog_rows` and the diagram schema statements run through
+        // `execute`, which scans in compact mode.
+        assert_eq!(ScanMode::Compact.limits().1, Duration::from_secs(30));
+        assert_eq!(ScanMode::Compact.limits().1, grid::READ_TIMEOUT);
     }
 }

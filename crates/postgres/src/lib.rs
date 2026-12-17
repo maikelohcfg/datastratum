@@ -34,6 +34,7 @@ pub use parameter::EditorParameter;
 pub use tokio_postgres::Config;
 pub use tokio_postgres::types::ToSql;
 pub use transport::MAX_FRAME_BYTES;
+pub use value::binary_result_type;
 
 use std::fmt;
 use std::future::Future;
@@ -98,6 +99,11 @@ pub enum Error {
     ConsumerClosed,
     #[error("the result consumer closed before statement dispatch")]
     ConsumerClosedBeforeDispatch,
+    /// Raised before dispatch for an operation that requires text values.
+    #[error(
+        "These result columns have no exact text form in this export: {0}. Cast them to text in the query to export them. The statement was not run."
+    )]
+    NoTextForm(String),
     #[error("PostgreSQL completed the statement, but delivery of the final page failed")]
     Delivery {
         completion: Completion,
@@ -450,6 +456,7 @@ impl Session {
             reuse_after_confirmed_read_cancel: false,
             returned: false,
             expected_relation: None,
+            text_values: false,
         })
     }
 
@@ -869,6 +876,7 @@ pub struct Operation<'s> {
     /// Whether the operation returned. One dropped before that was abandoned.
     returned: bool,
     expected_relation: Option<(u32, usize, u32)>,
+    text_values: bool,
 }
 
 impl Operation<'_> {
@@ -886,6 +894,14 @@ impl Operation<'_> {
         self.expected_relation = Some((oid, marker, row_type));
         self
     }
+
+    /// Refuse before dispatch a result with columns that would only be kept
+    /// as native binary payloads, for consumers that write text.
+    pub fn require_text_values(mut self) -> Self {
+        self.text_values = true;
+        self
+    }
+
     pub fn cancellation(&self) -> Cancellation {
         self.cancel.clone()
     }
@@ -1001,6 +1017,16 @@ impl Operation<'_> {
         }
         if statement.params().len() != params.len() {
             return Err(Error::ParameterCount);
+        }
+        if self.text_values
+            && let Some(columns) = value::binary_columns(
+                statement
+                    .columns()
+                    .iter()
+                    .map(|column| (column.name(), column.type_())),
+            )
+        {
+            return Err(Error::NoTextForm(columns));
         }
         let columns = statement
             .columns()

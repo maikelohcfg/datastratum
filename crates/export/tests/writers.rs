@@ -111,7 +111,7 @@ fn query_exports_keep_order_exact_values_and_duplicate_csv_headings() {
             Value::UInt64("18446744073709551615".into()),
             Value::Decimal("123456789.0000000010".into()),
             Value::Text(" =1+1".into()),
-            Value::NativeBinary(vec![0, 0xff]),
+            Value::Bytes(vec![0, 0xff]),
         ],
         vec![
             Value::Null,
@@ -171,6 +171,46 @@ fn query_exports_keep_order_exact_values_and_duplicate_csv_headings() {
         json[1],
         serde_json::json!({"integer":null,"decimal":"","text":"NaN","binary":true})
     );
+}
+
+#[test]
+fn query_exports_refuse_native_payloads_that_would_read_as_bytea() {
+    let directory = tempfile::tempdir().unwrap();
+    let columns = [
+        Column {
+            name: "raw".into(),
+            native_type: "bytea".into(),
+        },
+        Column {
+            name: "span".into(),
+            native_type: "interval".into(),
+        },
+    ];
+    for format in [
+        ExportFormat::Csv,
+        ExportFormat::SpreadsheetCsv,
+        ExportFormat::Json,
+    ] {
+        let path = directory.path().join(format!("{format:?}"));
+        let mut writer =
+            ExportWriter::from_query(File::create(&path).unwrap(), format, &columns).unwrap();
+        let header = fs::read(&path).unwrap();
+        let error = writer
+            .write_page(&[vec![
+                Value::Bytes(vec![0xde, 0xad]),
+                Value::NativeBinary(vec![0, 0, 0, 1]),
+            ]])
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ExportError::NoExactText {
+                columns: "2 \"span\" (interval)".into()
+            }
+        );
+        assert!(error.to_string().contains("2 \"span\" (interval)"));
+        // The refused page never reaches the file.
+        assert_eq!(fs::read(&path).unwrap(), header);
+    }
 }
 
 fn write(path: &Path, format: ExportFormat, columns: Vec<ExportColumn>, pages: &[&[Row]]) {

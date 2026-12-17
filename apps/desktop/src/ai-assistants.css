@@ -25,3 +25,8 @@
 .ai-event-head > span { color:var(--muted); font-size:11px; white-space:nowrap; }
 .ai-integrations .ai-events-title { margin:14px 0 6px; font-size:12px; color:var(--ink); }
 .ai-events-note { margin:12px 0 0; font-size:11px; color:var(--muted); }
+/* Alternatives share one grid cell; the hidden ones only reserve space. */
+.ai-steady { display:inline-grid; }
+.ai-steady > span { grid-area:1 / 1; }
+.ai-steady > span[aria-hidden] { visibility:hidden; }
+.ai-assistant[data-ended] { opacity:.6; }

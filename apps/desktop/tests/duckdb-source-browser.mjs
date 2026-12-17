@@ -318,6 +318,8 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     await page.getByRole("gridcell",{name:"notes, row 1, VARCHAR · NULL",exact:true}).press("F2");
     await page.getByRole("checkbox",{name:"Set NULL",exact:true}).uncheck();
     await page.getByRole("textbox",{name:"Value for notes",exact:true}).press("Escape");
+    // The grid returns the focus one frame later; a key sent before that would reach this cell.
+    await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")?.startsWith("notes, row 1"));
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,1);
     // Another writer changed the row: Save cell compares captured, current and proposed values instead of overwriting.
     await page.evaluate(()=>{window.duckConflict=true;});

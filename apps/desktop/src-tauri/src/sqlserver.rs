@@ -333,6 +333,7 @@ impl SqlServer {
             origin,
             columns: set.columns().to_vec(),
             rows: set.len() as u64,
+            text_unavailable: None,
             entire_unavailable: set
                 .limited()
                 .then(|| "The original result was only partially captured.".into()),
