@@ -83,7 +83,7 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
           <p>Then one request appears in this window. Choose Review request, and a DataStratum window opened by the assistant shows a six-digit code. Type the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
           {!view.pending.length && <p className="ai-wait" role="status">No pairing request yet. Ask your assistant to use DataStratum.</p>}
           {!!view.pending.length && <ul className="ai-pending-list" aria-label="Pairing requests">{view.pending.map(req=><li key={req.id}><button className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
-            Review request · <bdi>{text(req.label)}</bdi> · Session key …{text(req.keyFingerprint.slice(-6))} · Ends in {clock(req.remainingSeconds)}</button></li>)}</ul>}
+            Review request · <bdi>{text(req.label)}</bdi> · Request {req.sequence} · Ends in {clock(req.remainingSeconds)}</button></li>)}</ul>}
           <details><summary>No code appeared?</summary>
             <p>Check that the server is enabled and uses the local command above. Choose Review request again to ask for the code. If the request expired, ask the assistant to use DataStratum again.</p>
           </details>
@@ -118,11 +118,13 @@ function commandNotice(reason: unknown) {
 }
 
 // Applying rewrites the file. Say what changes beyond the entry itself.
+// Applying always writes a new file, saved for the current user only.
+const ownerOnly = "It is saved with permissions for your user only; other permissions, access lists and extended attributes on it are not kept. ";
 function reformatting(preview: McpSetupPreview) {
   const path = preview.path.toLowerCase();
-  if (path.endsWith(".json")) return "Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content. ";
-  if (path.endsWith(".toml") && preview.remove) return "Applying rewrites this file. A comment written directly above the datastratum section may be removed with it. ";
-  return "";
+  if (path.endsWith(".json")) return "Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content. " + ownerOnly;
+  if (path.endsWith(".toml") && preview.remove) return "Applying rewrites this file. A comment written directly above the datastratum section may be removed with it. " + ownerOnly;
+  return "Applying rewrites this file. " + ownerOnly;
 }
 
 function previewFailure(reason: unknown) {

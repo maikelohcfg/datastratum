@@ -177,7 +177,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
       <legend>{group.length === 1 ? "1 request" : group.length + " requests"} from <bdi>{name}</bdi></legend>
       {group.map(r => <label key={r.id}><input type="radio" name={title + "-request"} checked={r.id === selected} disabled={busy}
         onChange={() => choose(r.id)}/>
-        Request …{text(r.keyFingerprint.slice(-6))}</label>)}
+        Request {r.sequence}</label>)}
     </fieldset>}
     {note && <p className="ai-pairing-note" role="status">{note}</p>}
     {!request && group.length > 0 && <p className="ai-pairing-note">Choose a request to continue.</p>}

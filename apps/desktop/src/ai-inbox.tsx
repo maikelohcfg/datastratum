@@ -43,14 +43,14 @@ export type AiInboxPresentation = {
 
 // One inbox reader per window, shared by every part that shows the inbox, so
 // the notice bar, the shell and AI integrations do not each poll the host.
-// Poll quickly while a part is in focused use, a request waits, or this
-// window has focus with an assistant paired; otherwise every 5 seconds.
-// Hidden windows stop polling.
+// Poll quickly only while a request or result waits for a decision, or a
+// part that reviews them is in front (the pairing review, AI integrations,
+// the Activity panel); otherwise every 5 seconds. Hidden windows stop.
 type InboxListener = { focused: boolean; set: (inbox: McpInbox | undefined) => void };
 const inboxReader = {
   listeners: new Set<InboxListener>(),
   inbox: undefined as McpInbox | undefined,
-  key: "", paired: false, waiting: false,
+  key: "", waiting: false,
   reading: false, queued: false,
   timer: undefined as ReturnType<typeof setTimeout> | undefined,
 };
@@ -70,15 +70,14 @@ function pollInbox() {
       || snapshot.pending < 0 || !Array.isArray(snapshot.clients)) throw Error("Invalid assistant inbox state.");
     const key = JSON.stringify(snapshot);
     if (r.key !== key) { r.key = key; publishInbox(snapshot); }
-    r.paired = snapshot.paired > 0;
     r.waiting = snapshot.pending > 0 || (Array.isArray(snapshot.pairing) && snapshot.pairing.length > 0);
   }).catch(() => {
-    if (r.listeners.size && r.key) { r.key = ""; r.paired = r.waiting = false; publishInbox(undefined); }
+    if (r.listeners.size && r.key) { r.key = ""; r.waiting = false; publishInbox(undefined); }
   }).finally(() => {
     r.reading = false;
     if (!r.listeners.size) return;
     if (r.queued) { r.queued = false; pollInbox(); return; }
-    const quick = r.waiting || [...r.listeners].some(l => l.focused) || r.paired && document.hasFocus();
+    const quick = r.waiting || [...r.listeners].some(l => l.focused);
     r.timer = setTimeout(pollInbox, quick ? 1200 : 5000);
   });
 }

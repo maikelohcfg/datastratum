@@ -55,7 +55,7 @@ type Props = {
 export function PairingList({state,busy,pair}:Pick<Props,"state"|"busy"|"pair">) {
   return <>{[...state.pending].sort((a,b)=>a.sequence-b.sequence).map(p=><div className="ai-request" key={p.id}>
     <div><strong><bdi>{text(p.label)}</bdi></strong><p>Requesting access to DataStratum · Pairing</p>
-      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.phase==="codeShown" ? "Code shown" : "Waiting for review"}{p.dismissed ? " · Notice dismissed" : ""} · Ends in {clock(p.remainingSeconds)}</small></div>
+      <small>Request {p.sequence} · {p.phase==="codeShown" ? "Code shown" : "Waiting for review"}{p.dismissed ? " · Notice dismissed" : ""} · Ends in {clock(p.remainingSeconds)}</small></div>
     <button disabled={busy || p.remainingSeconds<=0} onClick={()=>pair(p.id)}>Review request</button>
   </div>)}</>;
 }
