@@ -295,6 +295,26 @@ fn journal_recovery_cases(template: &Record) {
     assert_eq!(unknown.phase, Phase::Unknown);
     assert!(unknown.unknown_outcome);
     assert!(unknown.holds_target);
+    // A receipt held by an earlier version was stored without holdsTarget.
+    let file = temp.path().join("postgres-backups/receipts.sqlite");
+    let raw = rusqlite::Connection::open(&file).unwrap();
+    let stripped = raw
+        .execute(
+            "UPDATE receipt SET body=json_remove(body,'$.status.holdsTarget') WHERE id=?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(stripped, 1);
+    let body: String = raw
+        .query_row(
+            "SELECT body FROM receipt WHERE id=?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!body.contains("holdsTarget"));
+    drop(raw);
+    assert!(b.status(id).unwrap().holds_target);
     assert_eq!(unknown.exit_code, Some(0));
     // Page past a full set of local receipts without reusing a cursor across profiles.
     r.held = false;

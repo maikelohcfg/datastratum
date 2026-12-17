@@ -119,8 +119,12 @@ impl Store {
             )
             .optional()
             .map_err(|_| STORAGE)?;
-        serde_json::from_str(&body.ok_or("This backup or restore receipt is unavailable.")?)
-            .map_err(|_| STORAGE.into())
+        let mut r: Record =
+            serde_json::from_str(&body.ok_or("This backup or restore receipt is unavailable.")?)
+                .map_err(|_| STORAGE)?;
+        // Receipts saved by an earlier version have no stored holdsTarget.
+        r.status.holds_target = r.held;
+        Ok(r)
     }
     // Callers hold the corresponding receipt lease for the entire read/change/write.
     // The unique index independently excludes other receipts for an unresolved target.
