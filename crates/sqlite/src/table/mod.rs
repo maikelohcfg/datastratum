@@ -40,10 +40,25 @@ pub enum Failure {
 pub struct Error {
     pub kind: Failure,
     pub code: Option<i32>,
+    /// A specific explanation that replaces the generic message for this kind.
+    pub detail: Option<&'static str>,
+}
+impl Error {
+    fn invalid_value(detail: &'static str) -> Self {
+        Self {
+            kind: Failure::Invalid,
+            code: None,
+            detail: Some(detail),
+        }
+    }
 }
 impl From<Failure> for Error {
     fn from(kind: Failure) -> Self {
-        Self { kind, code: None }
+        Self {
+            kind,
+            code: None,
+            detail: None,
+        }
     }
 }
 impl From<rusqlite::Error> for Error {
@@ -56,7 +71,11 @@ impl From<rusqlite::Error> for Error {
             Some(ffi::SQLITE_SCHEMA) => Failure::Changed,
             _ => Failure::Unavailable,
         };
-        Self { kind, code }
+        Self {
+            kind,
+            code,
+            detail: None,
+        }
     }
 }
 impl From<crate::Error> for Error {
@@ -67,11 +86,15 @@ impl From<crate::Error> for Error {
                 _ => Failure::File,
             },
             code: e.code,
+            detail: None,
         }
     }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(detail) = self.detail {
+            return f.write_str(detail);
+        }
         f.write_str(match self.kind {
             Failure::Invalid => "The row, value or Data session does not match this request.",
             Failure::Denied => "This object or value cannot be edited through this Data session.",
@@ -285,7 +308,15 @@ fn setup(file: &mut Session) -> Result<()> {
     }
     Ok(())
 }
-const MAX_TIME: Duration = Duration::from_millis(750);
+/// The wall-clock budget of one Data operation in the product.
+const PRODUCT_MAX_TIME: Duration = Duration::from_millis(750);
+/// Unit tests run beside other builds and tests, so they get more wall-clock
+/// time. The 1,000,000-step budget is the same.
+const MAX_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(10)
+} else {
+    PRODUCT_MAX_TIME
+};
 fn budget(db: &mut Connection) -> Result<Instant> {
     cancellable_budget(db, None)
 }

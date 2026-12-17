@@ -286,8 +286,17 @@ fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value,
         | (Value::Bool(_), Boolean)
         | (Value::Float(_), Float { .. })
         | (Value::Decimal(_), Decimal { .. })
-        | (Value::Temporal(_), Date | Time { .. } | Timestamp { .. } | TimestampOffset { .. })
+        | (Value::Temporal(_), Date)
         | (Value::Json(_), Json) => Ok(value.clone()),
+        (Value::Temporal(text), Time { fraction, .. }) => temporal(text, *fraction, None),
+        (Value::Temporal(text), Timestamp { fraction, zoned }) => {
+            temporal(text, *fraction, zoned.then_some("Z"))
+        }
+        // SQL Server datetimeoffset is written through CONVERT style 126.
+        // Keep the numeric zero offset its own readback uses.
+        (Value::Temporal(text), TimestampOffset { fraction }) => {
+            temporal(text, *fraction, Some("+00:00"))
+        }
         (Value::Uuid(value), Uuid) => uuid::Uuid::parse_str(value)
             .map(|value| Value::Uuid(value.to_string()))
             .map_err(|_| "A source UUID is outside the reviewed native representation.".into()),
@@ -334,10 +343,132 @@ fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value,
     }
 }
 
+/// Spell temporal text the way every destination reads it: `T` between date
+/// and time, no trailing fraction zeros, and one spelling, `utc`, for an
+/// instant's zero UTC offset. A non-zero fraction digit beyond the
+/// destination's precision is refused, never truncated.
+fn temporal(text: &str, fraction: u8, utc: Option<&str>) -> Result<Value, String> {
+    let mut text = match text.split_once(' ') {
+        Some((day, time)) if time.starts_with(|c: char| c.is_ascii_digit()) => {
+            format!("{day}T{time}")
+        }
+        _ => text.to_owned(),
+    };
+    if let Some(dot) = text.find('.') {
+        let end = text[dot + 1..]
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(text.len(), |i| dot + 1 + i);
+        let kept = text[dot + 1..end].trim_end_matches('0').len();
+        if kept > usize::from(fraction) {
+            return Err(
+                "A source time value has more fractional-second digits than its reviewed destination type keeps."
+                    .into(),
+            );
+        }
+        let cut = if kept == 0 { dot } else { dot + 1 + kept };
+        text.replace_range(cut..end, "");
+    }
+    if let Some(utc) = utc
+        && let Some(start) = text.find(':')
+        && let Some(at) = text[start..].find(['+', '-', 'Z']).map(|i| start + i)
+        && (text[at..] == *"Z"
+            || (text.len() > at + 1 && text[at + 1..].bytes().all(|b| b == b'0' || b == b':')))
+    {
+        text.replace_range(at.., utc);
+    }
+    Ok(Value::Temporal(text))
+}
+
 fn signed_fits(number: i64, bits: u8) -> bool {
     if bits == 0 || bits > 64 {
         return false;
     }
     let shift = 64 - bits;
     (number << shift) >> shift == number
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn converted(text: &str, target: DataType) -> Result<Value, String> {
+        convert(&Value::Temporal(text.into()), &target, &target)
+    }
+
+    #[test]
+    fn temporal_text_is_spelled_for_every_destination_and_never_truncated() {
+        use DataType::*;
+        let temporal = |text: &str| Ok(Value::Temporal(text.into()));
+        let local = |fraction| Timestamp {
+            fraction,
+            zoned: false,
+        };
+        // PostgreSQL timestamp(0) into MySQL datetime.
+        assert_eq!(
+            converted("2024-01-01T12:00:00.000000", local(0)),
+            temporal("2024-01-01T12:00:00")
+        );
+        // MySQL DATETIME into SQL Server datetime2.
+        assert_eq!(
+            converted("2024-01-01 12:00:00.500000", local(7)),
+            temporal("2024-01-01T12:00:00.5")
+        );
+        assert_eq!(
+            converted(
+                "12:00:00.000000",
+                Time {
+                    fraction: 0,
+                    zoned: false
+                }
+            ),
+            temporal("12:00:00")
+        );
+        let instant = Timestamp {
+            fraction: 6,
+            zoned: true,
+        };
+        for utc in [
+            "2024-01-01 12:00:00+00",
+            "2024-01-01T12:00:00+00:00",
+            "2024-01-01T12:00:00.000000Z",
+        ] {
+            assert_eq!(
+                converted(utc, instant.clone()),
+                temporal("2024-01-01T12:00:00Z")
+            );
+        }
+        assert_eq!(
+            converted(
+                "0001-01-01T22:30:00.0000009-01:30",
+                TimestampOffset { fraction: 7 }
+            ),
+            temporal("0001-01-01T22:30:00.0000009-01:30")
+        );
+        // SQL Server datetimeoffset keeps the numeric zero offset it reads back.
+        for utc in [
+            "2024-01-01T12:00:00.0000000+00:00",
+            "2024-01-01T12:00:00Z",
+            "2024-01-01 12:00:00-00:00",
+        ] {
+            assert_eq!(
+                converted(utc, TimestampOffset { fraction: 7 }),
+                temporal("2024-01-01T12:00:00+00:00")
+            );
+        }
+        assert_eq!(converted("2024-01-01", Date), temporal("2024-01-01"));
+        assert_eq!(converted("infinity", local(6)), temporal("infinity"));
+        for (text, target) in [
+            ("2024-01-01T12:00:00.000001", local(0)),
+            ("2024-01-01 12:00:00.1234567", local(6)),
+            (
+                "12:00:00.5",
+                Time {
+                    fraction: 0,
+                    zoned: false,
+                },
+            ),
+        ] {
+            assert!(converted(text, target).is_err(), "{text}");
+        }
+    }
 }
