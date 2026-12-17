@@ -13,7 +13,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 ## Connections and sessions
 
 - At most 32 open connections in one window.
-- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, with at most 32 channels per route. SQL Server profiles cannot use a route. MongoDB replica sets and Redis Cluster do not work through a route.
+- SSH routes use only a key held by your SSH agent and a pinned ED25519 host key, with at most 32 channels per route. SQL Server routes have only been tested at the driver level, not through the desktop. MongoDB replica sets and Redis Cluster do not work through a route.
 - MySQL and MariaDB saved profiles require TLS. Redis and Valkey support standalone servers only.
 - Closing a connection whose server has stopped answering was exercised on PostgreSQL only.
 - Jobs run only while the desktop is open. The CLI runs a job only when you start it.
