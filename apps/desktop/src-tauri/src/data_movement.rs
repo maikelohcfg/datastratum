@@ -42,8 +42,8 @@ enum Plan {
     Copy {
         source: Arc<dyn Relational>,
         destination: Arc<dyn Relational>,
-        from: Table,
-        to: Table,
+        from: Box<Table>,
+        to: Box<Table>,
         mapping: mapping::Mapping,
     },
     Migrate {
@@ -485,8 +485,8 @@ async fn review_relational(
             Ok(Some(Plan::Copy {
                 source,
                 destination,
-                from,
-                to,
+                from: Box::new(from),
+                to: Box::new(to),
                 mapping,
             }))
         }

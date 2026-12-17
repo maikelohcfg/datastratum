@@ -8,6 +8,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/maikelohcfg/datastratum.git" },
   "packageManager": "pnpm@9.15.0",
   "engines": { "node": "24.21.0", "pnpm": "9.15.0" },
+  "pnpm": { "overrides": { "monaco-editor>dompurify": "^3.5.0" } },
   "scripts": {
     "tauri": "node scripts/tauri.mjs",
     "desktop:build": "pnpm --filter @datastratum/desktop run build",

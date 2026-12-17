@@ -95,6 +95,7 @@ pub async fn table_open(
         .await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn table_page(
     workbench: crate::workspaces::Scoped<Workbench>,
     session_id: String,

@@ -546,6 +546,7 @@ pub(crate) async fn sqlserver_grid_open(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn sqlserver_grid_page(
     window: WebviewWindow,
     state: State<'_, SqlServer>,

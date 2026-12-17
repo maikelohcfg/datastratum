@@ -430,10 +430,9 @@ impl Registry {
                 false
             }
             datastratum_credentials::CredentialStorage::Native => {
-                !self
-                    .native
+                self.native
                     .as_ref()
-                    .is_some_and(|vault| vault.remove(reference).is_ok())
+                    .is_none_or(|vault| vault.remove(reference).is_err())
                     || self.store.mark_native_removed(reference).is_err()
             }
         }
