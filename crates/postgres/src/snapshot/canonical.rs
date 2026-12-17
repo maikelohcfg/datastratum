@@ -85,6 +85,7 @@ pub fn fingerprint(content: &SnapshotContent) -> Result<String, SnapshotError> {
                                 SnapshotKeyKind::Check => "Check constraint",
                                 SnapshotKeyKind::Unique => "Unique constraint",
                                 SnapshotKeyKind::Exclusion => "Exclusion constraint",
+                                SnapshotKeyKind::NotNull => "Not-null constraint",
                             },
                             k.definition.as_deref(),
                         )

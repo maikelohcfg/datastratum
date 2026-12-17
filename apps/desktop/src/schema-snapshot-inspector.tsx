@@ -5,7 +5,7 @@ import { Icon } from "./icons";
 import { captureError, snapshotApi, type Section } from "./schema-snapshot-native";
 
 // Each response belongs to the exact capture, table, category and cursor that requested it.
-const keyLabels = { primary: "Primary key", foreign: "Foreign key", check: "CHECK constraint", unique: "UNIQUE constraint", exclusion: "EXCLUDE constraint" } as const;
+const keyLabels = { primary: "Primary key", foreign: "Foreign key", check: "CHECK constraint", unique: "UNIQUE constraint", exclusion: "EXCLUDE constraint", not_null: "NOT NULL constraint (NOT VALID)" } as const;
 export function useSnapshotPage<T>(key: string, read: () => Promise<T>) {
   const [retry, setRetry] = useState(0);
   const [reply, setReply] = useState<{ key: string; value?: T; error?: string } | null>(null);

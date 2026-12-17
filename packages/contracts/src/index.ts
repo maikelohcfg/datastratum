@@ -771,7 +771,7 @@ startedAtMs?: number, mode: MovementMode, source: string, destination: string, r
 
 export type SnapshotCoverage = "captured_scope" | "limited";
 
-export type SnapshotKeyKind = "primary" | "foreign" | "check" | "unique" | "exclusion";
+export type SnapshotKeyKind = "primary" | "foreign" | "check" | "unique" | "exclusion" | "not_null";
 
 export type SnapshotColumn = { name: string, nativeType: string, nullable: boolean, defaultExpression: string | null, };
 

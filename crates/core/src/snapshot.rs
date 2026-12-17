@@ -20,6 +20,9 @@ pub enum SnapshotKeyKind {
     Unique,
     /// An EXCLUDE constraint. Its backing index is also listed among the indexes.
     Exclusion,
+    /// A NOT NULL constraint that existing rows have not been validated against
+    /// (PostgreSQL 18 NOT VALID). Its column is captured as nullable.
+    NotNull,
 }
 
 impl SnapshotKeyKind {

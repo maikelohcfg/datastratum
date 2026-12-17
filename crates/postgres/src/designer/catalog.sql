@@ -8,7 +8,9 @@ WITH entries(kind,name,definition,signature,ordinal) AS (
    CASE WHEN NOT a.attisdropped THEN format_type(a.atttypid,a.atttypmod) END,
    jsonb_build_object('attribute',to_jsonb(a),'type',format_type(a.atttypid,a.atttypmod),
       'expression',pg_get_expr(d.adbin,d.adrelid,false),'default',to_jsonb(d),
-      'comment',col_description(a.attrelid,a.attnum)),a.attnum::int
+      'comment',col_description(a.attrelid,a.attnum),
+      'unvalidated',EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid AND nn.contype='n'
+                            AND nn.conkey[1]=a.attnum AND NOT nn.convalidated)),a.attnum::int
  FROM pg_attribute a LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
  WHERE a.attrelid=$1 AND a.attnum>0
  UNION ALL

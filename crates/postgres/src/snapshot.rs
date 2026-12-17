@@ -455,6 +455,7 @@ impl Section {
                     "p" => SnapshotKeyKind::Primary,
                     "f" => SnapshotKeyKind::Foreign,
                     "c" => SnapshotKeyKind::Check,
+                    "n" => SnapshotKeyKind::NotNull,
                     "u" => SnapshotKeyKind::Unique,
                     "x" => SnapshotKeyKind::Exclusion,
                     _ => return Err(SnapshotError::Changed),

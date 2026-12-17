@@ -45,7 +45,10 @@ ORDER BY c.oid LIMIT 10001"#;
 pub const COLUMNS: &str = r#"
 WITH RECURSIVE entries AS MATERIALIZED (
     SELECT a.attrelid,a.attnum,a.attname::text AS name,a.atttypid,a.atttypmod,
-           a.attnotnull,a.attidentity,a.attgenerated,d.adbin
+           -- PostgreSQL 18 sets attnotnull for a NOT VALID constraint, whose existing rows can hold NULL.
+           a.attnotnull AND NOT EXISTS (SELECT FROM pg_constraint nn WHERE nn.conrelid=a.attrelid
+             AND nn.contype='n' AND nn.conkey[1]=a.attnum AND NOT nn.convalidated) AS attnotnull,
+           a.attidentity,a.attgenerated,d.adbin
     FROM pg_attribute a
     LEFT JOIN pg_attrdef d ON (d.adrelid,d.adnum)=(a.attrelid,a.attnum)
     WHERE a.attrelid=ANY($1::oid[]) AND a.attnum>0 AND NOT a.attisdropped
@@ -83,7 +86,7 @@ FROM (
            k.contype<>'f' OR (ref.oid=ANY($4::oid[]) AND has_schema_privilege(ref.relnamespace,'USAGE')
                              AND has_table_privilege(ref.oid,'SELECT')) AS visible
     FROM pg_constraint k LEFT JOIN pg_class ref ON ref.oid=k.confrelid
-    WHERE k.conrelid=ANY($1::oid[]) AND k.contype IN ('p','f','c','u','x')
+    WHERE k.conrelid=ANY($1::oid[]) AND (k.contype IN ('p','f','c','u','x') OR (k.contype='n' AND NOT k.convalidated))
     ORDER BY k.conrelid,k.conname COLLATE "C" LIMIT $2
 ) e CROSS JOIN LATERAL (
     SELECT CASE WHEN e.visible THEN pg_get_constraintdef(e.oid,false) END AS definition OFFSET 0
