@@ -574,7 +574,10 @@ impl Relational for PostgresMovement {
             .map(|column| quote(&column.name))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut sql = format!("SELECT {names} FROM ONLY {}", admitted.qualified_name());
+        let mut sql = format!(
+            "DECLARE ds_movement_rows NO SCROLL CURSOR FOR SELECT {names} FROM ONLY {}",
+            admitted.qualified_name()
+        );
         if !table.primary_key.is_empty() {
             let order = table
                 .primary_key
@@ -585,35 +588,51 @@ impl Relational for PostgresMovement {
             sql.push_str(" ORDER BY ");
             sql.push_str(&order);
         }
-        connection
-            .session
-            .operation()
-            .map_err(|error| error.to_string())?
-            .run(
-                &sql,
-                &[],
-                PageLimits::new(PAGE_ROWS, PAGE_BYTES).map_err(|error| error.to_string())?,
-                |event| {
-                    let output = &output;
-                    async move {
-                        if let Event::Page(page) = event {
-                            output
-                                .send(page.rows)
-                                .await
-                                .map_err(|_| Error::ConsumerClosed)?;
-                        }
-                        Ok(())
-                    }
-                },
-            )
+        command(&mut connection.session, &sql)
             .await
-            .map_err(|error| match error {
-                Error::RowTooLarge => ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)),
-                Error::FrameTooLarge => {
-                    ReadError::Limit(ReadLimit::FrameBytes(datastratum_postgres::MAX_FRAME_BYTES))
-                }
-                other => read_error(&admitted, other).into(),
-            })?;
+            .map_err(|error| read_error(&admitted, error))?;
+        // Each bounded FETCH runs under its own statement timeout, so a table
+        // that takes longer than the timeout to write is still read completely.
+        let fetch = format!("FETCH FORWARD {PAGE_ROWS} FROM ds_movement_rows");
+        loop {
+            let mut fetched = 0;
+            connection
+                .session
+                .operation()
+                .map_err(|error| error.to_string())?
+                .run(
+                    &fetch,
+                    &[],
+                    PageLimits::new(PAGE_ROWS, PAGE_BYTES).map_err(|error| error.to_string())?,
+                    |event| {
+                        let output = &output;
+                        if let Event::Page(page) = &event {
+                            fetched += page.rows.len();
+                        }
+                        async move {
+                            if let Event::Page(page) = event {
+                                output
+                                    .send(page.rows)
+                                    .await
+                                    .map_err(|_| Error::ConsumerClosed)?;
+                            }
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    Error::RowTooLarge => ReadError::Limit(ReadLimit::RowBytes(PAGE_BYTES)),
+                    Error::FrameTooLarge => ReadError::Limit(ReadLimit::FrameBytes(
+                        datastratum_postgres::MAX_FRAME_BYTES,
+                    )),
+                    other => read_error(&admitted, other).into(),
+                })?;
+            if fetched < PAGE_ROWS {
+                break;
+            }
+            self.check_current().await?;
+        }
         Ok(self.check_current().await?)
     }
 

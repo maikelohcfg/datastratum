@@ -687,7 +687,7 @@ fn postgres_pair(
     (app, window, source, destination, schema)
 }
 
-fn drop_schema(schema: &str, role: &str) {
+fn drop_schema(schema: &str, role: Option<&str>) {
     let mut config = datastratum_postgres::Config::new();
     config
         .host(env::var("PGHOST").unwrap())
@@ -700,12 +700,11 @@ fn drop_schema(schema: &str, role: &str) {
         command(&mut session, &format!("DROP SCHEMA {schema} CASCADE"))
             .await
             .unwrap();
-        command(&mut session, &format!("DROP OWNED BY {role}"))
-            .await
-            .unwrap();
-        command(&mut session, &format!("DROP ROLE {role}"))
-            .await
-            .unwrap();
+        if let Some(role) = role {
+            for statement in [format!("DROP OWNED BY {role}"), format!("DROP ROLE {role}")] {
+                command(&mut session, &statement).await.unwrap();
+            }
+        }
     });
 }
 
@@ -787,5 +786,66 @@ fn row_security_and_foreign_key_actions_stop_postgres_transfers() {
         )),
         "{review}"
     );
-    drop_schema(&schema, &role);
+    drop_schema(&schema, Some(&role));
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL development fixture as its owner role"]
+fn tables_without_large_values_read_past_the_statement_timeout() {
+    let (app, window, source, _, schema) = postgres_pair(
+        &[
+            "CREATE TABLE {s}.numbers (id BIGINT PRIMARY KEY, amount NUMERIC(12,2) NOT NULL, seen TIMESTAMP NOT NULL)",
+            // Several megabytes, more than the socket buffers hold while the writer waits.
+            "INSERT INTO {s}.numbers SELECT id, id / 100.0, TIMESTAMP '2026-01-01' + id * INTERVAL '1 second' FROM generate_series(1, 300000) AS id",
+        ],
+        None,
+    );
+    let endpoint: MovementEndpoint = serde_json::from_value(
+        call(&window, "data_movement_endpoints", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|endpoint| endpoint["id"] == source)
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    let workspace = app
+        .state::<Workspaces>()
+        .get_for(
+            "main",
+            uuid::Uuid::parse_str(source["workspaceId"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+    let rows = block_on(async {
+        let adapter = workspace
+            .workbench
+            .movement_postgres(workspace.clone(), endpoint)
+            .await
+            .unwrap();
+        let table = adapter
+            .inspect(&DiagramObjectRef::new(&schema, "numbers"))
+            .await
+            .unwrap()
+            .unwrap();
+        let spool = MovementSpool::new(tempfile::tempfile().unwrap(), 1 << 20);
+        let (sender, mut pages) = mpsc::channel::<Vec<MovementRow>>(1);
+        // A writer that takes longer than the 15 s statement timeout while the
+        // read is open. One SELECT for the whole table was cancelled here.
+        let consume = async {
+            let mut rows = 0;
+            while let Some(page) = pages.recv().await {
+                if rows == 0 {
+                    tokio::time::sleep(Duration::from_secs(16)).await;
+                }
+                rows += page.len();
+            }
+            rows
+        };
+        let (read, rows) = tokio::join!(adapter.stream_rows(&table, &spool, sender), consume);
+        read.unwrap();
+        rows
+    });
+    assert_eq!(rows, 300000);
+    drop_schema(&schema, None);
 }
