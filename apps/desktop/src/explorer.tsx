@@ -787,7 +787,8 @@ export function Explorer({ sources, retained, profiles, connect, dispatch, close
       label: target.connectionName + " / " + target.database });
   }, [selectedConnection]);
   const activeProfiles = new Set(sources.flatMap(s => s.context.state === "connected" ? [s.context.target.connectionId] : []));
-  const rejoinable = new Set(retained.flatMap(row => row.target ? [row.target.connectionId] : []));
+  // Only a live kept session on the same revision lets the server rejoin its old workspace.
+  const rejoinable = new Set(retained.flatMap(row => row.target ? [row.target.connectionId + "@" + row.target.connectionRevision] : []));
   const empty = !retained.length && !profiles.loading && !profiles.failed && !profiles.list.length && !sources.some(({ context }) =>
     context.state === "connected" || context.state === "sqlite" || context.state === "sqlite_closed"
     || context.state === "duckdb" || context.state === "duckdb_closed" || context.state === "analytics");
@@ -825,7 +826,7 @@ export function Explorer({ sources, retained, profiles, connect, dispatch, close
         : <LocalSource key={workspace} source={{ workspace, context, fileLabel }} dispatch={dispatch} select={select} close={() => close(workspace)}/>)}
       {profiles.list.filter(profile => !activeProfiles.has(profile.id)).map(profile => {
         // A lost server reconnects in its own closed workspace, so the limit does not apply.
-        const limited = atLimit && !rejoinable.has(profile.id);
+        const limited = atLimit && !rejoinable.has(profile.id + "@" + profile.revision);
         return <SavedServer key={profile.id} profile={profile}
         connect={() => connectProfile(profile)} connecting={connecting.has(profile.id)} atLimit={limited}
         menu={[{ label: "Connect", icon: "plug", run: () => connectProfile(profile),

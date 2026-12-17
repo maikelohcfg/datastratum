@@ -859,9 +859,7 @@ fn main() {
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
                 } if workbench_windows::changes::hold(app, Some(label)) => api.prevent_close(),
-                tauri::RunEvent::ExitRequested { api, .. }
-                    if workbench_windows::changes::hold(app, None) =>
-                {
+                tauri::RunEvent::ExitRequested { api, .. } if workbench_windows::exit_held(app) => {
                     api.prevent_exit();
                 }
                 tauri::RunEvent::WindowEvent {
@@ -875,20 +873,12 @@ fn main() {
                     let _ =
                         tauri::Emitter::emit_to(app, label.as_str(), "schedule-close-request", ());
                 }
-                tauri::RunEvent::ExitRequested { api, .. }
-                    if app.state::<schedules::Schedules>().closing_request() =>
-                {
-                    if let Some(label) = workbench_windows::hold_scheduled_exit(app) {
-                        api.prevent_exit();
-                        let _ = tauri::Emitter::emit_to(
-                            app,
-                            label.as_str(),
-                            "schedule-close-request",
-                            (),
-                        );
-                    }
-                }
                 _ => {}
+            }
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Ready = event {
+                // Cmd+Q, Dock > Quit and logout take the same checks as an exit.
+                workbench_windows::guard_quit(app);
             }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Ready = event

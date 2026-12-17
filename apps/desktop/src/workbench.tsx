@@ -77,8 +77,8 @@ const ImportWorkspace = lazy(() => import("./import-workspace"));
 const ExportSetup = lazy(() => import("./export-setup").then(module => ({ default: module.ExportSetup })));
 type QueryTab = { id: string; name: string; target: Target; initial: EditorSnapshot; initialSql: string; preserveSource?:boolean; storage: PrivateDraftSession; status: DocStatus; handoffUnknown?:boolean; closing?: "pending" | "unconfirmed" };
 
-export function CloseReview({ title, body, action, keep = "Keep editing", dismiss, apply }: {
-  title: string; body: string; action: string; keep?: string; dismiss: () => void; apply: () => void;
+export function CloseReview({ title, body, action, keep = "Keep editing", note, dismiss, apply }: {
+  title: string; body: string; action: string; keep?: string; note?: string; dismiss: () => void; apply: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const description = useId();
@@ -92,6 +92,7 @@ export function CloseReview({ title, body, action, keep = "Keep editing", dismis
     onCancel={e => { e.preventDefault(); dismiss(); }}>
     <header><strong>{title}</strong></header>
     <p id={description}>{body}</p>
+    {note && <p role="status">{note}</p>}
     <footer>
       <button className="sql-button sql-primary" autoFocus onClick={dismiss}>{keep}</button>
       <button className="sql-button close-discard" onClick={apply}>{action}</button>

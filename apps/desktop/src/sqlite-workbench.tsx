@@ -55,7 +55,8 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     ? catalogTab ? "catalog" : diagramOpen ? "diagram" : queries.docs.at(-1)?.initial.editorId ?? "none"
     : requested;
   const tables=useSqliteTableTabs(receipt,confirmed && !pending,!!retired,panel,queries.show);
-  useWindowWork(queries.unsafe || tables.atRisk || tables.docs.some(tab => tab.busy));
+  // Closing removes the temporary sample with every change made to it.
+  useWindowWork(!!receipt.sample || queries.unsafe || tables.atRisk || tables.docs.some(tab => tab.busy));
   useEffect(() => {
     if (panel !== "none" || !shared?.active || shared.request) return;
     const data = tables.docs.at(-1);

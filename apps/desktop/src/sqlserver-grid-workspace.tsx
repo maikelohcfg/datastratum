@@ -398,7 +398,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
         onSave={saveCell} onCancel={()=>{if(!gate.current)finishInline(inline.point);}}/>}
       <TableRowGrid columns={table.columns.map(field => ({ name: text(field.name), number: field.number, key: table.keyColumns.includes(field.number),
         declaration: field.nativeType + (field.identity ? " · identity" : field.generated && field.nativeType !== "rowversion" ? " · generated" : "") }))}
-        rowKeys={page.rows.map(item => item.rowId)} position={position} select={select}
+        rowKeys={page.rows.map(item => item.rowId)} position={position} select={select} editing={inline?.point}
         rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String(page.rowStart + r + 1)}
         label={(r, c) => {
           const item = page.rows[r], change = staged.get(item.rowId), field = change?.fields.find(f => f.column === table.columns[c].number);

@@ -618,6 +618,26 @@ async function checkTwentyTableSetup(page, copy, button) {
   await page.waitForFunction(node => node === document.activeElement, repairButton, { timeout: 2000 });
   assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_start").length), 1);
 
+  // A repaired pair that created its table keeps the create choice and an editable new name.
+  await page.evaluate(() => {
+    const saved = JSON.parse(sessionStorage.getItem("movement-receipts"));
+    const item = Object.values(saved).find(item => item.receipt.tables?.length === 20 && item.receipt.phase === "partial");
+    item.request.tables[19] = { ...item.request.tables[19], action: "create", mappings: null, matchColumns: null };
+    sessionStorage.setItem("movement-receipts", JSON.stringify(saved));
+  });
+  await page.reload();
+  await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();
+  await copy.getByRole("region", { name: "Recent operation receipts" }).getByRole("button", { name: /Orders dev → Orders prod.*Partial/ }).last().click();
+  await button(repairName, tableReceipts).click();
+  await repair.getByLabel("Resume source connection").selectOption({ label: "Orders dev · orders · PostgreSQL" });
+  await repair.getByLabel("Resume destination connection").selectOption({ label: "Orders prod · orders · PostgreSQL" });
+  assert.equal(await repair.getByLabel("Destination action").inputValue(), "create");
+  assert.equal(await repair.locator('option[value="create"]').getAttribute("disabled"), null);
+  assert.equal(await button("Review repaired transfer", repair).isDisabled(), true);
+  await repair.getByLabel("New table name").fill("quality_20_fixed");
+  assert.equal(await button("Review repaired transfer", repair).isEnabled(), true);
+  await button("Cancel repair", repair).click();
+
   await page.evaluate(() => sessionStorage.setItem("repair-reconnect", "1"));
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();

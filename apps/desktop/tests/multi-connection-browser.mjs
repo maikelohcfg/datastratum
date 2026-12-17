@@ -613,13 +613,14 @@ export async function verifyMultiConnection(browser, origin, watch) {
     assert.equal(await sample.getByRole("gridcell", { name: /Processing/ }).count(), 0);
     const shipped = sample.getByRole("gridcell", { name: /Shipped/ });
     const protections = async () => (await calls()).filter(c => c.cmd === "workbench_window_changes").map(c => c.args);
+    // Closing the window removes the temporary sample, so the open sample is unfinished work.
     const beforeEdit = await protections();
-    assert.ok(!beforeEdit.at(-1)?.pending);
+    assert.deepEqual(beforeEdit.at(-1), { pending: true });
     await shipped.press("F2");
     const entry = sample.getByRole("textbox", { name: "Value for status", exact: true });
     await entry.fill("");
     await entry.pressSequentially("Pending");
-    assert.deepEqual((await protections()).slice(beforeEdit.length), [{ pending: true }]);
+    assert.deepEqual((await protections()).slice(beforeEdit.length), []);
     const requestClose = payload => sample.evaluate(p => window.host.triggerClose(p), payload);
     const single = { ticket: "first", quit: false, windows: 1 };
     await requestClose(single);
@@ -646,7 +647,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await entry.press("Escape");
     await entry.waitFor({ state: "hidden" });
     await shipped.waitFor();
-    assert.deepEqual((await protections()).at(-1), { pending: false });
+    assert.deepEqual((await protections()).at(-1), { pending: true }, "the sample itself stays unfinished");
     assert.equal((await calls()).filter(filteredGrid).length, 1, "Cancel only discarded the edit");
     assert.ok((await calls()).filter(c => c.cmd.startsWith("sqlite_")).every(c => c.key === opens[0].key));
     await button("Close Table Data").click();
@@ -658,6 +659,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await button("Disconnect").click();
     await review.getByRole("button", { name: "Disconnect" }).click();
     await button("Try a sample database").waitFor();
+    assert.deepEqual((await protections()).at(-1), { pending: false }, "a removed sample leaves nothing to protect");
     assert.ok(!(await calls()).some(c => c.cmd === "sqlite_table_apply" || c.cmd === "sqlite_editor_run"));
     await sample.evaluate(() => { window.host.cleanupFailure = true; });
     await button("Try a sample database").click();

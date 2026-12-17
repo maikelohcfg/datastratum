@@ -651,6 +651,7 @@ function TableDocument({
           </div>
           {gridQuery.chips}
           <TableGrid
+            editing={inline?.point}
             table={table}
             page={page}
             drafts={changes}

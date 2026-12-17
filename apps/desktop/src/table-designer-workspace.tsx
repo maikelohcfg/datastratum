@@ -6,6 +6,7 @@ import { addColumn as empty, designerAction, designerSource, draftSql, openDesig
 import { createDraft, CreateImpact, emptyTable, TableEditor, tableReady } from "./table-designer-create";
 import { Button, Confirmation, Heading, Impact, Notice, qualified, safe, Sql } from "./table-designer-panels";
 import { Catalog, errorText, Result } from "./table-designer-results";
+import { useWindowWork } from "./window-work";
 import "./schema-snapshot.css";
 import "./table-designer.css";
 
@@ -44,6 +45,12 @@ function Live({d,source,active,retain,rename,adopt}: {d:DesignerDocument;source:
   const reviewing=view?.phase==="reviewed" && !editing && !uncertain && !expired;
   const baseline=view?.baselineId;
   const sql=preview?.for===draft && preview.baseline===baseline?preview:null;
+  // Unsent edits, a reviewed or running change and an unverified outcome all
+  // count as unfinished work for the window close check.
+  const pristine=useMemo(()=>JSON.stringify(creating?createDraft(emptyTable()):empty),[creating]);
+  const changed=editor && JSON.stringify(draft)!==pristine;
+  const pendingPhase=!!view && ["reviewed","applying","committing","committed","unknown"].includes(view.phase);
+  useWindowWork(changed || pendingPhase || uncertain);
   const publish=(v:DesignerView)=>{
     setView(v);setError(null);setUncertain(false);setExpired(false);setEditing(false);
     if(v.draft)setDraft(v.draft);

@@ -174,7 +174,9 @@ export function MovementEndpointPicker({ side, routes, connections, bound, begin
     setProblem(undefined);
     setPending("");
     const selected = routes.find(item => item.key === key);
-    if (!selected || selected.server || !selected.profile || !connections?.connect) return;
+    // Kept database sessions are usable without their server. Choosing them
+    // never signs the server in again; only a route with nothing open connects.
+    if (!selected || selected.server || selected.live.length || !selected.profile || !connections?.connect) return;
     setPending("connection");
     try {
       await connections.connect(selected.profile);
@@ -224,7 +226,8 @@ export function MovementEndpointPicker({ side, routes, connections, bound, begin
   const namesAvailable = !!server || !!route?.live.length || !!route?.endpoints.length;
   const selectedRoute = route ?? boundRoute;
   const options = (items: Route[]) => items.map(option => {
-    const reason = blocker(option) || (connections?.atLimit && !option.server && option.profile ? "Session limit reached" : "");
+    const reason = blocker(option)
+      || (connections?.atLimit && !option.server && !option.live.length && option.profile ? "Session limit reached" : "");
     const ambiguous = items.some(candidate => candidate !== option && candidate.label === option.label);
     return <option key={option.key} value={option.key} disabled={!!reason}>
       {option.label}{ambiguous ? ` · ${environmentName(option.environment)}` : ""}{reason ? ` — ${reason}` : ""}

@@ -308,8 +308,8 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     try {
       key = profile ? latest.current.keys?.find(candidate => !children.current.has(candidate)
         && connectedProfile(latest.current.contexts[candidate]) === profile) : undefined;
-      if (!key && profile) key = [...children.current].find(([child]) =>
-        (connectedProfile(latest.current.contexts[child]) ?? connectedProfile(initial[child])) === profile)?.[1];
+      // The profile sheet can save a new revision, which a kept database
+      // session's old workspace would refuse, so it always opens fresh.
       if (!key) key = await allocate();
       if (pendingSheets.current.size) return;
       requestProfile(key, profile, message, file);
@@ -336,12 +336,17 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     setNotice(current => current === `Disconnected ${label}.` ? "" : current);
   }
 
-  // Reconnect a lost server in its own workspace so database sessions kept
-  // from it rejoin the server instead of staying in Database sessions.
-  function retainedParent(profile: string) {
+  // Reconnect a lost server in its own workspace only while a database session
+  // kept from it is still live on the same profile revision. Native code
+  // refuses a parent whose children hold another revision, so anything else
+  // opens a fresh workspace.
+  function retainedParent(profile: ProfileSummary) {
     const now = latest.current;
-    const parent = [...children.current].find(([child]) =>
-      (connectedProfile(now.contexts[child]) ?? connectedProfile(initial[child])) === profile)?.[1];
+    const parent = [...children.current].find(([child]) => {
+      const context = now.contexts[child];
+      return connectedProfile(context) === profile.id && context?.state === "connected"
+        && context.target.connectionRevision === profile.revision;
+    })?.[1];
     const state = parent ? now.contexts[parent]?.state : undefined;
     if (!parent || busy.current.has(parent) || ending.current.has(parent) || pendingSheets.current.has(parent)
       || (state !== "profile_closed" && state !== "disconnected")) return undefined;
@@ -366,7 +371,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     const attempt = (async () => {
       let workspace: string | undefined;
       try {
-        workspace = retainedParent(profile.id) ?? await allocate();
+        workspace = retainedParent(profile) ?? await allocate();
         const next = await savedProfileApi.connect(profile, workspace);
         if (next.state !== "connected" || next.target.environmentLaunched || next.target.connectionId !== profile.id
           || next.target.connectionRevision !== profile.revision || !next.target.sessionId || ending.current.has(workspace)) {

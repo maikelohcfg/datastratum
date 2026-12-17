@@ -551,7 +551,11 @@ export async function verifyLiveDiagram(browser,origin,watch) {
       await root.getByText("Parquet exposes file fields. Table keys and relationships are unavailable.",{exact:true}).waitFor();
       assert.equal(await root.getByRole("button",{name:/^Rename table$|^Add column$|^Add foreign key$/}).count(),0);
       assert.equal(await button(inspector,"Open rows").count(),0);
-      assert.equal(await root.getByRole("combobox").count(),0);
+      // A file diagram keeps its Find box.
+      const find=root.getByRole("combobox",{name:"Find files",exact:true});
+      await find.fill("samples");
+      await root.getByRole("option",{name:/samples\.parquet/}).waitFor();
+      await find.fill("");
       assert.equal(await root.locator(".live-diagram-edge").count(),0);
       return;
     }

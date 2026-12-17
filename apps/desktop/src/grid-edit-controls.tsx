@@ -138,10 +138,14 @@ export function gridEditKey(event: KeyboardEvent, {cancel, accept}: {
   }
   if (event.altKey || event.ctrlKey || event.metaKey) return;
   const target = event.target;
-  if (!(target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement && target.type === "text")) return;
+  // Value fields, choice lists, pickers and the NULL checkbox stage and move on. Buttons keep their own Enter.
+  if (!(target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement ||
+    target instanceof HTMLInputElement && !["button", "submit", "reset", "file"].includes(target.type))) return;
   const tab = event.key === "Tab";
   if (!tab && (event.key !== "Enter" || event.shiftKey)) return;
-  if (tab && !event.shiftKey && target.closest(".grid-value-temporal")?.querySelector(".grid-value-picker:enabled")) return;
+  // Tab moves through a date and time value's own pickers before it leaves the cell.
+  if (tab && !event.shiftKey && [...target.closest(".grid-value-temporal")?.querySelectorAll(".grid-value-picker:enabled") ?? []]
+    .some(picker => target.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
   event.stopPropagation();
   const applied = accept(tab ? event.shiftKey ? "backward" : "forward" : "down");
   if (!tab || applied !== false) event.preventDefault();
