@@ -267,7 +267,7 @@ fn ten_wrong_codes_across_requests_pause_pairing() {
     let c = Clock::new();
     let now = c.now().unwrap();
     let wrong = |code: &str| if code == "000000" { "000001" } else { "000000" };
-    let mut request = |r: &mut Registry, n: u8| {
+    let request = |r: &mut Registry, n: u8| {
         let p = labelled(n, &format!("Cycle {n}"));
         r.opened(&c, now, &p).unwrap();
         r.request_pairing(&c, now, &p.session).unwrap().unwrap();
