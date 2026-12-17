@@ -2,11 +2,12 @@
 
 For each engine a disposable, digest-pinned server (the images the project fixtures use) is
 published on one loopback port inside the workstream's block: 23031 for MySQL 8.4 and 23032
-for MariaDB 11.4. The desktop test pairs the real `datastratum-mcp` companion, reviews and
-grants SQL access through the desktop's commands, and checks native refusals, screened
-statements, caps, review, the failure budget, revocation, profile changes and production
-exclusion. Afterwards this script checks independently that no data changed and that local
-state holds no fixture value, SQL text or password.
+for MariaDB 11.4. `--port-offset` moves both, so parallel checkouts do not collide. The
+desktop test pairs the real `datastratum-mcp` companion, reviews and grants SQL access
+through the desktop's commands, and checks native refusals, screened statements, caps,
+review, the failure budget, revocation, profile changes and production exclusion.
+Afterwards this script checks independently that no data changed and that local state holds
+no fixture value, SQL text or password.
 """
 
 import argparse
@@ -73,13 +74,13 @@ def checksum(fixture):
     return value
 
 
-def run(engines):
+def run(engines, offset=0):
     subprocess.run(
         ["cargo", "build", "--offline", "--locked", "-p", "datastratum-mcp-bridge", "--bin", "datastratum-mcp"],
         cwd=ROOT, check=True,
     )
     for engine in engines:
-        profile.run = pinned(PORTS[engine])
+        profile.run = pinned(PORTS[engine] + offset)
         with tempfile.TemporaryDirectory(prefix="ds-mcp-sql-", dir=ROOT / "target") as temp:
             root = Path(temp)
             with profile.start(root, engine) as fixture:
@@ -113,7 +114,11 @@ def run(engines):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("engines", nargs="*", help="mysql, mariadb or both (the default)")
-    engines = parser.parse_args().engines or list(PORTS)
+    parser.add_argument("--port-offset", type=int, default=0, help="added to both loopback ports")
+    args = parser.parse_args()
+    engines = args.engines or list(PORTS)
     if not set(engines) <= set(PORTS):
         parser.error("choose mysql and/or mariadb")
-    run(engines)
+    if not all(1024 <= PORTS[e] + args.port_offset <= 65535 for e in engines):
+        parser.error("the offset moves a port outside 1024-65535")
+    run(engines, args.port_offset)

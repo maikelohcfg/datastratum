@@ -52,7 +52,7 @@ use std::{collections::HashMap, future::Future, time::Instant};
 use tokio::time::{Duration, timeout};
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
-const APPROVED_RELATION: &str = include_str!("restricted_read/approved_relation.sql");
+const APPROVED_RELATIONS: &str = include_str!("restricted_read/approved_relations.sql");
 const PRIVILEGES: &str = include_str!("restricted_read/privileges.sql");
 const OBSERVE: &str = "SELECT now()::text, current_user::text, session_user::text, \
     current_setting('transaction_read_only')";
@@ -203,7 +203,7 @@ async fn begin<'a>(
     let tx = client
         .build_transaction()
         .isolation_level(if elevated {
-            // Inspect relation metadata after acquiring the relation locks.
+            // Inspect relation metadata after acquiring every relation lock.
             // A snapshot taken before waiting could describe an older shape.
             IsolationLevel::ReadCommitted
         } else {
@@ -442,14 +442,92 @@ pub fn screen(sql: &str) -> Result<()> {
     Ok(())
 }
 
+/// The approved tables of an elevated statement, by name and by the OID that
+/// the checks observed while this transaction held all of them, and the
+/// qualified names that must be their columns.
+struct Approved {
+    relations: Vec<approved::Relation>,
+    columns: Vec<approved::ColumnRef>,
+    oids: Vec<u32>,
+}
+
+impl Approved {
+    async fn observe(
+        tx: &Transaction<'_>,
+        relations: &[approved::Relation],
+        columns: &[approved::ColumnRef],
+    ) -> Result<Vec<u32>> {
+        let (schemas, names): (Vec<&str>, Vec<&str>) = relations
+            .iter()
+            .map(|r| (r.schema.as_str(), r.name.as_str()))
+            .unzip();
+        let column_schemas: Vec<&str> =
+            columns.iter().map(|c| c.relation.schema.as_str()).collect();
+        let column_tables: Vec<&str> = columns.iter().map(|c| c.relation.name.as_str()).collect();
+        let column_names: Vec<&str> = columns.iter().map(|c| c.column.as_str()).collect();
+        let row = tx
+            .query_one(
+                APPROVED_RELATIONS,
+                &[
+                    &schemas,
+                    &names,
+                    &column_schemas,
+                    &column_tables,
+                    &column_names,
+                ],
+            )
+            .await
+            .map_err(refused)?;
+        let (oids, approved, alone): (Vec<u32>, bool, bool) = (row.get(0), row.get(1), row.get(2));
+        if oids.len() != relations.len() || !approved || !alone {
+            return Err(approved::unsupported());
+        }
+        let exposed: Option<i64> = row.get(4);
+        if let Some(r) = exposed.and_then(|i| relations.get(usize::try_from(i - 1).ok()?)) {
+            return Err(RestrictedReadError::new(
+                RestrictedReadErrorKind::Ineligible,
+                format!(
+                    "This login has administrator or server file rights, and a role without them \
+                     can change {}.{}, its schema or a parent table so that reading it would run \
+                     that role's code with those rights. Use a login without administrator or \
+                     server file rights for SQL access.",
+                    approved::Dialect::Postgres.quote(&r.schema),
+                    approved::Dialect::Postgres.quote(&r.name),
+                ),
+            ));
+        }
+        let missing: Option<i64> = row.get(3);
+        if let Some(column) = missing.and_then(|i| columns.get(usize::try_from(i - 1).ok()?)) {
+            return Err(approved::not_a_column(&column.written));
+        }
+        Ok(oids)
+    }
+
+    /// Planning may evaluate functions of the tables' indexes and statistics.
+    /// Planning must have used exactly the checked tables, still unchanged.
+    async fn confirm(&self, tx: &Transaction<'_>) -> Result<()> {
+        match Self::observe(tx, &self.relations, &self.columns).await {
+            Ok(oids) if oids == self.oids => Ok(()),
+            Ok(_)
+            | Err(RestrictedReadError {
+                kind: RestrictedReadErrorKind::Unsupported | RestrictedReadErrorKind::Ineligible,
+                ..
+            }) => Err(changed(
+                "The tables of the statement changed while it was planned. The result was withheld.",
+            )),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 async fn checked_sql<'a>(
     tx: &Transaction<'_>,
     sql: &'a str,
     path: Option<&[String]>,
-) -> Result<std::borrow::Cow<'a, str>> {
+) -> Result<(std::borrow::Cow<'a, str>, Option<Approved>)> {
     let Some(path) = path else {
         screen(sql)?;
-        return Ok(std::borrow::Cow::Borrowed(sql));
+        return Ok((std::borrow::Cow::Borrowed(sql), None));
     };
     let dialect = approved::Dialect::Postgres;
     let parsed = approved::parse(sql, dialect)?;
@@ -473,25 +551,38 @@ async fn checked_sql<'a>(
         resolved.insert(name.to_owned(), row.get::<_, String>(0));
     }
     let select = parsed.bind(None, |name| resolved.get(name).cloned())?;
-    for relation in &select.relations {
-        let qualified = format!(
-            "{}.{}",
-            dialect.quote(&relation.schema),
-            dialect.quote(&relation.name)
-        );
-        tx.batch_execute(&format!("LOCK TABLE ONLY {qualified} IN ACCESS SHARE MODE"))
-            .await
-            .map_err(refused)?;
-        if !tx
-            .query_opt(APPROVED_RELATION, &[&relation.schema, &relation.name])
-            .await
-            .map_err(refused)?
-            .is_some_and(|row| row.get::<_, bool>(0))
-        {
-            return Err(approved::unsupported());
-        }
+    // Lock every table in one statement before checking any. Checking each one
+    // as it is locked would let the owner of an earlier table change it while
+    // this transaction waits for a later one. Lock in one order, by schema and
+    // name, so that two reads of the same tables cannot deadlock.
+    let mut order: Vec<&approved::Relation> = select.relations.iter().collect();
+    order.sort_by(|x, y| (&x.schema, &x.name).cmp(&(&y.schema, &y.name)));
+    order.dedup_by(|x, y| x.schema == y.schema && x.name == y.name);
+    let tables: Vec<String> = order
+        .into_iter()
+        .map(|r| {
+            format!(
+                "ONLY {}.{}",
+                dialect.quote(&r.schema),
+                dialect.quote(&r.name)
+            )
+        })
+        .collect();
+    if !tables.is_empty() {
+        tx.batch_execute(&format!(
+            "LOCK TABLE {} IN ACCESS SHARE MODE",
+            tables.join(", ")
+        ))
+        .await
+        .map_err(refused)?;
     }
-    Ok(std::borrow::Cow::Owned(select.sql))
+    let oids = Approved::observe(tx, &select.relations, &select.columns).await?;
+    let approved = Approved {
+        relations: select.relations,
+        columns: select.columns,
+        oids,
+    };
+    Ok((std::borrow::Cow::Owned(select.sql), Some(approved)))
 }
 
 /// Rows per protocol Execute of the submitted statement's portal.
@@ -532,7 +623,7 @@ async fn execute_statement(
         let (tx, path, before) = begin(client, caps, origin, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
-        let sql = checked_sql(&tx, sql, path.as_deref()).await?;
+        let (sql, approved) = checked_sql(&tx, sql, path.as_deref()).await?;
         // Parse/Describe: PostgreSQL rejects more than one statement here.
         let statement = tx.prepare(sql.as_ref()).await.map_err(refused)?;
         if !statement.params().is_empty() {
@@ -549,7 +640,11 @@ async fn execute_statement(
                 native_type: value::type_name(c.type_()),
             })
             .collect();
+        // Bind plans the statement. Nothing runs before the plan's tables are confirmed.
         let portal = tx.bind(&statement, &[]).await.map_err(refused)?;
+        if let Some(approved) = &approved {
+            approved.confirm(&tx).await?;
+        }
         // The portal is executed in small batches whose rows are decoded as they
         // arrive, so at most one undecoded row is held and neither this process
         // nor the server runs far past the byte cap. The final Execute asks for
@@ -660,7 +755,7 @@ async fn explain_statement(
         let (tx, path, before) = begin(client, caps, origin, expected)
             .await
             .map_err(RestrictedReadError::infrastructure)?;
-        let sql = checked_sql(&tx, sql, path.as_deref()).await?;
+        let (sql, approved) = checked_sql(&tx, sql, path.as_deref()).await?;
         // Parsing the statement alone proves it is exactly one statement. The
         // EXPLAIN grammar then accepts only that explainable statement without
         // ANALYZE, which PostgreSQL plans but never executes.
@@ -675,6 +770,9 @@ async fn explain_statement(
             .query(&format!("EXPLAIN (FORMAT JSON, COSTS TRUE) {sql}"), &[])
             .await
             .map_err(refused)?;
+        if let Some(approved) = &approved {
+            approved.confirm(&tx).await?;
+        }
         unchanged(&tx, &before).await?;
         tx.rollback().await.map_err(refused)?;
         let plan: String = match rows.as_slice() {
