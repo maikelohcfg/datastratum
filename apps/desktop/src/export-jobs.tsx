@@ -20,6 +20,10 @@ const phaseLabels: Record<ExportPhase, [string, string]> = {
   cleaned: ["Partial file removed", "Cleanup confirmed."],
   publication_unconfirmed: ["Publication unconfirmed", "Check local files to verify the destination."],
 };
+// A completed Run and export statement keeps its changes, so the cancellation did not undo anything.
+const completedCancel: [string, string] = ["Cancelled after the statement completed", "The statement's changes were not undone."];
+const labelsOf = (job: ExportJob) =>
+  job.phase === "cancelled" && job.statementCompleted ? completedCancel : phaseLabels[job.phase];
 const nameOf = (path: string) => path.split(/[\\/]/).at(-1) || path;
 function time(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -35,9 +39,9 @@ function chosen(store: ExportJobs) {
   return { request: store.pending[0], job: store.jobs.find(j => activePhase(j.phase)) ?? store.jobs[0] };
 }
 function Phase({ job }: { job: ExportJob }) {
-  const [label, description] = phaseLabels[job.phase];
+  const [label, description] = labelsOf(job);
   const icon =
-    job.phase === "published" || job.phase === "cleaned" || job.phase === "cancelled"
+    job.phase === "published" || job.phase === "cleaned" || (job.phase === "cancelled" && !job.statementCompleted)
       ? "check"
       : activePhase(job.phase)
         ? "activity"
@@ -118,7 +122,7 @@ export function ExportHistory({ store, detailsOnSelect = false }: { store: Expor
               <span>
                 <strong>{nameOf(job.destination)}</strong>
                 <small>
-                  {formatGuides[job.format].name} · {phaseLabels[job.phase][0]}
+                  {formatGuides[job.format].name} · {labelsOf(job)[0]}
                 </small>
                 <small>{job.database} · {job.schema}.{job.table} · {new Date(job.startedAtMs).toLocaleString()}</small>
               </span>
@@ -309,7 +313,7 @@ export function ExportDetails({ store }: { store: ExportJobs }) {
     ["File bytes", job.bytes === null ? "Waiting for writer count" : exactCount(job.bytes) + " bytes"],
     ["Started", new Date(job.startedAtMs).toLocaleString()],
     ["Elapsed", time(job.elapsedMs)],
-    ["Local run record", phaseLabels[job.phase][0]],
+    ["Local run record", labelsOf(job)[0]],
   ];
   return (
     <TableDialog

@@ -297,6 +297,7 @@ pub async fn export_start(
         started_at_ms: now_ms(),
         elapsed_ms: 0,
         message: None,
+        statement_completed: false,
     };
     let permit = workbench.jobs.admit()?;
     let admission = store.admit(job, &signature, record.clone(), grant.chosen.clone())?;

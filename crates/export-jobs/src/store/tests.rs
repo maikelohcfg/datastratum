@@ -32,6 +32,7 @@ fn crash_at_publication(root: &Path, existing: bool, install: bool) -> (Uuid, Pa
         started_at_ms: now_ms(),
         elapsed_ms: 0,
         message: None,
+        statement_completed: false,
     };
     let Admission::New(run) = store.admit(id, &[0; 32], job, dest.clone()).unwrap() else {
         panic!()

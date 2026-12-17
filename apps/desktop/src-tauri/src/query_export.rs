@@ -386,6 +386,7 @@ pub(crate) async fn query_export_start(
         started_at_ms: now_ms(),
         elapsed_ms: 0,
         message: None,
+        statement_completed: false,
     };
     let permit = workbench.jobs.admit()?;
     let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
@@ -433,6 +434,7 @@ fn fixture_destination(
         started_at_ms: now_ms(),
         elapsed_ms: 0,
         message: None,
+        statement_completed: false,
     };
     let Admission::New(run) = store.admit(id, &[0; 32], job, destination).unwrap() else {
         panic!("new job expected");

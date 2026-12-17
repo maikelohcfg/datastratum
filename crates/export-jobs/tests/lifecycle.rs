@@ -67,6 +67,7 @@ fn record(id: Uuid, destination: &Destination) -> ExportJob {
         started_at_ms: now_ms(),
         elapsed_ms: 0,
         message: None,
+        statement_completed: false,
     }
 }
 
@@ -249,6 +250,7 @@ fn cancellation_after_sealing_keeps_the_previous_file() {
     let error = worker.publish(prepared).expect_err("cancellation has won");
     worker.abort(error).unwrap();
     assert_eq!(current(&observer, id).phase, Phase::Cancelled);
+    assert!(!current(&observer, id).statement_completed);
     assert_eq!(fs::read(&final_path).unwrap(), OLD_FILE);
     assert!(!fixture.partial(id).exists());
 }

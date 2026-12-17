@@ -530,6 +530,7 @@ impl Run {
             error
         };
         self.store.edit(self.id, |r| {
+            r.job.statement_completed |= acknowledged;
             if r.job.phase == Phase::Publishing {
                 r.phase(
                     Phase::PublicationUnconfirmed,
