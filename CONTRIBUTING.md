@@ -47,8 +47,9 @@ The desktop starts disconnected. The [desktop guide](apps/desktop/README.md) exp
 | `fixtures`, `scripts/fixtures`, `compose.yaml` | Disposable database fixtures |
 | `docs/adr` | Architecture decision records |
 | `docs/verification` | What has been exercised, on which platform and engine version |
-| `docs/design` | Design concepts and reviews for workbench surfaces |
+| `docs/design-guidelines.md`, `docs/brand.md` | Palette, layout and wording rules for the workbench, and the logo |
 | `examples/markdown-export` | A separately built formatter plugin |
+| `examples/workspaces` | Portable example workspaces used by tests and release checks |
 
 The [architecture overview](docs/architecture.md) explains how these fit together.
 
@@ -64,7 +65,7 @@ These rules hold across the codebase. Reviews check them.
 - **Report uncertain outcomes honestly.** If a write may or may not have committed, say so, and verify with a fresh read before anything retries it. Never retry a mutating operation automatically.
 - **Keep the operator in control.** Decisions about credentials, trust, database changes and disclosures to AI providers or external clients belong to the person running DataStratum, through an explicit review in the desktop.
 - **Keep secrets and data out of version control.** No credentials, database outputs, generated fixture state or real customer data in commits, issues or screenshots.
-- **Follow the existing workbench design.** New surfaces should match the Cobalt workbench in `docs/design/workbench-shell-v2`; ask in the issue if a change needs a new pattern.
+- **Follow the existing workbench design.** New surfaces should match the [design guidelines](docs/design-guidelines.md); ask in the issue if a change needs a new pattern.
 
 ## Run the checks
 

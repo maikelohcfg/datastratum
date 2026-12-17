@@ -1,6 +1,6 @@
 # <img src="src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> Native desktop workbench
 
-The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md) · [DataStratum brand](../../docs/design/brand.md)
+The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [DataStratum brand](../../docs/brand.md)
 
 ## Build locally
 
@@ -21,9 +21,9 @@ The Vite development server binds to the loopback address on port 1420. The pack
 1. In **Explorer**, choose **New connection → PostgreSQL**. Enter a profile name, environment, database host, port and user. You can also set an initial database. **Transport & trust** shows the logical hostname that PostgreSQL TLS must verify against the operating system’s trust store.
 2. For a tunneled connection, enable **Use bastion** and enter its host, port and SSH user. Install OpenSSH’s `ssh` and `ssh-keyscan` and load the login key into your local SSH agent. On first use, choose **Test connection** to inspect the presented ED25519 host key. Obtain the full SHA256 fingerprint independently from the bastion administrator, then use **Compare and trust this host**. The pin applies to that bastion host and port on this device. A changed key blocks the connection. With verified TLS, PostgreSQL checks the logical database hostname through the tunnel.
 3. **Test connection** reads catalog metadata, reports any error and closes its temporary session. **Save profile** persists the settings locally. Choose **Connect** to open the saved revision. Explorer lists visible objects, and the footer shows the active session and transaction state.
-4. Open the **…** menu beside a saved connection and choose **Edit profile** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections. [Approved profile design](../../docs/design/connection-setup-v1/review.md)
+4. Open the **…** menu beside a saved connection and choose **Edit profile** to inspect or edit it. **Disconnect** releases its active session and enables editing. The command palette also offers **Disconnect current session**, including for sessions opened from the launcher. Each open connection holds a separate database session for each SQL or Data tab. Up to 20 such PostgreSQL sessions are shared by all open connections.
 
-**Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Native credential approval](../../docs/design/native-credential-v1/review.md) · [Platform verification](../../docs/verification/m0.md)
+**Open native entry** opens the operating system’s protected password field for the displayed database target. Choose device storage or **This session only**. A new or edited draft shows **Credential ready for this target** until you save it. An unchanged saved profile can receive an immediate credential update or a session-only override that expires when the app exits. When the profile reports **Credential outcome unconfirmed**, choose **Check status** to reconcile the original native item. [Platform verification](../../docs/verification/m0.md)
 
 ## Route a MySQL, MariaDB, MongoDB, Redis or Valkey profile through SSH
 
@@ -82,7 +82,7 @@ Choose a numbered statement under **Results** to inspect its typed rows and page
 
 **Transaction** provides Begin, Commit and Roll back for this editor. Under PostgreSQL autocommit, earlier statements may have committed when a later command fails. The workbench stops sending subsequent statements after failure or cancellation. If an acknowledgement is lost, use a fresh editor to check the database outcome before considering another execution.
 
-Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. SQL tabs start in memory. A saved profile can keep individual drafts on this device. [Approved concept](../../docs/design/sql-workspace-v2/review.md)
+Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. SQL tabs start in memory. A saved profile can keep individual drafts on this device.
 
 ### Export SQL results
 
@@ -100,7 +100,7 @@ CSV keeps duplicate headings in order. JSON needs unique headings and preserves 
 2. Enter the exact text for each value. Choose **Empty text** to bind a zero-length string or **SQL NULL** to bind a null. Typing a decimal such as `9007199254740993.0700` preserves all its digits. A repeated key uses the same value in every statement in the reviewed scope.
 3. Choose the inspector’s **Run statement** or **Run N statements** to execute. **Keep editing** dismisses the review and retains the values in this tab. Changes to the SQL, execution range or active tab expire a pending review. Choose **Review again** to inspect the current scope.
 
-Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate. [Approved inspector](../../docs/design/sql-parameters-v1/review.md) · [Binding limits and verification](../../docs/verification/sql-parameters.md)
+Values live in the editor session’s memory. Closing the tab or replacing the connection clears them. PostgreSQL resolves each parameter’s type when it prepares the statement. If **Messages** shows SQLSTATE `42P18`, use an explicit cast such as `:term::text` where appropriate. [Binding limits and verification](../../docs/verification/sql-parameters.md)
 
 ### Inspect a PostgreSQL estimated plan
 
@@ -116,14 +116,14 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
 
-Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts. [Design approval](../../docs/design/sql-history-v1/review.md) · [History verification](../../docs/verification/sql-history.md)
+Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts. [History verification](../../docs/verification/sql-history.md)
 
 ### Keep and recover private SQL drafts
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
 2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.
 3. After restarting, reconnect the saved profile and choose **SQL → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
-4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary. [Design approval](../../docs/design/sql-drafts-v1/review.md) · [Verification](../../docs/verification/sql-drafts.md)
+4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary. [Verification](../../docs/verification/sql-drafts.md)
 
 ## Use Table Data
 
@@ -163,7 +163,7 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 - **Resolve a conflict.** A changed row rolls back the group. **Resolve conflict** compares the original, the current visible row and the staged values. **Rebase draft** captures a new version and requires a new review. A deleted or newly invisible row can be discarded from the draft.
 - **Check an uncertain commit.** If the server’s commit acknowledgement is lost, **Verify on fresh session** looks up the reviewed keys through a new connection to the same target. The original receipt remains unknown. A server-generated key that was never returned is marked unavailable for verification. Complete this check before closing the affected tab. The private journal retains operation status while row contents and review parameters live in the open session.
 
-[Approved Table Data concept](../../docs/design/table-data-v1/review.md) · [Local verification](../../docs/verification/table-data.md)
+[Local verification](../../docs/verification/table-data.md)
 
 ## Explore the live database diagram
 
@@ -188,7 +188,7 @@ For a writable relational source, use the inspector to rename a table or add a c
 4. **Edit options** controls grouping, sort direction, NULL placement and the row limit (1–1,000). An aggregate groups by the other selected plain fields. The preview shows the generated SQL and the PostgreSQL type of each output. If access changes, choose **Reload available fields** to refresh the catalog for the current login.
 5. Choose **Open in SQL editor** to make an editable copy on its own connection to the same target. Use the ordinary SQL workspace to format the query and run a statement, a selection or the whole tab. You can return to the builder and make another copy. Each SQL tab keeps its own edits, results and transaction when you close the builder.
 
-[Approved visual concept](../../docs/design/query-builder-v1/review.md) · [Query builder verification](../../docs/verification/query-builder.md)
+[Query builder verification](../../docs/verification/query-builder.md)
 
 ## Export a table
 
@@ -267,7 +267,7 @@ The smoke opens the app normally, creates a profile and enters the disposable re
 3. For password authentication, click **Open native entry**. Check the endpoint, login database, account and trust identity in the native window. Choose device storage to reconnect after restarting the app, or **This session only** to keep the password in memory until exit.
 4. **Test connection** authenticates and closes its temporary session. **Save profile** stores the profile locally and works offline. **Connect** starts a fresh session. Expand the server and a database to browse collections. Disconnect before editing the active profile. Changes to the endpoint, user, authentication database, transport or CA require a matching credential for the new target. Display-name and environment changes preserve a matching attachment.
 
-If another app instance changes this profile, reload its current revision before testing or connecting again. A read tied to the earlier revision expires, including its cached document details. [Approved profile design](../../docs/design/mongodb-connection-v1/review.md) · [Verification](../../docs/verification/mongodb-profiles.md)
+If another app instance changes this profile, reload its current revision before testing or connecting again. A read tied to the earlier revision expires, including its cached document details. [Verification](../../docs/verification/mongodb-profiles.md)
 
 ## Browse a MongoDB collection
 
@@ -275,7 +275,7 @@ Connect through a saved MongoDB profile or use the native launcher. To launch fr
 
 Choose a visible collection in **Explorer**. Select a document to see its fields, native BSON types and exact values. **Canonical Extended JSON** opens the textual projection. The **Fields** view uses the original BSON to distinguish a genuine Int64 from an embedded document containing a field named `$numberLong`.
 
-Choose **Filter…** for a literal top-level field and a typed Extended JSON value, or **Find _id…** for an exact document identity. For example, `{"$numberLong":"1"}` matches a BSON Int64 of value 1. A scalar `null` matches a present BSON null. **Sort field** sets the native ordering, with `_id` as the default. **Next page** continues the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Approved workflow](../../docs/design/mongodb-collections-v1/review.md) · [Verification](../../docs/verification/mongo-collections.md)
+Choose **Filter…** for a literal top-level field and a typed Extended JSON value, or **Find _id…** for an exact document identity. For example, `{"$numberLong":"1"}` matches a BSON Int64 of value 1. A scalar `null` matches a present BSON null. **Sort field** sets the native ordering, with `_id` as the default. **Next page** continues the same read. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read. [Verification](../../docs/verification/mongo-collections.md)
 
 ## Edit a MongoDB document
 
@@ -284,14 +284,14 @@ In the collection grid, double-click an editable cell or press **F2**. Use **Ins
 1. Open a collection, choose a document with an ObjectId, and select an existing top-level Int64 field in **Fields**. Choose **Edit field…** and enter the signed integer in decimal digits. The editor shows the full value, including digits beyond JavaScript’s safe integer range.
 2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value.
 3. If another writer changed the field, compare the observed and proposed values. **Reload and edit** reads the document again and keeps the proposed text for another explicit review. A known read-only grant or a confirmed MongoDB denial makes the collection read-only for that session.
-4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome. [Approved design](../../docs/design/mongodb-document-edit-v1/review.md) · [Verification](../../docs/verification/mongodb-document-edit.md)
+4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome. [Verification](../../docs/verification/mongodb-document-edit.md)
 
 ## Run a MongoDB aggregation
 
 1. Open a collection and choose **Aggregation…**. The initial pipeline counts all matching documents in one group. Choose **Edit group** to group by a literal top-level field, such as `tag`. Dots and a leading dollar sign are treated as part of the name.
 2. To narrow the input, choose **Add match** and supply a field and one typed value. For example, `{"$numberLong":"7"}` matches BSON Int64 7. Use **Edit sort** for count order and **Edit limit** for the maximum number of output groups, from 1 to 100. The pipeline uses simple collation and orders equal counts by ascending group key.
 3. Review **Generated pipeline** and choose **Run pipeline**. Select a result to see its full canonical Extended JSON. Counts retain all Int64 digits. A size or representation boundary stops the read and keeps the complete groups already returned.
-4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again. [Approved design](../../docs/design/mongodb-aggregation-v1/review.md) · [Verification](../../docs/verification/mongodb-aggregation.md)
+4. Changing a stage updates **Draft**. **Last run** shows the pipeline for the earlier result until you run again. Use **Cancel** during a run and wait for the native outcome. If the source session changes, reopen the aggregation on its original target before running it again. [Verification](../../docs/verification/mongodb-aggregation.md)
 
 ## Use a saved Redis or Valkey profile
 
@@ -299,7 +299,7 @@ In the collection grid, double-click an editable cell or press **F2**. Use **Ins
 2. In **Transport & trust**, select plain text or verified TLS. For TLS, keep public certificate authorities or choose a private PEM CA through the native file picker. Verify the displayed SHA-256 fingerprint. The profile stores the selected CA contents on this device.
 3. For an ACL login, choose **Open native entry**. Check the engine, endpoint, database, ACL user and trust shown in the protected window. Choose device storage or **This session only**. A session credential must be entered again after restarting the app.
 4. Choose **Test connection**. A successful test closes its temporary connection. If the server permits `INFO server`, the receipt shows its reported engine and version. If the command returns `NOPERM`, the receipt identifies the engine as configured only. A server that identifies as a different engine or rejects the requested database cannot connect.
-5. **Save profile** stores the settings. **Connect** opens Keys on the saved database. Choose **Start scan** when you want to read keys. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, transport or CA require a matching credential. [Approved design](../../docs/design/redis-key-connection-v1/review.md) · [Verification](../../docs/verification/redis-valkey-profiles.md)
+5. **Save profile** stores the settings. **Connect** opens Keys on the saved database. Choose **Start scan** when you want to read keys. Open the saved profile in Explorer to review the connected target and disconnect. Changes to the endpoint, ACL user, transport or CA require a matching credential. [Verification](../../docs/verification/redis-valkey-profiles.md)
 
 ## Browse Redis and Valkey keys
 
@@ -319,7 +319,7 @@ Select a key to inspect its exact bytes. **Native type** and **Time to live** sh
 
 Use **Filter…** for a native glob, **Find exact…** for a byte-exact name and **Sort this batch** to order the names already returned. **Insert string…** and **Delete selected** open a review before writing. The **Hash fields** tab offers the same lookup and batch sorting controls for field names, plus **Insert field…** and reviewed field edits and deletions.
 
-The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured. [Approved design](../../docs/design/redis-key-browser-v1/review.md) · [Verification](../../docs/verification/redis-valkey-keys.md)
+The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured. [Verification](../../docs/verification/redis-valkey-keys.md)
 
 ## Edit a Redis or Valkey string
 
@@ -328,7 +328,7 @@ The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured acco
 3. Choose **Apply change** once. DataStratum watches the key, rechecks its type and original bytes, then replaces it on the same connection. The write retains the expiry in effect when it runs. A persistent key stays persistent. A competing change can abort the write.
 4. For a conflict, choose **Inspect again**. An eligible fresh read lets you stage and review a new change. If the connection ended before Apply, open a new session and review the key there. If the server’s acknowledgement was lost, **Verify in fresh session** reads the current bytes independently. The original write keeps its unknown outcome. The fresh read requires the original server run ID to match when available.
 
-Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available. [Approved design](../../docs/design/redis-string-edit-v1/review.md) · [Verification](../../docs/verification/redis-valkey-string-edit.md)
+Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available. [Verification](../../docs/verification/redis-valkey-string-edit.md)
 
 ## Browse Redis or Valkey hash fields
 
@@ -337,7 +337,7 @@ Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRAN
 3. Click a field or focus it and press Enter to read its current value. The arrow keys move focus without issuing a read. Use Hex, Base64 or UTF-8 for valid text. **Read again** checks the field again. An empty value contains zero bytes. A nil reply means the field or its parent hash may have disappeared.
 4. Values over 4,096 bytes show the declared size. With a verified server identity, the list stays usable after the oversized value's dedicated connection closes. If the account could not establish server identity, an oversized reply closes the shared session. **Reopen key session** restores the pinned key and waits for **Start field scan**.
 
-A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request. [Approved visual design](../../docs/design/redis-hash-browser-v1/review.md) · [Verification](../../docs/verification/redis-valkey-hash-browser.md)
+A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request. [Verification](../../docs/verification/redis-valkey-hash-browser.md)
 
 ## Use a saved MySQL or MariaDB profile
 
@@ -345,14 +345,14 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. Open **Transport & trust** to select plain text or verified TLS. For TLS, use public certificate authorities or select a PEM file of private trust roots. Check the displayed filename and SHA-256 fingerprint. DataStratum saves those certificate bytes locally with the profile.
 3. For password authentication, choose **Open native entry** and verify the family, endpoint, database and account in the protected prompt. Choose device storage or **This session only**. A session credential expires when you quit the app.
 4. **Test connection** opens a temporary connection with the selected encryption. Expand **Identity details** to inspect the server’s version, distribution comment and selected database. Unknown or conflicting software identity, another database family, or a different selected database blocks admission. The diagnostic includes the native database code and SQLSTATE when available.
-5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session. [Approved visual design](../../docs/design/mysql-mariadb-connection-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-profiles.md)
+5. **Save profile** stores the settings locally. **Connect** opens a fresh session and repeats the checks. The connection receipt shows the server-reported software, hostname, account and saved revision. Choose **Connection profile → Disconnect** to close the session. [Verification](../../docs/verification/mysql-mariadb-profiles.md)
 
 ## Browse the MySQL or MariaDB database catalog
 
 1. Connect a saved MySQL or MariaDB profile. On the connection receipt choose **Browse objects** to list tables and views visible to your account in that database.
 2. Select an object to inspect its structure. The columns show ordinal position, native type spelling, nullability and visible primary-key membership. On a narrow window use **Objects** above the selected table to return to the list.
 3. Use the independent object and column pagers to read more. A page contains up to 25 objects or 50 columns. Switching back to the connection receipt keeps your place. **Refresh catalog** clears the selection and reloads the first object page.
-4. If an object disappears or its permissions change, refresh the list. If the session closes or the saved revision changes, reopen the saved profile and explicitly connect again. [Approved design](../../docs/design/mysql-mariadb-catalog-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-catalog.md)
+4. If an object disappears or its permissions change, refresh the list. If the session closes or the saved revision changes, reopen the saved profile and explicitly connect again. [Verification](../../docs/verification/mysql-mariadb-catalog.md)
 
 ## Run SQL on MySQL or MariaDB
 
@@ -360,7 +360,7 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. **Run statement** executes the statement at the caret. Highlight complete statements to use **Run selection**. **Run all** sends this tab’s statements in order and stops on an error or a cancellation request. Use ⌘/Ctrl+Enter for the current scope and ⌘/Ctrl+Shift+Enter for the whole tab.
 3. **Format SQL** formats the complete selection or the whole draft. The native dialect check validates the replacement before the editor applies it. Undo restores the previous text and selection. The editor understands client-side delimiter lines and checks quoting against the observed session SQL mode.
 4. In **Results** or **Messages**, select a statement to inspect its outcome. Results can contain multiple result sets and bounded pages. **Inspect value** shows the exact selected value, including large unsigned integers, high-precision decimals, hex bytes and fractional temporal values. Database NULL, empty text and empty binary have separate representations.
-5. The transaction menu acts on the selected tab’s session. **Cancel** requests interruption and waits for the server’s response. If a commit acknowledgement is lost, open a fresh query tab and read the affected row before deciding whether any further action is necessary. [Approved design](../../docs/design/mysql-mariadb-sql-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-sql.md)
+5. The transaction menu acts on the selected tab’s session. **Cancel** requests interruption and waits for the server’s response. If a commit acknowledgement is lost, open a fresh query tab and read the affected row before deciding whether any further action is necessary. [Verification](../../docs/verification/mysql-mariadb-sql.md)
 
 ## Browse and edit MySQL or MariaDB Table Data
 
@@ -368,7 +368,7 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 2. Select a cell and choose **Inspect value** to read its native type and captured value. Unsigned integers and fixed-point decimals keep all their digits. SQL NULL, an empty string, zero bytes and values beyond the capture limit appear separately.
 3. Double-click an editable field or press F2, change the value and choose **Save cell**. Supported fields include integers, decimals, text, dates and date-times. For a nullable field, check **Set NULL** to set it to NULL. For inserts and deletions on eligible InnoDB tables, review the target, exact values and SQL before applying the changes.
 4. The update requires the original key and field value to match. **Keep database values** discards the staged edit after a conflict. **Use current value as base** lets you review a new attempt. A confirmed commit is followed by an exact-key read and a refresh of the displayed page.
-5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Approved design](../../docs/design/mysql-mariadb-table-data-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-table-data.md)
+5. If the COMMIT reply is lost, choose **Verify on fresh session**. The new connection reads the row without issuing the change again. A match with the proposed value describes what is visible now. The original commit outcome stays unknown. [Verification](../../docs/verification/mysql-mariadb-table-data.md)
 
 If the database rejects a sort, the last successful page stays visible when the session is still usable. If a read loses its connection, the page controls disappear. Choose **Open fresh Table Data** to start again when there are no staged changes or unresolved writes. This opens a new tab and leaves the original tab available for reference.
 
@@ -378,7 +378,7 @@ In **Explorer → New connection**, choose **SQLite** and use **Choose file…**
 
 To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
 
-Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**. [Approved file workflow](../../docs/design/sqlite-file-v1/review.md)
+Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**.
 
 ## Browse a SQLite database catalog
 
@@ -386,7 +386,7 @@ In the shared Explorer, searching a SQLite file filters the objects loaded so fa
 
 Open a SQLite file, expand it in Explorer and choose **Database catalog**. You can also choose **Browse objects** from its connection details. The catalog lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
 
-If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released. [Approved catalog design](../../docs/design/sqlite-catalog-v1/review.md)
+If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released.
 
 ## Run SQL on a SQLite file
 
@@ -396,7 +396,7 @@ Open a file, then choose **New query** from its connection receipt or database c
 
 Select a result cell to inspect its actual SQLite storage class and value. An integer stays exact beyond JavaScript’s safe integer range. Empty text, a zero-length BLOB and NULL have distinct representations. The result controls page through retained rows.
 
-**Transaction** controls the current tab. A busy COMMIT can leave the transaction open. After the competing reader releases its lock, choose Commit or Rollback explicitly. **Cancel** requests interruption of the current run. The statement receipt shows whether SQLite completed or interrupted it. Closing a tab rolls back its outstanding transaction. If a write shows **Outcome unknown**, select **Open fresh query** and verify the expected value before deciding whether to retry. If the file was replaced, return to the connection receipt and choose it again. [Approved SQLite workspace](../../docs/design/sqlite-sql-v1/review.md)
+**Transaction** controls the current tab. A busy COMMIT can leave the transaction open. After the competing reader releases its lock, choose Commit or Rollback explicitly. **Cancel** requests interruption of the current run. The statement receipt shows whether SQLite completed or interrupted it. Closing a tab rolls back its outstanding transaction. If a write shows **Outcome unknown**, select **Open fresh query** and verify the expected value before deciding whether to retry. If the file was replaced, return to the connection receipt and choose it again.
 
 ## Browse and edit SQLite table data
 
@@ -404,13 +404,13 @@ Select a table or view in **Database catalog**, then choose **Browse data**. Eac
 
 In a read/write file session, double-click an eligible cell to edit and save it. For row operations, choose **Insert row** or select rows for deletion. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
 
-If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown. [Approved SQLite Table Data design](../../docs/design/sqlite-table-data-v1/review.md)
+If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown.
 
 ## Preview DuckDB databases and Parquet files
 
 Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or **Parquet file**, choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
 
-The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview. [Approved DuckDB workflow](../../docs/design/duckdb-local-sources-v1/review.md)
+The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview.
 
 Choose **Browse data** for filtering, sorting and paging. A DuckDB database opened **Read and write** supports single-cell saves and reviewed inserts and deletions on eligible keyed tables. Parquet browsing and its **File diagram** are read-only.
 
@@ -422,7 +422,7 @@ On a **Connection** receipt, select a database table or open a Parquet file and 
 
 Use **Run statement** at the cursor, **Run selection** after selecting complete statements, or **Run all** for the whole tab. **Format SQL** reflows a supported draft or selection. **Undo formatting** restores its text and selection. The read-only editor supports column projections, filters, ordering, limits and aggregates such as COUNT and SUM over the selected relation.
 
-Each statement has its own outcome, retained result and messages. Use **Inspect value** to see a cell's exact representation. **Cancel** targets the running tab. A current statement can finish before the interrupt arrives, and the batch records which later statements stayed unsent. If the selected file changes, the editor withdraws results and keeps the draft available. **Open connection receipt** returns you to file selection. [Approved DuckDB SQL design](../../docs/design/duckdb-sql-v1/review.md)
+Each statement has its own outcome, retained result and messages. Use **Inspect value** to see a cell's exact representation. **Cancel** targets the running tab. A current statement can finish before the interrupt arrives, and the batch records which later statements stayed unsent. If the selected file changes, the editor withdraws results and keeps the draft available. **Open connection receipt** returns you to file selection.
 
 ## Join a DuckDB table with a Parquet file
 
@@ -430,7 +430,7 @@ Choose **Tools → Join DuckDB & Parquet → New analytics workspace**. Choose a
 
 Select an equality column on each input with matching DuckDB types. Choose the numeric column to sum from the Parquet copy and the grouping column from the database copy. **Run join** shows a bar chart, an exact **Chart data** table, **Joined rows**, and the generated **SQL**. The integer and decimal labels retain their full precision. NULL and empty text have distinct labels. A limit or interruption discards the pending output. **Cancel** waits for DuckDB's receipt, including when the job finishes first.
 
-**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join. [Approved concept](../../docs/design/duckdb-analytics-v1/review.md) · [Implementation and verification](../../docs/verification/duckdb-analytics.md)
+**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join. [Implementation and verification](../../docs/verification/duckdb-analytics.md)
 
 ## Import a local file into PostgreSQL
 
@@ -438,7 +438,7 @@ Open an existing PostgreSQL table’s **Data** tab and choose **Import…**. Sel
 
 CSV uses a UTF-8 header and comma separators. An unquoted empty field represents SQL NULL and a quoted empty field represents empty text. For JSON, use an array of row objects and encode exact numbers as strings. Parquet carries its own native types. The preview shows up to 20 rows. DataStratum validates the whole file before enabling **Review import**.
 
-Check the database, table, mapped fields and row count, then choose **Append**. A duplicate key rolls back the transaction, including rows already sent. You can switch back to Table Data while the import runs. If the commit acknowledgement is lost, choose **Verify in fresh session**. After a restart, select the reviewed file again. The receipt counts matching, absent and differing rows and shows up to 20 key observations. If the result is mixed, inspect the affected rows in Table Data and run verification again. [Approved design](../../docs/design/postgres-import-v1/review.md) · [Desktop verification](../../docs/verification/postgres-import.md)
+Check the database, table, mapped fields and row count, then choose **Append**. A duplicate key rolls back the transaction, including rows already sent. You can switch back to Table Data while the import runs. If the commit acknowledgement is lost, choose **Verify in fresh session**. After a restart, select the reviewed file again. The receipt counts matching, absent and differing rows and shows up to 20 key observations. If the result is mixed, inspect the affected rows in Table Data and run verification again. [Desktop verification](../../docs/verification/postgres-import.md)
 
 ## Capture a PostgreSQL schema
 
@@ -568,7 +568,7 @@ The review states the direction: the plan changes the target to match the refere
 
 A changed index is built under a temporary name, the old one is dropped and the new one renamed. A new CHECK constraint is added `NOT VALID`, and a second transaction validates it after the first commits. `CREATE INDEX CONCURRENTLY` is not used because it cannot run inside the plan's transaction, and the replacement's `DROP INDEX` holds ACCESS EXCLUSIVE until commit anyway.
 
-Each step shows risk labels in text: which access it blocks, whether it scans or validates existing rows, and whether it is destructive. Every other difference is listed as not planned, with its reason. Recapture a target saved before constraint capture was added. Until then its CHECK constraints count as uncertain. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Approved design](../../docs/design/postgres-migration-plan-v1/review.md) · [Desktop verification](../../docs/verification/postgres-migration-plan.md)
+Each step shows risk labels in text: which access it blocks, whether it scans or validates existing rows, and whether it is destructive. Every other difference is listed as not planned, with its reason. Recapture a target saved before constraint capture was added. Until then its CHECK constraints count as uncertain. Incomplete visibility blocks planning. If a newer local capture shows different target metadata, choose **Review newer comparison**, then open its plan. If that newer capture is already your reference, return to the comparison to choose another pair. The review runs locally from saved captures. [Desktop verification](../../docs/verification/postgres-migration-plan.md)
 
 ### Apply and verify a reviewed PostgreSQL migration
 
@@ -580,7 +580,7 @@ Progress counts executed statements separately from committed ones. A statement 
 
 If a CHECK validation fails on existing rows, the run ends as **First transaction committed · Validation failed**. The dialog shows PostgreSQL's error. The first transaction's changes stay in place, and the constraint remains `NOT VALID` while it still checks new rows. Correct the rows, capture the target again and review the new comparison. It proposes only the validation. Validation cannot be cancelled. The statement timeout bounds it. A changed target requires a fresh comparison. The first implementation accepts saved development and staging profiles with sufficient native privileges. Production profiles remain protected.
 
-**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If a commit reply was lost, or the desktop stopped while waiting for one, the run says which transaction is unknown. For example, it reports that the main transaction committed and that the validation outcome is unknown. The receipt keeps that uncertainty, and nothing is retried. Verification reports what a fresh session observed for each unknown transaction. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart. [Approved design](../../docs/design/postgres-migration-apply-v1/review.md) · [Verification](../../docs/verification/postgres-migration-apply.md) · [Seeded drift](../../docs/verification/postgres-migration-drift.md)
+**Cancel transaction** is available before commit. **Verify on fresh connection** checks each planned definition and the omitted differences after the original writer has ended. If a commit reply was lost, or the desktop stopped while waiting for one, the run says which transaction is unknown. For example, it reports that the main transaction committed and that the validation outcome is unknown. The receipt keeps that uncertainty, and nothing is retried. Verification reports what a fresh session observed for each unknown transaction. Reopen the reviewed pair and choose **Return to apply** to inspect the same run after a restart. [Verification](../../docs/verification/postgres-migration-apply.md) · [Seeded drift](../../docs/verification/postgres-migration-drift.md)
 
 ### Transfer data or migrate schema and data
 
@@ -623,19 +623,19 @@ When a relational transfer stops at one table before any writes to that table, o
 
 Open the source table from a saved PostgreSQL connection and choose **Transfer to MySQL…** in Table Data. Pick a saved MySQL connection and an existing InnoDB table. Check the seven column mappings, inspect the timestamp and select **Store UTC calendar values** if that is how the destination should represent the instant. **Review transfer…** shows the exact source, destination, row count and transaction limits. Confirm the named destination to begin.
 
-**Stop after current chunk** pauses once MySQL has finished the active transaction. Reopen **Transfer to MySQL…** from the source table to find saved receipts. Check the checkpoint before resuming. If a commit reply is lost, check the uncertain chunk. The desktop verifies its actual keys and values on a fresh connection before it offers a continuation or a new attempt. **Reconcile transfer** compares all seven mapped values and checks the original destination-only rows. [Approved design](../../docs/design/postgres-mysql-transfer-v1/review.md) · [Verification](../../docs/verification/postgres-mysql-transfer.md)
+**Stop after current chunk** pauses once MySQL has finished the active transaction. Reopen **Transfer to MySQL…** from the source table to find saved receipts. Check the checkpoint before resuming. If a commit reply is lost, check the uncertain chunk. The desktop verifies its actual keys and values on a fresh connection before it offers a continuation or a new attempt. **Reconcile transfer** compares all seven mapped values and checks the original destination-only rows. [Verification](../../docs/verification/postgres-mysql-transfer.md)
 
 ### Back up and restore a PostgreSQL database
 
 In Explorer, select the database under a saved PostgreSQL connection and choose **Back up database…**. The workspace shows the source, read role, estimated relation size and detected tools. Choose an unused local filename, then **Create archive**. The receipt records the archive size, SHA-256 and verification baseline from the same PostgreSQL snapshot.
 
-From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. [Approved design](../../docs/design/postgres-backup-restore-v1/review.md) · [Verification and supported scope](../../docs/verification/postgres-backup-restore.md)
+From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. [Verification and supported scope](../../docs/verification/postgres-backup-restore.md)
 
 ## Inspect PostgreSQL administration
 
 From a connected PostgreSQL database, choose **Administration** in Explorer or **Open administration** in the database overview. **Server** shows the native version, recovery state, database encoding and the role of the read-only observation session. **Sessions** lets you search by PID or login and inspect the reported state and wait. PostgreSQL may expose another login’s PID while withholding its details. **Privileges** reports effective access to a selected database, schema or visible table, including column privileges when table-wide access is absent.
 
-Choose **Refresh** for a new observation. The timestamp identifies when PostgreSQL supplied the displayed values. If an earlier selection disappears or its backend start time cannot be confirmed, select a current PID to inspect it. [Approved concept](../../docs/design/postgres-dba-metadata-v1/review.md) · [Desktop verification](../../docs/verification/postgres-administration.md)
+Choose **Refresh** for a new observation. The timestamp identifies when PostgreSQL supplied the displayed values. If an earlier selection disappears or its backend start time cannot be confirmed, select a current PID to inspect it. [Desktop verification](../../docs/verification/postgres-administration.md)
 
 ## Pair an external MCP client
 
@@ -647,7 +647,7 @@ Review requests in the workbench. In **Manage**, inspect a database set to refre
 
 Pairing starts with zero database permissions. To share PostgreSQL metadata, connect a saved profile, select a base table in Explorer, then choose the paired client and **Review metadata grant**. Review the database, profile revision and role. Choose one to three columns, set the duration to 15 minutes or one hour and confirm disclosure. The client can request the approved column names, native types and nullability through `describe_object`. It can keep or forward definitions it receives. Each grant is limited to a single table, zero data rows and 4 KiB per response. The database login needs access to the dedicated `ds_ai_meta` role described above.
 
-**Revoke client access…** ends the grant and its reconnect authority. Standard clients pair each new bridge process. A cooperating client can prove a separately held signing key to request reconnection within the original grant period. A copied configuration or matching display name carries no grant. The installed desktop and companion communicate locally. The desktop holds the database credentials. [Pairing design](../../docs/design/mcp-pairing-grants-v1/review.md)
+**Revoke client access…** ends the grant and its reconnect authority. Standard clients pair each new bridge process. A cooperating client can prove a separately held signing key to request reconnection within the original grant period. A copied configuration or matching display name carries no grant. The installed desktop and companion communicate locally. The desktop holds the database credentials.
 
 ### Share a PostgreSQL schema comparison with a paired MCP client
 
@@ -720,7 +720,7 @@ A failed statement is held for review in the same way, because an error code can
 
 Choose **File → Open workspace…** and select a folder containing `datastratum.yaml`. Select a listed file to inspect its contents. **Review workspace trust…** shows which files the decision covers and their combined fingerprint. Shared SQL or definition changes require a fresh review.
 
-To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../docs/design/portable-workspace-v1/example/ecommerce-database/datastratum.yaml)
+To open a saved query, resolve its connection reference to a saved PostgreSQL profile with the same environment. Choose **Save local mapping**, then **Connect saved profile**. Select the SQL file and choose **Open as SQL draft**. Run the query explicitly from the new tab. Trust and profile mappings are stored on this device. You can choose **Forget workspace trust** to return to inspection. [Example workspace](../../examples/workspaces/ecommerce-database/datastratum.yaml)
 
 ### Run and inspect a workspace schedule
 

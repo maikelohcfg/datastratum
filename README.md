@@ -148,9 +148,7 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](examples/workspaces/ecommerce-jobs/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
 - [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
-- [DataStratum brand assets and usage](docs/design/brand.md)
-- [Current workbench shell palette review](docs/design/workbench-shell-v2/review.md)
-- [Approved PostgreSQL connection profile](docs/design/connection-setup-v1/review.md)
+- [Design guidelines](docs/design-guidelines.md) and [brand](docs/brand.md)
 - [Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security reporting](SECURITY.md), [governance](GOVERNANCE.md) and [changelog](CHANGELOG.md)
 
 ## License
