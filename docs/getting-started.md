@@ -22,6 +22,13 @@ The label above the grid shows which filter is active. Select the label to chang
 
 Order **101 disappears from the filtered list**. It's still in the table. Remove the filter to see it with the new status. To change several rows at once, select them and stage a deletion or use **Insert row**. Both open a review before saving.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/sample-shop-review-dark.png">
+  <img src="images/sample-shop-review-light.png" width="1280" alt="Review staged changes for the sample shop: deleting order 104, with the DELETE statement and its id parameter shown before anything is applied.">
+</picture>
+
+*A staged deletion in the review, before anything is written. Rendered from the built frontend in a browser with the sample shop.*
+
 ## See which customer placed the order
 
 In **Explorer**, choose **Database diagram** under **Sample shop**. The four cards stand for tables. The three arrows show how rows refer to one another. Select the connector from `orders.customer_id` to `customers.id` to inspect that relationship.

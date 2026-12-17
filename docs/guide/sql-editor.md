@@ -4,6 +4,13 @@ Every SQL tab opens its own session on the database it was opened for. Check the
 
 ## Use the SQL workspace
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/sample-shop-query-dark.png">
+  <img src="../images/sample-shop-query-light.png" width="1280" alt="A SQL editor on the sample shop with a query that totals orders per customer, and its four result rows below.">
+</picture>
+
+*A query on the sample shop. Rendered from the built frontend in a browser.*
+
 For PostgreSQL, expand the database in Explorer and choose **New SQL editor**. Check the **Run on** label beside the query actions. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.
 
 | Action | Behavior | Keyboard |

@@ -79,7 +79,7 @@ These rules hold across the codebase. Reviews check them.
 
 The [repository checks](.github/workflows/checks.yml) include the commands below. Run the ones your change affects before opening a pull request.
 
-For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the repository root. It checks local inline links, images and Markdown headings without contacting external sites. Review the rendered page as well, especially when moving screenshots or renaming sections.
+For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the repository root. It checks local inline links, images and Markdown headings without contacting external sites. Review the rendered page as well, especially when moving screenshots or renaming sections. To redraw the pictures in `docs/images`, run `pnpm desktop:build`, then `node apps/desktop/scripts/docs-screenshots.mjs`. It renders the built interface in headless Chromium with the sample shop's rows, in light and dark.
 
 ```sh
 cargo fmt --all --check

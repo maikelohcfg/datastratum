@@ -4,7 +4,12 @@ DataStratum is a desktop app for working with databases: browse tables, run quer
 
 > **Technical preview · 0.1.0.** There is no published release yet. You build it from source, and the installers are not signed. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
 
-<!-- Screenshot: the workbench with the sample shop open, Explorer on the left and the orders table filtered by status. Suggested file: docs/images/readme-workbench.png -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sample-shop-orders-dark.png">
+  <img src="docs/images/sample-shop-orders-light.png" width="1280" alt="DataStratum with the sample shop open: Explorer lists four tables, and the orders table is filtered to status = Shipped, showing orders 101 and 103.">
+</picture>
+
+*The interface with the fictional sample shop, rendered from the built frontend in a browser.*
 
 [Getting started](docs/getting-started.md) · [Engine support](docs/verification/engine-compatibility.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -73,7 +78,12 @@ The sample shop is a small temporary SQLite database with fictional customers an
 3. Double-click **Shipped** on order 101, or focus it and press **F2**, and enter `Pending`. **Escape** cancels without writing. Check the field and row shown in the editor, then choose **Save cell**. The sample saves the value at once, so order 101 leaves the filtered list. Remove the filter to see it with its new status.
 4. In Explorer, open **Database diagram** under **Sample shop** to see how customers, orders, order items and products are linked.
 
-<!-- Screenshot: the most convincing view from the getting-started guide after the merge, for example the database diagram. Suggested file: docs/images/sample-diagram.png -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sample-shop-diagram-dark.png">
+  <img src="docs/images/sample-shop-diagram-light.png" width="1280" alt="Database diagram of the sample shop: order_items refers to orders and products, and orders refers to customers.">
+</picture>
+
+*The sample shop diagram, rendered from the built frontend in a browser.*
 
 Disconnecting the sample shop discards it. [Getting started](docs/getting-started.md) continues with a query and with your own data.
 
