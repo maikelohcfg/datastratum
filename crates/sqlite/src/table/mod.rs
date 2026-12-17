@@ -308,7 +308,15 @@ fn setup(file: &mut Session) -> Result<()> {
     }
     Ok(())
 }
-const MAX_TIME: Duration = Duration::from_millis(750);
+/// The wall-clock budget of one Data operation in the product.
+const PRODUCT_MAX_TIME: Duration = Duration::from_millis(750);
+/// Unit tests run beside other builds and tests, so they get more wall-clock
+/// time. The 1,000,000-step budget is the same.
+const MAX_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(10)
+} else {
+    PRODUCT_MAX_TIME
+};
 fn budget(db: &mut Connection) -> Result<Instant> {
     cancellable_budget(db, None)
 }

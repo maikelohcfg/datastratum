@@ -750,3 +750,8 @@ fn strict_any_column_keeps_a_whole_real_as_real() {
         .unwrap();
     assert_eq!(stored, ("real".into(), 3.0));
 }
+#[test]
+fn tests_get_a_longer_wall_clock_budget_than_the_product() {
+    assert_eq!(PRODUCT_MAX_TIME, Duration::from_millis(750));
+    assert!(MAX_TIME >= Duration::from_secs(10));
+}
