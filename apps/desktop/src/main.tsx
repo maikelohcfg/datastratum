@@ -20,6 +20,7 @@ import type { FileReceipt } from "./sqlite-file-native";
 import { ConnectionShell, type PaneProps } from "./connection-shell";
 import { useExplorerAction, WorkspacePresentation } from "./workspace-documents";
 import { WorkbenchOpening } from "./brand";
+import AiRequestNotices from "./ai-request-notices";
 import "./workbench.css";
 
 const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
@@ -227,4 +228,4 @@ function LaunchSurface(){
 initializeAppearance();
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<><LaunchSurface/><ScheduleClose/></>);
+createRoot(container).render(<><LaunchSurface/><ScheduleClose/><AiRequestNotices/></>);

@@ -1,0 +1,37 @@
+/* The notice takes its own row below the window content instead of covering it. */
+#root:has(> .ai-request-notices) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+#root:has(> .ai-request-notices) > :not(.ai-request-notices, .ai-inbox-announcement, dialog) { flex: 1 1 0; min-height: 0; height: auto; }
+.ai-request-notices {
+  flex: none; display: grid; max-height: 40vh; overflow: auto; color: var(--ink); background: var(--side);
+  border-top: 1px solid var(--line); font-size: 12px;
+}
+.ai-request-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 14px; min-width: 0; }
+.ai-request-notice + .ai-request-notice { border-top: 1px solid var(--line); }
+.ai-request-notice > .icon { flex: none; color: var(--action); }
+.ai-request-notice p { flex: 1 1 220px; min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--ink); }
+.ai-request-notice p small { color: var(--muted); font-size: 11px; }
+.ai-request-notice button {
+  border: 1px solid var(--line); background: var(--paper); color: var(--sub); border-radius: 4px;
+  font-size: 12px; font-weight: 600; padding: 4px 10px; cursor: pointer;
+}
+.ai-request-notice .mcp-primary { background: var(--dark-action-fill, var(--action)); border-color: var(--action); color: white; }
+.ai-request-notice[data-outcome=true] p { color: var(--sub); }
+
+.ai-pairing-review { box-sizing: border-box; width: min(520px, 94vw); max-width: 94vw; max-height: 92vh; overflow: auto; background: var(--paper); }
+.ai-pairing-review form { display: grid; gap: 8px; }
+.ai-pairing-review p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.ai-pairing-choice { display: grid; gap: 4px; margin: 6px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; }
+.ai-pairing-choice legend { padding: 0 4px; font-weight: 600; }
+.ai-pairing-choice label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.ai-pairing-code { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.ai-pairing-code input {
+  width: 12ch; max-width: 100%; padding: 6px 8px; font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .2em;
+  color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 4px;
+}
+.ai-pairing-limits, .ai-pairing-hint { color: var(--muted); font-size: 12px; }
+.ai-pairing-limits time { font-variant-numeric: tabular-nums; }
+.ai-pairing-note { padding: 6px 8px; background: var(--side); border-radius: 4px; }
+.ai-pairing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
+.ai-pairing-spacer { flex: 1 1 auto; }
+.ai-pairing-review .ai-reject { color: var(--error, #b42318); border-color: currentColor; background: var(--paper); }
+.ai-pairing-review .text-action { padding: 0; border: 0; background: none; color: var(--action); text-decoration: underline; font-weight: 600; cursor: pointer; }
