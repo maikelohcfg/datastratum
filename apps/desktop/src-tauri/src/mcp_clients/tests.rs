@@ -261,6 +261,76 @@ fn reviewing_a_valid_code_shows_the_same_code_again() {
     assert!(shown(&mut r).is_empty(), "nothing more until asked again");
 }
 #[test]
+fn ten_wrong_codes_across_requests_pause_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let wrong = |code: &str| if code == "000000" { "000001" } else { "000000" };
+    let mut request = |r: &mut Registry, n: u8| {
+        let p = labelled(n, &format!("Cycle {n}"));
+        r.opened(&c, now, &p).unwrap();
+        r.request_pairing(&c, now, &p.session).unwrap().unwrap();
+        let id = r
+            .pairs
+            .values()
+            .find(|pair| pair.session == p.session)
+            .unwrap()
+            .view
+            .id
+            .clone();
+        r.review_pair(&c, now, &id).unwrap();
+        id
+    };
+    // Three requests use up their three wrong codes each: nine in all.
+    for n in 1..=3 {
+        let id = request(&mut r, n);
+        let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+        for _ in 0..3 {
+            assert!(r.confirm(&id, wrong(&code)).is_err());
+        }
+        assert!(!r.pairs.contains_key(&id));
+    }
+    // A fresh request may guess once more; the tenth wrong code pauses all
+    // pairing, even with the right code, and review shows nothing new.
+    let id = request(&mut r, 4);
+    let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+    assert!(r.confirm(&id, wrong(&code)).is_err());
+    assert_eq!(r.confirm(&id, &code).unwrap_err(), PAIRING_PAUSED);
+    assert_eq!(r.review_pair(&c, now, &id).unwrap_err(), PAIRING_PAUSED);
+    assert_eq!(r.pending_views(&c, now)[0].attempts_left, 2);
+    assert!(
+        r.store
+            .activity()
+            .unwrap()
+            .iter()
+            .any(|a| a.contains("Pairing paused after 10 incorrect codes"))
+    );
+    // Once the wrong codes are ten minutes old, pairing resumes.
+    r.prune(&c, now).unwrap();
+    r.prune(&c, later(now, 599)).unwrap();
+    assert_eq!(
+        r.review_pair(&c, later(now, 599), &id).unwrap_err(),
+        PAIRING_PAUSED
+    );
+    let resumed = later(now, 600);
+    r.prune(&c, resumed).unwrap();
+    let p = labelled(5, "Cycle 5");
+    r.opened(&c, resumed, &p).unwrap();
+    r.request_pairing(&c, resumed, &p.session).unwrap().unwrap();
+    let id = r
+        .pairs
+        .values()
+        .find(|pair| pair.session == p.session)
+        .unwrap()
+        .view
+        .id
+        .clone();
+    r.review_pair(&c, resumed, &id).unwrap();
+    let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+    r.confirm(&id, &code).unwrap();
+}
+#[test]
 fn rejection_and_flooding_are_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::open(dir.path()).unwrap();

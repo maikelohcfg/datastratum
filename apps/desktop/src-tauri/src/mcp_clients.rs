@@ -69,6 +69,10 @@ const CODE_LIFETIME: Duration = Duration::from_secs(90);
 // request. Review request never resets the attempts.
 const CODE_ATTEMPTS: u32 = 3;
 const MAX_CODES: u32 = 5;
+// Wrong codes over all requests: after this many within the window, review
+// and confirmation pause until the oldest of them leaves the window.
+const MAX_WRONG_CODES: usize = 10;
+const WRONG_CODE_WINDOW: Duration = Duration::from_secs(600);
 /// Pending requests across all assistant processes.
 const MAX_PENDING: usize = 16;
 /// Requests one assistant process may start over its lifetime (one at a time).
@@ -79,6 +83,7 @@ const REJECT_COOLDOWN: Duration = Duration::from_secs(60);
 const ENDED_LIFETIME: Duration = Duration::from_secs(300);
 const MAX_ENDED: usize = 16;
 const PAIRING_REFUSED: &str = "pairing_refused";
+const PAIRING_PAUSED: &str = "Pairing is paused after 10 incorrect codes in 10 minutes. Try again once the oldest is 10 minutes old.";
 const CODES_EXHAUSTED: &str =
     "This request has shown all its codes. Ask the assistant to request access again.";
 const NO_CODE: &str = "Choose Review request to show a code in the assistant's pairing window.";
@@ -155,6 +160,8 @@ struct Registry {
     // Recently ended requests, newest first. The deadline is set at the next prune.
     ended: std::collections::VecDeque<(McpPairingOutcome, Option<Deadline>)>,
     rejected_labels: Vec<(String, Deadline)>,
+    // Recent wrong codes over all requests; each deadline is set at the next prune.
+    wrong_codes: std::collections::VecDeque<Option<Deadline>>,
     pair_sequence: u32,
     pairing_changed: bool,
     comparisons: HashMap<String, comparison::Slot>,
@@ -353,6 +360,7 @@ impl Registry {
             outcomes: HashMap::new(),
             ended: Default::default(),
             rejected_labels: Vec::new(),
+            wrong_codes: Default::default(),
             pair_sequence: 0,
             pairing_changed: false,
             comparisons: HashMap::new(),
@@ -504,6 +512,14 @@ impl Registry {
         }
         self.rejected_labels
             .retain(|(_, until)| clock.remaining(until, now) > 0);
+        for deadline in &mut self.wrong_codes {
+            deadline.get_or_insert_with(|| clock.deadline(now, WRONG_CODE_WINDOW));
+        }
+        self.wrong_codes.retain(|until| {
+            until
+                .as_ref()
+                .is_some_and(|until| clock.remaining(until, now) > 0)
+        });
         for (_, deadline) in &mut self.ended {
             deadline.get_or_insert_with(|| clock.deadline(now, ENDED_LIFETIME));
         }
@@ -686,6 +702,7 @@ impl Registry {
     /// The attempts left carry over to the new code, so reviewing again never
     /// buys more guesses. After the last code the request ends.
     fn review_pair(&mut self, clock: &Clock, now: Now, id: &str) -> Result<()> {
+        self.pairing_open()?;
         let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
         // Reviewing while a code is still valid shows that same code again,
         // with its deadline, attempts and code count unchanged, so the bridge
@@ -807,10 +824,25 @@ impl Registry {
         pending.sort_by(|a, b| a.sequence.cmp(&b.sequence).then(a.id.cmp(&b.id)));
         pending
     }
+    /// Refuse review and confirmation while too many wrong codes are recent,
+    /// across every request, so cycling requests cannot keep guessing.
+    fn pairing_open(&self) -> Result<()> {
+        if self.wrong_codes.len() >= MAX_WRONG_CODES {
+            return Err(PAIRING_PAUSED.into());
+        }
+        Ok(())
+    }
     fn confirm(&mut self, id: &str, code: &str) -> Result<()> {
+        self.pairing_open()?;
         let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
         let shown = pair.shown.as_ref().ok_or(NO_CODE)?;
         if !constant_eq(shown.code.as_bytes(), code.as_bytes()) {
+            self.wrong_codes.push_back(None);
+            if self.wrong_codes.len() == MAX_WRONG_CODES {
+                self.store
+                    .event(id, "Pairing paused after 10 incorrect codes", 0)?;
+            }
+            let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
             pair.view.attempts_left = pair.view.attempts_left.saturating_sub(1);
             if pair.view.attempts_left == 0 {
                 self.end_pair(id, "attempts_exhausted", "Pairing attempts exhausted")?;
