@@ -87,6 +87,54 @@ async fn movement_identity_reports_foreign_keys_that_rewrite_other_tables() {
 
 #[tokio::test]
 #[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn partition_clones_of_foreign_keys_are_listed_once_and_kept_per_referenced_partition() {
+    with_schema(|schema| async move {
+        let mut owner = session().await;
+        for statement in [
+            "CREATE TABLE {s}.parent (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE)",
+            "CREATE TABLE {s}.spread (id BIGINT, code TEXT CONSTRAINT spread_follows REFERENCES {s}.parent(code) ON UPDATE CASCADE) PARTITION BY RANGE (id)",
+            "CREATE TABLE {s}.spread_a PARTITION OF {s}.spread FOR VALUES FROM (0) TO (100)",
+            "CREATE TABLE {s}.spread_b PARTITION OF {s}.spread FOR VALUES FROM (100) TO (200)",
+            "CREATE TABLE {s}.spread_c PARTITION OF {s}.spread FOR VALUES FROM (200) TO (300)",
+            "CREATE TABLE {s}.ranged (id BIGINT PRIMARY KEY) PARTITION BY RANGE (id)",
+            "CREATE TABLE {s}.ranged_low PARTITION OF {s}.ranged FOR VALUES FROM (0) TO (100)",
+            "CREATE TABLE {s}.ranged_high PARTITION OF {s}.ranged FOR VALUES FROM (100) TO (200)",
+            "CREATE TABLE {s}.pointer (id BIGINT PRIMARY KEY, ranged BIGINT CONSTRAINT pointer_follows REFERENCES {s}.ranged ON UPDATE SET NULL)",
+        ] {
+            rows(&mut owner, &statement.replace("{s}", &schema)).await;
+        }
+        // Each partition of the referencing table holds a clone of the key
+        // with the same referenced table. Only the partitioned table counts.
+        let parent = identity(&schema, "parent").await;
+        let listed = parent
+            .update_references
+            .iter()
+            .map(|reference| (reference.constraint.as_str(), reference.table.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(listed, [("spread_follows", "spread")]);
+        // A key to a partitioned table is cloned for each referenced
+        // partition. A partition as the target still finds the reference.
+        for partition in ["ranged_low", "ranged_high"] {
+            let target = identity(&schema, partition).await;
+            let [reference] = target.update_references.as_slice() else {
+                panic!("{partition}: {:?}", target.update_references.len());
+            };
+            assert_eq!(
+                (
+                    reference.table.as_str(),
+                    reference.action,
+                    reference.columns.as_slice()
+                ),
+                ("pointer", "SET NULL", ["id".to_owned()].as_slice()),
+                "{partition}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
 async fn movement_identity_uses_the_restart_stable_system_identifier() {
     with_schema(|schema| async move {
         let mut owner = session().await;

@@ -171,6 +171,10 @@ async fn system_identifier(session: &mut Session) -> Result<Option<String>, Tabl
 
 /// Foreign-key actions are internal triggers that the trigger check excludes.
 /// pg_constraint is readable by every role, so the list is complete.
+/// A partitioned referencing table clones its key into every partition with
+/// the same referenced table; only the parent is listed. A key that
+/// references a partitioned table is also cloned for each referenced
+/// partition, with that partition as confrelid, so those clones are kept.
 async fn update_references(
     session: &mut Session,
     oid: u32,
@@ -185,6 +189,8 @@ async fn update_references(
             CROSS JOIN LATERAL pg_catalog.unnest(c.confkey) WITH ORDINALITY AS k(attnum, position)
             JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum
             WHERE c.contype='f' AND c.confrelid=$1 AND c.confupdtype NOT IN ('a','r')
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint p
+                              WHERE p.oid=c.conparentid AND p.confrelid=c.confrelid)
             ORDER BY c.oid, k.position"#,
         &[&oid],
         UPDATE_REFERENCE_ROWS,
