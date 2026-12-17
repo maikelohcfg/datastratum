@@ -66,7 +66,7 @@ function ManualSetup({app,configuration,message}: {app:Assistant; configuration:
   </div>;
 }
 
-export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsState;selectRequest:(id:string)=>void;busy:boolean}) {
+export function AssistantSetup({view, selectRequest, busy, signIn}: {view:McpClientsState;selectRequest:(id:string)=>void;busy:boolean;signIn?:React.ReactNode}) {
   const [app,setApp] = useState<Assistant>("codex");
   return <>
     <Progress step={0}/>
@@ -78,7 +78,7 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
         </div>
         <ManualSetup key={app+view.configuration} app={app} configuration={view.configuration} message={view.message}/>
       </section>
-      <section className="mcp-card"><header><h2>Pair in DataStratum</h2></header>
+      <div className="ai-stack"><section className="mcp-card"><header><h2>Pair in DataStratum</h2></header>
         <div className="mcp-section"><p>After setup, restart your assistant or enable the datastratum server in its MCP settings. Nothing opens until the assistant asks DataStratum for data.</p>
           <p>Then one request appears in this window. Choose Review request, and a DataStratum window opened by the assistant shows a six-digit code. Type the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
           {!view.pending.length && <p className="ai-wait" role="status">No pairing request yet. Ask your assistant to use DataStratum.</p>}
@@ -88,7 +88,7 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
             <p>Check that the server is enabled and uses the local command above. Choose Review request again to ask for the code. If the request expired, ask the assistant to use DataStratum again.</p>
           </details>
         </div>
-      </section>
+      </section>{signIn}</div>
     </div>
   </>;
 }
