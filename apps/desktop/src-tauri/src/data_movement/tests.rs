@@ -391,6 +391,38 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
         .unwrap()
         .unwrap();
     assert_eq!(saved.receipt.destination_observation, Some(observation));
+
+    // Many later receipts prune finished ones, never the unconfirmed write.
+    let journal = Journal::open(directory.path()).unwrap();
+    let mut finished = record.clone();
+    finished.receipt.verification_target = None;
+    let mut first = None;
+    for _ in 0..130 {
+        finished.receipt.id = Uuid::new_v4().to_string();
+        finished.receipt.phase = MovementPhase::Running;
+        journal.begin("main", &finished).unwrap();
+        finished.receipt.phase = MovementPhase::Verified;
+        journal
+            .save_with_batch(&finished, Boundary::Terminal, None, None, None)
+            .unwrap();
+        first.get_or_insert_with(|| finished.receipt.id.clone());
+    }
+    assert!(
+        journal
+            .read("main", first.as_ref().unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(journal.recovery("main", &record.receipt.id).is_ok());
+    assert_eq!(
+        journal
+            .read("main", &record.receipt.id)
+            .unwrap()
+            .unwrap()
+            .receipt
+            .phase,
+        MovementPhase::OutcomeUnknown
+    );
 }
 
 #[test]

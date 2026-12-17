@@ -230,7 +230,15 @@ impl Journal {
             params![history.receipt.id, owner, receipt, Boundary::Idle as i64],
         )
         .map_err(|_| ERROR)?;
-        tx.execute("DELETE FROM movement WHERE running=0 AND rowid NOT IN (SELECT rowid FROM movement ORDER BY rowid DESC LIMIT 128)", []).map_err(|_| ERROR)?;
+        // Keep every receipt whose writes may be unconfirmed, with its recovery
+        // evidence, however old. A receipt that cannot be read is kept as well.
+        tx.execute(
+            "DELETE FROM movement WHERE running=0 AND json_valid(receipt)
+               AND json_extract(receipt,'$.receipt.phase') NOT IN ('outcome_unknown','partial')
+               AND rowid NOT IN (SELECT rowid FROM movement ORDER BY rowid DESC LIMIT 128)",
+            [],
+        )
+        .map_err(|_| ERROR)?;
         tx.execute(
             "DELETE FROM movement_event WHERE job NOT IN (SELECT id FROM movement)",
             [],
