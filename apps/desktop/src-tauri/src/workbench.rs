@@ -1044,8 +1044,11 @@ mod backup_source_tests {
 
     const REFUSAL: &str = "Reopen the database through its saved PostgreSQL profile.";
 
+    // Covers the three-input check only. Mapping a launcher connection to
+    // `None` and reading the live session happen in `Workbench::backup_source`,
+    // which needs a PostgreSQL fixture and is not exercised here.
     #[test]
-    fn backup_needs_the_saved_profile_session() {
+    fn backup_source_check_accepts_only_the_saved_session_in_a_known_state() {
         assert_eq!(
             saved_backup_source(Some("saved"), true, TransactionStatus::Idle),
             Ok("saved")
