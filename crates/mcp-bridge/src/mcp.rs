@@ -1,4 +1,4 @@
-use datastratum_mcp_bridge::{Challenge, Client, Endpoint, Pairing};
+use datastratum_mcp_bridge::{Challenge, Client, Endpoint, Notice, Pairing};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +11,6 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, ReadBuf},
-    process::Child,
     sync::Mutex,
 };
 const EXTENSION: &str = "io.datastratum/pairing";
@@ -49,11 +48,35 @@ struct Bridge {
     endpoint: Endpoint,
     state: std::sync::Arc<Mutex<State>>,
     calls: tokio::sync::Semaphore,
+    label: std::sync::OnceLock<String>,
 }
+/// Starting an MCP conversation never contacts the operator. The desktop link
+/// opens on the first tool call; a pairing request exists only after a
+/// protected call or request_access, and its code only after the operator
+/// chooses Review request in DataStratum.
 enum State {
     New,
+    /// Initialized without a desktop link. Holds the client's label.
+    Idle(String),
+    /// A signing client received its challenge and has not proved its key yet.
     Challenge(Challenge),
-    Ready(Client, Option<Child>),
+    /// Authenticated to the desktop, with no authorization and no request.
+    Unpaired(Client),
+    /// A pairing request is pending. A watcher task owns the desktop link.
+    Pending,
+    Ready(Client),
+    /// The operator rejected this process. It never asks again.
+    Rejected,
+    Closed,
+}
+enum Access {
+    Ready,
+    NotRequested,
+    Pending,
+    Rejected,
+    Unavailable,
+    ProofRequired,
+    Refused(String),
     Closed,
 }
 #[derive(Deserialize)]
@@ -102,6 +125,9 @@ fn recovery(code: &str) -> &'static str {
         "invalid_arguments" => {
             "Check tools/list and pass exactly one supported argument form. Obtain opaque handles and catalog names through discovery."
         }
+        "authorization_required" => {
+            "Ask the user to approve this assistant in DataStratum, then call get_session_context."
+        }
         "request_in_progress" => {
             "Wait for the current request to finish before calling another tool."
         }
@@ -126,20 +152,143 @@ fn denied(message: &str) -> CallToolResponse {
     result.structured_content = Some(json!({"code":message,"nextStep":recovery(message)}));
     result.into()
 }
-async fn activate(challenge: Challenge, signature: Option<String>) -> Result<State, ErrorData> {
-    let (client, pairing) = challenge
-        .prove(signature)
-        .await
-        .map_err(|_| rpc("unverified_peer"))?;
-    let child = match pairing {
-        Pairing::Code(code) => Some(
-            crate::window::open(code)
-                .await
-                .map_err(|_| rpc("pairing_window_unavailable"))?,
+fn linked(client: Client, pairing: Pairing) -> State {
+    match pairing {
+        Pairing::Resumed => State::Ready(client),
+        Pairing::Unpaired => State::Unpaired(client),
+    }
+}
+/// Plain status for an unauthorized session. It never contains a code.
+fn authorization(access: &Access, error: bool) -> CallToolResponse {
+    let (kind, reachable, next) = match access {
+        Access::NotRequested => (
+            "not_requested",
+            true,
+            "Call request_access, or the DataStratum tool you need, to ask the user for approval in DataStratum.",
         ),
-        Pairing::Resumed => None,
+        Access::Pending => (
+            "pending",
+            true,
+            "The request is waiting in DataStratum. Do not repeat it. Ask the user to choose Review request in DataStratum and type the code from the DataStratum pairing window, then call get_session_context.",
+        ),
+        Access::Rejected => (
+            "rejected",
+            true,
+            "The user rejected access for this conversation. Do not ask again from this conversation.",
+        ),
+        Access::Unavailable => (
+            "unavailable",
+            false,
+            "DataStratum is not running or cannot be reached. Ask the user to open DataStratum, then call request_access.",
+        ),
+        Access::ProofRequired => (
+            "proof_required",
+            true,
+            "Complete io.datastratum/prove with this client's signing key before using DataStratum tools.",
+        ),
+        Access::Refused(_) => (
+            "refused",
+            true,
+            "DataStratum is not accepting another request from this assistant now. Ask the user to review the pending requests in DataStratum, then try again later.",
+        ),
+        Access::Ready | Access::Closed => ("authorized", true, ""),
     };
-    Ok(State::Ready(client, child))
+    let mut body = json!({
+        "status":"authorization_required",
+        "authorization":kind,
+        "desktopReachable":reachable,
+        "nextStep":next,
+    });
+    if let Access::Refused(reason) = access {
+        body["reason"] = json!(reason);
+    }
+    if error {
+        body["code"] = json!("authorization_required");
+    }
+    let text = body.to_string();
+    let mut result = if error {
+        CallToolResult::error(vec![ContentBlock::text(text)])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(text)])
+    };
+    result.structured_content = Some(body);
+    result.into()
+}
+async fn connect(endpoint: &Endpoint, label: String) -> io::Result<(Client, Pairing)> {
+    Challenge::begin(endpoint, label, None)
+        .await?
+        .prove(None)
+        .await
+}
+impl Bridge {
+    /// Resolve this process's access without waiting for the operator. With
+    /// `ask`, an unpaired session creates or reuses its single request.
+    async fn authorize(&self, state: &mut State, ask: bool) -> Access {
+        loop {
+            match state {
+                State::Ready(_) => return Access::Ready,
+                State::Pending => return Access::Pending,
+                State::Rejected => return Access::Rejected,
+                State::Challenge(_) => return Access::ProofRequired,
+                State::New | State::Closed => return Access::Closed,
+                State::Idle(label) => match connect(&self.endpoint, label.clone()).await {
+                    Ok((client, pairing)) => *state = linked(client, pairing),
+                    // The desktop refused this peer, for example a second
+                    // session of a remembered assistant.
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        return Access::Refused("unverified_peer".into());
+                    }
+                    Err(_) => return Access::Unavailable,
+                },
+                State::Unpaired(_) if !ask => return Access::NotRequested,
+                State::Unpaired(_) => {
+                    let label = self.label.get().cloned().unwrap_or_default();
+                    // A dropped handler leaves Idle and closes this link.
+                    let State::Unpaired(mut client) =
+                        std::mem::replace(state, State::Idle(label.clone()))
+                    else {
+                        unreachable!()
+                    };
+                    return match client.request_pairing().await {
+                        Ok(Ok(())) => {
+                            *state = State::Pending;
+                            tokio::spawn(watch(self.state.clone(), client, label));
+                            Access::Pending
+                        }
+                        Ok(Err(code)) if code == "session_ended" => Access::Unavailable,
+                        Ok(Err(code)) => {
+                            *state = State::Unpaired(client);
+                            Access::Refused(code)
+                        }
+                        Err(_) => Access::Unavailable,
+                    };
+                }
+            }
+        }
+    }
+}
+/// Own the desktop link while the request is pending. Show the code only when
+/// the desktop asks, and close the window at once on any outcome or disconnect.
+async fn watch(state: std::sync::Arc<Mutex<State>>, mut client: Client, label: String) {
+    let mut window = None;
+    let outcome = loop {
+        match client.notice().await {
+            Ok(Notice::Show(code)) => {
+                drop(window.take());
+                window = crate::window::open(code).await.ok();
+            }
+            Ok(Notice::Hide) => drop(window.take()),
+            other => break other,
+        }
+    };
+    drop(window);
+    let mut state = state.lock().await;
+    *state = match outcome {
+        Ok(Notice::Approved) => State::Ready(client),
+        Ok(Notice::Ended(reason)) if reason == "rejected" => State::Rejected,
+        Ok(Notice::Ended(_)) => State::Unpaired(client),
+        _ => State::Idle(label),
+    };
 }
 impl ServerHandler for Bridge {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -170,7 +319,8 @@ impl ServerHandler for Bridge {
                 "If a response contains a result handle and pending_review, the statement has already run. Check get_query_result with that handle instead of running the SQL again. ",
                 "Navigation and drafts may open automatically or wait for an operator. Check their status without resubmitting. ",
                 "The desktop opens a draft as unsent SQL. For older reviews, follow legacyDiscovery and legacyOperations from session context. ",
-                "When a grant is missing or expired, ask the operator to check access in DataStratum.",
+                "When a grant is missing or expired, ask the operator to check access in DataStratum. ",
+                "Before the operator approves this assistant, tools return authorization_required. Call request_access once, ask the user to approve it in DataStratum, and do not retry in a loop.",
             ))
     }
     async fn initialize(
@@ -193,32 +343,36 @@ impl ServerHandler for Bridge {
             .map(|raw| serde_json::from_value::<OfferedKey>(Value::Object(raw)))
             .transpose()
             .map_err(|_| rpc("unverified_peer"))?;
-        let external = offered.is_some();
-        let challenge = Challenge::begin(
-            &self.endpoint,
-            request.client_info.name,
-            offered.map(|o| o.key),
-        )
-        .await
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                rpc("application_not_running")
-            }
-            _ => rpc("unverified_peer"),
-        })?;
+        let label = request.client_info.name;
+        let _ = self.label.set(label.clone());
         let mut info = self.get_info();
-        if external {
-            info.capabilities.experimental = Some(BTreeMap::from([(
-                EXTENSION.into(),
-                json!({"challenge":challenge.message()})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )]));
-            *state = State::Challenge(challenge);
-        } else {
-            *state = activate(challenge, None).await?;
-        }
+        let Some(offered) = offered else {
+            *state = State::Idle(label);
+            return Ok(info);
+        };
+        // A signing client needs a desktop challenge now. Without a running
+        // desktop it continues as an ordinary unpaired client.
+        *state = match Challenge::begin(&self.endpoint, label.clone(), Some(offered.key)).await {
+            Ok(challenge) => {
+                info.capabilities.experimental = Some(BTreeMap::from([(
+                    EXTENSION.into(),
+                    json!({"challenge":challenge.message()})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )]));
+                State::Challenge(challenge)
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                State::Idle(label)
+            }
+            Err(_) => return Err(rpc("unverified_peer")),
+        };
         Ok(info)
     }
     async fn on_custom_request(
@@ -242,7 +396,11 @@ impl ServerHandler for Bridge {
         let State::Challenge(challenge) = std::mem::replace(&mut *state, State::Closed) else {
             unreachable!()
         };
-        *state = activate(challenge, Some(proof.signature)).await?;
+        let (client, pairing) = challenge
+            .prove(Some(proof.signature))
+            .await
+            .map_err(|_| rpc("unverified_peer"))?;
+        *state = linked(client, pairing);
         Ok(CustomResult(json!({})))
     }
     async fn list_tools(
@@ -269,10 +427,30 @@ impl ServerHandler for Bridge {
                 match state { Ok(state)=>state, Err(_)=>return Ok(denied("request_in_progress")) }
             }
         };
-        if !matches!(*state, State::Ready(..)) {
-            return Ok(denied("permission_denied"));
+        let name = request.name.as_ref();
+        let ask = name != "get_session_context";
+        if name == "request_access" && request.arguments.as_ref().is_some_and(|a| !a.is_empty()) {
+            return Ok(denied("invalid_arguments"));
         }
-        let State::Ready(mut client, child) = std::mem::replace(&mut *state, State::Closed) else {
+        match self.authorize(&mut state, ask).await {
+            Access::Ready => {}
+            Access::Closed => return Ok(denied("invalid_session")),
+            access => {
+                let error = match name {
+                    "get_session_context" => false,
+                    "request_access" => !matches!(access, Access::Pending),
+                    _ => true,
+                };
+                return Ok(authorization(&access, error));
+            }
+        }
+        if name == "request_access" {
+            let body = json!({"status":"authorized"});
+            let mut result = CallToolResult::success(vec![ContentBlock::text(body.to_string())]);
+            result.structured_content = Some(body);
+            return Ok(result.into());
+        }
+        let State::Ready(mut client) = std::mem::replace(&mut *state, State::Closed) else {
             unreachable!()
         };
         // Cancellation drops the transport and retires the session's grant even if the SDK
@@ -280,7 +458,7 @@ impl ServerHandler for Bridge {
         let reply = tokio::select! {biased; _=ctx.ct.cancelled()=>return Ok(denied("cancelled")),r=tools::call(&mut client, request)=>r};
         match reply {
             Ok(result) => {
-                *state = State::Ready(client, child);
+                *state = State::Ready(client);
                 Ok(result)
             }
             Err(_) => Ok(denied("application_not_running")),
@@ -296,6 +474,7 @@ pub(crate) async fn run(endpoint: Endpoint) -> i32 {
         endpoint,
         state: state.clone(),
         calls: tokio::sync::Semaphore::new(1),
+        label: std::sync::OnceLock::new(),
     };
     let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(
         LimitedInput {

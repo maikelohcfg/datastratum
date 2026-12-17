@@ -4,12 +4,17 @@ Use **Tools → AI integrations** to let an assistant work with a database you c
 
 **Start with Explore and one table.** The assistant can explain the visible structure without reading rows. Shared information may be retained by the assistant or sent to its provider. Use the [built-in assistant](../apps/desktop/README.md#configure-ai-providers) separately if you want to choose a provider inside DataStratum.
 
-## Connect once, then pair each new session
+## Connect once, then approve each conversation when it needs access
 
 1. Keep DataStratum open. Choose **Connect assistant** and select your app.
 2. Choose one setup method. If **Preview install** is available, check the target file and DataStratum entry, then confirm the edit. Otherwise use the command or file instructions. Keep existing servers and settings. The paths shown in DataStratum belong to this installation.
-3. Start the local server in the assistant or restart that app. A local window shows a six-digit code. In DataStratum, match the request you started and enter its code within 90 seconds. Keep the code out of chat. After three incorrect attempts, start the server again.
-4. Choose **Verify it works**. Copy the test prompt into the paired assistant and let it call `get_session_context`. A fresh response on that session confirms communication. An empty database list is expected before you grant access.
+3. Start a conversation in the assistant. Starting it asks nothing: no window opens and nothing appears in DataStratum. When the assistant first needs DataStratum, or calls `request_access`, one request appears in DataStratum without a code. The assistant's call returns at once with `authorization_required`; it never waits for you.
+4. In DataStratum, choose **Review request** on the request you expect. Only then does that assistant's own process show a small DataStratum pairing window with a six-digit code. It stays above other windows but does not take the keyboard from DataStratum. Type the code into DataStratum within 90 seconds. Keep the code out of chat. Each shown code allows three attempts; three wrong attempts end the request. If the code expires, choose **Review request** again for a new one.
+5. Choose **Verify it works**. Copy the test prompt into the paired assistant and let it call `get_session_context`. A fresh response on that session confirms communication. An empty database list is expected before you grant access.
+
+Closing the code window, dismissing the notice and rejecting the request are different. Closing the window or dismissing the notice keeps the request: review it later from **Manage**. Only **Reject** ends it. The window also closes by itself when you confirm or reject, when the code or request expires, after three wrong attempts, or when DataStratum or the assistant quits. An unreviewed request ends after 10 minutes.
+
+Several requests from the same kind of assistant are shown together. Approve or reject each one: every conversation is a separate process with its own access. A rejected conversation cannot ask again, and another conversation with the same assistant name cannot ask for one minute. At most 16 requests wait at once, and each conversation can start at most three requests.
 
 | App | Manual setup if needed |
 | --- | --- |
@@ -63,7 +68,7 @@ Start with a preset and review each permission before granting access. The choic
 | **Develop** | Add permission to open workbench documents and unsent SQL drafts. Running a draft is a separate decision. |
 | **Custom** | Adjust individual permissions. For example, allow plans and require approval for queries that return data. |
 
-**Block** excludes the operation. **Ask first** waits for you before proceeding. **Allow** lets the assistant work within the reviewed scope until access ends. The result setting is independent. With **Review each result before release**, the database runs the approved query and holds its response for you. With **Release within the selected limits automatically**, the assistant can receive bounded results immediately. Review the selected option carefully. Analyze and Develop start with automatic sharing on fixed, nonproduction targets. Production starts with review. Including future databases starts with result review. You can deliberately choose automatic sharing and confirm that it applies to future members.
+**Block** excludes the operation. **Ask first** waits for you before proceeding. **Allow** lets the assistant work within the reviewed scope until access ends. The result setting is independent. With **Review each result before release**, the database runs the approved query and holds its response for you. With **Release within the selected limits automatically**, the assistant can receive bounded results immediately. Review the selected option carefully. Analyze and Develop start with automatic sharing on fixed, nonproduction targets. Production starts with review. Including future databases starts with result review. Automatic sharing that you choose for such a policy applies to the databases reviewed at that time. A database that joins later always starts with review of each result; review the policy again to release its results automatically.
 
 For example, to let an assistant analyze development data uninterrupted, choose **Analyze**, check the database login and limits, and choose automatic release. To check each statement yourself, choose **Ask first** for read-only SQL. You can still let the assistant explore the schema without prompting.
 
@@ -121,7 +126,9 @@ For example, ask “Check whether my database sessions are waiting on locks. Tel
 
 The AI button shows activity and the number of waiting decisions. For an **Ask first** request, check the assistant, database, environment and exact action. **Allow once** covers that request. **Allow for session** also permits later calls to the same tool on the same grant, including different arguments or SQL. Comparing schemas uses the exact pair of grants. Denying a request keeps the rest of the grant intact.
 
-Under **Manage**, **Allowed for this session** shows temporary tool approvals and the databases they cover. **Pause assistant access** clears those approvals, stops new work and withdraws pending results. Resume restores access that is still valid. Expiry keeps running while paused. Check **Recent activity** for decisions. Pausing cannot retract results already delivered or undo a query already run.
+Under **Manage**, **Allowed for this session** shows temporary tool approvals and the databases they cover. **Pause assistant access** clears those approvals, stops new work and withdraws pending results. Resume restores access that is still valid. Expiry keeps running while paused. Check **Recent activity** for decisions. You can pause an assistant with access remembered until revoked even while it is disconnected. Pausing cannot retract results already delivered or undo a query already run.
+
+Recent activity keeps each journal entry for 30 days, within 4 MiB for the activity journal and 4 MiB for the SQL journal. A burst of requests cannot remove an assistant's earlier disclosures sooner. When older entries leave, the list says how many. Each grant keeps a summary of its disclosures, rows and bytes, with the first and last time, for as long as the grant or its remembered approval exists.
 
 Use **Change duration…** to shorten or extend one independent grant or a whole set, then **Save duration**. A set owns the duration of its members. For linked SQL, edit the owning database grant or set. **Change permissions…** opens a replacement review. Select the original target and check the permissions, exclusions, future access and result sharing. The current grant stays active while you edit or cancel. Confirming the replacement applies the newly reviewed scope.
 
@@ -137,11 +144,13 @@ In **Manage**, open **Databases and exclusions** to search the members of a set.
 
 Removing the last member ends a **Selected** or **All current user databases** set. A future set can stay active with zero members until you revoke it, the connection closes or the grant expires.
 
-Use **Revoke database access…** for an independent share or **Revoke client access…** for the entire client. Closing the owning connection or bridge ends live access. Session-scoped approvals need a fresh grant. A verified client’s **Until revoked** approval may remain under **Remembered access**. Use **Revoke remembered access…** there to end its ability to resume. Information already delivered cannot be recalled. Removing the configuration only stops future launches. Revoke active permissions separately. Standard clients pair again when a new bridge process starts.
+Use **Revoke database access…** for an independent share or **Revoke client access…** for the entire client. Closing the owning connection or bridge ends live access. Session-scoped approvals need a fresh grant. A verified client’s **Until revoked** approval may remain under **Remembered access**. Use **Revoke remembered access…** there to end its ability to resume. Information already delivered cannot be recalled. Removing the configuration only stops future launches. Revoke active permissions separately. Standard clients need a new approval for each new conversation, and only once that conversation needs access.
 
 | What you see | What to check |
 | --- | --- |
-| No code | Keep DataStratum open. Check the selected client enabled the local server, then restart that server. |
+| No request in DataStratum | Ask the assistant to call `request_access`. Starting a conversation never creates one. Keep DataStratum open and check that the client enabled the local server. |
+| No code window | Choose **Review request** in DataStratum. The code appears only after that, in the assistant's own window. |
+| `authorization_required` | The conversation is not approved yet. Review its request in DataStratum, then ask the assistant to call `get_session_context`. |
 | Verification still waiting | Run the test prompt after opening verification, in the same paired session. With multiple sessions on a registration, keep only the intended session connected for the check. |
 | No databases or an old handle | Check the grant, session and expiry. Ask the assistant to refresh its session context after access changes. |
 | Remembered access stays offline | Reconnect the original signing client, open the matching saved database with the original login, and check whether access is paused. Use **Restore access** from the window holding the connection. |

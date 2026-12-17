@@ -35,18 +35,11 @@ impl Fixture {
     /// Pair a bridge session and return (client id, session).
     fn client(&mut self, n: u8) -> (String, String) {
         let p = peer(n);
-        let Pairing::Code(code) = self.r.opened(&self.clock, self.now, &p).unwrap() else {
-            panic!("fresh pairing expected")
-        };
-        let id = self
-            .r
-            .pairs
-            .values()
-            .find(|s| s.session == p.session)
-            .unwrap()
-            .view
-            .id
-            .clone();
+        assert!(matches!(
+            self.r.opened(&self.clock, self.now, &p).unwrap(),
+            Pairing::Unpaired
+        ));
+        let (id, code) = self.r.test_code(&self.clock, self.now, &p.session);
         self.r.confirm(&id, &code).unwrap();
         (id, p.session)
     }
@@ -245,7 +238,7 @@ fn a_failed_durable_budget_write_suspends_sql_and_failed_resume_keeps_it_suspend
         None,
         Some(Registration {
             id: share.clone(),
-            key: "fixture-key".into(),
+            key: format!("{:064x}", 77),
             client: client.clone(),
             paused: false,
             target: target.clone(),

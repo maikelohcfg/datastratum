@@ -205,6 +205,7 @@ fn host(
         ))
         .invoke_handler(tauri::generate_handler![
             mcp_clients_state,
+            mcp_clients_review,
             mcp_clients_confirm,
             mcp_sql_state,
             mcp_sql_inspect,
@@ -251,11 +252,21 @@ fn pair(
         "protocolVersion":"2025-11-25","clientInfo":{"name":"SQL acceptance","version":"1"},"capabilities":{}}}));
     assert!(mcp.read()["result"].is_object());
     mcp.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let pending =
+        || test_invoke(window, "mcp_clients_state", json!({})).unwrap()["pending"].clone();
+    assert_eq!(pending(), json!([]), "Starting asks nothing");
+    let refused = mcp.tool("list_sql_grants", json!({}));
+    assert_eq!(refused["isError"], true);
+    assert!(refused.to_string().contains("authorization_required"));
+    let request = pending()[0]["id"].clone();
+    assert_eq!(mcp.tool("list_sql_grants", json!({}))["isError"], true);
+    assert_eq!(pending().as_array().unwrap().len(), 1);
+    test_invoke(window, "mcp_clients_review", json!({"requestId":request})).unwrap();
     let (request, code) = app
         .state::<McpClients>()
         .fixture_pairing_code()
-        .expect("pending pairing");
-    assert_eq!(mcp.tool("list_sql_grants", json!({}))["isError"], true);
+        .filter(|(id, _)| *id == request)
+        .expect("shown pairing code");
     test_invoke(
         window,
         "mcp_clients_confirm",
