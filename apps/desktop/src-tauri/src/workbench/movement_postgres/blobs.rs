@@ -1,7 +1,8 @@
 use super::{
     CHANGED, Counts, DataType, Evidence, KeyedWrite, NativeTable, PAGE_BYTES, PostgresMovement,
     ReadError, ReadLimit, Relational, Row, RowDisposition, Session, Table, Value, bound_query,
-    command, commit, describe, query, query_bounded, quote, reject_batch, transferred_values_equal,
+    command, commit, describe, query, query_bounded, quote, read_error, reject_batch,
+    transferred_values_equal,
 };
 use crate::workbench::movement_rows::MovementRows;
 use datastratum_core::{
@@ -189,7 +190,7 @@ impl PostgresMovement {
         command(session, &format!(
             "DECLARE ds_movement_source NO SCROLL CURSOR FOR SELECT {}, ctid::pg_catalog.text FROM ONLY {from}{order}",
             projection.header()
-        )).await.map_err(|error| error.to_string())?;
+        )).await.map_err(|error| read_error(&admitted, error))?;
         let mut pages = MovementRows::default();
         loop {
             let headers = fetch_headers(session).await?;

@@ -570,3 +570,222 @@ fn reach_boundary(window: &WebviewWindow<MockRuntime>, review: &Json) -> (Json, 
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+async fn save_profile(
+    profiles: &Profiles,
+    username: String,
+    password: String,
+) -> (uuid::Uuid, u32) {
+    profiles
+        .run(move |registry| {
+            let draft = registry.open_engine(None, Some(ProfileEngine::Postgresql))?;
+            let draft_id = id(&draft.draft_id)?;
+            let mut fields = draft.fields;
+            fields.name = format!("Movement guard {username}");
+            fields.host = env::var("PGHOST").unwrap();
+            fields.port = env::var("PGPORT").unwrap().parse().unwrap();
+            fields.database = env::var("PGDATABASE").unwrap();
+            fields.username = username;
+            fields.transport = Some(ProfileTransport::Plain);
+            fields.storage = ProfileStorage::Session;
+            registry.accept_entry(
+                draft_id,
+                fields.clone(),
+                Some(EntryChoice {
+                    secret: SecretValue::new(password.into_bytes()),
+                    storage: ProfileStorage::Session,
+                }),
+            )?;
+            let saved = registry.save(draft_id, fields)?;
+            Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+        })
+        .await
+        .unwrap()
+}
+
+/// Two workbench sessions on the PostgreSQL fixture from `PG*`, after running
+/// `setup` as that role with `{s}` replaced by a new schema. The source session
+/// can log in as another role that `setup` creates.
+fn postgres_pair(
+    setup: &[&str],
+    source_login: Option<(&str, &str)>,
+) -> (
+    tauri::App<MockRuntime>,
+    WebviewWindow<MockRuntime>,
+    Json,
+    Json,
+    String,
+) {
+    let private = tempfile::tempdir().unwrap().keep();
+    let profiles = Profiles::new(private.clone());
+    let app = mock_builder()
+        .manage(profiles.clone())
+        .manage(Workspaces::single(Workbench::new(None)))
+        .manage(SqlServer::new(false))
+        .manage(DataMovement::open(&private))
+        .invoke_handler(tauri::generate_handler![
+            data_movement::data_movement_endpoints,
+            data_movement::data_movement_objects,
+            data_movement::data_movement_review,
+            data_movement::data_movement_start,
+            data_movement::data_movement_status,
+        ])
+        .build(crate::desktop_context())
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let schema = format!("movement_guard_{}", uuid::Uuid::new_v4().simple());
+    let (source, destination) = block_on(async {
+        let workspaces = app.state::<Workspaces>();
+        let owner = save_profile(
+            &profiles,
+            env::var("PGUSER").unwrap(),
+            env::var("PGPASSWORD").unwrap(),
+        )
+        .await;
+        let material = profiles
+            .run(move |registry| registry.saved_material(owner))
+            .await
+            .unwrap();
+        let mut live = material.connect(None).await.unwrap();
+        command(&mut live.session, &format!("CREATE SCHEMA {schema}"))
+            .await
+            .unwrap();
+        for statement in setup {
+            command(&mut live.session, &statement.replace("{s}", &schema))
+                .await
+                .unwrap();
+        }
+        let source_owner = match source_login {
+            Some((user, password)) => save_profile(&profiles, user.into(), password.into()).await,
+            None => owner,
+        };
+        let mut endpoints = Vec::new();
+        for (workspace, profile) in [
+            (workspaces.sole(), source_owner),
+            (workspaces.open().unwrap(), owner),
+        ] {
+            let material = profiles
+                .run(move |registry| registry.saved_material(profile))
+                .await
+                .unwrap();
+            let fields = material.fields.clone();
+            let live = material.connect(None).await.unwrap();
+            let WorkbenchContext::Connected { target } = workspace
+                .workbench
+                .connect_saved(live, profile, fields, &profiles)
+                .await
+                .unwrap()
+            else {
+                panic!("PostgreSQL did not connect");
+            };
+            endpoints.push(json!({"workspaceId":workspace.key(),"sessionId":target.session_id}));
+        }
+        (endpoints.remove(0), endpoints.remove(0))
+    });
+    (app, window, source, destination, schema)
+}
+
+fn drop_schema(schema: &str, role: &str) {
+    let mut config = datastratum_postgres::Config::new();
+    config
+        .host(env::var("PGHOST").unwrap())
+        .port(env::var("PGPORT").unwrap().parse().unwrap())
+        .dbname(env::var("PGDATABASE").unwrap())
+        .user(env::var("PGUSER").unwrap())
+        .password(env::var("PGPASSWORD").unwrap());
+    block_on(async {
+        let mut session = Session::connect_loopback_fixture(config).await.unwrap();
+        command(&mut session, &format!("DROP SCHEMA {schema} CASCADE"))
+            .await
+            .unwrap();
+        command(&mut session, &format!("DROP OWNED BY {role}"))
+            .await
+            .unwrap();
+        command(&mut session, &format!("DROP ROLE {role}"))
+            .await
+            .unwrap();
+    });
+}
+
+fn table_request(
+    source: &Json,
+    destination: &Json,
+    schema: &str,
+    from: &str,
+    to: &str,
+    mode: &str,
+) -> Json {
+    json!({
+        "mode":"copy","source":source,"destination":destination,"sourceObjects":[],
+        "destinationObject":null,"destinationNamespace":null,"mappings":null,
+        "tables":[{
+            "source":{"schema":schema,"name":from},
+            "destination":{"schema":schema,"name":to},
+            "action":"copy","writeMode":mode,"mappings":null
+        }]
+    })
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL development fixture as its owner role"]
+fn row_security_and_foreign_key_actions_stop_postgres_transfers() {
+    // Superusers bypass row-level security, so the source reads as a plain role.
+    let role = format!("movement_guard_{}", uuid::Uuid::new_v4().simple());
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    let create_role = format!("CREATE ROLE {role} LOGIN PASSWORD '{password}'");
+    let connect = format!(
+        "GRANT CONNECT ON DATABASE {} TO {role}",
+        env::var("PGDATABASE").unwrap()
+    );
+    let grants = format!("GRANT USAGE ON SCHEMA {{s}} TO {role}");
+    let select = format!("GRANT SELECT ON ALL TABLES IN SCHEMA {{s}} TO {role}");
+    let (_app, window, source, destination, schema) = postgres_pair(
+        &[
+            &create_role,
+            &connect,
+            "CREATE TABLE {s}.secret (id BIGINT PRIMARY KEY, owner TEXT NOT NULL, amount INTEGER NOT NULL)",
+            "INSERT INTO {s}.secret VALUES (1,'visible',10),(2,'hidden',20),(3,'hidden',30)",
+            "CREATE TABLE {s}.secret_copy (LIKE {s}.secret INCLUDING ALL)",
+            "ALTER TABLE {s}.secret ENABLE ROW LEVEL SECURITY",
+            "CREATE POLICY only_visible ON {s}.secret USING (owner = 'visible')",
+            "CREATE TABLE {s}.parent (id BIGINT PRIMARY KEY, code TEXT NOT NULL UNIQUE, note TEXT NOT NULL)",
+            "CREATE TABLE {s}.child (id BIGINT PRIMARY KEY, code TEXT CONSTRAINT child_follows REFERENCES {s}.parent(code) ON UPDATE CASCADE)",
+            "CREATE TABLE {s}.incoming (LIKE {s}.parent INCLUDING ALL)",
+            "INSERT INTO {s}.parent VALUES (1,'A','old')",
+            "INSERT INTO {s}.child VALUES (10,'A')",
+            "INSERT INTO {s}.incoming VALUES (1,'B','new')",
+            &grants,
+            &select,
+        ],
+        Some((&role, &password)),
+    );
+    // The policy shows this role one row. The transfer must refuse instead of copying it.
+    let refused = call(
+        &window,
+        "data_movement_review",
+        json!({"request":table_request(&source, &destination, &schema, "secret", "secret_copy", "append")}),
+    );
+    assert_eq!(
+        refused["issues"],
+        json!([format!(
+            "{schema}.secret. Row-level security on {schema}.secret would hide rows from this PostgreSQL role, so a transfer cannot read all of the table. Connect with a role that its policies do not apply to, such as the table owner or a role with BYPASSRLS."
+        )]),
+    );
+
+    let review = call(
+        &window,
+        "data_movement_review",
+        json!({"request":table_request(&source, &destination, &schema, "incoming", "parent", "upsert")}),
+    );
+    let issues = review["tables"][0]["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{review}");
+    assert!(
+        issues[0].as_str().unwrap().contains(&format!(
+            "through foreign key \"child_follows\" on {schema}.child (ON UPDATE CASCADE)"
+        )),
+        "{review}"
+    );
+    drop_schema(&schema, &role);
+}

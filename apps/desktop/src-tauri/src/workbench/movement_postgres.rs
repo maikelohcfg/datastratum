@@ -177,10 +177,9 @@ fn data_type(column: &datastratum_postgres::table::TableColumn) -> DataType {
 }
 
 async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, String> {
-    let identity = table
-        .movement_identity(session)
-        .await
-        .map_err(|error| error.to_string())?;
+    let identity = table.movement_identity(session).await.map_err(|error| {
+        row_security_refusal(table, error.sqlstate()).unwrap_or_else(|| error.to_string())
+    })?;
     let columns: Vec<_> = table
         .visible_columns()
         .map(|column| {
@@ -275,7 +274,32 @@ async fn begin(session: &mut Session, read_only: bool) -> Result<(), String> {
     command(session, "SET LOCAL statement_timeout TO '15s'")
         .await
         .map_err(|error| error.to_string())?;
+    if read_only {
+        // A policy must never hide rows from a copy or its readback. With
+        // row_security off, PostgreSQL raises an error instead of filtering.
+        command(session, "SET LOCAL row_security TO off")
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
+}
+
+/// Explain a read that row-level security refused under `row_security = off`.
+fn row_security_refusal(table: &NativeTable, sqlstate: Option<&str>) -> Option<String> {
+    (sqlstate == Some("42501") && table.has_row_security()).then(|| {
+        format!(
+            "Row-level security on {}.{} would hide rows from this PostgreSQL role, so a transfer cannot read all of the table. Connect with a role that its policies do not apply to, such as the table owner or a role with BYPASSRLS.",
+            table.schema, table.name
+        )
+    })
+}
+
+fn read_error(table: &NativeTable, error: Error) -> String {
+    let sqlstate = match &error {
+        Error::Database { sqlstate, .. } => Some(sqlstate.as_str()),
+        _ => None,
+    };
+    row_security_refusal(table, sqlstate).unwrap_or_else(|| error.to_string())
 }
 
 async fn query(
@@ -588,7 +612,7 @@ impl Relational for PostgresMovement {
                 Error::FrameTooLarge => {
                     ReadError::Limit(ReadLimit::FrameBytes(datastratum_postgres::MAX_FRAME_BYTES))
                 }
-                other => other.to_string().into(),
+                other => read_error(&admitted, other).into(),
             })?;
         Ok(self.check_current().await?)
     }

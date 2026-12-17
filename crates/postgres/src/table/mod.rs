@@ -270,6 +270,11 @@ impl Table {
         &self.database_name
     }
 
+    /// Row-level security is enabled. Its policies can hide rows from this role.
+    pub fn has_row_security(&self) -> bool {
+        self.row_security
+    }
+
     pub fn qualified_name(&self) -> String {
         format!("{}.{}", quote(&self.schema), quote(&self.name))
     }
