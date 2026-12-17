@@ -19,7 +19,7 @@ function bridge() {
     if (cmd === "schema_objects") return {context:target,schema:"public",objects:["orders","archived"].map(name=>({kind:"BASE TABLE",name})),nextAfter:null};
     if (cmd === "mcp_inbox") {
       f.lastContextSent=f.contextRequests;
-      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,pairing:structuredClone(view.pending),
+      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,pairing:structuredClone(view.pending),pairingEnded:structuredClone(f.ended ?? []),
         clients:view.clients.map(c=>({clientId:c.id,paused:c.id==="agentA" && !!f.paused,queryCount:c.id==="agentA"?3:0,
           access:c.id==="agentA" && c.connected ? f.access ?? [] : [],contextRequests:c.id==="agentA"?f.contextRequests:0,
           verificationKey:f.verificationAmbiguous?null:c.keyFingerprint,catalog:null,sql:c.id==="agentA" && c.connected ? f.sql ?? [] : [],pendingSql:0,requests:[]})) };
@@ -294,8 +294,9 @@ export async function verifyMcpClients(browser, origin, watch) {
     await p.getByText("Local activity · 2 events").click();await p.getByText("registration revoked",{exact:true}).waitFor();
     assert(!(await p.locator(".mcp-audit").innerText()).includes("024680"));
     await all(); await inbox.getByRole("button",{name:"Review request"}).click(); await dialog.waitFor();
-    await p.evaluate(()=>{window.mcpFixture.view.pending=[];}); await dialog.waitFor({state:"hidden"});
-    await p.getByRole("region",{name:"Assistant requests"}).getByText("The request from Client B ended. The assistant can ask again.").waitFor();
+    await p.evaluate(()=>{const m=window.mcpFixture;m.ended=m.view.pending.map(r=>({requestId:r.id,outcome:"disconnected",clientId:null}));m.view.pending=[];});
+    await dialog.waitFor({state:"hidden"});
+    await p.getByRole("region",{name:"Assistant requests"}).getByText("Client B disconnected before pairing finished.").waitFor();
     for(const [status,title] of [["expired","Grant expired"],["stale","Connection or object changed"],["disconnected","Bridge disconnected"]]) {
       await p.evaluate(s=>{window.mcpFixture.view.clients[0].status=s;},status);
       await home(); await roster.getByRole("button",{name:/External <img>/}).click(); await h(title).waitFor();

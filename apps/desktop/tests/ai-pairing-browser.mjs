@@ -14,8 +14,8 @@ function pairingFixture() {
   const f = window.pairFixture = {
     sequence: 0,
     load() { if (sharing) Object.assign(f, JSON.parse(localStorage.getItem(shared) ?? "{}")); },
-    save() { if (sharing) localStorage.setItem(shared, JSON.stringify({ pending: f.pending, clients: f.clients, activity: f.activity, calls: f.calls, sequence: f.sequence })); },
-    pending: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
+    save() { if (sharing) localStorage.setItem(shared, JSON.stringify({ pending: f.pending, ended: f.ended, clients: f.clients, activity: f.activity, calls: f.calls, sequence: f.sequence })); },
+    pending: [], ended: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
     request(id, label, extra = {}) {
       const existing = f.pending.find(p => p.id === id);
       if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
@@ -23,9 +23,11 @@ function pairingFixture() {
         remainingSeconds: 300, attemptsLeft: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: f.sequence++, dismissed: false, ...extra });
       f.save();
     },
-    end(id, pairedElsewhere = false) {
+    // The host reports how a request ended, unless `outcome` is null.
+    end(id, pairedElsewhere = false, outcome = pairedElsewhere ? "confirmed" : "disconnected") {
       const p = f.pending.find(item => item.id === id);
       f.pending = f.pending.filter(item => item.id !== id);
+      if (outcome) f.ended.push({ requestId: id, outcome, clientId: outcome === "confirmed" ? id : null });
       if (pairedElsewhere) f.clients.push({ id, label: p.label, keyFingerprint: p.keyFingerprint, clientKeyFingerprint: p.clientKeyFingerprint, connected: true, status: "paired", grant: null });
       f.save();
     },
@@ -41,7 +43,8 @@ function pairingFixture() {
   };
   async function host(cmd, a) {
     if (cmd === "mcp_inbox") return { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
-      clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending) };
+      clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending),
+      pairingEnded: structuredClone(f.ended).reverse().slice(0, 16) };
     if (cmd === "mcp_clients_state") return state();
     if (cmd === "mcp_preferences_list") return [];
     if (["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"].includes(cmd)) {
@@ -53,12 +56,13 @@ function pairingFixture() {
         if (f.reviewFails) throw "The companion is unavailable.";
         Object.assign(p, { phase: "codeShown", attemptsLeft: 3, codeRemainingSeconds: 60 });
       } else if (cmd === "mcp_clients_dismiss") p.dismissed = true;
-      else if (cmd === "mcp_clients_reject") f.pending = f.pending.filter(item => item !== p);
+      else if (cmd === "mcp_clients_reject") f.end(p.id, false, "rejected");
       else if (p.phase !== "codeShown") throw "No code is shown for this request.";
       else if (a.code !== "135790") {
         p.attemptsLeft--;
-        if (!p.attemptsLeft) f.pending = f.pending.filter(item => item !== p);
-        throw "The code did not match. " + p.attemptsLeft + " attempts remain.";
+        if (p.attemptsLeft) throw "The code did not match. " + p.attemptsLeft + " attempts remain.";
+        f.end(p.id, false, "attemptsExhausted");
+        throw "This pairing request expired or ended. Start another bridge session.";
       } else f.end(p.id, true);
       return state();
     }
@@ -340,8 +344,10 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
       ["rejected", "Request from Codex rejected. The assistant can ask again later."],
       ["attempts", "The request from Codex ended after too many incorrect codes."],
       ["expired", "The request from Codex expired. The assistant can ask again."],
-      ["ended", "The request from Codex ended. The assistant can ask again."],
+      ["disconnected", "Codex disconnected before pairing finished."],
       ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
+      // Without a report from the host the review waits briefly, then says only that the request ended.
+      ["unreported", "The request from Codex ended. The assistant can ask again."],
     ];
     for (const [id, message] of outcomes) {
       await fixture(p, id => { window.pairFixture.request(id, "Codex", id === "expired" ? { remainingSeconds: 3 } : {}); window.pairFixture.poll(); }, id);
@@ -355,8 +361,8 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
       }
       else if (id === "expired") {
         await review(p).getByText(/Request ends in 0:00/).waitFor();
-        await fixture(p, () => { window.pairFixture.end("expired"); window.pairFixture.poll(); });
-      } else await fixture(p, id => { window.pairFixture.end(id, id === "paired-elsewhere"); window.pairFixture.poll(); }, id);
+        await fixture(p, () => { window.pairFixture.end("expired", false, "expired"); window.pairFixture.poll(); });
+      } else await fixture(p, id => { window.pairFixture.end(id, id === "paired-elsewhere", id === "unreported" ? null : undefined); window.pairFixture.poll(); }, id);
       await review(p).waitFor({ state: "hidden" });
       await notices(p).getByText(message, { exact: true }).waitFor();
     }

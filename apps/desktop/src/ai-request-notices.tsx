@@ -50,7 +50,7 @@ function useWindowInUse() {
 export default function AiRequestNotices() {
   const { reviewing, hidden, message } = usePairingStore();
   const { inbox, refresh } = useAiInbox(true, reviewing !== null);
-  const { requests, connected, read } = usePairingRequests(inbox, reviewing !== null);
+  const { requests, outcomes, read } = usePairingRequests(inbox, reviewing !== null);
   const [announcement, setAnnouncement] = useState("");
   const inUse = useWindowInUse();
   // Clear first so that the same words, for a later request, are read again.
@@ -125,6 +125,6 @@ export default function AiRequestNotices() {
       </div>}
     </section>}
     {reviewing && ready === reviewing && <Suspense fallback={null}><PairingReview key={reviewing} initial={reviewing} requests={requests}
-      connected={connected} refresh={update} close={closePairingReview}/></Suspense>}
+      outcomes={outcomes} refresh={update} close={closePairingReview}/></Suspense>}
   </>;
 }

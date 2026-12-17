@@ -17,6 +17,17 @@ export function validRequest(value: unknown): value is PairingRequest {
     && typeof r.group === "string" && Number.isInteger(r.sequence) && typeof r.dismissed === "boolean";
 }
 export const groupKey = (r: PairingRequest) => r.group || r.label;
+
+// The host reports how each recent request ended. Anything it does not name
+// is only "ended": the renderer does not guess.
+const hostOutcomes: Record<string, PairingOutcomeKind> = {
+  confirmed: "confirmed", rejected: "rejected", expired: "expired", attemptsExhausted: "attempts", disconnected: "disconnected",
+};
+function outcomesFrom(list: unknown): [string, PairingOutcomeKind][] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((o: { requestId?: unknown; outcome?: unknown }) => typeof o?.requestId === "string" && typeof o.outcome === "string"
+    ? [[o.requestId, Object.hasOwn(hostOutcomes, o.outcome) ? hostOutcomes[o.outcome] : "ended"] as [string, PairingOutcomeKind]] : []);
+}
 const ordered = (list: unknown) => Array.isArray(list) ? list.filter(validRequest).sort((a, b) => a.sequence - b.sequence) : [];
 
 // Shared between the window notice and AI integrations so that a request has
@@ -61,14 +72,14 @@ export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
   }
 }
 
-// Every window reads its inbox, which lists pending pairing requests. While a
-// review is open, the client state is read too, so an outcome can be told
-// apart: a confirmed request becomes a connected client. Each read sets the
-// requests and connected clients from one host snapshot, so a request never
-// looks ended before its client looks connected.
+// Every window reads its inbox, which lists pending pairing requests and how
+// recent ones ended. While a review is open, the client state is read too,
+// so the review follows its request without waiting for the next poll.
+// Outcomes are kept for the life of the window, so a review that sees a
+// request leave before the inbox reports it can still name the outcome.
 export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boolean) {
   const [requests, setRequests] = useState<PairingRequest[]>([]);
-  const [connected, setConnected] = useState<string[]>([]);
+  const [outcomes, setOutcomes] = useState<ReadonlyMap<string, PairingOutcomeKind>>(new Map());
   const inflight = useRef<Promise<PairingRequest[] | null> | null>(null), again = useRef(false), active = useRef(true);
 
   // Resolve with the latest confirmed list, or null when the host could not be read.
@@ -84,7 +95,6 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
           if (!active.current) return null;
           latest = ordered(state.pending);
           setRequests(latest);
-          setConnected(state.clients.filter(c => c.connected).map(c => c.id));
         } catch { /* Keep the last confirmed list; the next inbox poll retries. */ }
       } while (again.current && active.current);
       return latest;
@@ -98,11 +108,12 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
     if (!inbox) return;
     const next = ordered(inbox.pairing);
     setRequests(next);
-    setConnected(inbox.clients.map(c => c.clientId));
+    const reported = outcomesFrom(inbox.pairingEnded);
+    setOutcomes(known => reported.every(([id, kind]) => known.get(id) === kind) ? known : new Map([...known, ...reported]));
     pruneHidden(new Set(next.map(r => r.id)));
     if (reviewing) void read();
   }, [inbox, reviewing, read]);
-  return { requests, connected, read };
+  return { requests, outcomes, read };
 }
 
 // Minutes and seconds, as the review shows its limits.

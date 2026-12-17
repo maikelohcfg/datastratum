@@ -18,20 +18,16 @@ function useCountdown(key: string, seconds: number | null) {
   return seconds === null ? null : Math.max(0, base.current.seconds - (Date.now() - base.current.at) / 1000);
 }
 
-function inferOutcome(remaining: number, id: string, connected: string[], own?: PairingOutcomeKind): PairingOutcomeKind {
-  if (own) return own;
-  if (connected.includes(id)) return "confirmed";
-  if (remaining <= 2) return "expired";
-  // Say only what is known: the request ended without a decision here.
-  return "ended";
-}
+// How long to wait for the host to report an outcome after a request leaves
+// the list: about three inbox reads while a review is open.
+const reportWait = 4000;
 
 // Review one or several requests that share a client label. Each request
 // keeps its own code, attempts, time and decision. Close leaves it pending.
-export function PairingReview({ initial, requests, connected, close, refresh }: {
+export function PairingReview({ initial, requests, outcomes, close, refresh }: {
   initial: string;
   requests: PairingRequest[];
-  connected: string[];
+  outcomes: ReadonlyMap<string, PairingOutcomeKind>;
   close: (message?: string) => void;
   refresh: () => void;
 }) {
@@ -45,7 +41,8 @@ export function PairingReview({ initial, requests, connected, close, refresh }: 
   const known = useRef(new Map<string, PairingRequest>());
   const own = useRef(new Map<string, PairingOutcomeKind>());
   const asked = useRef(new Set<string>());
-  const seen = useRef(new Map<string, number>());
+  const missing = useRef(new Map<string, number>());
+  const [wake, setWake] = useState(0);
   const [selected, select] = useState(initial);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,9 +56,6 @@ export function PairingReview({ initial, requests, connected, close, refresh }: 
   const name = text(label.current || "The assistant");
   const current = useRef({ close });
   current.current = { close };
-  // The last time left seen for each request decides whether one that
-  // disappeared most likely expired.
-  if (request && remaining !== null) seen.current.set(request.id, remaining);
 
   useLayoutEffect(() => {
     const node = dialog.current!;
@@ -77,23 +71,37 @@ export function PairingReview({ initial, requests, connected, close, refresh }: 
     };
   }, []);
 
-  // A request that leaves the pending list ended. Close with its outcome, or
-  // stay open for the other requests from the same assistant.
+  // A request that leaves the pending list ended. Close with the outcome the
+  // host reports, or this window's own decision, or stay open for the other
+  // requests from the same assistant. If the report has not arrived yet, wait
+  // for it briefly, then say only that the request ended.
   useEffect(() => {
-    if (!opened && !known.current.size && !group.length) { current.current.close(outcomeMessage("ended", name)); return; }
+    if (!opened && !known.current.size && !group.length) { current.current.close(outcomeMessage(outcomes.get(initial) ?? "ended", name)); return; }
     for (const r of group) known.current.set(r.id, r);
     const ended = [...known.current.values()].filter(r => !group.some(g => g.id === r.id));
     if (!ended.length) return;
-    const messages = ended.map(r => {
+    const now = Date.now(), messages: { id: string; message: string }[] = [];
+    let waiting = false;
+    for (const r of ended) {
+      const kind = own.current.get(r.id) ?? outcomes.get(r.id);
+      const since = missing.current.get(r.id) ?? now;
+      missing.current.set(r.id, since);
+      if (!kind && now - since < reportWait) { waiting = true; continue; }
       known.current.delete(r.id);
-      const kind = inferOutcome(seen.current.get(r.id) ?? r.remainingSeconds, r.id, connected, own.current.get(r.id));
-      return { id: r.id, message: outcomeMessage(kind, text(r.label)) };
-    });
-    const last = messages.find(m => m.id === selected) ?? messages[messages.length - 1];
-    if (!group.length) { current.current.close(last.message); return; }
-    setNote(last.message);
-    if (!group.some(r => r.id === selected)) { select(group[0].id); setCode(""); setProblem(""); }
-  }, [requests, connected]);
+      missing.current.delete(r.id);
+      messages.push({ id: r.id, message: outcomeMessage(kind ?? "ended", text(r.label)) });
+    }
+    const timer = waiting ? setTimeout(() => setWake(n => n + 1), 500) : undefined;
+    if (messages.length) {
+      const last = messages.find(m => m.id === selected) ?? messages[messages.length - 1];
+      if (!group.length && !waiting) current.current.close(last.message);
+      else {
+        setNote(last.message);
+        if (group.length && !group.some(r => r.id === selected)) { select(group[0].id); setCode(""); setProblem(""); }
+      }
+    }
+    return () => clearTimeout(timer);
+  }, [requests, outcomes, wake]);
 
   // A waiting request has no code yet. Ask its own bridge to show a fresh one,
   // once per request; the answer carries no code.
@@ -126,7 +134,6 @@ export function PairingReview({ initial, requests, connected, close, refresh }: 
       else if (kind === "confirm") setProblem("The code did not match. Check the assistant’s DataStratum window.");
     } catch (reason) {
       const wrong = typeof reason === "string" ? mismatch.exec(reason) : null;
-      if (wrong?.[1] === "0") own.current.set(request.id, "attempts");
       setProblem(wrong ? reason as string
         : kind === "confirm" ? "The code was not confirmed. Check this request and try again." : "The rejection was not confirmed. Check this request and try again.");
     } finally {
