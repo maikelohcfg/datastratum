@@ -8,8 +8,8 @@ async fn connect(port: &str) -> Session {
     let mut c = Config::new();
     c.host("127.0.0.1")
         .port(env::var(port).unwrap().parse().unwrap())
-        .dbname(&env::var("PGDATABASE").unwrap())
-        .user(&env::var("PGUSER").unwrap())
+        .dbname(env::var("PGDATABASE").unwrap())
+        .user(env::var("PGUSER").unwrap())
         .password(env::var("PGPASSWORD").unwrap())
         .connect_timeout(Duration::from_secs(3));
     Session::connect_loopback_fixture(c).await.unwrap()
