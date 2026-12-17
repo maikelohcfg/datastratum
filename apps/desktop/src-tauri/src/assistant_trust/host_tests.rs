@@ -151,3 +151,183 @@ async fn an_unsaved_revocation_while_off_blocks_the_endpoint_until_saved() {
     assert_eq!(host.set_enabled(true).await.status, Status::On);
     assert!(host.state().await.trusts.is_empty());
 }
+
+const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWXOEjXk";
+const CHALLENGE: &str = "ixTXRNjcs2t268cvWnWX5VszIOQVHn11amyq8l3uFfA";
+const REDIRECT: &str = "http://127.0.0.1:45555/callback/x";
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// One loopback HTTP/1.1 exchange from this process, as a client of the same user.
+/// Returns the status, the head and the body.
+async fn http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (u16, String, String) {
+    use std::io::{Read, Write};
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (k, v) in headers {
+        request.push_str(&format!("{k}: {v}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
+    tokio::task::spawn_blocking(move || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head.to_owned(), body.to_owned())
+    })
+    .await
+    .unwrap()
+}
+
+fn field(text: &str, after: &str, until: char) -> String {
+    text.split(after)
+        .nth(1)
+        .unwrap()
+        .split(until)
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// Through the desktop host: a client registers and opens its sign-in page, the
+/// operator types the code and chooses the trust, the client gets its tokens, and its
+/// session is refused because trust alone opens no database. Then the operator revokes.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_signs_in_an_assistant_with_the_typed_code() {
+    use datastratum_core::{McpAssistantApproveResult as Result_, McpAssistantTrust};
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    let port = host.set_enabled(true).await.port.unwrap();
+    let resource = format!("http://127.0.0.1:{port}/mcp");
+    let json = [("Content-Type", "application/json")];
+    let registration = format!(
+        r#"{{"client_name":"Codex","redirect_uris":["{REDIRECT}"],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"application_type":"native"}}"#
+    );
+    let (status, _, body) = http(port, "POST", "/register", &json, &registration).await;
+    assert_eq!(status, 201, "{body}");
+    let client = field(&body, "\"client_id\":\"", '"');
+    let authorize = format!(
+        "/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={CHALLENGE}&code_challenge_method=S256&state=st-1&scope=mcp&resource={}",
+        enc(&client),
+        enc(REDIRECT),
+        enc(&resource)
+    );
+    let (status, _, page) = http(port, "GET", &authorize, &[], "").await;
+    assert_eq!(status, 200);
+    let shown: String = field(&field(&page, "letter-spacing", '<'), ">", '<')
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    assert_eq!(shown.len(), 6);
+
+    // The operator sees the request without its code.
+    let state = host.state().await;
+    assert_eq!(state.logins.len(), 1);
+    let login = state.logins[0].clone();
+    assert_eq!(
+        (login.client_name.as_str(), login.attempts_left),
+        ("Codex", 3)
+    );
+    assert_eq!(login.redirect_port, 45555);
+    let listed = serde_json::to_string(&state).unwrap();
+    assert!(!listed.contains(&shown));
+    let wrong = if shown == "000000" {
+        "111111"
+    } else {
+        "000000"
+    };
+    assert_eq!(
+        host.approve(&login.id, wrong, McpAssistantTrust::UntilRevoked)
+            .await,
+        Result_::WrongCode { attempts_left: 2 }
+    );
+    assert_eq!(
+        host.approve(&login.id, &shown, McpAssistantTrust::UntilRevoked)
+            .await,
+        Result_::Approved
+    );
+    assert!(host.state().await.logins.is_empty());
+
+    let (status, head, _) = http(
+        port,
+        "GET",
+        &format!("/authorize/status?login={}", login.id),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(status, 302);
+    let code = field(&head, "code=", '&');
+    let form = format!(
+        "grant_type=authorization_code&code={code}&code_verifier={VERIFIER}&client_id={}&redirect_uri={}&resource={}",
+        enc(&client),
+        enc(REDIRECT),
+        enc(&resource)
+    );
+    let (status, _, tokens) = http(
+        port,
+        "POST",
+        "/token",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &form,
+    )
+    .await;
+    assert_eq!(status, 200, "{tokens}");
+    let access = field(&tokens, "\"access_token\":\"", '"');
+    let trusts = host.state().await.trusts;
+    assert_eq!(trusts.len(), 1);
+    assert_eq!(trusts[0].trust, McpAssistantTrust::UntilRevoked);
+    assert_eq!(trusts[0].client_name, "Codex");
+
+    // Trust alone opens nothing: the session is refused until the broker is connected.
+    let bearer = format!("Bearer {access}");
+    let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    let (status, head, body) = http(
+        port,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &bearer),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        initialize,
+    )
+    .await;
+    assert_ne!(status, 200);
+    assert!(body.contains("broker_unavailable"), "{status} {body}");
+    assert!(!head.to_ascii_lowercase().contains("mcp-session-id"));
+    assert!(host.state().await.trusts[0].sessions.is_empty());
+
+    host.revoke_trust(&trusts[0].id).await.unwrap();
+    let state = host.state().await;
+    assert!(state.trusts.is_empty());
+    assert_eq!(state.ended[0].client_name, "Codex");
+    host.shutdown().await;
+    drop(host);
+    // Revoked trust does not return after a restart.
+    let host = launched(dir.path()).await;
+    assert!(host.state().await.trusts.is_empty());
+    host.shutdown().await;
+}
