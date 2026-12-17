@@ -215,6 +215,52 @@ fn reviewing_again_never_buys_more_guesses() {
     assert_eq!(r.ended_pairs()[0].outcome, "attemptsExhausted");
 }
 #[test]
+fn reviewing_a_valid_code_shows_the_same_code_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let session = peer(1, None).session;
+    r.opened(&c, now, &peer(1, None)).unwrap();
+    r.request_pairing(&c, now, &session).unwrap().unwrap();
+    let id = r.pending_views(&c, now)[0].id.clone();
+    r.review_pair(&c, now, &id).unwrap();
+    let shown = |r: &mut Registry| {
+        std::iter::from_fn(|| r.pairing_notice(&session))
+            .filter_map(|n| match n {
+                Notice::Show(code) => Some(code),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = shown(&mut r);
+    assert_eq!(first.len(), 1);
+    assert!(
+        r.confirm(
+            &id,
+            if first[0] == "000000" {
+                "000001"
+            } else {
+                "000000"
+            }
+        )
+        .is_err()
+    );
+    // The operator closed the window; Review request shows the same code
+    // again, with the same deadline, attempts and code count.
+    let before = r.pending_views(&c, later(now, 30))[0].clone();
+    r.review_pair(&c, later(now, 30), &id).unwrap();
+    // Two quick reviews send the code once.
+    r.review_pair(&c, later(now, 31), &id).unwrap();
+    assert_eq!(shown(&mut r), first);
+    let after = r.pending_views(&c, later(now, 30))[0].clone();
+    assert_eq!(after.attempts_left, 2);
+    assert_eq!(after.attempts_left, before.attempts_left);
+    assert_eq!(after.code_remaining_seconds, before.code_remaining_seconds);
+    assert_eq!(r.pairs[&id].codes, 1);
+    assert!(shown(&mut r).is_empty(), "nothing more until asked again");
+}
+#[test]
 fn rejection_and_flooding_are_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::open(dir.path()).unwrap();

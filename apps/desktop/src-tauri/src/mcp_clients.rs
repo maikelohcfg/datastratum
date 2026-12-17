@@ -686,14 +686,20 @@ impl Registry {
     /// The attempts left carry over to the new code, so reviewing again never
     /// buys more guesses. After the last code the request ends.
     fn review_pair(&mut self, clock: &Clock, now: Now, id: &str) -> Result<()> {
-        let pair = self.pairs.get(id).ok_or(CODE_EXPIRED)?;
-        // Another window reviewing while a code is still shown keeps that
-        // code, so two windows neither use up codes nor replace each other's.
-        if pair
+        let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
+        // Reviewing while a code is still valid shows that same code again,
+        // with its deadline, attempts and code count unchanged, so the bridge
+        // reopens or raises its window. Two windows reviewing at once neither
+        // use up codes nor replace each other's.
+        if let Some(shown) = pair
             .shown
-            .as_ref()
-            .is_some_and(|shown| clock.remaining(&shown.deadline, now) > 0)
+            .as_mut()
+            .filter(|shown| clock.remaining(&shown.deadline, now) > 0)
         {
+            if shown.sent {
+                shown.sent = false;
+                self.pairing_changed = true;
+            }
             return Ok(());
         }
         if pair.codes >= MAX_CODES {
