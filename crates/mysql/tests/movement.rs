@@ -1049,10 +1049,89 @@ async fn foreign_keys_to_generated_columns_name_the_generated_column() {
         let generated = table
             .columns
             .iter()
-            .map(|column| (column.name.as_str(), column.generated))
+            .map(|column| (column.name.as_str(), column.changes_itself))
             .collect::<Vec<_>>();
         assert_eq!(generated, [("id", false), ("a", false), ("b", true)]);
         ddl("DROP TABLE fixture_generated_child").await;
     }
     ddl("DROP TABLE fixture_generated_parent").await;
+}
+
+#[tokio::test]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn on_update_timestamps_change_themselves_and_stay_writable() {
+    for table in [
+        "fixture_stamp_child",
+        "fixture_stamp_parent",
+        "fixture_stamp_alone",
+    ] {
+        ddl(&format!("DROP TABLE IF EXISTS {table}")).await;
+    }
+    // Both engines accept this shape, and updating `note` rewrites the child.
+    ddl("CREATE TABLE fixture_stamp_parent (id INT PRIMARY KEY, note INT, \
+         ts TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6), UNIQUE (ts)) ENGINE=InnoDB").await;
+    ddl("CREATE TABLE fixture_stamp_child (id INT PRIMARY KEY, ts2 TIMESTAMP(6) NULL, CONSTRAINT fixture_stamp_follows \
+         FOREIGN KEY (ts2) REFERENCES fixture_stamp_parent (ts) ON UPDATE CASCADE) ENGINE=InnoDB").await;
+    ddl("CREATE TABLE fixture_stamp_alone (id INT PRIMARY KEY, note INT, \
+         ts TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)) ENGINE=InnoDB").await;
+    let flags = |table: &datastratum_mysql::MovementTable| {
+        table
+            .columns
+            .iter()
+            .map(|column| (column.name.clone(), column.changes_itself, column.writable))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        ("id".to_owned(), false, true),
+        ("note".to_owned(), false, true),
+        ("ts".to_owned(), true, true),
+    ];
+    let parent = open()
+        .await
+        .movement_table("fixture_stamp_parent")
+        .await
+        .unwrap()
+        .unwrap();
+    // The column changes itself but stays writable. The reference names it,
+    // so the review blocks every assignment in Upsert and Update only.
+    assert_eq!(flags(&parent), expected);
+    let [reference] = parent.update_references.as_slice() else {
+        panic!("{:?}", parent.update_references);
+    };
+    assert_eq!(reference.columns, ["ts"]);
+    // Without a reference, an Upsert that maps the column still writes it.
+    let mut writer = open().await;
+    let alone = writer
+        .movement_table("fixture_stamp_alone")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(flags(&alone), expected);
+    assert!(alone.update_references.is_empty() && alone.write_blocker.is_none());
+    let columns = ["id".to_owned(), "note".into(), "ts".into()];
+    for note in ["1", "2"] {
+        let (write, _) = writer
+            .movement_write(
+                &alone,
+                &alone.primary_key,
+                &columns,
+                &[vec![
+                    Value::Int64("1".into()),
+                    Value::Int64(note.into()),
+                    Value::Temporal("2026-12-17 08:09:10.123456".into()),
+                ]],
+                Mode::Upsert,
+                || async { true },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(write, MovementWrite::Committed), "{note}");
+    }
+    for table in [
+        "fixture_stamp_child",
+        "fixture_stamp_parent",
+        "fixture_stamp_alone",
+    ] {
+        ddl(&format!("DROP TABLE {table}")).await;
+    }
 }

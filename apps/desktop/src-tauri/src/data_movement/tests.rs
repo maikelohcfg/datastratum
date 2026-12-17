@@ -94,7 +94,7 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
                 writable: true,
                 updatable: true,
                 defaulted: false,
-                generated: false,
+                changes_itself: false,
             }],
             primary_key: if primary { vec!["id".into()] } else { vec![] },
             unique_keys: vec![],
@@ -729,7 +729,7 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
         let issue = issues[0].as_str().unwrap();
         assert!(
             issue.starts_with(&format!(
-                "Updating {mapped:?} could change the generated column \"b\""
+                "Updating {mapped:?} could change \"b\", a column the database updates itself"
             )) && issue.contains("\"generated_child\" (ON UPDATE CASCADE)"),
             "{issue}"
         );
@@ -1249,7 +1249,7 @@ fn assigning_a_base_column_of_a_referenced_generated_column_is_blocked() {
         writable: !generated,
         updatable: !generated,
         defaulted: generated,
-        generated,
+        changes_itself: generated,
     };
     table
         .columns
@@ -1267,7 +1267,7 @@ fn assigning_a_base_column_of_a_referenced_generated_column_is_blocked() {
         assert!(
             issues
                 .iter()
-                .all(|issue| issue.contains("generated column \"b\""))
+                .all(|issue| issue.contains("\"b\", a column the database updates itself"))
         );
     }
     assert!(
@@ -1276,7 +1276,7 @@ fn assigning_a_base_column_of_a_referenced_generated_column_is_blocked() {
             .is_empty()
     );
     // A plain referenced column blocks only its own assignment.
-    table.columns.last_mut().unwrap().generated = false;
+    table.columns.last_mut().unwrap().changes_itself = false;
     assert!(
         table
             .update_reference_issues(MovementWriteMode::Upsert, &keys, &mapped)
