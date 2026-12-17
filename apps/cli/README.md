@@ -62,3 +62,25 @@ datastratum sqlserver query --file report.sql
 ```
 
 A query runs the file's T-SQL batches on one connection and reports ordered result sets and transaction state. Finish any transaction within that invocation. An open transaction is rolled back when the CLI disconnects. SQL Server qualification status is in the [engine compatibility matrix](../../docs/verification/engine-compatibility.md).
+
+## Inspect a database with the fixtures
+
+With the [database fixtures](../../fixtures/README.md) running, this lists five objects in the development database as a restricted reader. Generated credentials and the private activity journal stay under the ignored `fixtures/.local/` directory.
+
+```sh
+python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo run --locked -p datastratum-cli --features fixtures -- --fixture --state-dir fixtures/.local/cli-state schema objects --schema public --limit 5
+```
+
+The JSON response includes native object types and a `nextAfter` cursor. Pass the cursor to `--after` for the next page. To test a regular connection, set `PGHOST`, `PGUSER` and `PGDATABASE` and the native authentication settings, then run `datastratum connections test`. The connection verifies the server certificate and hostname. Use `PGSSLROOTCERT` for a private CA, and `--connection-id` with a stable UUID to correlate activity across invocations.
+
+## Browse MongoDB collections
+
+Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in the environment. The password file contains one UTF-8 password. The connection verifies TLS and the server hostname. Use `DS_MONGO_CA_FILE` for a private CA, `DS_MONGO_AUTH_DATABASE` if the login was created in another database, and `DS_MONGO_PORT` for a port other than 27017.
+
+```sh
+datastratum documents collections
+datastratum documents find activity --limit 25 --pages 2
+printf '%s\n' '{"$numberLong":"1"}' | datastratum documents find activity --field customerId --value-stdin
+```
+
+Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, prints the complete documents before it and exits with a failure status.
