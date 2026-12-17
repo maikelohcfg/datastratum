@@ -128,11 +128,11 @@ use datastratum_core::{
 use datastratum_core::{
     McpChangeGrant, McpChangeReceipt, McpChangeScope, McpClient, McpClientsState,
     McpComparisonGrant, McpComparisonOpen, McpComparisonReview, McpGrant, McpGrantBound,
-    McpGrantDuration, McpPending, McpPersistentAccess, McpQueryGrant, McpQueryOpen, McpQueryReview,
-    McpRowGrant, McpRowReview, McpRowScope, McpScope, McpSqlConnection, McpSqlGrant, McpSqlResult,
-    McpSqlReview, McpSqlState, RestrictedEngine, RestrictedExplain, RestrictedIdentity,
-    RestrictedReadCaps, RestrictedReadError, RestrictedReadErrorKind, RestrictedReadResult,
-    RestrictedTruncation,
+    McpGrantDuration, McpPairingOutcome, McpPending, McpPersistentAccess, McpQueryGrant,
+    McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview, McpRowScope, McpScope,
+    McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState, RestrictedEngine,
+    RestrictedExplain, RestrictedIdentity, RestrictedReadCaps, RestrictedReadError,
+    RestrictedReadErrorKind, RestrictedReadResult, RestrictedTruncation,
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
@@ -240,6 +240,7 @@ fn main() -> io::Result<()> {
         McpAssistantSummary::decl(&config),
         McpInbox::decl(&config),
         McpPending::decl(&config),
+        McpPairingOutcome::decl(&config),
         McpGrant::decl(&config),
         McpComparisonReview::decl(&config),
         McpComparisonGrant::decl(&config),

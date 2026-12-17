@@ -63,6 +63,18 @@ An additional desktop Clippy run reported four warnings outside the grant change
 
 SQL Server coverage was limited to the Rust checks, generated contracts and simulated desktop flows. No live SQL Server or Linux or Windows desktop was exercised. Database replacement evidence applies to PostgreSQL. Reusing a name or number on a different engine can still refer to new data. Revoke the old approval before such reuse.
 
+## Pairing on demand
+
+December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · branch `claude/mcp-core-850d9a`.
+
+The maintainer had seen four code dialogs in about five minutes, and three conversations created three sessions before any tool call. The bridge now connects only when a tool is called and shows a code only after **Review request**.
+
+- `cargo test -p datastratum-mcp-bridge`: 19 STDIO tests ran the real companion binary against a test broker with a display-free window seam. Ten conversations plus tool discovery and ping created no connection, request or window; an unregistered signing client proved its key without a request or window. With no desktop, `initialize`, `tools/list` and ping succeeded and tools reported `unavailable`. Repeated protected calls and `request_access` reused one request. Show, Hide, Approved, rejected, expired, exhausted attempts, bridge exit and desktop exit each closed the helper within 1.5 seconds. A second process with the same label stayed unauthorized after the first was approved. A trusted signer resumed without pairing. A looping client created one request and further processes were refused at the limit.
+- `cargo test -p datastratum-desktop --bin datastratum-desktop mcp_clients`: 74 tests, including registry checks that opening sessions creates nothing, review and code expiry, three attempts, the ten-minute request bound, the per-process and total limits, rejection with the one-minute label rule, grouping, and that neither the renderer views nor activity contain a code.
+- `python3 scripts/mcp_codex_acceptance.py --pairing`: stock Codex with an isolated `CODEX_HOME` and a loopback model URL, the real companion and the real desktop registry on the test runtime. Three conversations started three companions and no request or window. One protected call returned `pending` in well under five seconds and repeats reused it. After review the companion's window was on screen and not the active application. Confirmation paired the same process. Two more conversations formed one group; dismissing kept a request, rejecting the other closed its window. Quitting Codex removed the remaining request. This session lacks Accessibility permission, so the acceptance took the shown code from the test-only native accessor instead of reading it off the window.
+
+Not run: the packaged guided check (`macos_mcp_desktop.py --guided-codex`), which needs the new **Review request** control, Linux and Windows windows, and the fixture database suites that pair through `mcp_integration.rs`, `mcp_sql_integration.rs` and `mcp_reconnect_integration.rs`.
+
 ## Repeat the checks
 
 Use the [fixture instructions](../../fixtures/README.md) and the [contributor checks](../../CONTRIBUTING.md#run-the-checks). The server runner accepts `--test-binary` with the matching DuckDB runtime on the library path to reuse a desktop fixture build.
@@ -73,6 +85,7 @@ python3 scripts/check-server-explorer.py --ai --engine all
 python3 scripts/check-server-explorer.py --ai-sets --engine all
 python3 scripts/mcp_sql_acceptance.py
 python3 scripts/mcp_sql_acceptance_mysql.py
+python3 scripts/mcp_codex_acceptance.py --pairing
 pnpm desktop:build
 pnpm desktop:test shell ai-access ai-database-sets assistant-inbox assistant-engines ai-native-choices mcp-clients mcp-catalog mcp-comparison mcp-query mcp-rows mcp-change mcp-sql
 pnpm tauri build --debug --bundles app --ci -- --locked --offline

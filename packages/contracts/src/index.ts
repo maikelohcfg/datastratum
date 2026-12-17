@@ -101,7 +101,12 @@ export type McpInbox = { paired: number, pending: number, clients: Array<McpAssi
 /**
  * Assistant processes waiting for pairing, oldest first. No codes.
  */
-pairing: Array<McpPending>, };
+pairing: Array<McpPending>,
+/**
+ * Recently ended pairing requests, newest first: at most 16, each kept
+ * for about five minutes.
+ */
+pairingEnded: Array<McpPairingOutcome>, };
 
 export type McpPending = { id: string,
 /**
@@ -137,6 +142,16 @@ sequence: number,
  * The operator hid the in-app notice. The request is still pending.
  */
 dismissed: boolean, };
+
+export type McpPairingOutcome = { requestId: string,
+/**
+ * `confirmed`, `rejected`, `expired`, `attemptsExhausted` or `disconnected`.
+ */
+outcome: string,
+/**
+ * The paired client's id. Present only when `confirmed`.
+ */
+clientId: string | null, };
 
 export type McpGrant = { connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<string>, expiresAt: string, reconnect: boolean, };
 

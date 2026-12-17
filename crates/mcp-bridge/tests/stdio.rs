@@ -2,6 +2,7 @@ use datastratum_mcp_bridge::*;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -66,6 +67,35 @@ struct Fixture {
     sql_receipts: Mutex<Vec<String>>,
     sql_discovery_calls: Mutex<Vec<(Option<String>, Option<u16>)>>,
     assistant_calls: Mutex<Vec<Value>>,
+    // On-demand pairing: sessions start unpaired unless their key is trusted.
+    unpaired: AtomicBool,
+    trusted: Mutex<Option<String>>,
+    requests: Mutex<Vec<String>>,
+    request_limit: AtomicUsize,
+    notices: Mutex<HashMap<String, VecDeque<Notice>>>,
+    signal: tokio::sync::watch::Sender<()>,
+}
+impl Fixture {
+    fn pairing() -> Self {
+        let fixture = Self::default();
+        fixture.unpaired.store(true, Ordering::SeqCst);
+        fixture
+    }
+    fn notify(&self, session: &str, notice: Notice) {
+        self.notices
+            .lock()
+            .unwrap()
+            .entry(session.into())
+            .or_default()
+            .push_back(notice);
+        self.signal.send_replace(());
+    }
+    fn request_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+    fn session(&self, index: usize) -> String {
+        self.peers.lock().unwrap()[index].session.clone()
+    }
 }
 impl Default for Fixture {
     fn default() -> Self {
@@ -85,6 +115,12 @@ impl Default for Fixture {
             sql_receipts: Mutex::default(),
             sql_discovery_calls: Mutex::default(),
             assistant_calls: Mutex::default(),
+            unpaired: AtomicBool::new(false),
+            trusted: Mutex::default(),
+            requests: Mutex::default(),
+            request_limit: AtomicUsize::new(16),
+            notices: Mutex::default(),
+            signal: tokio::sync::watch::Sender::new(()),
         }
     }
 }
@@ -92,7 +128,29 @@ impl Default for Fixture {
 impl Broker for Fixture {
     fn opened(&self, peer: &Peer) -> Result<Pairing, Denial> {
         self.peers.lock().unwrap().push(peer.clone());
-        Ok(Pairing::Resumed)
+        let trusted = peer.client_key.is_some() && *self.trusted.lock().unwrap() == peer.client_key;
+        if self.unpaired.load(Ordering::SeqCst) && !trusted {
+            Ok(Pairing::Unpaired)
+        } else {
+            Ok(Pairing::Resumed)
+        }
+    }
+    fn request_pairing(&self, session: &str) -> Result<(), Denial> {
+        let mut requests = self.requests.lock().unwrap();
+        if requests.iter().any(|s| s == session) {
+            return Ok(());
+        }
+        if requests.len() >= self.request_limit.load(Ordering::SeqCst) {
+            return Err(Denial::new("pairing_limit"));
+        }
+        requests.push(session.into());
+        Ok(())
+    }
+    fn pairing_signal(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.signal.subscribe())
+    }
+    fn pairing_notice(&self, session: &str) -> Option<Notice> {
+        self.notices.lock().unwrap().get_mut(session)?.pop_front()
     }
     fn check_session(&self, _: &str) -> Result<(), Denial> {
         if self.allow.load(Ordering::SeqCst) {
@@ -447,7 +505,12 @@ struct Stdio {
 }
 impl Stdio {
     fn open(path: &std::path::Path) -> Self {
+        Self::open_with(path, &std::env::temp_dir().join("ds-stdio-no-windows"))
+    }
+    /// Pairing helpers record their process id in `windows` instead of drawing.
+    fn open_with(path: &std::path::Path, windows: &std::path::Path) -> Self {
         let mut proc = Command::new(env!("CARGO_BIN_EXE_datastratum-mcp"))
+            .env("DATASTRATUM_MCP_TEST_WINDOW_DIR", windows)
             .args(["serve", "--transport", "stdio", "--state-dir"])
             .arg(path)
             .stdin(StdioPipe::piped())
@@ -590,6 +653,7 @@ async fn real_process_scoped_reads_new_keys_and_withheld_revoked_result() {
     let mut next = Stdio::open(&path);
     assert!(next.initialize(json!({})).await["result"].is_object());
     next.initialized().await;
+    next.tool("list_connections", json!({})).await;
     next.close().await;
     let peers = broker.peers.lock().unwrap();
     assert_eq!(peers.len(), 2);
@@ -1055,13 +1119,43 @@ async fn credential_requests_have_no_tool_and_are_refused() {
 }
 
 #[tokio::test]
-async fn absent_desktop_returns_a_protocol_error_and_stderr_is_empty() {
-    let mut c = Stdio::open(&state_path());
-    assert_eq!(
-        c.initialize(json!({})).await["error"]["message"],
-        "application_not_running"
+async fn absent_desktop_still_initializes_and_reports_how_to_continue() {
+    let windows = window_dir();
+    let mut c = Stdio::open_with(&state_path(), &windows);
+    assert!(c.initialize(json!({})).await["result"].is_object());
+    c.initialized().await;
+    c.rpc("tools/list", json!({}), 2).await;
+    assert!(c.read().await["result"]["tools"].is_array());
+    c.rpc("ping", json!({}), 3).await;
+    assert!(c.read().await["result"].is_object());
+    let context = c.tool("get_session_context", json!({})).await;
+    assert_eq!(context["isError"], false);
+    let status = &context["structuredContent"];
+    assert_eq!(status["status"], "authorization_required");
+    assert_eq!(status["authorization"], "unavailable");
+    assert_eq!(status["desktopReachable"], false);
+    assert!(
+        status["nextStep"]
+            .as_str()
+            .unwrap()
+            .contains("open DataStratum")
     );
+    let request = c.tool("request_access", json!({})).await;
+    assert_eq!(request["isError"], true);
+    assert_eq!(request["structuredContent"]["authorization"], "unavailable");
+    let protected = c.tool("list_connections", json!({})).await;
+    assert_eq!(
+        protected["structuredContent"]["code"],
+        "authorization_required"
+    );
+    // A signing client still starts; it continues as an unpaired client.
+    let mut signer = Stdio::open_with(&state_path(), &windows);
+    let caps = json!({"experimental":{"io.datastratum/pairing":{"publicKey":"11".repeat(32)}}});
+    let init = signer.initialize(caps).await;
+    assert!(init["result"]["capabilities"]["experimental"].is_null());
+    signer.close().await;
     c.close().await;
+    assert!(open_windows(&windows).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1499,7 +1593,7 @@ async fn discovery_pages_keep_legacy_defaults_and_reject_invalid_arguments() {
     client.rpc("tools/list", json!({}), 2).await;
     let registration = client.read().await;
     let tools = registration["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 33);
+    assert_eq!(tools.len(), 34);
     let tool_info = |name| tools.iter().find(|t| t["name"] == name).unwrap();
     let schema = |name| &tool_info(name)["inputSchema"];
     assert_eq!(
@@ -1607,5 +1701,422 @@ async fn discovery_pages_keep_legacy_defaults_and_reject_invalid_arguments() {
         true
     );
     client.close().await;
+    server.abort();
+}
+
+fn window_dir() -> PathBuf {
+    let dir = state_path().with_extension("windows");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+/// Every pairing helper started for this directory, by process id.
+fn open_windows(dir: &std::path::Path) -> Vec<i32> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
+        .collect()
+}
+fn alive(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+async fn wait_for(what: &str, check: impl Fn() -> bool) {
+    timeout(Duration::from_secs(2), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+/// Wait for exactly `count` helpers and return the newest one.
+async fn shown_window(dir: &std::path::Path, count: usize) -> i32 {
+    wait_for("pairing helper started", || {
+        open_windows(dir).len() == count
+    })
+    .await;
+    let pids = open_windows(dir);
+    *pids.iter().find(|pid| alive(**pid)).expect("a live helper")
+}
+async fn closed(pid: i32) {
+    // The bridge kills its helper as soon as the outcome arrives.
+    timeout(Duration::from_millis(1500), async {
+        while alive(pid) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("pairing window closed at once");
+}
+fn authorization(result: &Value) -> &str {
+    result["structuredContent"]["authorization"]
+        .as_str()
+        .unwrap_or("")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starting_conversations_and_discovery_never_ask_the_operator() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let readiness = broker.peers.lock().unwrap().len();
+    let mut clients = Vec::new();
+    for _ in 0..10 {
+        let mut client = Stdio::open_with(&path, &windows);
+        assert!(client.initialize(json!({})).await["result"].is_object());
+        client.initialized().await;
+        client.rpc("tools/list", json!({}), 2).await;
+        let tools = client.read().await;
+        assert!(
+            tools["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "request_access")
+        );
+        client.rpc("ping", json!({}), 3).await;
+        assert!(client.read().await["result"].is_object());
+        clients.push(client);
+    }
+    // An unregistered signing client receives its challenge and proves its key.
+    let key = Ed25519KeyPair::from_seed_unchecked(&[58; 32]).unwrap();
+    let caps = json!({"experimental":{"io.datastratum/pairing":{"publicKey":hex(key.public_key().as_ref())}}});
+    let mut signer = Stdio::open_with(&path, &windows);
+    let init = signer.initialize(caps).await;
+    let challenge =
+        init["result"]["capabilities"]["experimental"]["io.datastratum/pairing"]["challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    signer.initialized().await;
+    signer
+        .rpc(
+            "io.datastratum/prove",
+            json!({"signature":hex(key.sign(challenge.as_bytes()).as_ref())}),
+            2,
+        )
+        .await;
+    assert!(signer.read().await["result"].is_object());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Only the signer connected. Nobody created a request or a window.
+    assert_eq!(broker.peers.lock().unwrap().len(), readiness + 1);
+    assert_eq!(broker.request_count(), 0);
+    assert!(open_windows(&windows).is_empty());
+    // Session context explains the next step without asking either.
+    let context = clients[0].tool("get_session_context", json!({})).await;
+    assert_eq!(context["isError"], false);
+    assert_eq!(authorization(&context), "not_requested");
+    assert_eq!(context["structuredContent"]["desktopReachable"], true);
+    assert_eq!(
+        authorization(&signer.tool("get_session_context", json!({})).await),
+        "not_requested"
+    );
+    assert_eq!(broker.request_count(), 0);
+    assert!(open_windows(&windows).is_empty());
+    for client in clients {
+        client.close().await;
+    }
+    signer.close().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_calls_share_one_request_and_approval_unlocks_the_same_process() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let readiness = broker.peers.lock().unwrap().len();
+    let mut client = Stdio::open_with(&path, &windows);
+    client.initialize(json!({})).await;
+    client.initialized().await;
+    let started = std::time::Instant::now();
+    let first = client.tool("list_connections", json!({})).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "never waits for the operator"
+    );
+    assert_eq!(first["isError"], true);
+    assert_eq!(first["structuredContent"]["code"], "authorization_required");
+    assert_eq!(authorization(&first), "pending");
+    for _ in 0..20 {
+        assert_eq!(
+            authorization(&client.tool("list_connections", json!({})).await),
+            "pending"
+        );
+    }
+    let asked = client.tool("request_access", json!({})).await;
+    assert_eq!(asked["isError"], false);
+    assert_eq!(authorization(&asked), "pending");
+    client.describe(4).await;
+    assert_eq!(authorization(&client.read().await["result"]), "pending");
+    assert_eq!(
+        authorization(&client.tool("get_session_context", json!({})).await),
+        "pending"
+    );
+    assert_eq!(broker.request_count(), 1);
+    assert!(open_windows(&windows).is_empty(), "no code before review");
+    assert!(!first.to_string().contains("123456"));
+    // Review request shows the code in this process's own helper.
+    let session = broker.session(readiness);
+    broker.notify(&session, Notice::Show("123456".into()));
+    let window = shown_window(&windows, 1).await;
+    // A second review replaces the window.
+    broker.notify(&session, Notice::Show("654321".into()));
+    let replacement = shown_window(&windows, 2).await;
+    closed(window).await;
+    broker.notify(&session, Notice::Approved);
+    closed(replacement).await;
+    wait_for("approved session works", || true).await;
+    let mut works = Value::Null;
+    for _ in 0..50 {
+        works = client.tool("list_connections", json!({})).await;
+        if works["isError"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(works["content"][0]["text"], "{\"connections\":[]}");
+    assert_eq!(
+        client.tool("request_access", json!({})).await["structuredContent"]["status"],
+        "authorized"
+    );
+    assert_eq!(broker.request_count(), 1);
+    assert_eq!(broker.peers.lock().unwrap().len(), readiness + 1);
+    client.close().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_outcome_closes_the_code_window_at_once() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let base = broker.peers.lock().unwrap().len();
+    let mut shown = 0;
+    // Rejection ends the request and this process never asks again.
+    let mut rejected = Stdio::open_with(&path, &windows);
+    rejected.initialize(json!({})).await;
+    rejected.initialized().await;
+    assert_eq!(
+        authorization(&rejected.tool("request_access", json!({})).await),
+        "pending"
+    );
+    let session = broker.session(base);
+    broker.notify(&session, Notice::Show("111111".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    broker.notify(&session, Notice::Ended("rejected".into()));
+    closed(window).await;
+    let mut status = String::new();
+    for _ in 0..50 {
+        status = authorization(&rejected.tool("request_access", json!({})).await).to_owned();
+        if status == "rejected" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, "rejected");
+    assert_eq!(
+        authorization(&rejected.tool("list_connections", json!({})).await),
+        "rejected"
+    );
+    assert_eq!(broker.request_count(), 1);
+    // Hide (code expired) closes the window but keeps the request; expiry ends it.
+    let mut expiring = Stdio::open_with(&path, &windows);
+    expiring.initialize(json!({})).await;
+    expiring.initialized().await;
+    assert_eq!(
+        authorization(&expiring.tool("list_connections", json!({})).await),
+        "pending"
+    );
+    let session = broker.session(base + 1);
+    broker.notify(&session, Notice::Show("222222".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    broker.notify(&session, Notice::Hide);
+    closed(window).await;
+    assert_eq!(
+        authorization(&expiring.tool("request_access", json!({})).await),
+        "pending"
+    );
+    broker.notify(&session, Notice::Show("333333".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    broker.notify(&session, Notice::Ended("expired".into()));
+    closed(window).await;
+    // After expiry the next deliberate call asks again on the same link.
+    broker.requests.lock().unwrap().retain(|s| s != &session);
+    for _ in 0..50 {
+        let again = authorization(&expiring.tool("request_access", json!({})).await).to_owned();
+        if again == "pending" && broker.requests.lock().unwrap().contains(&session) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(broker.requests.lock().unwrap().contains(&session));
+    // Wrong-code exhaustion ends the request too.
+    broker.notify(&session, Notice::Show("444444".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    broker.notify(&session, Notice::Ended("attempts_exhausted".into()));
+    closed(window).await;
+    // The bridge process ending closes its helper.
+    let mut leaving = Stdio::open_with(&path, &windows);
+    leaving.initialize(json!({})).await;
+    leaving.initialized().await;
+    leaving.tool("request_access", json!({})).await;
+    broker.notify(&broker.session(base + 2), Notice::Show("555555".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    leaving.close().await;
+    closed(window).await;
+    // The desktop ending closes every helper.
+    let mut orphan = Stdio::open_with(&path, &windows);
+    orphan.initialize(json!({})).await;
+    orphan.initialized().await;
+    orphan.tool("request_access", json!({})).await;
+    broker.notify(&broker.session(base + 3), Notice::Show("666666".into()));
+    shown += 1;
+    let window = shown_window(&windows, shown).await;
+    server.abort();
+    closed(window).await;
+    let after = orphan.tool("get_session_context", json!({})).await;
+    assert_eq!(after["isError"], false);
+    assert_eq!(after["structuredContent"]["desktopReachable"], false);
+    for client in [rejected, expiring, orphan] {
+        client.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_is_bound_to_one_process_not_its_name() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let base = broker.peers.lock().unwrap().len();
+    let mut genuine = Stdio::open_with(&path, &windows);
+    let mut impostor = Stdio::open_with(&path, &windows);
+    for client in [&mut genuine, &mut impostor] {
+        client.initialize(json!({})).await;
+        client.initialized().await;
+        assert_eq!(
+            authorization(&client.tool("request_access", json!({})).await),
+            "pending"
+        );
+    }
+    let peers = broker.peers.lock().unwrap().clone();
+    assert_eq!(peers[base].label, peers[base + 1].label);
+    assert_ne!(peers[base].session, peers[base + 1].session);
+    broker.notify(&peers[base].session, Notice::Approved);
+    let mut works = Value::Null;
+    for _ in 0..50 {
+        works = genuine.tool("list_connections", json!({})).await;
+        if works["structuredContent"]["connections"].is_array() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(works["isError"], false, "{works}");
+    // The same name in another process gets nothing.
+    let other = impostor.tool("list_connections", json!({})).await;
+    assert_eq!(other["structuredContent"]["code"], "authorization_required");
+    assert!(!other.to_string().contains("connections\":["));
+    // Ending one process leaves the other untouched.
+    impostor.close().await;
+    assert_eq!(
+        genuine.tool("list_connections", json!({})).await["isError"],
+        false
+    );
+    genuine.close().await;
+    assert_eq!(broker.request_count(), 2);
+    assert!(open_windows(&windows).is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trusted_signing_client_resumes_without_pairing() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let key = Ed25519KeyPair::from_seed_unchecked(&[59; 32]).unwrap();
+    let public = hex(key.public_key().as_ref());
+    *broker.trusted.lock().unwrap() = Some(public.clone());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    for _ in 0..2 {
+        let mut client = Stdio::open_with(&path, &windows);
+        let init = client
+            .initialize(json!({"experimental":{"io.datastratum/pairing":{"publicKey":public}}}))
+            .await;
+        let challenge =
+            init["result"]["capabilities"]["experimental"]["io.datastratum/pairing"]["challenge"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        client.initialized().await;
+        client
+            .rpc(
+                "io.datastratum/prove",
+                json!({"signature":hex(key.sign(challenge.as_bytes()).as_ref())}),
+                2,
+            )
+            .await;
+        assert!(client.read().await["result"].is_object());
+        let result = client.tool("list_connections", json!({})).await;
+        assert_eq!(result["content"][0]["text"], "{\"connections\":[]}");
+        client.close().await;
+    }
+    assert_eq!(broker.request_count(), 0);
+    assert!(open_windows(&windows).is_empty());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_looping_client_cannot_flood_the_operator() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    broker.request_limit.store(3, Ordering::SeqCst);
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let mut clients = Vec::new();
+    for n in 0..5 {
+        let mut client = Stdio::open_with(&path, &windows);
+        client.initialize(json!({})).await;
+        client.initialized().await;
+        for _ in 0..10 {
+            let result = client.tool("request_access", json!({})).await;
+            if n < 3 {
+                assert_eq!(authorization(&result), "pending");
+            } else {
+                assert_eq!(authorization(&result), "refused");
+                assert_eq!(result["structuredContent"]["reason"], "pairing_limit");
+            }
+        }
+        clients.push(client);
+    }
+    assert_eq!(broker.request_count(), 3);
+    assert!(open_windows(&windows).is_empty());
+    for client in clients {
+        client.close().await;
+    }
     server.abort();
 }

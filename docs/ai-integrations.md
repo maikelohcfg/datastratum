@@ -4,12 +4,17 @@ Use **Tools → AI integrations** to let an assistant work with a database you c
 
 **Start with Explore and one table.** The assistant can explain the visible structure without reading rows. Shared information may be retained by the assistant or sent to its provider. Use the [built-in assistant](../apps/desktop/README.md#configure-ai-providers) separately if you want to choose a provider inside DataStratum.
 
-## Connect once, then pair each new session
+## Connect once, then approve each conversation when it needs access
 
 1. Keep DataStratum open. Choose **Connect assistant** and select your app.
 2. Choose one setup method. If **Preview install** is available, check the target file and DataStratum entry, then confirm the edit. Otherwise use the command or file instructions. Keep existing servers and settings. The paths shown in DataStratum belong to this installation.
-3. Start the local server in the assistant or restart that app. A local window shows a six-digit code. In DataStratum, match the request you started and enter its code within 90 seconds. Keep the code out of chat. After three incorrect attempts, start the server again.
-4. Choose **Verify it works**. Copy the test prompt into the paired assistant and let it call `get_session_context`. A fresh response on that session confirms communication. An empty database list is expected before you grant access.
+3. Start a conversation in the assistant. Starting it asks nothing: no window opens and nothing appears in DataStratum. When the assistant first needs DataStratum, or calls `request_access`, one request appears in DataStratum without a code. The assistant's call returns at once with `authorization_required`; it never waits for you.
+4. In DataStratum, choose **Review request** on the request you expect. Only then does that assistant's own process show a small DataStratum pairing window with a six-digit code. It stays above other windows but does not take the keyboard from DataStratum. Type the code into DataStratum within 90 seconds. Keep the code out of chat. Each shown code allows three attempts; three wrong attempts end the request. If the code expires, choose **Review request** again for a new one.
+5. Choose **Verify it works**. Copy the test prompt into the paired assistant and let it call `get_session_context`. A fresh response on that session confirms communication. An empty database list is expected before you grant access.
+
+Closing the code window, dismissing the notice and rejecting the request are different. Closing the window or dismissing the notice keeps the request: review it later from **Manage**. Only **Reject** ends it. The window also closes by itself when you confirm or reject, when the code or request expires, after three wrong attempts, or when DataStratum or the assistant quits. An unreviewed request ends after 10 minutes.
+
+Several requests from the same kind of assistant are shown together. Approve or reject each one: every conversation is a separate process with its own access. A rejected conversation cannot ask again, and another conversation with the same assistant name cannot ask for one minute. At most 16 requests wait at once, and each conversation can start at most three requests.
 
 | App | Manual setup if needed |
 | --- | --- |
@@ -137,11 +142,13 @@ In **Manage**, open **Databases and exclusions** to search the members of a set.
 
 Removing the last member ends a **Selected** or **All current user databases** set. A future set can stay active with zero members until you revoke it, the connection closes or the grant expires.
 
-Use **Revoke database access…** for an independent share or **Revoke client access…** for the entire client. Closing the owning connection or bridge ends live access. Session-scoped approvals need a fresh grant. A verified client’s **Until revoked** approval may remain under **Remembered access**. Use **Revoke remembered access…** there to end its ability to resume. Information already delivered cannot be recalled. Removing the configuration only stops future launches. Revoke active permissions separately. Standard clients pair again when a new bridge process starts.
+Use **Revoke database access…** for an independent share or **Revoke client access…** for the entire client. Closing the owning connection or bridge ends live access. Session-scoped approvals need a fresh grant. A verified client’s **Until revoked** approval may remain under **Remembered access**. Use **Revoke remembered access…** there to end its ability to resume. Information already delivered cannot be recalled. Removing the configuration only stops future launches. Revoke active permissions separately. Standard clients need a new approval for each new conversation, and only once that conversation needs access.
 
 | What you see | What to check |
 | --- | --- |
-| No code | Keep DataStratum open. Check the selected client enabled the local server, then restart that server. |
+| No request in DataStratum | Ask the assistant to call `request_access`. Starting a conversation never creates one. Keep DataStratum open and check that the client enabled the local server. |
+| No code window | Choose **Review request** in DataStratum. The code appears only after that, in the assistant's own window. |
+| `authorization_required` | The conversation is not approved yet. Review its request in DataStratum, then ask the assistant to call `get_session_context`. |
 | Verification still waiting | Run the test prompt after opening verification, in the same paired session. With multiple sessions on a registration, keep only the intended session connected for the check. |
 | No databases or an old handle | Check the grant, session and expiry. Ask the assistant to refresh its session context after access changes. |
 | Remembered access stays offline | Reconnect the original signing client, open the matching saved database with the original login, and check whether access is paused. Use **Restore access** from the window holding the connection. |

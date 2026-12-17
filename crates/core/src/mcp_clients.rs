@@ -36,6 +36,18 @@ pub struct McpPending {
     pub dismissed: bool,
 }
 
+/// How a pairing request ended, kept briefly so every window can close its
+/// review with the right message. No code, key or client-supplied text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpPairingOutcome {
+    pub request_id: String,
+    /// `confirmed`, `rejected`, `expired`, `attemptsExhausted` or `disconnected`.
+    pub outcome: String,
+    /// The paired client's id. Present only when `confirmed`.
+    pub client_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct McpGrant {

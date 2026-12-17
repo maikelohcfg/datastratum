@@ -79,6 +79,7 @@ impl Registry {
             pending,
             clients,
             pairing: Vec::new(),
+            pairing_ended: Vec::new(),
         }
     }
     /// Count only a successful context handoff to this exact paired socket.
@@ -93,5 +94,10 @@ pub(crate) fn mcp_inbox(
     state: tauri::State<'_, McpClients>,
     caller: WindowOwner,
 ) -> Result<McpInbox> {
-    state.access(|r, _| Ok(r.inbox(caller.label())))
+    state.access(|r, now| {
+        let mut inbox = r.inbox(caller.label());
+        inbox.pairing = r.pending_views(&state.clock, now);
+        inbox.pairing_ended = r.ended_pairs();
+        Ok(inbox)
+    })
 }

@@ -8,6 +8,8 @@ mod comparison;
 mod durable;
 mod host;
 mod inbox;
+#[cfg(all(test, feature = "fixtures", target_os = "macos"))]
+mod pairing_acceptance;
 mod policy;
 pub(crate) mod preferences;
 mod queries;
@@ -38,9 +40,9 @@ pub(crate) use sql::commands::*;
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
 use clock::{Clock, Deadline, Now};
 use datastratum_core::{
-    McpClient, McpClientsState, McpGrant, McpPending, McpScope, WorkbenchTarget,
+    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, WorkbenchTarget,
 };
-use datastratum_mcp_bridge::{Denial, Pairing, Peer};
+use datastratum_mcp_bridge::{Denial, Notice, Pairing, Peer};
 use datastratum_postgres::{administration::Identity, ai_context::Table};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -59,14 +61,46 @@ const UNPAIRED: &str = "This client has no connected, paired session awaiting a 
 const CODE_EXPIRED: &str = "This pairing request expired or ended. Start another bridge session.";
 const MAX_CLIENTS: usize = 128;
 const TOOL_LIMIT: Duration = Duration::from_secs(5);
+/// An unreviewed request ends after this time.
+const REQUEST_LIFETIME: Duration = Duration::from_secs(600);
+/// Each code the operator asks to see is valid for this time and these attempts.
+const CODE_LIFETIME: Duration = Duration::from_secs(90);
+const CODE_ATTEMPTS: u32 = 3;
+/// Pending requests across all assistant processes.
+const MAX_PENDING: usize = 16;
+/// Requests one assistant process may start over its lifetime (one at a time).
+const MAX_SESSION_REQUESTS: u8 = 3;
+/// After a rejection, other processes with the same client label wait this long.
+const REJECT_COOLDOWN: Duration = Duration::from_secs(60);
+// Ended pairing requests stay visible to every window this long, at most this many.
+const ENDED_LIFETIME: Duration = Duration::from_secs(300);
+const MAX_ENDED: usize = 16;
+const NO_CODE: &str = "Choose Review request to show a code in the assistant's pairing window.";
 
+/// A code exists only after the operator chooses Review request, only in
+/// native memory, and only for this request's own bridge socket.
+struct Shown {
+    code: String,
+    deadline: Deadline,
+    sent: bool,
+}
 struct Pair {
     view: McpPending,
-    // This value exists only in native memory for this live socket.
-    code: String,
+    shown: Option<Shown>,
+    // A delivered code window must close.
+    hide: bool,
     deadline: Deadline,
     session: String,
     key: Option<String>,
+}
+/// An authenticated bridge socket with no authorization. It has no request
+/// until the assistant needs access.
+struct Unpaired {
+    label: String,
+    key_fingerprint: String,
+    client_key: Option<String>,
+    requests: u8,
+    rejected: bool,
 }
 struct Client {
     view: McpClient,
@@ -107,6 +141,14 @@ struct Held {
 }
 struct Registry {
     pairs: HashMap<String, Pair>,
+    unpaired: HashMap<String, Unpaired>,
+    // Final pairing outcome per bridge session, awaiting delivery as a notice.
+    outcomes: HashMap<String, &'static str>,
+    // Recently ended requests, newest first. The deadline is set at the next prune.
+    ended: std::collections::VecDeque<(McpPairingOutcome, Option<Deadline>)>,
+    rejected_labels: Vec<(String, Deadline)>,
+    pair_sequence: u32,
+    pairing_changed: bool,
     comparisons: HashMap<String, comparison::Slot>,
     changes: changes::Changes,
     rows: HashMap<String, rows::Slot>,
@@ -153,6 +195,7 @@ pub(crate) struct McpClients {
     query_gate: Mutex<Option<comparison::FixturePause>>,
     // An endpoint bind failure disables the connection instructions.
     failure: Mutex<Option<String>>,
+    pairing: tokio::sync::watch::Sender<()>,
 }
 
 fn denied() -> Denial {
@@ -169,6 +212,9 @@ fn code() -> Result<String> {
             return Ok(format!("{:06}", n % 1_000_000));
         }
     }
+}
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 fn fingerprint(key: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -270,6 +316,12 @@ impl Registry {
             pending_pause: Default::default(),
             pending_production: Default::default(),
             pairs: HashMap::new(),
+            unpaired: HashMap::new(),
+            outcomes: HashMap::new(),
+            ended: Default::default(),
+            rejected_labels: Vec::new(),
+            pair_sequence: 0,
+            pairing_changed: false,
             comparisons: HashMap::new(),
             changes: changes::Changes::default(),
             rows: HashMap::new(),
@@ -404,9 +456,32 @@ impl Registry {
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired_pairs {
-            self.pairs.remove(&id);
-            self.store.event(&id, "Pairing expired", 0)?;
+            self.end_pair(&id, "expired", "Pairing expired")?;
         }
+        for pair in self.pairs.values_mut() {
+            if pair
+                .shown
+                .as_ref()
+                .is_some_and(|shown| clock.remaining(&shown.deadline, now) == 0)
+            {
+                pair.hide |= pair.shown.take().is_some_and(|shown| shown.sent);
+                pair.view.attempts_left = 0;
+                pair.view.phase = "waiting".into();
+                self.pairing_changed = true;
+            }
+        }
+        self.rejected_labels
+            .retain(|(_, until)| clock.remaining(until, now) > 0);
+        for (_, deadline) in &mut self.ended {
+            deadline.get_or_insert_with(|| clock.deadline(now, ENDED_LIFETIME));
+        }
+        let before = self.ended.len();
+        self.ended.retain(|(_, until)| {
+            until
+                .as_ref()
+                .is_some_and(|until| clock.remaining(until, now) > 0)
+        });
+        self.pairing_changed |= before != self.ended.len();
         let expired: Vec<_> = self
             .clients
             .iter()
@@ -439,8 +514,9 @@ impl Registry {
             .ok_or(UNPAIRED)?;
         Ok((owner, c, grant))
     }
-    fn opened(&mut self, clock: &Clock, now: Now, peer: &Peer) -> Result<Pairing> {
+    fn opened(&mut self, _clock: &Clock, _now: Now, peer: &Peer) -> Result<Pairing> {
         if self.sessions.contains_key(&peer.session)
+            || self.unpaired.contains_key(&peer.session)
             || self.pairs.values().any(|p| p.session == peer.session)
         {
             return Err(UNPAIRED.into());
@@ -469,42 +545,215 @@ impl Registry {
             );
             return Ok(Pairing::Resumed);
         }
-        if self.pairs.len() >= 32 {
-            return Err("Too many pending requests.".into());
+        // Starting a conversation asks the operator nothing. The socket waits
+        // without a request until the assistant needs access.
+        self.unpaired.insert(
+            peer.session.clone(),
+            Unpaired {
+                label: peer.label.clone(),
+                key_fingerprint: fingerprint(&peer.bridge_key),
+                client_key: peer.client_key.clone(),
+                requests: 0,
+                rejected: false,
+            },
+        );
+        Ok(Pairing::Unpaired)
+    }
+    /// Test stand-in for an operator who requests, reviews and reads a code.
+    #[cfg(test)]
+    fn test_code(&mut self, clock: &Clock, now: Now, session: &str) -> (String, String) {
+        self.request_pairing(clock, now, session).unwrap().unwrap();
+        let id = self
+            .pairs
+            .values()
+            .find(|p| p.session == session)
+            .unwrap()
+            .view
+            .id
+            .clone();
+        self.review_pair(clock, now, &id).unwrap();
+        let code = self.pairs[&id].shown.as_ref().unwrap().code.clone();
+        (id, code)
+    }
+    /// Create, or reuse, the session's single pending request. No code exists
+    /// until the operator chooses Review request.
+    fn request_pairing(
+        &mut self,
+        clock: &Clock,
+        now: Now,
+        session: &str,
+    ) -> Result<std::result::Result<(), &'static str>> {
+        if self.pairs.values().any(|p| p.session == session) {
+            return Ok(Ok(()));
+        }
+        let Some(unpaired) = self.unpaired.get(session) else {
+            return Ok(Err("session_ended"));
+        };
+        if unpaired.rejected {
+            return Ok(Err("authorization_rejected"));
+        }
+        if unpaired.requests >= MAX_SESSION_REQUESTS {
+            return Ok(Err("request_limit"));
+        }
+        if self
+            .rejected_labels
+            .iter()
+            .any(|(label, _)| label == &unpaired.label)
+        {
+            return Ok(Err("recently_rejected"));
+        }
+        if self.pairs.len() >= MAX_PENDING {
+            return Ok(Err("pairing_limit"));
         }
         let id = new_id();
-        let code = code()?;
+        self.store.event(&id, "Pairing requested", 0)?;
+        let unpaired = self.unpaired.get_mut(session).ok_or(UNPAIRED)?;
+        unpaired.requests += 1;
+        self.pair_sequence = self.pair_sequence.wrapping_add(1);
+        let group = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(unpaired.label.as_bytes())[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        self.outcomes.remove(session);
         self.pairs.insert(
             id.clone(),
             Pair {
                 view: McpPending {
                     id,
-                    label: peer.label.clone(),
-                    key_fingerprint: fingerprint(&peer.bridge_key),
-                    client_key_fingerprint: peer.client_key.as_deref().map(fingerprint),
-                    remaining_seconds: 90,
-                    attempts_left: 3,
-                    phase: "codeShown".into(),
-                    code_remaining_seconds: Some(90),
-                    group: String::new(),
-                    sequence: 0,
+                    label: unpaired.label.clone(),
+                    key_fingerprint: unpaired.key_fingerprint.clone(),
+                    client_key_fingerprint: unpaired.client_key.as_deref().map(fingerprint),
+                    remaining_seconds: REQUEST_LIFETIME.as_secs() as u32,
+                    attempts_left: 0,
+                    phase: "waiting".into(),
+                    code_remaining_seconds: None,
+                    group,
+                    sequence: self.pair_sequence,
                     dismissed: false,
                 },
-                session: peer.session.clone(),
-                key: peer.client_key.clone(),
-                code: code.clone(),
-                deadline: clock.deadline(now, Duration::from_secs(90)),
+                shown: None,
+                hide: false,
+                deadline: clock.deadline(now, REQUEST_LIFETIME),
+                session: session.into(),
+                key: unpaired.client_key.clone(),
             },
         );
-        Ok(Pairing::Code(code))
+        self.pairing_changed = true;
+        Ok(Ok(()))
+    }
+    /// The operator asked to see a code. Replace any earlier one.
+    fn review_pair(&mut self, clock: &Clock, now: Now, id: &str) -> Result<()> {
+        let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
+        pair.shown = Some(Shown {
+            code: code()?,
+            deadline: clock.deadline(now, CODE_LIFETIME),
+            sent: false,
+        });
+        pair.hide = false;
+        pair.view.attempts_left = CODE_ATTEMPTS;
+        pair.view.phase = "codeShown".into();
+        self.pairing_changed = true;
+        self.store.event(id, "Pairing code shown", 0)
+    }
+    fn dismiss_pair(&mut self, id: &str) -> Result<()> {
+        self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?.view.dismissed = true;
+        Ok(())
+    }
+    /// End a request and record the outcome for its bridge.
+    fn end_pair(&mut self, id: &str, outcome: &'static str, event: &'static str) -> Result<()> {
+        let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        self.record_end(id, outcome);
+        self.outcomes.insert(pair.session.clone(), outcome);
+        self.pairing_changed = true;
+        self.store.event(id, event, 0)
+    }
+    /// Remember how a request ended so other windows can close its review.
+    fn record_end(&mut self, id: &str, outcome: &str) {
+        let (outcome, client_id) = match outcome {
+            "approved" => ("confirmed", Some(id.to_string())),
+            "attempts_exhausted" => ("attemptsExhausted", None),
+            "rejected" => ("rejected", None),
+            "expired" => ("expired", None),
+            _ => ("disconnected", None),
+        };
+        self.ended.push_front((
+            McpPairingOutcome {
+                request_id: id.into(),
+                outcome: outcome.into(),
+                client_id,
+            },
+            None,
+        ));
+        self.ended.truncate(MAX_ENDED);
+    }
+    fn ended_pairs(&self) -> Vec<McpPairingOutcome> {
+        self.ended.iter().map(|(o, _)| o.clone()).collect()
+    }
+    /// Rejection ends the request, keeps that process from asking again and
+    /// holds back new requests with the same client label for a minute.
+    fn reject_pair(
+        &mut self,
+        clock: &Clock,
+        now: Now,
+        id: &str,
+        event: &'static str,
+    ) -> Result<()> {
+        let pair = self.pairs.get(id).ok_or(CODE_EXPIRED)?;
+        let (session, label) = (pair.session.clone(), pair.view.label.clone());
+        self.end_pair(id, "rejected", event)?;
+        if let Some(unpaired) = self.unpaired.get_mut(&session) {
+            unpaired.rejected = true;
+        }
+        self.rejected_labels
+            .push((label, clock.deadline(now, REJECT_COOLDOWN)));
+        Ok(())
+    }
+    /// The next instruction for this session's bridge while its request is pending.
+    fn pairing_notice(&mut self, session: &str) -> Option<Notice> {
+        if let Some(outcome) = self.outcomes.remove(session) {
+            return Some(match outcome {
+                "approved" => Notice::Approved,
+                other => Notice::Ended(other.into()),
+            });
+        }
+        let pair = self.pairs.values_mut().find(|p| p.session == session)?;
+        if let Some(shown) = pair.shown.as_mut().filter(|shown| !shown.sent) {
+            shown.sent = true;
+            pair.hide = false;
+            return Some(Notice::Show(shown.code.clone()));
+        }
+        if std::mem::take(&mut pair.hide) {
+            return Some(Notice::Hide);
+        }
+        None
+    }
+    fn pending_views(&self, clock: &Clock, now: Now) -> Vec<McpPending> {
+        let mut pending: Vec<_> = self
+            .pairs
+            .values()
+            .map(|p| {
+                let mut view = p.view.clone();
+                view.remaining_seconds = clock.remaining(&p.deadline, now).div_ceil(1000) as u32;
+                view.code_remaining_seconds = p
+                    .shown
+                    .as_ref()
+                    .map(|s| clock.remaining(&s.deadline, now).div_ceil(1000) as u32);
+                view
+            })
+            .collect();
+        pending.sort_by(|a, b| a.sequence.cmp(&b.sequence).then(a.id.cmp(&b.id)));
+        pending
     }
     fn confirm(&mut self, id: &str, code: &str) -> Result<()> {
         let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
-        if pair.code != code {
-            pair.view.attempts_left -= 1;
+        let shown = pair.shown.as_ref().ok_or(NO_CODE)?;
+        if !constant_eq(shown.code.as_bytes(), code.as_bytes()) {
+            pair.view.attempts_left = pair.view.attempts_left.saturating_sub(1);
             if pair.view.attempts_left == 0 {
-                self.pairs.remove(id);
-                self.store.event(id, "Pairing attempts exhausted", 0)?;
+                self.end_pair(id, "attempts_exhausted", "Pairing attempts exhausted")?;
                 return Err(CODE_EXPIRED.into());
             }
             return Err(format!(
@@ -523,6 +772,10 @@ impl Registry {
         }
         self.store.event(id, "Pairing confirmed", 0)?;
         let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        self.unpaired.remove(&pair.session);
+        self.record_end(id, "approved");
+        self.outcomes.insert(pair.session.clone(), "approved");
+        self.pairing_changed = true;
         self.peers.insert(
             pair.session.clone(),
             (pair.view.label.clone(), pair.view.key_fingerprint.clone()),
@@ -582,7 +835,23 @@ impl Registry {
                 .scoped(&grant.audit(owner, None), "Comparison session closed", 0)
                 .is_err();
         }
-        self.pairs.retain(|_, p| p.session != session);
+        let gone: Vec<_> = self
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.session == session)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.pairs.remove(&id);
+            self.record_end(&id, "disconnected");
+            self.pairing_changed = true;
+            self.receipt_warning |= self
+                .store
+                .event(&id, "Pairing ended by disconnect", 0)
+                .is_err();
+        }
+        self.unpaired.remove(session);
+        self.outcomes.remove(session);
         if let Some(held) = self.held.remove(session) {
             self.receipt_warning |= self
                 .store
@@ -624,6 +893,7 @@ impl McpClients {
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
             query_gate: Mutex::default(),
             failure: Mutex::new(None),
+            pairing: tokio::sync::watch::Sender::new(()),
         }
     }
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -633,14 +903,24 @@ impl McpClients {
             ..Self::new(directory)
         }
     }
-    /// The operator reads this code from the companion's native window.
+    /// The operator reads this code from the companion's native window. Like
+    /// Review request, this shows a code for the oldest pending request.
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     pub(crate) fn fixture_pairing_code(&self) -> Option<(String, String)> {
-        self.access(|r, _| {
+        self.access(|r, now| {
+            let Some(id) = r
+                .pending_views(&self.clock, now)
+                .first()
+                .map(|p| p.id.clone())
+            else {
+                return Ok(None);
+            };
+            if r.pairs.get(&id).is_some_and(|p| p.shown.is_none()) {
+                r.review_pair(&self.clock, now, &id)?;
+            }
             Ok(r.pairs
-                .values()
-                .next()
-                .map(|p| (p.view.id.clone(), p.code.clone())))
+                .get(&id)
+                .and_then(|p| Some((id.clone(), p.shown.as_ref()?.code.clone()))))
         })
         .ok()
         .flatten()
@@ -652,8 +932,12 @@ impl McpClients {
         }
         let r = inner.as_mut().ok_or(store::PRIVATE)?;
         let now = self.clock.now()?;
-        r.prune(&self.clock, now)?;
-        f(r, now)
+        let result = r.prune(&self.clock, now).and_then(|()| f(r, now));
+        if std::mem::take(&mut r.pairing_changed) {
+            // Wake each idle bridge socket so it can deliver its own notices.
+            self.pairing.send_replace(());
+        }
+        result
     }
     fn view(&self) -> Result<McpClientsState> {
         let failure = self.failure.lock().map_err(|_| store::PRIVATE)?.clone();
@@ -663,17 +947,7 @@ impl McpClients {
             None
         };
         self.access(|r, now| {
-            let mut pending: Vec<_> = r
-                .pairs
-                .values()
-                .map(|p| {
-                    let mut view = p.view.clone();
-                    view.remaining_seconds =
-                        self.clock.remaining(&p.deadline, now).div_ceil(1000) as u32;
-                    view
-                })
-                .collect();
-            pending.sort_by(|a, b| a.id.cmp(&b.id));
+            let pending = r.pending_views(&self.clock, now);
             let mut clients: Vec<_> = r.clients.values().map(|c| {
                 let mut view = c.view.clone();
                 view.comparison = r.comparison_view(&view.id);

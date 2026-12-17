@@ -35,18 +35,11 @@ impl Fixture {
     /// Pair a bridge session and return (client id, session).
     fn client(&mut self, n: u8) -> (String, String) {
         let p = peer(n);
-        let Pairing::Code(code) = self.r.opened(&self.clock, self.now, &p).unwrap() else {
-            panic!("fresh pairing expected")
-        };
-        let id = self
-            .r
-            .pairs
-            .values()
-            .find(|s| s.session == p.session)
-            .unwrap()
-            .view
-            .id
-            .clone();
+        assert!(matches!(
+            self.r.opened(&self.clock, self.now, &p).unwrap(),
+            Pairing::Unpaired
+        ));
+        let (id, code) = self.r.test_code(&self.clock, self.now, &p.session);
         self.r.confirm(&id, &code).unwrap();
         (id, p.session)
     }

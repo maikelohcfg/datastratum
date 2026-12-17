@@ -25,10 +25,33 @@ pub struct Peer {
     pub client_key: Option<String>,
 }
 
+/// The desktop's answer to an authenticated bridge. Neither answer creates a
+/// pairing request or a window: an unpaired session asks with `Request::Pair`.
 #[derive(Serialize, Deserialize)]
 pub enum Pairing {
-    Code(String),
+    /// A verified registered client resumed its access without pairing.
     Resumed,
+    /// The desktop knows this session, which has no authorization yet.
+    Unpaired,
+}
+
+/// Instructions the desktop sends to a bridge whose pairing request is pending.
+/// No `Debug`: `Show` carries the six-digit code for the bridge's own window.
+#[derive(Serialize, Deserialize)]
+pub enum Notice {
+    /// The operator chose Review request. Replace any shown window with this code.
+    Show(String),
+    /// The shown code expired or was replaced; close the window. The request stays.
+    Hide,
+    /// The operator confirmed the code. The session is paired.
+    Approved,
+    /// The request ended: `rejected`, `expired` or `attempts_exhausted`.
+    Ended(String),
+}
+impl Notice {
+    pub fn terminal(&self) -> bool {
+        matches!(self, Self::Approved | Self::Ended(_))
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -273,6 +296,19 @@ pub trait Broker: Send + Sync + 'static {
     /// Keep pending pairings and connected, live grants; reject retired sessions.
     fn check_session(&self, session: &str) -> Result<(), Denial>;
     fn denied(&self, _session: &str) {}
+    /// Create, or keep, the single pending pairing request of an unpaired session.
+    /// It must not create a code or show anything outside the desktop.
+    fn request_pairing(&self, _session: &str) -> Result<(), Denial> {
+        Err(Denial::new("permission_denied"))
+    }
+    /// Changes whenever any pairing request changes, to wake idle pending sessions.
+    fn pairing_signal(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
+    /// The next undelivered notice for this session's pending request, if any.
+    fn pairing_notice(&self, _session: &str) -> Option<Notice> {
+        None
+    }
     async fn describe(&self, session: &str, request: Describe) -> Result<Pending, Denial>;
     /// Revalidate the grant and publish the exact reviewed JSON while its authority is held.
     async fn comparison(
@@ -403,12 +439,22 @@ async fn handle(
     let period = Duration::from_secs(2);
     let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut signal = broker.pairing_signal();
+    // While a pairing request is pending the bridge only reads. The desktop may
+    // then write notices between requests, never inside a reply.
+    let mut pending = false;
     loop {
         // Retain the same frame decoder across liveness checks, including a tick between
         // individual header bytes. Only a terminal decision discards the pending frame.
         let frame = recv_within::<Request>(&socket, MAX_SESSION_FRAME);
         tokio::pin!(frame);
         let request = loop {
+            let changed = async {
+                match signal.as_mut() {
+                    Some(rx) if pending => rx.changed().await.is_ok(),
+                    _ => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 _ = sweep.tick() => {
@@ -416,10 +462,37 @@ async fn handle(
                         write(&socket, &Reply::Retired(denial.0.into())).await?;
                         return Ok(());
                     }
+                    if pending {
+                        pending = notify(&socket, broker, &session.1).await?;
+                    }
+                }
+                live = changed => {
+                    if !live {
+                        signal = None;
+                    }
+                    pending = notify(&socket, broker, &session.1).await?;
                 }
                 result = &mut frame => break result?,
             }
         };
+        if matches!(request, Request::Pair) {
+            if pending {
+                // The bridge sends nothing while its request is pending.
+                return Err(invalid());
+            }
+            let reply = match broker.request_pairing(&session.1) {
+                Ok(()) => {
+                    pending = true;
+                    Reply::PairingPending
+                }
+                Err(denial) => Reply::Denied(denial.0.into()),
+            };
+            write(&socket, &reply).await?;
+            continue;
+        }
+        if pending {
+            return Err(invalid());
+        }
         let operation = delivery::publish(&socket, broker, &session.1, request);
         let denial = tokio::select! {
             biased;
@@ -433,6 +506,22 @@ async fn handle(
         };
         write(&socket, &Reply::Denied(denial.0.into())).await?;
     }
+}
+
+/// Deliver every undelivered notice. Returns whether the request is still pending.
+async fn notify(
+    socket: &local::ServerSocket,
+    broker: &impl Broker,
+    session: &str,
+) -> io::Result<bool> {
+    while let Some(notice) = broker.pairing_notice(session) {
+        let terminal = notice.terminal();
+        write(socket, &Reply::Notice(notice)).await?;
+        if terminal {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Describe {

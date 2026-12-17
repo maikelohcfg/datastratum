@@ -191,27 +191,109 @@ class Codex:
             self.proc.wait(timeout=6)
 
 
-def pairing_code(root_pid, helper):
+def processes(root_pid):
+    """Bridge and pairing-window processes below the test's own Codex process."""
+    rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,stat=,args="], text=True)
+    table = []
+    for line in rows.splitlines():
+        pid, parent, stat, args = line.strip().split(maxsplit=3)
+        table.append((int(pid), int(parent), stat, args))
+    members = {root_pid}
+    for _ in range(12):
+        members.update(pid for pid, parent, _, _ in table if parent in members)
+    bridges, helpers = [], []
+    for pid, _, stat, args in table:
+        if pid not in members or stat.startswith("Z") or "datastratum-mcp" not in args:
+            continue
+        (helpers if "--pairing-window" in args else bridges).append(pid)
+    return bridges, helpers
+
+
+def pairing_window(root_pid, helper):
+    """Read the code from the bridge's own window, and whether it took focus."""
     # Scope AX to children of the test's own Codex process and the installed bridge executable.
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,comm="], text=True)
-        parents = []
-        for line in rows.splitlines():
-            pid, parent, command = line.strip().split(maxsplit=2)
-            parents.append((int(pid), int(parent), Path(command).name))
-        members = {root_pid}
-        for _ in range(12):
-            members.update(pid for pid, parent, _ in parents if parent in members)
-        for pid, _, name in parents:
-            if pid in members and name == "datastratum-mcp":
-                code = subprocess.run(
-                    [str(helper), str(pid)], stdout=subprocess.PIPE, text=True
-                )
-                if code.returncode == 0 and len(code.stdout.strip()) == 6:
-                    return code.stdout.strip()
+        for pid in processes(root_pid)[1]:
+            read = subprocess.run([str(helper), str(pid)], stdout=subprocess.PIPE, text=True)
+            lines = read.stdout.split()
+            if read.returncode == 0 and len(lines) == 2 and len(lines[0]) == 6:
+                return lines[0], lines[1] == "active"
         time.sleep(0.12)
     raise TimeoutError("The fixture bridge's native code window was unavailable")
+
+
+def shown_window(root_pid, reader):
+    """Wait for an on-screen code window; read its code when Accessibility allows."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for pid in processes(root_pid)[1]:
+            probe = subprocess.run([str(reader), "--window", str(pid)], stdout=subprocess.PIPE, text=True)
+            if probe.stdout.split()[:1] != ["visible"]:
+                continue
+            active = probe.stdout.split()[1] == "active"
+            read = subprocess.run([str(reader), str(pid)], stdout=subprocess.PIPE, text=True)
+            lines = read.stdout.split()
+            code = lines[0] if read.returncode == 0 and lines and len(lines[0]) == 6 else None
+            return {"code": code, "visible": True, "active": active}
+        time.sleep(0.12)
+    raise TimeoutError("The fixture bridge's native code window was not shown")
+
+
+def pairing_code(root_pid, helper):
+    return pairing_window(root_pid, helper)[0]
+
+
+def pairing_agent():
+    """Drive three Codex conversations for the on-demand pairing acceptance.
+
+    Each reply is one JSON line on stdout, read privately by the host test.
+    """
+    root = Path(os.environ["DS_MCP_ACCEPTANCE_ROOT"])
+    config = json.loads(sys.stdin.readline())
+    client = Codex(root, config)
+    reply = lambda value: print(json.dumps(value), flush=True)
+    try:
+        client.start(root)
+        threads = [client.thread]
+        for _ in range(2):
+            started = client.request("thread/start", {
+                "cwd": str(root), "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
+            })
+            threads.append(started["thread"]["id"])
+            client.request("mcpServerStatus/list", {"threadId": threads[-1], "serverName": "datastratum"})
+        reply({"ready": True})
+        for line in sys.stdin:
+            message = json.loads(line)
+            op = message.get("op")
+            if op == "code":
+                reply(shown_window(client.proc.pid, root / "read-local-code"))
+            elif op == "closed":
+                # Every outcome closes the window at once; allow process teardown.
+                deadline = time.monotonic() + 1.5
+                while processes(client.proc.pid)[1] and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                reply({"helpers": len(processes(client.proc.pid)[1])})
+            elif op == "quit":
+                pid = client.proc.pid
+                client.close()
+                deadline = time.monotonic() + 5
+                while processes(pid)[0] and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                reply({"bridges": len(processes(pid)[0])})
+            elif message.get("thread", 0) >= len(threads):
+                time.sleep(0.5)
+                bridges, helpers = processes(client.proc.pid)
+                reply({"bridges": len(bridges), "helpers": len(helpers)})
+            else:
+                start = time.monotonic()
+                result = client.request("mcpServer/tool/call", {
+                    "server": "datastratum", "threadId": threads[message["thread"]],
+                    "tool": message["tool"], "arguments": {},
+                })
+                reply({"result": result, "seconds": time.monotonic() - start})
+    finally:
+        client.close()
 
 
 def client_agent():
@@ -220,6 +302,9 @@ def client_agent():
     client = Codex(root, config)
     try:
         client.start(root)
+        # Starting a conversation asks nothing. Ask deliberately, then wait for
+        # the desktop's Review request to show the code in the bridge window.
+        client.tool("request_access", {})
         code = pairing_code(client.proc.pid, root / "read-local-code")
         print(json.dumps({"code": code}), flush=True)
         for line in sys.stdin:
@@ -312,13 +397,39 @@ def exercise(test_binary=None):
             )
 
 
+def exercise_pairing(test_binary=None):
+    """On-demand pairing with stock Codex. Needs the desktop lock and Accessibility."""
+    with tempfile.TemporaryDirectory(prefix="ds-mcp-", dir="/private/tmp") as temp:
+        root = Path(temp)
+        prepare_client(root)
+        test = "mcp_clients::pairing_acceptance::stock_codex_pairs_on_demand"
+        env = dict(os.environ, DS_MCP_ACCEPTANCE_ROOT=str(root))
+        if test_binary:
+            command = [str(test_binary.resolve(strict=True)), test]
+        else:
+            command = ["cargo", "test", "--offline", "--locked", "-p", "datastratum-desktop",
+                       "--features", "fixtures", "--bin", "datastratum-desktop", test, "--"]
+        subprocess.run([*command, "--ignored", "--exact"], cwd=ROOT, env=env, check=True)
+        assert (root / "passed").exists()
+        print("Codex started three conversations without any request or window, created one request "
+              "on demand, showed the code only after review without taking focus, paired, grouped two "
+              "requests, kept a dismissed one, rejected one and closed every window at once.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-agent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--pairing-agent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--pairing", action="store_true",
+                        help="Exercise on-demand pairing with stock Codex and the real desktop registry")
     parser.add_argument("--test-binary", type=Path,
                         help="Reuse the native desktop test executable built with --features fixtures")
     args = parser.parse_args()
     if args.client_agent:
         client_agent()
+    elif args.pairing_agent:
+        pairing_agent()
+    elif args.pairing:
+        exercise_pairing(args.test_binary)
     else:
         exercise(args.test_binary)
