@@ -23,6 +23,7 @@ export function closeReviewHost() {
     }
     if (cmd === "workbench_window_changes" || cmd === "workbench_window_decide" || cmd === "workbench_window_acknowledge") {
       review.calls.push({ cmd, args: structuredClone(args) });
+      if (cmd === "workbench_window_acknowledge" && review.refuseAcknowledge) throw "Command workbench_window_acknowledge not allowed";
       return;
     }
     return next.call(this, cmd, args, options);

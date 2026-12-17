@@ -14,6 +14,7 @@ export function WindowCloseReview() {
   const [failed, setFailed] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
   const [issue, setIssue] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState<Review | null>(null);
   const deciding = useRef(false);
   const reported = useRef(false);
 
@@ -36,8 +37,14 @@ export function WindowCloseReview() {
     if (!review) return;
     // Confirm after the question has rendered. Each emitted question is a new
     // object and needs its own confirmation; without one, DataStratum asks
-    // natively after a few seconds.
-    void invoke("workbench_window_acknowledge", { ticket: review.ticket }).catch(() => {});
+    // natively after a few seconds. A refused confirmation is logged and shown
+    // in the question, because a system dialog will follow.
+    let current = true;
+    void invoke("workbench_window_acknowledge", { ticket: review.ticket }).catch(error => {
+      console.error("DataStratum could not confirm the close question", error);
+      if (current) setUnconfirmed(review);
+    });
+    return () => { current = false; };
   }, [review]);
 
   useLayoutEffect(() => {
@@ -73,6 +80,7 @@ export function WindowCloseReview() {
     return <CloseReview title={review.quit ? "Quit DataStratum?" : "Close this window?"}
       body={`You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`}
       action={review.quit ? "Discard and quit" : "Discard and close"}
+      note={unconfirmed === review ? "DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog." : undefined}
       dismiss={() => void decide(false)} apply={() => void decide(true)}/>;
   }
   if (failed && (pending || reported.current)) return <div className="window-work-warning" role="alert">

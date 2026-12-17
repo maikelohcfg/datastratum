@@ -240,8 +240,18 @@ export async function verifySqliteTable(browser,origin,watch){
     // Window close and Disconnect ask before discarding the open cell.
     await page.waitForFunction(()=>window.closeReview.pending()===true);
     await page.evaluate(()=>window.closeReview.trigger({ticket:"sqlite-cell",quit:false,windows:1}));
+    await page.waitForFunction(()=>window.closeReview.calls.some(call=>call.cmd==="workbench_window_acknowledge" && call.args.ticket==="sqlite-cell"));
+    assert.equal(await dialog("Close this window?").getByRole("status").count(),0);
     await dialog("Close this window?").getByRole("button",{name:"Keep editing",exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>window.closeReview.decisions()),[{ticket:"sqlite-cell",discard:false}]);
+    // A refused confirmation is logged and shown in the question, because a system dialog follows.
+    const logged=[];page.on("console",message=>{if(message.type()==="error")logged.push(message.text());});
+    await page.evaluate(()=>{window.closeReview.refuseAcknowledge=true;window.closeReview.trigger({ticket:"sqlite-refused",quit:false,windows:1});});
+    await dialog("Close this window?").getByRole("status").getByText("DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog.",{exact:true}).waitFor();
+    assert(logged.some(text=>text.includes("could not confirm the close question")));
+    await dialog("Close this window?").getByRole("button",{name:"Keep editing",exact:true}).click();
+    await page.evaluate(()=>{window.closeReview.refuseAcknowledge=false;});
+    assert.equal(await value.inputValue(),"9223372036854775806");
     await tab("Connection").click();await b("Disconnect").click();
     await dialog("Disconnect this file?").getByRole("button",{name:"Keep editing",exact:true}).click();
     await tab("Table Data").click();
