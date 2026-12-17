@@ -710,3 +710,43 @@ fn numeric_affinity_edits_change_storage_class_exactly_and_keep_the_original_che
         BatchApply::Conflict(0, Some(_))
     ));
 }
+#[test]
+fn strict_any_column_keeps_a_whole_real_as_real() {
+    use datastratum_core::{TableEditAction, TableFieldEdit, TableQuery};
+    let fixture = Fixture::new(
+        "CREATE TABLE s(id INTEGER PRIMARY KEY, a ANY) STRICT; INSERT INTO s VALUES (1, 3.5);",
+    );
+    let mut session = fixture.session(Access::ReadWrite);
+    let mut tab = table(&mut session, "s");
+    let page = tab
+        .page_with(
+            &TableQuery {
+                limit: 25,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(page.rows[0][1], Some(Value::Float("3.5".into())));
+    let change = page
+        .change(
+            Some(0),
+            TableEditAction::Update,
+            &[TableFieldEdit {
+                column: 1,
+                value: Some("3".into()),
+            }],
+        )
+        .unwrap();
+    assert!(matches!(
+        tab.apply_batch(&[change]).unwrap(),
+        BatchApply::Committed
+    ));
+    let stored: (String, f64) = fixture
+        .db()
+        .query_row("SELECT typeof(a), a FROM s", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(stored, ("real".into(), 3.0));
+}

@@ -89,10 +89,10 @@ impl Change {
     }
 
     fn matches_result(&self, row: &[Value]) -> bool {
-        let columns = &self.owner.shape.columns;
+        let shape = &self.owner.shape;
         self.fields
             .iter()
-            .all(|(i, value)| row[*i] == applied(&columns[*i], value))
+            .all(|(i, value)| row[*i] == applied(shape, *i, value))
             && self.original.as_ref().is_none_or(|before| {
                 before.iter().zip(row).enumerate().all(|(i, (old, new))| {
                     old == new || self.fields.iter().any(|(field, _)| i == *field)
@@ -127,10 +127,12 @@ fn affinity(ty: &str) -> &'static str {
 
 /// The value SQLite stores for `value` after the column's affinity. NUMERIC and
 /// INTEGER affinity keep a REAL that is exactly a 64-bit integer as INTEGER.
-fn applied(column: &Column, value: &Value) -> Value {
-    let ty = column.declared_type.to_ascii_uppercase();
+/// An ANY column of a STRICT table keeps every value as it was bound.
+fn applied(shape: &Shape, column: usize, value: &Value) -> Value {
+    let ty = shape.columns[column].declared_type.to_ascii_uppercase();
     let integer_affinity = ty.contains("INT")
         || !(ty.is_empty()
+            || (shape.object.strict && ty == "ANY")
             || ["CHAR", "CLOB", "TEXT", "BLOB", "REAL", "FLOA", "DOUB"]
                 .iter()
                 .any(|name| ty.contains(name)));
@@ -300,7 +302,7 @@ impl Page {
             )?;
             if original
                 .as_ref()
-                .is_none_or(|row| row[index] != applied(column, &value))
+                .is_none_or(|row| row[index] != applied(shape, index, &value))
             {
                 parsed.push((index, value));
             }
