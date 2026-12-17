@@ -65,7 +65,10 @@ const TOOL_LIMIT: Duration = Duration::from_secs(5);
 const REQUEST_LIFETIME: Duration = Duration::from_secs(600);
 /// Each code the operator asks to see is valid for this time and these attempts.
 const CODE_LIFETIME: Duration = Duration::from_secs(90);
+// Wrong codes allowed per request, across every code it shows, and codes per
+// request. Review request never resets the attempts.
 const CODE_ATTEMPTS: u32 = 3;
+const MAX_CODES: u32 = 5;
 /// Pending requests across all assistant processes.
 const MAX_PENDING: usize = 16;
 /// Requests one assistant process may start over its lifetime (one at a time).
@@ -75,6 +78,8 @@ const REJECT_COOLDOWN: Duration = Duration::from_secs(60);
 // Ended pairing requests stay visible to every window this long, at most this many.
 const ENDED_LIFETIME: Duration = Duration::from_secs(300);
 const MAX_ENDED: usize = 16;
+const CODES_EXHAUSTED: &str =
+    "This request has shown all its codes. Ask the assistant to request access again.";
 const NO_CODE: &str = "Choose Review request to show a code in the assistant's pairing window.";
 
 /// A code exists only after the operator chooses Review request, only in
@@ -92,6 +97,8 @@ struct Pair {
     deadline: Deadline,
     session: String,
     key: Option<String>,
+    // Codes shown for this request so far.
+    codes: u32,
 }
 /// An authenticated bridge socket with no authorization. It has no request
 /// until the assistant needs access.
@@ -482,7 +489,6 @@ impl Registry {
                 .is_some_and(|shown| clock.remaining(&shown.deadline, now) == 0)
             {
                 pair.hide |= pair.shown.take().is_some_and(|shown| shown.sent);
-                pair.view.attempts_left = 0;
                 pair.view.phase = "waiting".into();
                 self.pairing_changed = true;
             }
@@ -644,7 +650,7 @@ impl Registry {
                     key_fingerprint: unpaired.key_fingerprint.clone(),
                     client_key_fingerprint: unpaired.client_key.as_deref().map(fingerprint),
                     remaining_seconds: REQUEST_LIFETIME.as_secs() as u32,
-                    attempts_left: 0,
+                    attempts_left: CODE_ATTEMPTS,
                     phase: "waiting".into(),
                     code_remaining_seconds: None,
                     group,
@@ -656,21 +662,38 @@ impl Registry {
                 deadline: clock.deadline(now, REQUEST_LIFETIME),
                 session: session.into(),
                 key: unpaired.client_key.clone(),
+                codes: 0,
             },
         );
         self.pairing_changed = true;
         Ok(Ok(()))
     }
     /// The operator asked to see a code. Replace any earlier one.
+    /// The attempts left carry over to the new code, so reviewing again never
+    /// buys more guesses. After the last code the request ends.
     fn review_pair(&mut self, clock: &Clock, now: Now, id: &str) -> Result<()> {
+        let pair = self.pairs.get(id).ok_or(CODE_EXPIRED)?;
+        // Another window reviewing while a code is still shown keeps that
+        // code, so two windows neither use up codes nor replace each other's.
+        if pair
+            .shown
+            .as_ref()
+            .is_some_and(|shown| clock.remaining(&shown.deadline, now) > 0)
+        {
+            return Ok(());
+        }
+        if pair.codes >= MAX_CODES {
+            self.end_pair(id, "attempts_exhausted", "Pairing codes exhausted")?;
+            return Err(CODES_EXHAUSTED.into());
+        }
         let pair = self.pairs.get_mut(id).ok_or(CODE_EXPIRED)?;
+        pair.codes += 1;
         pair.shown = Some(Shown {
             code: code()?,
             deadline: clock.deadline(now, CODE_LIFETIME),
             sent: false,
         });
         pair.hide = false;
-        pair.view.attempts_left = CODE_ATTEMPTS;
         pair.view.phase = "codeShown".into();
         self.pairing_changed = true;
         self.store.event(id, "Pairing code shown", 0)

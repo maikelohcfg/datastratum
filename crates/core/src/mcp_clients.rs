@@ -20,7 +20,9 @@ pub struct McpPending {
     pub key_fingerprint: String,
     /// Seconds until this request ends if the operator does not decide.
     pub remaining_seconds: u32,
-    /// Attempts left for the code currently shown. Zero while `waiting`.
+    /// Wrong codes still allowed for this request: three in total, shared by
+    /// every code it shows. Review request never resets them. At most five
+    /// codes are shown per request.
     pub attempts_left: u32,
     pub client_key_fingerprint: Option<String>,
     /// `waiting` (no code exists) or `codeShown` (the bridge window shows one).

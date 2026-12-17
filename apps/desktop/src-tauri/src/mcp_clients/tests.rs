@@ -100,7 +100,7 @@ fn opening_a_session_never_creates_a_request_or_a_code() {
     let view = &r.pending_views(&c, now)[0];
     assert_eq!(view.phase, "waiting");
     assert_eq!(view.code_remaining_seconds, None);
-    assert_eq!(view.attempts_left, 0);
+    assert_eq!(view.attempts_left, 3);
     assert_eq!(view.remaining_seconds, 600);
     let id = view.id.clone();
     assert!(r.confirm(&id, "000000").is_err(), "no code before review");
@@ -125,7 +125,7 @@ fn opening_a_session_never_creates_a_request_or_a_code() {
     assert_eq!(notices(&mut r, &session), ["hide"]);
     assert!(r.confirm(&id, &code).is_err());
     assert_eq!(r.pending_views(&c, later(now, 90))[0].phase, "waiting");
-    // A fresh review gives three new attempts; exhaustion ends the request.
+    // A fresh review keeps the request's attempts; exhaustion ends it.
     r.review_pair(&c, later(now, 91), &id).unwrap();
     assert_eq!(notices(&mut r, &session), ["show"]);
     for _ in 0..3 {
@@ -154,6 +154,65 @@ fn opening_a_session_never_creates_a_request_or_a_code() {
     assert_eq!(notices(&mut r, &other), ["approved"]);
     assert!(notices(&mut r, &session).is_empty());
     assert!(r.paired(&id).is_ok());
+}
+#[test]
+fn reviewing_again_never_buys_more_guesses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let session = peer(1, None).session;
+    r.opened(&c, now, &peer(1, None)).unwrap();
+    r.request_pairing(&c, now, &session).unwrap().unwrap();
+    let id = r.pending_views(&c, now)[0].id.clone();
+    // Guess, let the code expire, review for a new code, guess again: three
+    // wrong codes in total end the request, whatever codes were shown.
+    let mut wrong = 0;
+    while r.pairs.contains_key(&id) {
+        let now = later(now, u64::from(wrong) * 91);
+        r.prune(&c, now).unwrap();
+        r.review_pair(&c, now, &id).unwrap();
+        let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+        // A second window reviewing the same request neither resets the
+        // count nor replaces or uses up the code.
+        r.review_pair(&c, now, &id).unwrap();
+        assert_eq!(r.pairs[&id].shown.as_ref().unwrap().code, code);
+        assert_eq!(r.pairs[&id].codes, wrong + 1);
+        let left = r.pending_views(&c, now)[0].attempts_left;
+        assert_eq!(left, 3 - wrong);
+        let guess = if code == "000000" { "000001" } else { "000000" };
+        let result = r.confirm(&id, guess);
+        wrong += 1;
+        if wrong < 3 {
+            assert_eq!(
+                result.unwrap_err(),
+                format!("The code did not match. {} attempts remain.", 3 - wrong)
+            );
+        }
+        assert!(wrong <= 3, "a request allows three wrong codes in total");
+    }
+    assert_eq!(wrong, 3);
+    assert_eq!(
+        notices(&mut r, &session).last().map(String::as_str),
+        Some("attempts_exhausted")
+    );
+    assert_eq!(
+        r.ended_pairs()[0].outcome,
+        "attemptsExhausted",
+        "the request ends as exhausted"
+    );
+    // A request shows at most five codes, even when none was guessed.
+    let other = peer(2, None).session;
+    r.opened(&c, now, &peer(2, None)).unwrap();
+    r.request_pairing(&c, now, &other).unwrap().unwrap();
+    let id = r.pending_views(&c, now)[0].id.clone();
+    for n in 0..5 {
+        r.review_pair(&c, later(now, n * 91), &id).unwrap();
+        r.prune(&c, later(now, n * 91 + 90)).unwrap();
+    }
+    assert!(r.review_pair(&c, later(now, 460), &id).is_err());
+    assert!(!r.pairs.contains_key(&id));
+    assert_eq!(r.ended_pairs()[0].outcome, "attemptsExhausted");
 }
 #[test]
 fn rejection_and_flooding_are_bounded() {
