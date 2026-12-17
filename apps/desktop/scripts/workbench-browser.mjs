@@ -25,7 +25,7 @@ import { verifyMcpRows } from "../tests/mcp-rows-browser.mjs";
 import { verifyAiAccess, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines } from "../tests/ai-access-browser.mjs";
 import { verifyAiDatabaseSets } from "../tests/ai-database-sets-browser.mjs";
 import { verifyMcpClients } from "../tests/mcp-clients-browser.mjs";
-import { verifyAssistantDashboard, verifyAssistantRequestNotices, verifyAssistantRequestReview } from "../tests/ai-pairing-browser.mjs";
+import { verifyAssistantDashboard, verifyAssistantRequestNotices, verifyAssistantRequestReview, verifyAssistantRequestWindows } from "../tests/ai-pairing-browser.mjs";
 import { verifyMcpSql } from "../tests/mcp-sql-browser.mjs";
 import { verifyIndexProposal } from "../tests/index-proposal-browser.mjs";
 import { verifyAiContext } from "../tests/ai-context-browser.mjs";
@@ -85,7 +85,7 @@ const suites = [
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
   verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyDataMovement, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyLiveDiagram, verifyLiveDiagramSchema, verifyPostgresAdmin,
-  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyAiAccess, verifyAiDatabaseSets, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines, verifyAssistantRequestNotices, verifyAssistantRequestReview, verifyAssistantDashboard, verifyMcpClients,
+  verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyAiAccess, verifyAiDatabaseSets, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines, verifyAssistantRequestNotices, verifyAssistantRequestWindows, verifyAssistantRequestReview, verifyAssistantDashboard, verifyMcpClients,
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,
   verifyPortableWorkspace, verifyM6Extensions, verifyPgCompletion, verifyMcpCatalog,
   verifyAppearance, verifyDeferredEditors, verifySqlserver, verifySavedSqlserver, verifyWorkbenchShortcuts,

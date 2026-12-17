@@ -9,6 +9,41 @@ const PairingReview = lazy(() => import("./ai-pairing-review").then(m => ({ defa
 
 const text = (value: string) => catalogText(value).text;
 
+// Windows of one app share the record of what was announced, so switching
+// windows does not repeat it. Without storage, each window keeps its own.
+const announcedKey = "datastratum.ai-requests.announced";
+let announcedHere: string[] = [];
+function readAnnounced() {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(announcedKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.filter((key): key is string => typeof key === "string"));
+  } catch { /* fall back to this window's record */ }
+  return new Set(announcedHere);
+}
+function writeAnnounced(keys: string[]) {
+  announcedHere = keys;
+  try { localStorage.setItem(announcedKey, JSON.stringify(keys)); } catch { /* this window's record is enough */ }
+}
+
+// The operator is using this window when it has focus and is visible.
+function useWindowInUse() {
+  const check = () => document.visibilityState === "visible" && document.hasFocus();
+  const [inUse, setInUse] = useState(check);
+  useEffect(() => {
+    // Read after the event settles; during blur the document may still report focus.
+    const update = () => setTimeout(() => setInUse(check()));
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  return inUse;
+}
+
 // One discreet notice per assistant label while it waits for a pairing
 // decision. The notice sits below the workspace instead of over it, never
 // moves focus and is announced politely. Mount it once per window.
@@ -17,7 +52,12 @@ export default function AiRequestNotices() {
   const { inbox, refresh } = useAiInbox(true, reviewing !== null);
   const { requests, clients, read } = usePairingRequests(inbox, reviewing !== null);
   const [announcement, setAnnouncement] = useState("");
-  const announced = useRef(new Set<string>());
+  const inUse = useWindowInUse();
+  // Clear first so that the same words, for a later request, are read again.
+  const announce = useRef((words: string) => {
+    setAnnouncement("");
+    requestAnimationFrame(() => setAnnouncement(words));
+  }).current;
 
   // Requests from the same client label share one notice; each keeps its
   // own review and decision. A dismissed request stays pending.
@@ -31,15 +71,19 @@ export default function AiRequestNotices() {
   const reviewed = requests.find(r => r.id === reviewing);
   const visible = [...groups].filter(([key]) => !reviewed || groupKey(reviewed) !== key);
 
-  // Announce a group once while it is visible. A retry of the same request
-  // or another request in a visible group stays quiet.
+  // Every window shows the notice, but only the window the operator is using
+  // announces it, once while it is visible in any window. A retry of the same
+  // request or another request in a visible group stays quiet. A window that
+  // comes into use announces only what no window has announced yet.
   const keys = JSON.stringify(visible.map(([key, group]) => [key, group.label]));
   useEffect(() => {
+    if (!inUse) { setAnnouncement(""); return; }
     const current = new Map<string, string>(JSON.parse(keys));
-    const fresh = [...current].filter(([key]) => !announced.current.has(key));
-    announced.current = new Set(current.keys());
-    if (fresh.length) setAnnouncement(fresh.map(([, label]) => `${text(label)} is requesting access to DataStratum.`).join(" "));
-  }, [keys]);
+    const before = readAnnounced();
+    const fresh = [...current].filter(([key]) => !before.has(key));
+    writeAnnounced([...current.keys()]);
+    if (fresh.length) announce(fresh.map(([, label]) => `${text(label)} is requesting access to DataStratum.`).join(" "));
+  }, [keys, inUse, announce]);
 
   // A review opened from AI integrations may name a request this window has
   // not read yet. Read once before showing it, and say so if it already ended.
@@ -59,7 +103,7 @@ export default function AiRequestNotices() {
 
   useEffect(() => {
     if (!message) return;
-    setAnnouncement(message.text);
+    announce(message.text);
     const timer = setTimeout(() => clearPairingMessage(message.serial), 12000);
     return () => clearTimeout(timer);
   }, [message]);

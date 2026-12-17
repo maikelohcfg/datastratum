@@ -8,26 +8,38 @@ import { multiHost } from "./multi-connection-browser.mjs";
 function pairingFixture() {
   const native = window.__TAURI_INTERNALS__, base = native.invoke.bind(native);
   const key = n => "c".repeat(58) + String(n).padStart(6, "0");
-  let sequence = 0;
+  // In the cross-window check, pages of one browser context share the host
+  // state through storage, like the windows of one desktop app.
+  const shared = "pair-fixture-host", sharing = !!window.pairFixtureShared;
   const f = window.pairFixture = {
+    sequence: 0,
+    load() { if (sharing) Object.assign(f, JSON.parse(localStorage.getItem(shared) ?? "{}")); },
+    save() { if (sharing) localStorage.setItem(shared, JSON.stringify({ pending: f.pending, clients: f.clients, activity: f.activity, calls: f.calls, sequence: f.sequence })); },
     pending: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
     request(id, label, extra = {}) {
       const existing = f.pending.find(p => p.id === id);
       if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
       else f.pending.push({ id, label, keyFingerprint: key(f.pending.length + f.clients.length + 1), clientKeyFingerprint: null,
-        remainingSeconds: 300, attemptsLeft: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: sequence++, dismissed: false, ...extra });
+        remainingSeconds: 300, attemptsLeft: 0, phase: "waiting", codeRemainingSeconds: null, group: "label:" + label, sequence: f.sequence++, dismissed: false, ...extra });
+      f.save();
     },
     end(id, pairedElsewhere = false) {
       const p = f.pending.find(item => item.id === id);
       f.pending = f.pending.filter(item => item.id !== id);
       if (pairedElsewhere) f.clients.push({ id, label: p.label, keyFingerprint: p.keyFingerprint, clientKeyFingerprint: p.clientKeyFingerprint, connected: true, status: "paired", grant: null });
+      f.save();
     },
     poll() { window.dispatchEvent(new Event("focus")); },
   };
   const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: [], activity: f.activity, changeReceipts: [] });
   const summary = c => ({ clientId: c.id, clientLabel: c.label, paused: !!f.paused[c.id], queryCount: 0, sessionAllowances: [], verificationKey: c.keyFingerprint,
     contextRequests: 0, catalog: null, access: f.access[c.id] ?? [], sets: [], sql: f.sql[c.id] ?? [], pendingSql: 0, requests: [] });
+  f.load();
   native.invoke = async (cmd, a = {}) => {
+    if (cmd.startsWith("mcp_")) f.load();
+    try { return await host(cmd, a); } finally { if (cmd.startsWith("mcp_")) f.save(); }
+  };
+  async function host(cmd, a) {
     if (cmd === "mcp_inbox") return { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
       clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending) };
     if (cmd === "mcp_clients_state") return state();
@@ -58,7 +70,7 @@ function pairingFixture() {
       return state();
     }
     return base(cmd, a);
-  };
+  }
 }
 
 const install = { content: [installSqlFixture, pairingFixture].map(fn => "(" + fn.toString() + ")();").join("") };
@@ -109,7 +121,7 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     await p.keyboard.insertText(" + 41");
     await p.locator(".sql-document:visible .view-lines").filter({ hasText: "SELECT 1 + 41" }).waitFor();
     assert(await focusedInEditor(p));
-    assert.equal(await announced(p), "Codex is requesting access to DataStratum.");
+    await p.waitForFunction(() => document.querySelector('.ai-inbox-announcement[aria-live="polite"]')?.textContent === "Codex is requesting access to DataStratum.");
     assert.deepEqual(await calls(p, "mcp_clients_review"), [], "a code is created only after Review request");
     const box = await notices(p).boundingBox(), work = await p.locator(".sql-document:visible").boundingBox();
     assert(work.y + work.height <= box.y + 1, "the notice must sit below the work area, not over it");
@@ -184,6 +196,80 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     } finally { await shell.close(); }
     console.log("Assistant request notices passed · none on start, one per assistant, quiet retry, dismiss versus reject, grouped decisions, editor focus kept.");
   } finally { await p.close(); }
+}
+
+// Two windows of one app. Headless Chromium reports every page as focused,
+// so the check sets which window the operator is using, as the OS would.
+const windowInstall = { content: "window.pairFixtureShared = true; window.inUse = true;"
+  + "Document.prototype.hasFocus = function () { return window.inUse; };" + install.content };
+async function use(active, idle) {
+  await idle.evaluate(() => { window.inUse = false; window.dispatchEvent(new Event("blur")); });
+  if (active) await active.evaluate(() => { window.inUse = true; window.dispatchEvent(new Event("focus")); });
+}
+const quiet = async (...pages) => {
+  await pages[0].waitForTimeout(800);
+  for (const p of pages) assert.equal(await announced(p), "", "only the window in use announces");
+};
+const heard = (p, words) => p.waitForFunction(w => document.querySelector('.ai-inbox-announcement[aria-live="polite"]')?.textContent === w, words);
+
+export async function verifyAssistantRequestWindows(browser, origin, watch) {
+  const context = await browser.newContext({ viewport: { width: 1240, height: 780 } });
+  try {
+    const a = await context.newPage(), b = await context.newPage();
+    for (const p of [a, b]) {
+      watch(p);
+      await p.addInitScript(windowInstall);
+      await p.goto(origin);
+      await p.getByRole("button", { name: "New SQL editor", exact: true }).waitFor();
+    }
+    const pollBoth = () => Promise.all([a, b].map(p => fixture(p, () => window.pairFixture.poll())));
+
+    // Both windows show the notice; only the one in use announces it.
+    await use(a, b);
+    await fixture(a, () => window.pairFixture.request("w1", "Codex"));
+    await pollBoth();
+    await notice(a, "Codex").waitFor();
+    await notice(b, "Codex").waitFor();
+    await heard(a, "Codex is requesting access to DataStratum.");
+    await quiet(b);
+
+    // Moving to the other window does not repeat what was already announced.
+    await use(b, a);
+    await quiet(a, b);
+
+    // A request that arrives while the operator is in another app is
+    // announced by the window they come back to, and only there.
+    await use(null, b);
+    await fixture(b, () => window.pairFixture.request("w2", "Claude Code"));
+    await pollBoth();
+    await notice(a, "Claude Code").waitFor();
+    await notice(b, "Claude Code").waitFor();
+    await quiet(a, b);
+    await use(a, b);
+    await heard(a, "Claude Code is requesting access to DataStratum.");
+    await quiet(b);
+
+    // A dismissal in one window removes the notice from the other at its next poll.
+    await notice(a, "Claude Code").getByRole("button", { name: "Dismiss", exact: true }).click();
+    await notice(a, "Claude Code").waitFor({ state: "hidden" });
+    await fixture(b, () => window.pairFixture.poll());
+    await notice(b, "Claude Code").waitFor({ state: "hidden" });
+    assert(await b.evaluate(() => window.pairFixture.pending.some(r => r.id === "w2" && r.dismissed)), "the request still waits");
+
+    // A decision in one window removes the notice from the other too. The
+    // outcome is announced only where the decision was made.
+    await notice(a, "Codex").getByRole("button", { name: "Review request" }).click();
+    await review(a).waitFor();
+    await review(a).getByRole("button", { name: "Reject request" }).click();
+    await review(a).waitFor({ state: "hidden" });
+    await heard(a, "Request from Codex rejected. The assistant can ask again later.");
+    await fixture(b, () => window.pairFixture.poll());
+    await notice(b, "Codex").waitFor({ state: "hidden" });
+    assert.equal(await notices(b).count(), 0);
+    await quiet(b);
+    assert.deepEqual((await calls(b, "mcp_clients_reject")).map(c => c.requestId), ["w1"]);
+    console.log("Assistant request windows passed · shown in every window, announced once where the operator is, dismissal and decision cleared everywhere.");
+  } finally { await context.close(); }
 }
 
 export async function verifyAssistantRequestReview(browser, origin, watch) {
