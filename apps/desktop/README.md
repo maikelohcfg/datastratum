@@ -234,7 +234,7 @@ On macOS, the following runs the built application bundle.
 pnpm desktop:smoke target/release/bundle/macos/DataStratum.app/Contents/MacOS/datastratum-desktop
 ```
 
-The native workflow tests the package contents. It runs the binary extracted from the Debian package under Xvfb, mounts the macOS disk image and launches its app, and runs the installed Windows binary after a silent NSIS installation. Each job records its environment and uploads the tested package. These are development artifacts. Release signing, notarization and clean-machine certification belong to the release milestones.
+The native workflow tests the package contents. It runs the binary extracted from the Debian package under Xvfb, mounts the macOS disk image and launches its app, and runs the installed Windows binary after a silent NSIS installation. Each job records its environment and uploads the tested package. These are development artifacts. Release signing, notarization and clean-machine runs are still open; see the [roadmap](../../ROADMAP.md).
 
 The TLS fixture can also launch the normal packaged executable, confirm an actual table rendered for its restricted reader and inspect the private journal afterwards. Run it against the executable inside the mounted macOS DMG or inside the extracted Linux package. For example, a local macOS app bundle can be exercised with the following commands.
 

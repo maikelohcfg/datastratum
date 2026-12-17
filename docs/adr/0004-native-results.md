@@ -1,6 +1,6 @@
 # ADR-004–007 · Native values, bounded pages and session ownership
 
-**Status** Provisional driver interfaces implemented for the POC. **Owner** Coordinating engineer.
+**Status** Adopted. The driver interfaces are provisional until 1.0.
 
 PostgreSQL SQL results, MongoDB documents and Redis/Valkey keys need distinct representations. PostgreSQL columns retain native type names. Exact decimals, wide integers and temporal values use strings tagged with a type. Unsupported binary codecs retain their native bytes. BSON documents carry original bytes and an Extended JSON projection. Key names and hash data may be binary and TTL has distinct missing, persistent and expiring cases. Rust generates the TypeScript representation checked in under `packages/contracts`.
 

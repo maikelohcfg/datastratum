@@ -1,6 +1,6 @@
 # ADR-001–003 · Local desktop and shared core
 
-**Status** Adopted for the POC. **Owner** Coordinating engineer.
+**Status** Adopted.
 
 Users connect to databases from their own machines. A desktop-owned native process can keep credentials and database sockets outside the WebView and serve interactive approvals locally. The CLI will call the same Rust application services with its own explicit lifecycle. An external MCP executable will pair with a running desktop over authenticated local IPC.
 

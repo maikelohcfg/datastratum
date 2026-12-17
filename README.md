@@ -142,7 +142,7 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 - [Roadmap](ROADMAP.md)
 - [Architecture overview](docs/architecture.md) and [driver development guide](docs/driver-development.md)
 - [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
-- [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
+- [Platforms, performance and the ten release scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](examples/workspaces/ecommerce-jobs/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
 - [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
 - [Design guidelines](docs/design-guidelines.md) and [brand](docs/brand.md)

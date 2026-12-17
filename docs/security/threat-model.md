@@ -10,7 +10,7 @@ DataStratum’s trusted native process owns credential references and database s
 | Saved profile to live session | Recheck the saved revision when connecting, reading the current target and paging metadata. If another window changes it, close that session and require the user to reopen a profile. |
 | Database to display | Preserve exact types, page results by row and bytes, show native text as inert content. Test large single cells and wide rows. |
 | Workspace and plugins | Explicitly resolve local references and user trust before execution. Use versioned definitions and private local storage. Native executable plugins require explicit trust. |
-| AI and MCP | Use restricted, separate sessions, expiring per-client grants and exact single-use approvals. Return bounded, authorized data. Check stale approvals, denial, and restart behavior in M5. |
-| Supply chain and release | Pin dependencies and CI actions, audit licenses and advisories, and capture checksums for the signed build validated in M7. |
+| AI and MCP | Use restricted, separate sessions, expiring per-client grants and exact single-use approvals. Return bounded, authorized data. Test stale approvals, denial and restart behavior. |
+| Supply chain and release | Pin dependencies and CI actions, audit licenses and advisories, and record checksums for every tested installer. Signed builds are not produced yet. |
 
-Store only redacted operation metadata in routine diagnostics. Treat SQL, parameter values, database rows and connection URIs as sensitive. The milestone evidence records which controls have been exercised so far.
+Store only redacted operation metadata in routine diagnostics. Treat SQL, parameter values, database rows and connection URIs as sensitive. The [verification guide](../verification/README.md) records which controls have been exercised so far.

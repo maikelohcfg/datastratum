@@ -55,7 +55,7 @@ With GNOME Keyring, D-Bus, `gdbus` and Python available in a disposable Linux ac
 cargo test --locked -p datastratum-credentials --test lifecycle isolated_secret_service_access -- --ignored --exact
 ```
 
-### M1 evidence, November 25, 2026
+### Results, November 25, 2026
 
 | Environment | Observed result |
 | --- | --- |

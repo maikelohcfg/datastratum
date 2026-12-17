@@ -1,6 +1,6 @@
 # ADR-022 · Sessions, transactions and open connections
 
-**Status** Implemented in the desktop. Extends the session ownership in [ADR-004–007](0004-native-results.md) to several open connections. **Owner** Coordinating engineer.
+**Status** Implemented in the desktop. Extends the session ownership in [ADR-004–007](0004-native-results.md) to several open connections.
 
 The desktop window can hold several database connections at once, in any mix of engines and including two profiles of the same engine. Each open connection lives in its own native workspace. A workspace owns one connection's state machine (PostgreSQL from a saved profile or the launcher, MySQL or MariaDB, Redis or Valkey, SQLite, DuckDB or local analytics) and its own MongoDB browser. Rust keeps an ordered registry of up to 32 workspaces and always keeps one, so the window has a place to connect. Rust issues each workspace key as a random UUID. The key is not derived from a profile or a session. [Registry](../../apps/desktop/src-tauri/src/workspaces.rs)
 
