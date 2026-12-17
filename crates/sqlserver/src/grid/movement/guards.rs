@@ -71,8 +71,7 @@ pub(super) fn references_statement(id: i32) -> String {
 
 pub(super) fn facts_statement(id: i32, address: &str) -> String {
     format!(
-        "SELECT CONVERT(int,HAS_PERMS_BY_NAME(NULL,'DATABASE','VIEW DEFINITION')),
-                CONVERT(int,HAS_PERMS_BY_NAME(NULL,'DATABASE','ALTER ANY SECURITY POLICY')),
+        "SELECT CONVERT(int,CASE WHEN IS_SRVROLEMEMBER('sysadmin')=1 OR USER_NAME()=N'dbo' THEN 1 ELSE 0 END),
                 CONVERT(int,HAS_PERMS_BY_NAME(N'{}','OBJECT','VIEW DEFINITION')),
                 CONVERT(bit,CASE WHEN EXISTS(SELECT 1 FROM sys.triggers WHERE parent_id={id}) THEN 1 ELSE 0 END),
                 (SELECT TOP (1) CONVERT(nvarchar(260),QUOTENAME(OBJECT_SCHEMA_NAME(p.object_id))+N'.'+QUOTENAME(p.name))
@@ -129,7 +128,9 @@ pub(super) fn update_references(rows: &[Row]) -> Result<Vec<MovementUpdateRefere
 
 /// The permission and existence facts. Any other shape is an error, never
 /// a pass.
-pub(super) fn facts(rows: &[Row]) -> Result<(bool, bool, bool, bool, Option<String>), Error> {
+/// Whether the session is sysadmin or dbo, whether it has VIEW DEFINITION
+/// on the table, whether the table has triggers, and its row filter.
+pub(super) fn facts(rows: &[Row]) -> Result<(bool, bool, bool, Option<String>), Error> {
     let [row] = rows else {
         return Err(Error::new(Kind::TargetChanged));
     };
@@ -140,16 +141,19 @@ pub(super) fn facts(rows: &[Row]) -> Result<(bool, bool, bool, bool, Option<Stri
         Some(Value::Null) => Ok(false),
         _ => Err(Error::new(Kind::UnsupportedType)),
     };
-    let triggers = match row.get(3) {
+    let triggers = match row.get(2) {
         Some(Value::Bool(value)) => *value,
         _ => return Err(Error::new(Kind::UnsupportedType)),
     };
-    let filter = match row.get(4) {
+    let filter = match row.get(3) {
         Some(Value::Null) => None,
         Some(Value::Text(policy)) => Some(policy.clone()),
         _ => return Err(Error::new(Kind::UnsupportedType)),
     };
-    Ok((flag(0)?, flag(1)?, flag(2)?, triggers, filter))
+    if row.len() != 4 {
+        return Err(Error::new(Kind::UnsupportedType));
+    }
+    Ok((flag(0)?, flag(1)?, triggers, filter))
 }
 
 impl Session {
@@ -160,16 +164,17 @@ impl Session {
         let rows = self
             .movement_rows(&facts_statement(id, &table.address()), 1)
             .await?;
-        let (database_definition, policy_admin, table_definition, triggers, row_filter) =
-            facts(&rows)?;
+        let (privileged, table_definition, triggers, row_filter) = facts(&rows)?;
         let update_references = update_references(
             &self
                 .movement_rows(&references_statement(id), REFERENCE_ROWS)
                 .await?,
         )?;
         // A foreign key is listed only to logins with a permission on its own
-        // table. VIEW DEFINITION on the database proves that none is hidden.
-        let unlisted_reference_columns = if database_definition {
+        // table. A DENY on a schema hides its rows even from a login with
+        // VIEW DEFINITION on the database, so only sysadmin and dbo, whom no
+        // DENY applies to, prove that none is hidden.
+        let unlisted_reference_columns = if privileged {
             Vec::new()
         } else {
             self.movement_rows(&unique_columns_statement(id), UNIQUE_COLUMNS)
@@ -182,11 +187,12 @@ impl Session {
             update_references,
             unlisted_reference_columns,
             triggers,
-            triggers_visible: table_definition || database_definition,
+            // HAS_PERMS_BY_NAME on the table already counts a database-level
+            // GRANT and also any DENY on the table or its schema.
+            triggers_visible: table_definition,
             row_filter,
-            // sys.security_policies lists every policy to logins with ALTER ANY
-            // SECURITY POLICY or VIEW DEFINITION on the database.
-            policies_visible: policy_admin || database_definition,
+            // A DENY on a schema can hide its policies, as for foreign keys.
+            policies_visible: privileged,
         })
     }
 }
@@ -272,14 +278,13 @@ mod tests {
         let int = |value: &str| Value::Int64(value.into());
         let ok = vec![vec![
             int("1"),
-            int("0"),
             Value::Null,
             Value::Bool(true),
             text("[rls].[tenants]"),
         ]];
         assert_eq!(
             facts(&ok).unwrap(),
-            (true, false, false, true, Some("[rls].[tenants]".into()))
+            (true, false, true, Some("[rls].[tenants]".into()))
         );
         assert!(facts(&[]).is_err());
         assert!(facts(&[ok[0].clone(), ok[0].clone()]).is_err());
@@ -287,10 +292,13 @@ mod tests {
         odd[0] = int("2");
         assert!(facts(&[odd]).is_err());
         let mut odd = ok[0].clone();
-        odd[3] = Value::Null;
+        odd[2] = Value::Null;
         assert!(facts(&[odd]).is_err());
         let mut odd = ok[0].clone();
-        odd[4] = int("1");
+        odd[3] = int("1");
+        assert!(facts(&[odd]).is_err());
+        let mut odd = ok[0].clone();
+        odd.push(int("1"));
         assert!(facts(&[odd]).is_err());
     }
 
@@ -298,6 +306,7 @@ mod tests {
     fn statements_use_documented_catalog_views_and_filter_predicates() {
         let facts = facts_statement(42, "[dbo].[O'Hare]");
         assert!(facts.contains("N'[dbo].[O''Hare]'"));
+        assert!(facts.contains("IS_SRVROLEMEMBER('sysadmin')=1 OR USER_NAME()=N'dbo'"));
         assert!(facts.contains("sys.security_predicates"));
         assert!(facts.contains("sp.predicate_type=0 AND p.is_enabled=1"));
         assert!(facts.contains("sys.triggers WHERE parent_id=42"));

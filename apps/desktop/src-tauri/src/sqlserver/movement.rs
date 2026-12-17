@@ -50,7 +50,7 @@ fn mode_blocker(blocker: Option<&str>, mode: MovementWriteMode) -> Option<String
 fn source_notice(guards: &MovementGuards, target: &DiagramObjectRef) -> Option<String> {
     (!guards.policies_visible).then(|| {
         format!(
-            "This login cannot see SQL Server security policies, so DataStratum cannot tell whether row-level security hides rows of {}.{} from it. A login with VIEW DEFINITION on the database or ALTER ANY SECURITY POLICY can check this.",
+            "This login cannot see SQL Server security policies, so DataStratum cannot tell whether row-level security hides rows of {}.{} from it. Only a sysadmin or the database owner (dbo) can check this, because a DENY on a schema can hide its policies from other logins.",
             target.schema, target.name
         )
     })
@@ -319,7 +319,7 @@ impl Adapter {
                         columns: reference.columns.clone(),
                     })
                     .chain((!guards.unlisted_reference_columns.is_empty()).then(|| UpdateReference {
-                        through: "foreign keys in tables this login cannot see. A login with VIEW DEFINITION on the database can list them".into(),
+                        through: "foreign keys in tables this login may not see. Only a sysadmin or the database owner (dbo) is sure to see them all, because a DENY on a schema hides its tables from other logins".into(),
                         columns: guards.unlisted_reference_columns.clone(),
                     }))
                     .collect(),

@@ -15,7 +15,7 @@ Transfers now refuse writes that would silently change other tables or miss rows
 - PostgreSQL table identity survives server restarts. Large PostgreSQL tables are read in bounded fetches.
 - Receipts with an unknown outcome are never pruned.
 
-**The SQL Server checks have not yet run on a real server.** [SQL Server transfer guards](crates/sqlserver/README.md#transfer-guards)
+On SQL Server, only a sysadmin or the database owner counts as seeing every foreign key and security policy, because a DENY on a schema hides them from other logins. **The SQL Server checks have not yet run on a real server.** [SQL Server transfer guards](crates/sqlserver/README.md#transfer-guards)
 
 One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
 

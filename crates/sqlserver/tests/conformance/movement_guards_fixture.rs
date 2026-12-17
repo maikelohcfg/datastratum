@@ -52,6 +52,12 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
         format!("GRANT SELECT, INSERT, UPDATE ON {schema}.parent TO {user}"),
         format!("GRANT SELECT, INSERT, UPDATE ON {schema}.audited TO {user}"),
         format!("GRANT SELECT ON {schema}.tenants TO {user}"),
+        // VIEW DEFINITION on the database, but denied on this schema.
+        format!("CREATE USER {user}_denied WITHOUT LOGIN"),
+        format!("GRANT VIEW DEFINITION TO {user}_denied"),
+        format!("DENY VIEW DEFINITION ON SCHEMA::{schema} TO {user}_denied"),
+        format!("GRANT SELECT, INSERT, UPDATE ON {schema}.parent TO {user}_denied"),
+        format!("GRANT SELECT, INSERT, UPDATE ON {schema}.audited TO {user}_denied"),
     ] {
         run(&mut owner, &statement).await;
     }
@@ -131,8 +137,24 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
     let tenants_limited = tenants_limited.unwrap();
     assert!(!tenants_limited.policies_visible);
 
+    // A DENY on the schema overrides the database-level grant. Only sysadmin
+    // and dbo count as seeing everything.
+    run(&mut owner, &format!("EXECUTE AS USER = '{user}_denied'")).await;
+    let denied = owner.movement_guards(&parent).await;
+    let audited_denied = owner.movement_guards(&audited).await;
+    run(&mut owner, "REVERT").await;
+    let denied = denied.unwrap();
+    assert!(
+        denied
+            .unlisted_reference_columns
+            .contains(&"code".to_owned())
+    );
+    assert!(!denied.triggers_visible && !denied.policies_visible);
+    assert!(!audited_denied.unwrap().triggers_visible);
+
     for statement in [
         format!("DROP USER {user}"),
+        format!("DROP USER {user}_denied"),
         format!("DROP SECURITY POLICY {schema}.tenant_filter"),
         format!("DROP FUNCTION {schema}.own_tenant"),
         format!(
