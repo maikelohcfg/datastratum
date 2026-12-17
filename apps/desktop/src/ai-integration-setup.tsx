@@ -3,6 +3,7 @@ import {invoke} from "./native";
 import type {McpSetupPreview, McpClientsState} from "../../../packages/contracts/src/index";
 import {assistants, bridgeConfig, setupInstructions, type Assistant} from "./ai-integration-setup-config";
 import {text} from "./mcp-grant-review";
+import {clock} from "./ai-pairing-requests";
 
 export function CopyBlock({value, label, primary=false}: {value:string; label:string; primary?:boolean}) {
   const block = useRef<HTMLPreElement>(null);
@@ -82,7 +83,7 @@ export function AssistantSetup({view, selectRequest, busy}: {view:McpClientsStat
           <p>Then one request appears in this window. Choose Review request, and a DataStratum window opened by the assistant shows a six-digit code. Type the code here, never in chat. Only confirm a request you started. Pairing grants no database access.</p>
           {!view.pending.length && <p className="ai-wait" role="status">No pairing request yet. Ask your assistant to use DataStratum.</p>}
           {!!view.pending.length && <ul className="ai-pending-list" aria-label="Pairing requests">{view.pending.map(req=><li key={req.id}><button className="ai-pending" disabled={busy} onClick={()=>selectRequest(req.id)}>
-            Review request · <bdi>{text(req.label)}</bdi> · Session key …{text(req.keyFingerprint.slice(-6))} · {req.remainingSeconds}s left</button></li>)}</ul>}
+            Review request · <bdi>{text(req.label)}</bdi> · Session key …{text(req.keyFingerprint.slice(-6))} · Ends in {clock(req.remainingSeconds)}</button></li>)}</ul>}
           <details><summary>No code appeared?</summary>
             <p>Check that the server is enabled and uses the local command above. Choose Review request again to ask for the code. If the request expired, ask the assistant to use DataStratum again.</p>
           </details>

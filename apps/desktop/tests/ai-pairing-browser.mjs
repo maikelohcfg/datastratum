@@ -126,6 +126,8 @@ export async function verifyAssistantRequestNotices(browser, origin, watch) {
     const box = await notices(p).boundingBox(), work = await p.locator(".sql-document:visible").boundingBox();
     assert(work.y + work.height <= box.y + 1, "the notice must sit below the work area, not over it");
     assert(box.y + box.height <= 780 + 1);
+    const solo = await p.locator(".workbench > .rail").boundingBox(), words = await notice(p, "Codex").locator("p").boundingBox();
+    assert(words.x >= solo.x + solo.width, "the rail continues beside the notice");
 
     // A retry of the same request neither duplicates nor re-announces it.
     await fixture(p, () => { window.pairFixture.request("r1", "Codex"); window.pairFixture.poll(); });

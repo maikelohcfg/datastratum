@@ -2,15 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { McpClient } from "../../../packages/contracts/src/index";
 import { mcpNative } from "./mcp-clients-native";
 import { catalogText } from "./catalog-identifier";
-import { groupKey, outcomeMessage, type PairingOutcomeKind, type PairingRequest } from "./ai-pairing-requests";
+import { clock, groupKey, outcomeMessage, type PairingOutcomeKind, type PairingRequest } from "./ai-pairing-requests";
 
 const text = (value: string) => catalogText(value).text;
 const mismatch = /^The code did not match\. ([0-9]+) attempts? remains?\.$/;
-
-function clock(seconds: number) {
-  const s = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 // Count down locally from the last value the host reported for this key.
 function useCountdown(key: string, seconds: number | null) {

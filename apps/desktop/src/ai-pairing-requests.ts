@@ -101,3 +101,9 @@ export function usePairingRequests(inbox: McpInbox | undefined, reviewing: boole
   }, [inbox, reviewing, read]);
   return { requests, clients, read };
 }
+
+// Minutes and seconds, as the review shows its limits.
+export function clock(seconds: number) {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}

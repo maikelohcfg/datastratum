@@ -4,6 +4,7 @@ import {text} from "./mcp-grant-review";
 import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
+import {clock} from "./ai-pairing-requests";
 import {ActiveSessions, AssistantCard, DatabaseGrants, assistantsFrom, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
@@ -55,7 +56,7 @@ type Props = {
 export function PairingList({state,busy,pair}:Pick<Props,"state"|"busy"|"pair">) {
   return <>{[...state.pending].sort((a,b)=>a.sequence-b.sequence).map(p=><div className="ai-request" key={p.id}>
     <div><strong><bdi>{text(p.label)}</bdi></strong><p>Requesting access to DataStratum · Pairing</p>
-      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.phase==="codeShown" ? "Code shown" : "Waiting for review"}{p.dismissed ? " · Notice dismissed" : ""} · Ends in {p.remainingSeconds}s</small></div>
+      <small>Session key …{text(p.keyFingerprint.slice(-6))} · {p.phase==="codeShown" ? "Code shown" : "Waiting for review"}{p.dismissed ? " · Notice dismissed" : ""} · Ends in {clock(p.remainingSeconds)}</small></div>
     <button disabled={busy || p.remainingSeconds<=0} onClick={()=>pair(p.id)}>Review request</button>
   </div>)}</>;
 }
@@ -99,7 +100,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
         <header><h2>Installed assistants · {assistants.length}</h2><p>Assistants that have connected to DataStratum on this computer.</p></header>
         {assistants.map(a=><AssistantCard key={a.key} assistant={a} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
         {!assistants.length && <div className="mcp-section"><h3>Connect your first assistant</h3>
-          <p>Ask your assistant to explain a schema, investigate a slow query or prepare a draft for review. Connect it first. When it asks for data, DataStratum shows one request here and in the window.</p>
+          <p>Connect an assistant, then ask it to explain a schema, investigate a slow query or prepare a draft for review. When it asks for data, DataStratum shows its request here and at the bottom of the window.</p>
           <button onClick={connect} disabled={busy}>See setup instructions</button></div>}
       </nav>
       <ActiveSessions state={state} busy={busy} manage={manage} status={status}/>

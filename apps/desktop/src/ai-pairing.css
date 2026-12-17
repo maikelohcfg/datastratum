@@ -17,7 +17,26 @@
 .ai-request-notice .mcp-primary { background: var(--dark-action-fill, var(--action)); border-color: var(--action); color: white; }
 .ai-request-notice[data-outcome=true] p { color: var(--sub); }
 
-.ai-pairing-review { box-sizing: border-box; width: min(520px, 94vw); max-width: 94vw; max-height: 92vh; overflow: auto; background: var(--paper); }
+/* The review opens over any window, before AI integrations has loaded its
+   styles, so it carries its own. */
+.ai-pairing-review {
+  box-sizing: border-box; width: min(520px, 94vw); max-width: 94vw; max-height: 92vh; overflow: auto;
+  padding: 18px 20px 16px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 12px 32px #0b162a33;
+}
+.ai-pairing-review::backdrop { background: #182b464a; }
+.ai-pairing-review * { box-sizing: border-box; }
+.ai-pairing-review h2 { margin: 0 0 6px; font-size: 17px; }
+.ai-pairing-review p { font-size: 12px; line-height: 1.5; color: var(--sub); }
+.ai-pairing-review button {
+  border: 1px solid var(--line); background: var(--paper); color: var(--sub); border-radius: 4px;
+  font-size: 12px; font-weight: 600; padding: 6px 12px; cursor: pointer;
+}
+.ai-pairing-review button:enabled:hover { background: var(--tint); border-color: var(--rule); color: var(--emphasis, var(--ink)); }
+.ai-pairing-review .mcp-primary { background: var(--dark-action-fill, var(--action)); border-color: var(--action); color: white; }
+.ai-pairing-review .mcp-primary:enabled:hover { background: var(--dark-action-fill, var(--action)); border-color: var(--action); color: white; filter: brightness(.93); }
+.ai-pairing-review button:disabled { opacity: .55; cursor: default; }
+.ai-pairing-review :focus-visible, .ai-request-notice button:focus-visible { outline: 2px solid var(--rule); outline-offset: 2px; }
 .ai-pairing-review form { display: grid; gap: 8px; }
 .ai-pairing-review p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .ai-pairing-choice { display: grid; gap: 4px; margin: 6px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; font-size: 12px; }
@@ -33,8 +52,10 @@
 .ai-pairing-note { padding: 6px 8px; background: var(--side); border-radius: 4px; }
 .ai-pairing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
 .ai-pairing-spacer { flex: 1 1 auto; }
-.ai-pairing-review .ai-reject { color: var(--error, #b42318); border-color: currentColor; background: var(--paper); }
-.ai-pairing-review .text-action { padding: 0; border: 0; background: none; color: var(--action); text-decoration: underline; font-weight: 600; cursor: pointer; }
-/* In a connection window the navigation rail runs the full height. Continue it beside the notice. */
-#root:has(> .connection-shell) > .ai-request-notices { border-inline-start: 64px solid var(--rail); }
+.ai-pairing-review .ai-reject, .ai-pairing-review .ai-reject:enabled:hover { color: var(--dark-rose-text, #8d3445); border-color: var(--dark-rose-edge, #e3bdc4); background: var(--paper); }
+.ai-pairing-review .ai-reject:enabled:hover { background: var(--dark-rose-surface, #fcf0f1); }
+.ai-pairing-review .text-action, .ai-pairing-review .text-action:enabled:hover { padding: 0; border: 0; background: none; color: var(--action); text-decoration: underline; font-weight: 600; cursor: pointer; }
+/* The navigation rail runs the full height of the window. Continue it beside the notice. */
+#root:has(> .workbench, > .connection-shell) > .ai-request-notices { border-inline-start: 64px solid var(--rail); }
+@media (max-width: 850px) { #root:has(> .workbench) > .ai-request-notices { border-inline-start-width: 51px; } }
 @media (max-width: 760px) { #root:has(> .connection-shell) > .ai-request-notices { border-inline-start-width: 51px; } }
