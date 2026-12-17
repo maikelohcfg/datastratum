@@ -10,18 +10,8 @@ fn peer(n: u8, independent: Option<u8>) -> Peer {
     }
 }
 fn pair(r: &mut Registry, c: &Clock, now: Now, p: &Peer) -> (String, String) {
-    let Pairing::Code(code) = r.opened(c, now, p).unwrap() else {
-        panic!("fresh request required")
-    };
-    let id = r
-        .pairs
-        .values()
-        .find(|s| s.session == p.session)
-        .unwrap()
-        .view
-        .id
-        .clone();
-    (id, code)
+    assert!(matches!(r.opened(c, now, p).unwrap(), Pairing::Unpaired));
+    r.test_code(c, now, &p.session)
 }
 #[test]
 fn one_time_codes_are_session_bound_and_expire() {
@@ -58,6 +48,182 @@ fn one_time_codes_are_session_bound_and_expire() {
             .unwrap()
             .iter()
             .all(|s| !s.contains(&correct) && !s.contains("Same test label"))
+    );
+}
+fn labelled(n: u8, label: &str) -> Peer {
+    Peer {
+        label: label.into(),
+        ..peer(n, None)
+    }
+}
+fn later(now: Now, seconds: u64) -> Now {
+    Now {
+        wall: now.wall + seconds * 1000,
+        ticks: now.ticks + seconds * 1000,
+    }
+}
+fn notices(r: &mut Registry, session: &str) -> Vec<String> {
+    std::iter::from_fn(|| r.pairing_notice(session))
+        .map(|n| match n {
+            Notice::Show(code) => {
+                assert_eq!(code.len(), 6);
+                "show".into()
+            }
+            Notice::Hide => "hide".into(),
+            Notice::Approved => "approved".into(),
+            Notice::Ended(reason) => reason,
+        })
+        .collect()
+}
+#[test]
+fn opening_a_session_never_creates_a_request_or_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    for n in 1..=10 {
+        assert!(matches!(
+            r.opened(&c, now, &peer(n, None)).unwrap(),
+            Pairing::Unpaired
+        ));
+    }
+    assert!(r.pairs.is_empty());
+    assert!(r.pending_views(&c, now).is_empty());
+    assert!(notices(&mut r, &peer(1, None).session).is_empty());
+    // Requests are idempotent per session and carry no code until review.
+    let session = peer(1, None).session;
+    for _ in 0..5 {
+        r.request_pairing(&c, now, &session).unwrap().unwrap();
+    }
+    assert_eq!(r.pairs.len(), 1);
+    assert!(notices(&mut r, &session).is_empty());
+    let view = &r.pending_views(&c, now)[0];
+    assert_eq!(view.phase, "waiting");
+    assert_eq!(view.code_remaining_seconds, None);
+    assert_eq!(view.attempts_left, 0);
+    assert_eq!(view.remaining_seconds, 600);
+    let id = view.id.clone();
+    assert!(r.confirm(&id, "000000").is_err(), "no code before review");
+    r.dismiss_pair(&id).unwrap();
+    assert!(r.pending_views(&c, now)[0].dismissed);
+    r.review_pair(&c, now, &id).unwrap();
+    let code = r.pairs[&id].shown.as_ref().unwrap().code.clone();
+    assert_eq!(notices(&mut r, &session), ["show"]);
+    assert!(notices(&mut r, &session).is_empty(), "shown once");
+    // The renderer payload and activity never contain the code.
+    let views = serde_json::to_string(&r.pending_views(&c, now)).unwrap();
+    assert!(!views.contains(&code));
+    assert!(
+        r.store
+            .activity()
+            .unwrap()
+            .iter()
+            .all(|a| !a.contains(&code))
+    );
+    // The shown code expires after 90 seconds; the request stays.
+    r.prune(&c, later(now, 90)).unwrap();
+    assert_eq!(notices(&mut r, &session), ["hide"]);
+    assert!(r.confirm(&id, &code).is_err());
+    assert_eq!(r.pending_views(&c, later(now, 90))[0].phase, "waiting");
+    // A fresh review gives three new attempts; exhaustion ends the request.
+    r.review_pair(&c, later(now, 91), &id).unwrap();
+    assert_eq!(notices(&mut r, &session), ["show"]);
+    for _ in 0..3 {
+        assert!(r.confirm(&id, "invalid").is_err());
+    }
+    assert!(r.pairs.is_empty());
+    assert_eq!(notices(&mut r, &session), ["attempts_exhausted"]);
+    // An unreviewed request ends after ten minutes.
+    r.request_pairing(&c, now, &session).unwrap().unwrap();
+    r.prune(&c, later(now, 600)).unwrap();
+    assert!(r.pairs.is_empty());
+    assert_eq!(notices(&mut r, &session), ["expired"]);
+    // Each process may start three requests in its lifetime.
+    r.request_pairing(&c, now, &session).unwrap().unwrap();
+    r.prune(&c, later(now, 600)).unwrap();
+    assert_eq!(notices(&mut r, &session), ["expired"]);
+    assert_eq!(
+        r.request_pairing(&c, now, &session).unwrap(),
+        Err("request_limit")
+    );
+    // Approval reaches only its own session.
+    let other = peer(2, None).session;
+    let (id, code) = r.test_code(&c, now, &other);
+    assert_eq!(notices(&mut r, &other), ["show"]);
+    r.confirm(&id, &code).unwrap();
+    assert_eq!(notices(&mut r, &other), ["approved"]);
+    assert!(notices(&mut r, &session).is_empty());
+    assert!(r.paired(&id).is_ok());
+}
+#[test]
+fn rejection_and_flooding_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    for n in 1..=20 {
+        r.opened(&c, now, &labelled(n, &format!("Loop {n}")))
+            .unwrap();
+    }
+    for n in 1..=16 {
+        r.request_pairing(&c, now, &peer(n, None).session)
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        r.request_pairing(&c, now, &peer(17, None).session).unwrap(),
+        Err("pairing_limit")
+    );
+    // Rejecting one leaves the others pending and independent.
+    let first = peer(1, None).session;
+    let id = r
+        .pairs
+        .values()
+        .find(|p| p.session == first)
+        .unwrap()
+        .view
+        .id
+        .clone();
+    r.reject_pair(&c, now, &id, "Pairing rejected").unwrap();
+    assert_eq!(notices(&mut r, &first), ["rejected"]);
+    assert_eq!(r.pairs.len(), 15);
+    assert_eq!(
+        r.request_pairing(&c, now, &first).unwrap(),
+        Err("authorization_rejected")
+    );
+    // Closing another session ends only its own request.
+    r.close(&peer(2, None).session).unwrap();
+    assert_eq!(r.pairs.len(), 14);
+    // Same label in a new process waits one minute after a rejection.
+    r.opened(&c, now, &labelled(30, "Loop 1")).unwrap();
+    let copy = peer(30, None).session;
+    assert_eq!(
+        r.request_pairing(&c, now, &copy).unwrap(),
+        Err("recently_rejected")
+    );
+    r.prune(&c, later(now, 59)).unwrap();
+    assert_eq!(
+        r.request_pairing(&c, later(now, 59), &copy).unwrap(),
+        Err("recently_rejected")
+    );
+    r.prune(&c, later(now, 60)).unwrap();
+    r.request_pairing(&c, later(now, 60), &copy)
+        .unwrap()
+        .unwrap();
+    // Requests sharing a label share a group but each has its own decision.
+    r.opened(&c, now, &labelled(31, "Loop 1")).unwrap();
+    r.request_pairing(&c, later(now, 60), &peer(31, None).session)
+        .unwrap()
+        .unwrap();
+    let views = r.pending_views(&c, later(now, 60));
+    let same: Vec<_> = views.iter().filter(|v| v.label == "Loop 1").collect();
+    assert_eq!(same.len(), 2);
+    assert_eq!(same[0].group, same[1].group);
+    assert_ne!(same[0].id, same[1].id);
+    assert!(same[0].sequence < same[1].sequence);
+    assert_ne!(
+        views.iter().find(|v| v.label == "Loop 3").unwrap().group,
+        same[0].group
     );
 }
 fn grant(clock: &Clock, now: Now) -> Grant {
@@ -157,7 +323,7 @@ fn public_registration_resumes_only_verified_key_with_original_expiry() {
     for other in [peer(3, None), peer(4, Some(43))] {
         assert!(matches!(
             r.opened(&c, now, &other).unwrap(),
-            Pairing::Code(_)
+            Pairing::Unpaired
         ));
         assert!(r.admitted(&other.session).is_err());
     }
@@ -178,7 +344,7 @@ fn public_registration_resumes_only_verified_key_with_original_expiry() {
     assert!(r.store.load().unwrap().is_empty());
     assert!(matches!(
         r.opened(&c, now, &peer(5, Some(42))).unwrap(),
-        Pairing::Code(_)
+        Pairing::Unpaired
     ));
 }
 #[test]

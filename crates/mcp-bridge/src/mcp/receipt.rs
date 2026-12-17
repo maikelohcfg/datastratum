@@ -44,13 +44,12 @@ impl<T: Transport<RoleServer, Error = io::Error>> Transport<RoleServer> for Outp
             // Reserve the authenticated IPC stream before publishing the response.
             // A client may issue its next tool call immediately on seeing the newline.
             let mut state = state.lock().await;
-            let State::Ready(mut client, child) = std::mem::replace(&mut *state, State::Closed)
-            else {
+            let State::Ready(mut client) = std::mem::replace(&mut *state, State::Closed) else {
                 return Err(io::ErrorKind::NotConnected.into());
             };
             tokio::time::timeout(std::time::Duration::from_secs(15), sent).await??;
             if client.confirm_stdout(receipt).await.is_ok() {
-                *state = State::Ready(client, child);
+                *state = State::Ready(client);
             }
             Ok(())
         }

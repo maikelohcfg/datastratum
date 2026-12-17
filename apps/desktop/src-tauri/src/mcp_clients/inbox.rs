@@ -93,5 +93,9 @@ pub(crate) fn mcp_inbox(
     state: tauri::State<'_, McpClients>,
     caller: WindowOwner,
 ) -> Result<McpInbox> {
-    state.access(|r, _| Ok(r.inbox(caller.label())))
+    state.access(|r, now| {
+        let mut inbox = r.inbox(caller.label());
+        inbox.pairing = r.pending_views(&state.clock, now);
+        Ok(inbox)
+    })
 }

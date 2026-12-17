@@ -213,7 +213,8 @@ impl<R: Runtime> Broker for Host<R> {
         self.0
             .state::<McpClients>()
             .access(|r, _| {
-                if r.pairs.values().any(|p| p.session == session)
+                if r.unpaired.contains_key(session)
+                    || r.pairs.values().any(|p| p.session == session)
                     || r.sessions
                         .get(session)
                         .and_then(|id| r.clients.get(id))
@@ -228,6 +229,24 @@ impl<R: Runtime> Broker for Host<R> {
                 }
             })
             .map_err(|_| Denial::new("session_ended"))
+    }
+    fn request_pairing(&self, session: &str) -> std::result::Result<(), Denial> {
+        let state = self.0.state::<McpClients>();
+        match state.access(|r, now| r.request_pairing(&state.clock, now, session)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(code)) => Err(Denial::new(code)),
+            Err(_) => Err(denied()),
+        }
+    }
+    fn pairing_signal(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        Some(self.0.state::<McpClients>().pairing.subscribe())
+    }
+    fn pairing_notice(&self, session: &str) -> Option<datastratum_mcp_bridge::Notice> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| Ok(r.pairing_notice(session)))
+            .ok()
+            .flatten()
     }
     fn closed(&self, session: &str) {
         let _ = self.0.state::<McpClients>().access(|r, _| r.close(session));
