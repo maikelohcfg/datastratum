@@ -135,6 +135,41 @@ async fn partition_clones_of_foreign_keys_are_listed_once_and_kept_per_reference
 
 #[tokio::test]
 #[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn foreign_keys_to_stored_generated_columns_are_reported_with_the_generated_column() {
+    with_schema(|schema| async move {
+        let mut owner = session().await;
+        // PostgreSQL accepts a unique stored generated column as a referenced
+        // key, and an update of `a` cascades through `b`.
+        for statement in [
+            "CREATE TABLE {s}.gp (id BIGINT PRIMARY KEY, a INT, b INT GENERATED ALWAYS AS (a*2) STORED UNIQUE)",
+            "CREATE TABLE {s}.gc (id BIGINT PRIMARY KEY, b2 INT CONSTRAINT gc_follows REFERENCES {s}.gp(b) ON UPDATE CASCADE)",
+            "INSERT INTO {s}.gp (id, a) VALUES (1, 1)",
+            "INSERT INTO {s}.gc VALUES (10, 2)",
+            "UPDATE {s}.gp SET a = 5",
+        ] {
+            rows(&mut owner, &statement.replace("{s}", &schema)).await;
+        }
+        let cascaded = rows(&mut owner, &format!("SELECT b2::text FROM {schema}.gc")).await;
+        assert_eq!(format!("{cascaded:?}"), format!("{:?}", [vec![datastratum_core::Value::Text("10".into())]]));
+        let mut reader = session().await;
+        let table = Table::describe(&mut reader, &schema, "gp").await.unwrap();
+        let generated = table
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.generated))
+            .collect::<Vec<_>>();
+        assert_eq!(generated, [("id", false), ("a", false), ("b", true)]);
+        let found = identity(&schema, "gp").await;
+        let [reference] = found.update_references.as_slice() else {
+            panic!("{:?}", found.update_references.len());
+        };
+        assert_eq!(reference.columns, ["b"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
 async fn movement_identity_uses_the_restart_stable_system_identifier() {
     with_schema(|schema| async move {
         let mut owner = session().await;

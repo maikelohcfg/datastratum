@@ -113,3 +113,64 @@ fn keyed_writes_refuse_columns_that_cascade_into_other_tables() {
             .is_err()
     );
 }
+
+#[test]
+fn keyed_writes_refuse_base_columns_of_a_referenced_generated_column() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("generated.db");
+    let db = Connection::open(&file).unwrap();
+    // SQLite accepts a stored generated column with a unique index as a
+    // parent key, and an update of `a` cascades through `b`.
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         CREATE TABLE gp(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER GENERATED ALWAYS AS (a*2) STORED UNIQUE, note TEXT);
+         CREATE TABLE gc(id INTEGER PRIMARY KEY, b2 INTEGER REFERENCES gp(b) ON UPDATE CASCADE);
+         INSERT INTO gp(id,a,note) VALUES (1,1,'old');
+         INSERT INTO gc VALUES (10,2);
+         UPDATE gp SET a=5 WHERE id=1;",
+    )
+    .unwrap();
+    let cascaded: i64 = db
+        .query_row("SELECT b2 FROM gc WHERE id=10", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(cascaded, 10);
+    let writer = Selection::capture(&file, &root.path().join("private"), Intent::Open)
+        .unwrap()
+        .open(Access::ReadWrite)
+        .unwrap()
+        .movement()
+        .unwrap();
+    let parent = writer
+        .inspect(&DiagramObjectRef::new("main", "gp"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent.update_references.len(), 1);
+    assert_eq!(parent.update_references[0].columns, ["b"]);
+    let id = ["id".to_owned()];
+    let row = vec![Value::Int64("1".into()), Value::Text("new".into())];
+    // Even a column that `b` does not use is refused: the rule cannot know
+    // which columns feed the expression.
+    for (mapped, mode) in [
+        (["id".to_owned(), "a".into()], MovementWriteMode::Upsert),
+        (
+            ["id".to_owned(), "note".into()],
+            MovementWriteMode::UpdateOnly,
+        ),
+    ] {
+        let error = writer
+            .write_keyed(&parent, &id, &mapped, std::slice::from_ref(&row), mode)
+            .err()
+            .unwrap();
+        assert!(error.contains("generated column \"b\""), "{error}");
+    }
+    let (outcome, _) = writer
+        .write_keyed(
+            &parent,
+            &id,
+            &["id".to_owned(), "note".into()],
+            &[vec![Value::Int64("2".into()), Value::Text("added".into())]],
+            MovementWriteMode::InsertMissing,
+        )
+        .unwrap();
+    assert!(matches!(outcome, Outcome::Committed));
+}

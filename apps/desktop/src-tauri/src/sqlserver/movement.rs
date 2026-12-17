@@ -264,6 +264,7 @@ impl Adapter {
                     writable: !column.generated && !column.identity,
                     updatable: column.updatable,
                     defaulted: column.has_default || column.identity,
+                    generated: column.generated,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

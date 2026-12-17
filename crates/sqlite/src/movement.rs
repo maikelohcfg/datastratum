@@ -143,19 +143,31 @@ impl Relation {
         ) {
             return None;
         }
+        // A referenced generated column, or one this relation does not list,
+        // can change when any assigned column changes.
+        let derived = |name: &String| {
+            self.columns
+                .iter()
+                .find(|column| &column.name == name)
+                .is_none_or(|column| column.generated)
+        };
         columns
             .iter()
             .filter(|name| !match_columns.contains(name))
             .find_map(|name| {
-                self.update_references
-                    .iter()
-                    .find(|reference| reference.columns.contains(name))
-                    .map(|reference| {
-                        format!(
+                self.update_references.iter().find_map(|reference| {
+                    if reference.columns.contains(name) {
+                        Some(format!(
                             "Updating SQLite column {name:?} would change rows in table {:?} through its foreign key (ON UPDATE {}).",
                             reference.table, reference.action
-                        )
-                    })
+                        ))
+                    } else {
+                        reference.columns.iter().find(|column| derived(column)).map(|generated| format!(
+                            "Updating SQLite column {name:?} could change the generated column {generated:?} and through it rows in table {:?} (ON UPDATE {}).",
+                            reference.table, reference.action
+                        ))
+                    }
+                })
             })
     }
 }

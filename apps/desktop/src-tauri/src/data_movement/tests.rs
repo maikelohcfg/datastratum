@@ -94,6 +94,7 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
                 writable: true,
                 updatable: true,
                 defaulted: false,
+                generated: false,
             }],
             primary_key: if primary { vec!["id".into()] } else { vec![] },
             unique_keys: vec![],
@@ -490,7 +491,9 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          INSERT INTO recovery_incoming VALUES ('ACME','Preserved'),('OTHER','Proposed'),('THIRD','New');
          CREATE TABLE recovery_archive(code TEXT NOT NULL PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
          CREATE TABLE cascade_source(id INTEGER NOT NULL PRIMARY KEY, code TEXT NOT NULL, note TEXT NOT NULL);
-         INSERT INTO cascade_source VALUES (1,'B','new');"
+         INSERT INTO cascade_source VALUES (1,'B','new');
+         CREATE TABLE generated_source(id INTEGER NOT NULL PRIMARY KEY, a INTEGER NOT NULL, note TEXT NOT NULL);
+         INSERT INTO generated_source VALUES (1,5,'new');"
     ).unwrap();
     Connection::open(&to).unwrap().execute_batch(
         "CREATE TABLE contacts(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL, picture BLOB);
@@ -512,7 +515,12 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
          CREATE TABLE cleared_child(id INTEGER NOT NULL PRIMARY KEY, parent_code TEXT REFERENCES cascade_parent(code) ON UPDATE SET NULL);
          INSERT INTO cascade_parent VALUES (1,'A','old');
          INSERT INTO cascade_child VALUES (10,'A');
-         INSERT INTO cleared_child VALUES (20,'A');"
+         INSERT INTO cleared_child VALUES (20,'A');
+         CREATE TABLE generated_parent(id INTEGER NOT NULL PRIMARY KEY, a INTEGER NOT NULL,
+           b INTEGER GENERATED ALWAYS AS (a*2) STORED UNIQUE, note TEXT);
+         CREATE TABLE generated_child(id INTEGER NOT NULL PRIMARY KEY, b2 INTEGER REFERENCES generated_parent(b) ON UPDATE CASCADE);
+         INSERT INTO generated_parent(id,a,note) VALUES (1,1,'old');
+         INSERT INTO generated_child VALUES (10,2);"
     ).unwrap();
 
     let shared = Shared::default();
@@ -704,6 +712,27 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
                 "{issue}"
             );
         }
+    }
+    // A referenced generated column changes with its base columns, so every
+    // assigned column can cascade through it, even one the expression skips.
+    for (mode, mapped) in [("upsert", "a"), ("update_only", "note")] {
+        let generated = batch_review(
+            json!([
+                {"source":{"schema":"main","name":"generated_source"},"destination":{"schema":"main","name":"generated_parent"},
+                 "action":"copy","writeMode":mode,
+                 "mappings":[{"source":"id","destination":"id"},{"source":mapped,"destination":mapped}]}
+            ]),
+            None,
+        );
+        let issues = generated["tables"][0]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{generated}");
+        let issue = issues[0].as_str().unwrap();
+        assert!(
+            issue.starts_with(&format!(
+                "Updating {mapped:?} could change the generated column \"b\""
+            )) && issue.contains("\"generated_child\" (ON UPDATE CASCADE)"),
+            "{issue}"
+        );
     }
     let appended = batch_review(
         json!([
@@ -1202,4 +1231,63 @@ fn postgres_start_time_identities_are_reported_as_legacy() {
             .starts_with("DataStratum cannot tell whether the source and destination")
     );
     assert_eq!(same_object_issue(&current, &current, "same"), "same");
+}
+
+#[test]
+fn assigning_a_base_column_of_a_referenced_generated_column_is_blocked() {
+    use super::adapter::UpdateReference;
+    use datastratum_core::MovementWriteMode;
+    let mut table = catalog("cluster", "r1", true).table.clone();
+    let column = |name: &str, generated: bool| Column {
+        name: name.into(),
+        native_type: "integer".into(),
+        data_type: DataType::Integer {
+            bits: 32,
+            signed: true,
+        },
+        nullable: true,
+        writable: !generated,
+        updatable: !generated,
+        defaulted: generated,
+        generated,
+    };
+    table
+        .columns
+        .extend([column("a", false), column("note", false), column("b", true)]);
+    table.update_references = vec![UpdateReference {
+        columns: vec!["b".into()],
+        through: "foreign key \"gc_b\" on public.gc (ON UPDATE CASCADE)".into(),
+    }];
+    let keys = ["id".to_owned()];
+    let mapped = ["id".to_owned(), "a".into(), "note".into()];
+    for mode in [MovementWriteMode::Upsert, MovementWriteMode::UpdateOnly] {
+        let issues = table.update_reference_issues(mode, &keys, &mapped);
+        // Every assigned column may feed the generated column.
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.contains("generated column \"b\""))
+        );
+    }
+    assert!(
+        table
+            .update_reference_issues(MovementWriteMode::InsertMissing, &keys, &mapped)
+            .is_empty()
+    );
+    // A plain referenced column blocks only its own assignment.
+    table.columns.last_mut().unwrap().generated = false;
+    assert!(
+        table
+            .update_reference_issues(MovementWriteMode::Upsert, &keys, &mapped)
+            .is_empty()
+    );
+    // A referenced column the table does not list counts as generated.
+    table.update_references[0].columns = vec!["hidden".into()];
+    assert_eq!(
+        table
+            .update_reference_issues(MovementWriteMode::Upsert, &keys, &mapped)
+            .len(),
+        2
+    );
 }

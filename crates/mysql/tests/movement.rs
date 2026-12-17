@@ -1014,3 +1014,45 @@ async fn a_foreign_key_added_during_a_write_never_commits_unseen() {
     ddl(&format!("DROP TABLE {CHILD}")).await;
     ddl(&format!("DROP TABLE {PARENT}")).await;
 }
+
+#[tokio::test]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+async fn foreign_keys_to_generated_columns_name_the_generated_column() {
+    ddl("DROP TABLE IF EXISTS fixture_generated_child").await;
+    ddl("DROP TABLE IF EXISTS fixture_generated_parent").await;
+    ddl("CREATE TABLE fixture_generated_parent (id INT PRIMARY KEY, a INT, b INT AS (a*2) STORED, UNIQUE (b)) ENGINE=InnoDB").await;
+    let child = open()
+        .await
+        .movement_ddl(
+            "CREATE TABLE fixture_generated_child (id INT PRIMARY KEY, b2 INT, CONSTRAINT fixture_generated_follows \
+             FOREIGN KEY (b2) REFERENCES fixture_generated_parent (b) ON UPDATE CASCADE) ENGINE=InnoDB",
+        )
+        .await
+        .unwrap();
+    if let MovementWrite::Rejected(error) = &child {
+        println!("the server refused a foreign key to a generated column: {error:?}");
+    } else {
+        // Where the server accepts it, an update of `a` cascades through `b`.
+        // The review sees the generated column and blocks every assignment.
+        assert!(matches!(child, MovementWrite::Committed));
+        println!("the server accepted a foreign key to a generated column");
+        let table = open()
+            .await
+            .movement_table("fixture_generated_parent")
+            .await
+            .unwrap()
+            .unwrap();
+        let [reference] = table.update_references.as_slice() else {
+            panic!("{:?}", table.update_references);
+        };
+        assert_eq!(reference.columns, ["b"]);
+        let generated = table
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.generated))
+            .collect::<Vec<_>>();
+        assert_eq!(generated, [("id", false), ("a", false), ("b", true)]);
+        ddl("DROP TABLE fixture_generated_child").await;
+    }
+    ddl("DROP TABLE fixture_generated_parent").await;
+}

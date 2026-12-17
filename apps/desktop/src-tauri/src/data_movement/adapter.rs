@@ -156,6 +156,9 @@ pub(crate) struct Column {
     pub writable: bool,
     pub updatable: bool,
     pub defaulted: bool,
+    /// Computed by the server from other columns, such as a stored generated
+    /// column, a computed column or a SQL Server period column.
+    pub generated: bool,
 }
 
 impl Column {
@@ -222,6 +225,14 @@ impl Table {
         ) {
             return Vec::new();
         }
+        // A referenced column that the server computes, or that this table
+        // does not list, can change when any assigned column changes.
+        let derived = |name: &String| {
+            self.columns
+                .iter()
+                .find(|column| &column.name == name)
+                .is_none_or(|column| column.generated)
+        };
         let mut issues = Vec::new();
         for column in mapped.iter().filter(|name| !match_columns.contains(name)) {
             for reference in &self.update_references {
@@ -231,6 +242,14 @@ impl Table {
                         display_identifier(column),
                         reference.through,
                         display_identifier(column),
+                    ));
+                } else if let Some(generated) = reference.columns.iter().find(|name| derived(name))
+                {
+                    issues.push(format!(
+                        "Updating {} could change the generated column {} and so rows in other tables through {}. To add new rows, choose Insert missing or Append.",
+                        display_identifier(column),
+                        display_identifier(generated),
+                        reference.through,
                     ));
                 }
             }
