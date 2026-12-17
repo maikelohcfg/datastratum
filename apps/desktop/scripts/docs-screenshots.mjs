@@ -10,7 +10,7 @@ import { preview } from "vite";
 import { multiHost } from "../tests/multi-connection-browser.mjs";
 
 // Answers the SQLite commands the sample shop uses with the rows the desktop seeds (src-tauri/src/workbench/sqlite_files/sample.rs).
-function shopHost() {
+export function shopHost() {
   const upstream = window.__TAURI_INTERNALS__.invoke, copy = structuredClone;
   const int = value => ({ kind: "int64", value: String(value) }), text = value => ({ kind: "text", value });
   const col = (name, declaredType, key = false) => ({ name, declaredType, key });
@@ -195,6 +195,18 @@ export async function main() {
   }
 }
 
+// AI integrations before any assistant has paired: nothing is shared and no request is waiting.
+export function assistantHost() {
+  const upstream = window.__TAURI_INTERNALS__.invoke;
+  const view = { pending: [], clients: [], activity: [], message: "", configuration: "{}" };
+  window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}, options) => {
+    if (cmd === "mcp_inbox") return { paired: 0, pending: 0, pairing: [], pairingEnded: [], clients: [] };
+    if (cmd === "mcp_preferences_list") return [];
+    if (cmd === "mcp_clients_state") return structuredClone(view);
+    return upstream(cmd, args, options);
+  };
+}
+
 // Each picture starts from a fresh window with the sample shop open on the orders table.
 const scenes = {
   async "sample-shop-orders"(page, button) {
@@ -226,6 +238,9 @@ const scenes = {
   async "sample-shop-diagram"(page, button) {
     await button("Database diagram").click();
     await page.getByText("4 tables · 3 foreign keys").waitFor();
+  },  async "ai-integrations"(page, button) {
+    await button("AI integrations").click();
+    await page.getByRole("heading", { name: "AI integrations", exact: true }).waitFor();
   },
 };
 
@@ -236,7 +251,7 @@ async function pictures(browser, origin, out, scheme) {
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
     page.on("request", request => { if (!request.url().startsWith(origin + "/")) problems.push("External request " + request.url()); });
-    await page.addInitScript({ content: `window.hostBlankFixture = true; (${multiHost})(); (${shopHost})();` });
+    await page.addInitScript({ content: `window.hostBlankFixture = true; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
     await page.goto(origin);
     const button = label => page.getByRole("button", { name: label, exact: true });
     await button("Try a sample database").click();
