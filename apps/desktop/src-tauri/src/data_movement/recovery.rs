@@ -284,8 +284,11 @@ fn decimal(text: &str) -> String {
 
 fn temporal(text: &str) -> String {
     let text = text.replace(' ', "T");
-    let text = text
-        .strip_suffix("+00:00")
+    // Engines spell a zero offset as Z, +00:00, +00 or -00:00. A suffix only
+    // counts as an offset after a time of day.
+    let text = ["+00:00", "-00:00", "+00", "-00"]
+        .iter()
+        .find_map(|zero| text.strip_suffix(zero).filter(|time| time.contains(':')))
         .map_or_else(|| text.clone(), |utc| format!("{utc}Z"));
     let Some((whole, trailing)) = text.split_once('.') else {
         return text;
@@ -298,5 +301,30 @@ fn temporal(text: &str) -> String {
         format!("{whole}{}", &trailing[suffix..])
     } else {
         format!("{whole}.{fractional}{}", &trailing[suffix..])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::temporal;
+
+    #[test]
+    fn zero_offsets_compare_as_utc() {
+        for spelling in [
+            "2026-03-01 10:15:30.25Z",
+            "2026-03-01T10:15:30.250+00:00",
+            "2026-03-01 10:15:30.25+00",
+            "2026-03-01T10:15:30.2500-00:00",
+            "2026-03-01T10:15:30.25-00",
+        ] {
+            assert_eq!(temporal(spelling), "2026-03-01T10:15:30.25Z", "{spelling}");
+        }
+        assert_eq!(temporal("10:15:30+00"), "10:15:30Z");
+        // Other offsets and plain dates stay as written.
+        assert_eq!(
+            temporal("2026-03-01T10:15:30+01:00"),
+            "2026-03-01T10:15:30+01:00"
+        );
+        assert_eq!(temporal("2026-03-01"), "2026-03-01");
     }
 }
