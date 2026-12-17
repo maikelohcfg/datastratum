@@ -64,7 +64,7 @@ There are no downloadable packages. To evaluate DataStratum, either [run it from
 | Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
 | Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
 
-Linux installers need `readelf` from `binutils` at build time. If your package manager says glibc is too old, build from source on your distribution or use a compatible package. Keep your system's C library in place. [Linux compatibility checks](RELEASING.md#check-the-linux-runtime)
+Linux installers need `readelf` from `binutils` at build time. If your package manager says glibc is too old, build from source on your distribution or use a compatible package. Keep your system's C library in place. The [Linux package check](scripts/linux-package.mjs) reads the minimum glibc version from the linked files.
 
 Run `pnpm install --frozen-lockfile` first. On macOS open the DMG and copy DataStratum into Applications; because the app is unsigned, Gatekeeper asks you to confirm the first launch. On Ubuntu or Debian install the package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`, and on Fedora with `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm`, using the filename from your build. On Windows run the NSIS installer and expect a SmartScreen warning. Each package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Packaging details](apps/desktop/README.md#package-and-launch) · [Backup setup](docs/verification/postgres-backup-restore.md)
 

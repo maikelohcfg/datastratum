@@ -20,7 +20,7 @@ You need:
 - Node 24.21.0 and pnpm 9.15.0.
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
 - Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
-- For Linux installers, GNU `readelf` from `binutils`. The [packaging checks](RELEASING.md#check-the-linux-runtime) use it to read the minimum glibc version from the linked files.
+- For Linux installers, GNU `readelf` from `binutils`. The [Linux package check](scripts/linux-package.mjs) uses it to read the minimum glibc version from the linked files.
 
 From the repository root:
 
