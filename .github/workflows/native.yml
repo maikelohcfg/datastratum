@@ -32,25 +32,40 @@ jobs:
     outputs:
       package: ${{ steps.scope.outputs.package }}
     steps:
+      # Run the scope script from the base commit, never from the pull
+      # request, so a pull request cannot decide its own scope. A change to
+      # the script itself is not documentation and gets a full build.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
-      - name: List the changed files
+      - name: Decide from the changed files
         id: scope
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           # Pushes to main and manual runs always build, so every main commit
-          # has package evidence.
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "package=true" >> "$GITHUB_OUTPUT"
+          # has package evidence. The script, tested by
+          # scripts/ci/test-release-scripts.sh, also counts the old name of a
+          # renamed file and builds when the listing is missing or unexpected.
+          if [ ! -f scripts/ci/changed-scope.py ]; then
+            echo "package=true" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename' > "$RUNNER_TEMP/changed" ||
-            : > "$RUNNER_TEMP/changed"
-          python3 scripts/ci/changed-scope.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          files="$RUNNER_TEMP/changed-files.json"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" > "$files" || rm -f "$files"
+          fi
+          python3 scripts/ci/changed-scope.py decide --event "$GITHUB_EVENT_NAME" --files "$files" --github-output "$GITHUB_OUTPUT"
+          # An older script on the base commit may print a decision without
+          # writing it. Without an explicit decision, build.
+          if ! grep -Eq '^package=(true|false)$' "$GITHUB_OUTPUT"; then
+            echo "No decision was written; building."
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          fi
 
   package:
     name: Package and launch on ${{ matrix.os }}
@@ -224,13 +239,40 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      # The same base-commit script judges the outcome.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci
       - name: Report the package builds
+        shell: bash
         env:
           SCOPE: ${{ needs.scope.result }}
+          DECISION: ${{ needs.scope.outputs.package }}
           PACKAGE: ${{ needs.package.result }}
         run: |
-          echo "Scope: $SCOPE. Package builds: $PACKAGE."
-          # "skipped" means a documentation-only change; anything else must succeed.
-          [ "$SCOPE" = success ] && { [ "$PACKAGE" = success ] || [ "$PACKAGE" = skipped ]; }
+          echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
+          # Checked here as well as in the script, so that an older script on
+          # the base commit cannot pass skipped builds without a decision.
+          case "$DECISION" in
+            true | false) ;;
+            *) echo "::error::The scope job gave no decision."; exit 1 ;;
+          esac
+          case "$SCOPE/$PACKAGE" in
+            success/success | success/skipped) ;;
+            *) echo "::error::Scope $SCOPE, package builds $PACKAGE."; exit 1 ;;
+          esac
+          if [ "$PACKAGE" = skipped ] && [ "$DECISION" != false ]; then
+            echo "::error::The package builds were skipped without package=false."
+            exit 1
+          fi
+          # Without the script, only successful builds pass.
+          if [ -f scripts/ci/changed-scope.py ]; then
+            python3 scripts/ci/changed-scope.py result --scope "$SCOPE" --decision "$DECISION" --package "$PACKAGE"
+          else
+            [ "$SCOPE" = success ] && [ "$PACKAGE" = success ]
+          fi
