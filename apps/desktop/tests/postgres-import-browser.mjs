@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 // Native integration covers parsing and PostgreSQL. This bridge drives delivery races
 // at the real Explorer, Table Data, and Import rows entry points.
@@ -258,7 +259,11 @@ function installBridge() {
 export async function verifyPostgresImport(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
+  await page.addInitScript(closeReviewHost);
   await page.addInitScript(installBridge);
+  // A running or unconfirmed import is unfinished work for the window close check.
+  const unfinished = (expected) =>
+    page.waitForFunction((value) => !!window.closeReview.pending() === value, expected);
   const button = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.getByRole("region", { name: "public.type_cases import workspace" });
   const startCalls = () =>
@@ -369,6 +374,7 @@ export async function verifyPostgresImport(browser, origin, watch) {
     }
     await review();
     assert.deepEqual(await startCalls(), []);
+    await unfinished(false);
     await setMode("ack-lost");
     await append();
     await receipt("Appending rows");
@@ -377,9 +383,11 @@ export async function verifyPostgresImport(browser, origin, watch) {
     await nextPhase("committing");
     await page.getByRole("tab", { name: "Import rows" }).click();
     await receipt("Committing transaction");
+    await unfinished(true);
     assert.equal(await button("Cancel import").count(), 0);
     await nextPhase("committed");
     await receipt("Import committed");
+    await unfinished(false);
     await button("Open Table Data").click();
     await page.getByRole("grid", { name: "Table data" }).getByText("9007199254740993", { exact: true }).waitFor();
     await button("Import…").click();

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {closeReviewHost} from "../scripts/table-data-browser.mjs";
 
 // Exercise the desktop workbench through its native command surface. The independent
 // PostgreSQL fixture verifies actual catalog preservation, locks and transactions.
@@ -91,7 +92,9 @@ function bridge() {
 
 export async function verifyTableDesigner(browser,origin,watch) {
   const page=await browser.newPage({viewport:{width:1440,height:900}});
-  watch(page);await page.addInitScript(bridge);
+  watch(page);await page.addInitScript(closeReviewHost);await page.addInitScript(bridge);
+  // The window close check sees unsent edits, reviewed or applied DDL and unknown outcomes.
+  const unfinished=expected=>page.waitForFunction(expected=>!!window.closeReview.pending()===expected,expected);
   const panel=page.getByRole("region",{name:"PostgreSQL table designer"}),dialog=page.getByRole("dialog",{name:"Apply this table change?"});
   const btn=(name,scope=panel)=>scope.getByRole("button",{name,exact:true});
   const note=(value,scope=panel)=>scope.getByText(value,{exact:true}).first().waitFor();
@@ -113,10 +116,10 @@ export async function verifyTableDesigner(browser,origin,watch) {
   };
   const draft=async(n="notes")=>{await name.fill(n);await nextReview();};
   try {
-    await page.goto(origin);await open(true);await note("Add a column");assert(await btn("Review SQL…").isDisabled());
+    await page.goto(origin);await open(true);await note("Add a column");assert(await btn("Review SQL…").isDisabled());await unfinished(false);
     await panel.locator("summary").click();await note("numeric(12,2) GENERATED ALWAYS AS (price * quantity) STORED");
     await note("CHECK (quantity > 0)");await note("Shipping quantities.");assert(!await panel.getByRole("textbox",{name:"Exact SQL"}).count());
-    await name.fill("quantity");await note("A column already has this exact name.");
+    await name.fill("quantity");await note("A column already has this exact name.");await unfinished(true);
     await name.fill("北".repeat(22));await note("Enter a name of 1–63 UTF-8 bytes.");
     await set({mode:"delay-preview"});await name.fill("old");await page.waitForFunction(()=>!!window.designerFixture.resolvePreview);
     await name.fill('Ref "B"');await select.selectOption("bigint");const unique=panel.getByLabel("Add a UNIQUE constraint");
@@ -135,11 +138,11 @@ export async function verifyTableDesigner(browser,origin,watch) {
       await confirm();const box=await dialog.boundingBox();assert(box.x>=0 && box.width<=width && box.height<=height,"Confirmation overflow "+width);await btn("Cancel",dialog).click();
     }
     assert.equal(await calls("pg_designer_apply"),0);await page.setViewportSize({width:1440,height:900});await btn("Edit column").click();
-    await unique.check();await constraint.fill("new_unique");await nextReview();await set({mode:"progress"});await apply();await note("Commit acknowledged");
+    await unique.check();await constraint.fill("new_unique");await nextReview();await set({mode:"progress"});await apply();await note("Commit acknowledged");await unfinished(true);
     assert.equal(await calls("pg_designer_apply"),1);assert.equal(await calls("pg_designer_verify"),0);
     await btn("Verify from fresh session").click();await note("Reviewed table shape observed");await note('UNIQUE ("Ref ""B""")');await note('CREATE UNIQUE INDEX "new_unique"');
     await btn("Inspect native definitions").click();await note("Shipping quantities.");
-    await btn("Start new design").click();await note("Add a column");assert.equal(await name.inputValue(),"");
+    await btn("Start new design").click();await note("Add a column");assert.equal(await name.inputValue(),"");await unfinished(false);
     await set({mode:"lock"});await draft();await apply();await note("Table lock timed out");assert((await panel.innerText()).includes("55P03"));
     await btn("Return to draft").click();await note("Add a column");await set({mode:"drift"});await nextReview();await apply();await note("Table changed before DDL");
     await btn("Inspect current table").click();await note("Add a column");
@@ -156,7 +159,7 @@ export async function verifyTableDesigner(browser,origin,watch) {
     await set({mode:"lost-preflight"});await btn("Read current table").click();await note("Add a column");assert.equal(await calls("pg_designer_apply"),1);
     await nextReview();await apply();await note("Apply not confirmed");assert.equal(await calls("pg_designer_apply"),2);
     await set({mode:"lost-status"});await apply();await note("Check transaction receipt");assert.equal(await btn("Review and apply…").count(),0);
-    await set({mode:"lost-ack"});await btn("Read transaction receipt").click();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),3);
+    await set({mode:"lost-ack"});await btn("Read transaction receipt").click();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),3);await unfinished(true);
     await page.evaluate(()=>{window.designerFixture.connected=false;window.dispatchEvent(new Event("focus"));});await note("Designer connection unavailable");
     assert((await panel.innerText()).includes("ADD COLUMN"));assert.equal(await btn("Verify from fresh session").count(),0);
     await page.reload();await open();await note("Commit outcome unknown");assert.equal(await calls("pg_designer_apply"),0);

@@ -12,6 +12,7 @@ import {
   type TableDataInfo,
 } from "./import-native";
 import { useImportJob } from "./use-import-job";
+import { useWindowWork } from "./window-work";
 import {
   ImportPath,
   ImportSourcePanel,
@@ -64,6 +65,8 @@ export default function ImportWorkspace({
   );
   const jobs = useImportJob(owner, table, available, reviewRefused),
     { job, attempt } = jobs;
+  // A running, held or unverified import keeps the window close check.
+  useWindowWork(!!attempt || jobs.pending || (!!job && (liveImport(job.phase) || heldImport(job.phase))));
   const [sourceStage, setSourceStage] = useState<SourceStage>(0),
     [format, setFormat] = useState<ExportFormat>("csv");
   const [source, setSource] = useState<ImportSelection | null>(null),
