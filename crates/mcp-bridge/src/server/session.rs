@@ -15,7 +15,7 @@ use rmcp::{
     transport::Transport,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     sync::{Arc, Mutex as Plain},
 };
@@ -28,9 +28,33 @@ pub struct Reply {
     pub delivered: oneshot::Sender<bool>,
 }
 
-/// The callers of unanswered requests by JSON-RPC ID. A caller that went away leaves
-/// `None`, so its ID cannot be used again and a later request never gets its answer.
-type Waiting = Arc<Plain<HashMap<String, Option<oneshot::Sender<Reply>>>>>;
+/// Requests by JSON-RPC ID. MCP forbids using an ID twice in a session; refusing it
+/// here keeps a late answer from reaching another request.
+#[derive(Default)]
+struct Requests {
+    /// The callers of unanswered requests. A caller that went away leaves `None`.
+    unanswered: HashMap<String, Option<oneshot::Sender<Reply>>>,
+    /// The latest cancelled requests. The handler usually never answers them.
+    cancelled: VecDeque<String>,
+}
+impl Requests {
+    fn answered(&mut self, id: &str) -> Option<oneshot::Sender<Reply>> {
+        self.unanswered.remove(id).flatten()
+    }
+    fn cancel(&mut self, id: String) {
+        if self.unanswered.remove(&id).is_none() {
+            return;
+        }
+        self.cancelled.push_back(id);
+        if self.cancelled.len() > MAX_UNANSWERED {
+            self.cancelled.pop_front();
+        }
+    }
+    fn taken(&self, id: &str) -> bool {
+        self.unanswered.contains_key(id) || self.cancelled.iter().any(|c| c == id)
+    }
+}
+type Waiting = Arc<Plain<Requests>>;
 
 /// Unanswered requests of one session, including those whose caller went away.
 const MAX_UNANSWERED: usize = 1024;
@@ -72,8 +96,7 @@ impl Transport<RoleServer> for InProcess {
                 self.waiting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(id)
-                    .flatten()
+                    .answered(id)
             })
         });
         let body = serde_json::to_string(&item);
@@ -115,6 +138,7 @@ impl Drop for Pending<'_> {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .unanswered
             .get_mut(&self.1)
         {
             *waiter = None;
@@ -184,12 +208,12 @@ impl Session {
                 _ => None,
             };
             let _ = self.input.send(parsed).await;
-            // The handler answers no cancelled request. Stop waiting for one.
+            // Nobody waits for a cancelled request any more.
             if let Some(id) = cancelled {
                 self.waiting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(&key(&id));
+                    .cancel(key(&id));
             }
             return None;
         };
@@ -197,13 +221,13 @@ impl Session {
         let (tx, rx) = oneshot::channel();
         {
             let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            if waiting.contains_key(&key(&id)) {
+            if waiting.taken(&key(&id)) {
                 return Some(error(Some(&id), -32600, "duplicate_request_id"));
             }
-            if waiting.len() >= MAX_UNANSWERED {
+            if waiting.unanswered.len() >= MAX_UNANSWERED {
                 return Some(error(Some(&id), -32600, "too_many_requests"));
             }
-            waiting.insert(key(&id), Some(tx));
+            waiting.unanswered.insert(key(&id), Some(tx));
         }
         let _pending = Pending(&self.waiting, key(&id));
         if self.input.send(parsed).await.is_err() {
@@ -214,7 +238,7 @@ impl Session {
             let why = if ended {
                 "session_ended"
             } else {
-                "request_cancelled"
+                "no_response"
             };
             error(Some(&id), -32001, why)
         }))
@@ -330,8 +354,8 @@ mod tests {
         assert!(transport.send(answer).await.is_err());
         // Answered: the ID waits for its own answer again.
         let waits = session.handle(list);
-        // A cancelled request gets no answer from the handler. Its caller stops waiting,
-        // and its ID does not count as unanswered for the rest of the session.
+        // A cancelled request gets no answer from the handler. Its caller stops waiting.
+        // It no longer counts as unanswered, but its ID stays refused.
         let cancel = async {
             tokio::time::sleep(short).await;
             let gone =
@@ -339,8 +363,10 @@ mod tests {
             session.handle(gone).await
         };
         let (reply, none) = tokio::join!(waits, cancel);
-        assert!(reply.unwrap().body.contains("request_cancelled") && none.is_none());
-        assert!(session.waiting.lock().unwrap().is_empty());
+        assert!(reply.unwrap().body.contains("no_response") && none.is_none());
+        assert!(session.waiting.lock().unwrap().unanswered.is_empty());
+        let again = session.handle(list).await.unwrap();
+        assert!(again.body.contains("duplicate_request_id"));
     }
 
     #[tokio::test]
@@ -353,7 +379,11 @@ mod tests {
                 waiting: waiting.clone(),
             };
             let (tx, rx) = oneshot::channel();
-            waiting.lock().unwrap().insert("5".into(), Some(tx));
+            waiting
+                .lock()
+                .unwrap()
+                .unanswered
+                .insert("5".into(), Some(tx));
             let message: TxJsonRpcMessage<RoleServer> =
                 serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":5,"result":{}}))
                     .unwrap();

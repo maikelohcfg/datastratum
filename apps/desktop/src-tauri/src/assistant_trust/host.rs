@@ -536,24 +536,29 @@ impl AssistantTrust {
         Self::endpoint_view(&inner)
     }
 
-    /// Read settings again after they could not be read at launch.
-    async fn reread_settings(&self, inner: &mut Inner) {
+    /// Read settings again after they could not be read at launch. False if they still
+    /// cannot be read. If the file is gone by now, its port stays unknown.
+    async fn reread_settings(&self, inner: &mut Inner) -> bool {
         if !inner.settings_unreadable {
-            return;
+            return true;
         }
         let directory = self.directory();
-        if let Some(Ok(settings)) = blocking(move || read_settings(&directory)).await {
-            inner.settings = settings;
-            inner.settings_unreadable = false;
+        match blocking(move || read_settings(&directory)).await {
+            Some(Ok(settings)) => {
+                inner.settings_unreadable = settings.is_none();
+                inner.settings = settings;
+                true
+            }
+            _ => false,
         }
     }
 
     /// Save that the endpoint stays off at the next launch. False if it may not.
     async fn save_off(&self, inner: &mut Inner) -> bool {
-        self.reread_settings(inner).await;
+        let read = self.reread_settings(inner).await;
         let Some(s) = inner.settings else {
-            // Never enabled, or enabled in a file that still cannot be read.
-            return !inner.settings_unreadable;
+            // Without a file the endpoint does not start.
+            return read;
         };
         let off = Settings {
             enabled: false,
