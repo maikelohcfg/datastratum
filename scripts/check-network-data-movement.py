@@ -39,6 +39,10 @@ CREATE TABLE {DATABASE}.movement_fixture_target (
     payload LONGBLOB,
     stamp DATETIME(6)
 ) ENGINE=InnoDB;
+CREATE TABLE {DATABASE}.movement_whole_seconds (
+    id BIGINT PRIMARY KEY,
+    stamp DATETIME
+) ENGINE=InnoDB;
 CREATE TABLE {DATABASE}.movement_large_target (
     id BIGINT PRIMARY KEY,
     label LONGTEXT CHARACTER SET utf8mb4 NOT NULL,
@@ -97,6 +101,9 @@ INSERT INTO {DATABASE}.movement_uuid_text VALUES ('aa000000-0000-4000-8000-00000
                 "2\t0.0000\t\t\t2026-12-07 09:23:45.123456",
                 "9007199254740993\t-0.0001\tCEBBF09F93A6\tNULL\t2026-12-07 12:00:00.000000",
             ]
+            whole = fixture._admin(f"""SELECT id, IFNULL(DATE_FORMAT(stamp,'%Y-%m-%d %H:%i:%s.%f'),'NULL')
+                FROM {DATABASE}.movement_whole_seconds ORDER BY id""")
+            assert whole == ["1\t2026-12-07 09:23:45.000000", "2\tNULL"]
             large = fixture._admin(f"""
 SELECT id, OCTET_LENGTH(label), OCTET_LENGTH(payload),
        BINARY label = CONCAT(REPEAT(0xCEBBF09F93A65A, 149796), 0x656E6420),
@@ -115,7 +122,7 @@ FROM {DATABASE}.movement_large_target ORDER BY id""")
             if args.engine == "mariadb":
                 assert fixture._admin(f"SELECT label FROM {DATABASE}.movement_uuid_text ORDER BY label") == ["local uuid", "source pad", "source uuid"]
             print(
-                f"{args.engine} {fixture.version}: exact copy, 1 MiB text and binary round-trip, "
+                f"{args.engine} {fixture.version}: exact copy, whole-second timestamps, 1 MiB text and binary round-trip, "
                 "insert-missing edit preservation, native key equality, and migrated foreign key fixture"
             )
 

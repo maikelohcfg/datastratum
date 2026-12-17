@@ -8,9 +8,11 @@ use crate::{
     workspaces::{Shared, Workspaces, launch_pair, tests::call},
 };
 use datastratum_core::{
-    DuckdbSourceKind, ProfileEngine, ProfileStorage, SqliteFileIntent, WorkbenchContext,
+    DuckdbSourceKind, ProfileEngine, ProfileStorage, ProfileTransport, SqliteFileIntent,
+    WorkbenchContext,
 };
 use datastratum_credentials::SecretValue;
+use datastratum_postgres::PageLimits;
 use datastratum_profiles::SelectedCa;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -154,6 +156,69 @@ impl Desktop {
         )
         .unwrap();
         assert_eq!(closed["state"], "disconnected", "{closed}");
+    }
+
+    /// Connect the PostgreSQL fixture from `PG*` as a saved session profile and
+    /// run `setup` on it before the workbench takes the connection.
+    async fn connect_postgres(&self, workspace: &Value, setup: &[String]) -> Value {
+        let scope = Uuid::parse_str(workspace.as_str().unwrap()).unwrap();
+        let entry = self
+            .app
+            .state::<Workspaces>()
+            .get_for("main", scope)
+            .unwrap();
+        let profiles = self.app.state::<Profiles>();
+        let owner = profiles
+            .run(|registry| {
+                let draft =
+                    registry.open_engine_for("main", None, Some(ProfileEngine::Postgresql))?;
+                let draft_id = id(&draft.draft_id)?;
+                let mut fields = draft.fields;
+                fields.name = "PostgreSQL temporal fixture".into();
+                fields.host = env::var("PGHOST").unwrap();
+                fields.port = env::var("PGPORT").unwrap().parse().unwrap();
+                fields.database = env::var("PGDATABASE").unwrap();
+                fields.username = env::var("PGUSER").unwrap();
+                fields.transport = Some(ProfileTransport::Plain);
+                fields.storage = ProfileStorage::Session;
+                registry.accept_entry(
+                    draft_id,
+                    fields.clone(),
+                    Some(EntryChoice {
+                        secret: SecretValue::new(env::var("PGPASSWORD").unwrap().into_bytes()),
+                        storage: ProfileStorage::Session,
+                    }),
+                )?;
+                let saved = registry.save(draft_id, fields)?;
+                Ok((id(saved.profile_id.as_deref().unwrap())?, saved.revision))
+            })
+            .await
+            .unwrap();
+        let material = profiles
+            .run(move |registry| registry.saved_material(owner))
+            .await
+            .unwrap();
+        let fields = material.fields.clone();
+        let mut live = material.connect(None).await.unwrap();
+        for statement in setup {
+            live.session
+                .operation()
+                .unwrap()
+                .run(statement, &[], PageLimits::default(), |_| {
+                    std::future::ready(Ok(()))
+                })
+                .await
+                .unwrap();
+        }
+        let WorkbenchContext::Connected { target } = entry
+            .workbench
+            .connect_saved(live, owner, fields, &profiles)
+            .await
+            .unwrap()
+        else {
+            panic!("PostgreSQL fixture did not connect");
+        };
+        json!({"workspaceId":workspace,"sessionId":target.session_id})
     }
 
     async fn connect_sqlserver(
@@ -564,6 +629,70 @@ fn duckdb_and_parquet_move_large_values_with_exact_integer_columns() {
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).unwrap();
     assert_eq!(observed, (2, 2, 1));
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL development fixture as its owner role"]
+fn postgres_temporal_values_copy_into_duckdb_and_verify() {
+    #[cfg(unix)]
+    let files = {
+        use std::os::unix::fs::PermissionsExt;
+        tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap()
+    };
+    #[cfg(not(unix))]
+    let files = tempfile::tempdir().unwrap();
+    let duckdb_path = files.path().join("temporal.duckdb");
+    duckdb_sql(
+        &duckdb_path,
+        "CREATE TABLE moments(id BIGINT PRIMARY KEY, stamp TIMESTAMP, instant TIMESTAMPTZ, clock TIME)",
+    );
+    let schema = format!("movement_temporal_{}", Uuid::new_v4().simple());
+    let desktop = Desktop::open();
+    let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
+    let second = desktop.invoke("workspace_open", json!({}));
+    let setup = [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.moments (id BIGINT PRIMARY KEY, stamp TIMESTAMP, instant TIMESTAMPTZ, clock TIME)"
+        ),
+        // Whole seconds, six fraction digits, a non-zero offset and NULLs.
+        format!(
+            "INSERT INTO {schema}.moments VALUES
+            (1,'2024-01-01 12:00:00','2024-01-01 12:00:00+00','12:00:00'),
+            (2,'2026-12-07 09:23:45.123456','2026-12-07 09:23:45.123456+02','23:59:59.999999'),
+            (3,NULL,NULL,NULL)"
+        ),
+    ];
+    let source = block_on(desktop.connect_postgres(&first, &setup));
+    let duck = desktop.admit_duckdb(&second, &duckdb_path, DuckdbSourceKind::Database);
+    let table = json!({
+        "source":{"schema":schema,"name":"moments"},"destination":{"schema":"main","name":"moments"},
+        "action":"copy","writeMode":"insert_missing","matchColumns":["id"],
+    });
+    for (inserted, skipped) in [("3", "0"), ("0", "3")] {
+        let receipt = desktop.copy(&source, &duck, table.clone());
+        assert_eq!(receipt["phase"], "verified", "{receipt}");
+        assert_eq!(receipt["tables"][0]["rowsInserted"], inserted, "{receipt}");
+        assert_eq!(receipt["tables"][0]["rowsSkipped"], skipped, "{receipt}");
+    }
+    desktop.disconnect(&duck);
+    duckdb_sql(
+        &duckdb_path,
+        "SELECT CASE WHEN count(*)=3
+            AND count_if(id=1 AND stamp=TIMESTAMP '2024-01-01 12:00:00'
+                AND epoch_us(instant)=1704110400000000 AND clock=TIME '12:00:00')=1
+            AND count_if(id=2 AND stamp=TIMESTAMP '2026-12-07 09:23:45.123456'
+                AND epoch_us(instant)=1796628225123456 AND clock=TIME '23:59:59.999999')=1
+            AND count_if(id=3 AND stamp IS NULL AND instant IS NULL AND clock IS NULL)=1
+         THEN 1 ELSE error('PostgreSQL temporal values differed in DuckDB') END FROM moments",
+    );
+    block_on(desktop.connect_postgres(
+        &desktop.invoke("workspace_open", json!({})),
+        &[format!("DROP SCHEMA {schema} CASCADE")],
+    ));
 }
 
 async fn sqlserver_sql(session: &mut datastratum_sqlserver::Session, sql: &str) {

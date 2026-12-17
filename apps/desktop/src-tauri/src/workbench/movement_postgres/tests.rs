@@ -108,6 +108,9 @@ fn reviewed_cross_engine_copy_and_migration() {
             "CREATE TABLE public.movement_fixture_source (id BIGINT PRIMARY KEY, amount NUMERIC(18,4) NOT NULL, label VARCHAR(80), payload BYTEA, stamp TIMESTAMP(6))",
             "INSERT INTO public.movement_fixture_source VALUES (1,1234567890.1234,NULL,decode('00ff','hex'),NULL), (2,0.0000,'',decode('','hex'),'2026-12-07 09:23:45.123456'), (9007199254740993,-0.0001,'λ📦',NULL,'2026-12-07 12:00:00')",
             "CREATE TABLE public.movement_fixture_return (LIKE public.movement_fixture_source INCLUDING ALL)",
+            // PostgreSQL sends six fraction digits even for timestamp(0).
+            "CREATE TABLE public.movement_whole_seconds (id BIGINT PRIMARY KEY, stamp TIMESTAMP(0))",
+            "INSERT INTO public.movement_whole_seconds VALUES (1,'2026-12-07 09:23:45'), (2,NULL)",
             "CREATE TABLE public.movement_large_source (id BIGINT PRIMARY KEY, label TEXT NOT NULL, payload BYTEA NOT NULL)",
             "INSERT INTO public.movement_large_source SELECT id, repeat('λ📦Z', 149796) || 'end ', decode(repeat('00ff80a5', 262144), 'hex') FROM generate_series(1,2) AS id",
             "CREATE TABLE public.movement_large_return (LIKE public.movement_large_source INCLUDING ALL)",
@@ -207,6 +210,20 @@ fn reviewed_cross_engine_copy_and_migration() {
             }]
         }),
     ];
+    // A MySQL DATETIME without fraction digits accepts the whole-second values.
+    let whole_seconds = json!({
+        "mode":"copy","source":pg,"destination":other,"sourceObjects":[],
+        "tables":[{
+            "source":{"schema":pg_schema,"name":"movement_whole_seconds"},
+            "destination":{"schema":mysql_schema,"name":"movement_whole_seconds"},
+            "action":"copy","writeMode":"insert_missing","matchColumns":["id"],
+        }]
+    });
+    for (inserted, skipped) in [("2", "0"), ("0", "2")] {
+        let receipt = run_review(&window, whole_seconds.clone(), inserted, 0);
+        assert_eq!(receipt["tables"][0]["rowsInserted"], inserted);
+        assert_eq!(receipt["tables"][0]["rowsSkipped"], skipped);
+    }
     for request in &large_requests {
         let receipt = run_review(&window, request.clone(), "2", 0);
         assert_eq!(receipt["tables"][0]["rowsInserted"], "2");
