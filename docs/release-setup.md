@@ -16,7 +16,7 @@ In **Settings**:
 3. **Code security**:
    - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
    - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
-   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over its full history. A pull request cannot exempt its own finding: the scan ignores inline `gitleaks:allow` comments, reads every file's changes whatever a `.gitattributes` in the pull request says, and takes `.github/gitleaks.toml`, `.gitleaksignore` and the root `.gitattributes` only as the base commit has them. A real exception, or a file type marked binary, must be merged first, after review.
+   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over its full history. A pull request cannot exempt its own finding: the scan ignores inline `gitleaks:allow` comments, reads every change in a pull request as text whatever any `.gitattributes` says, and takes `.github/gitleaks.toml` and `.gitleaksignore` only as the base commit has them. A real exception must be merged first, after review. See [What the secret scan cannot see](#what-the-secret-scan-cannot-see).
 4. **Rules › Rulesets › New branch ruleset** named `main checks`, enforcement *Active*, target the default branch, with an **empty bypass list**. A bypass skips every rule in its ruleset, so the rules nobody may skip live here. Create it after the first push of `main`, since it blocks force pushes for everyone:
    - *Restrict deletions* and *Block force pushes*.
    - *Require status checks to pass*: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.
@@ -24,6 +24,18 @@ In **Settings**:
    - *Require a pull request before merging* with 1 required approval and *Require review from Code Owners*. GitHub does not let you approve your own pull request, so add yourself (or, if the list offers only roles, *Repository admin*) to this ruleset's bypass list, set to *For pull requests only*, so you can merge your own pull requests but not push to `main` directly. Every outside pull request then needs your review, and your own still need the checks from `main checks`.
    - That review is the real boundary. A pull request runs its own version of the workflows, so it can change what any required check does; the checks guard against mistakes, not against a hostile pull request. Read changes to `.github/`, `scripts/ci/` and `scripts/release/` with particular care. [CODEOWNERS](../.github/CODEOWNERS) lists them.
 6. **Rules › Rulesets › New tag ruleset** named `release tags`, target `v*`: *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass (or the *Repository admin* role if individual users are not offered; check this when you set it up). Publishing a draft creates its tag as you, and the ruleset stops anyone from creating the tag first, which would otherwise win at publish time.
+
+### What the secret scan cannot see
+
+Gitleaks reads `git log -p`, so it sees text changes. Each point below was tried with Gitleaks 8.30.1 and a synthetic token. Read pull requests that touch these places with care; GitHub secret scanning and push protection, enabled above, are a second layer.
+
+- **Paths that Gitleaks' default rules skip, whatever the file holds.** These include images (`.png`, `.jpg`, `.gif`, `.svg`, …), fonts, Office documents, PDF, `.exe`, `.dll` and `.bin` files, lockfiles such as `pnpm-lock.yaml`, and anything under `node_modules/` or `vendor/`. Removing them would mean keeping a copy of the whole default configuration.
+- **Encoded or packed content:** UTF-16 text, compressed files and archives. Gitleaks does decode base64, hex and percent-encoding.
+- **Content kept outside the repository:** a submodule's files and Git LFS objects. The scan sees only the pointer. The repository uses neither today.
+- **On `main` only:** file types that `main`'s root `.gitattributes` marks binary (`.png`, `.ico`, `.icns`). Pull requests are scanned without that list, so these changes were scanned when they were proposed.
+- **Very large files are scanned, but slowly.** A 57 MB text file took three minutes on a laptop. A scan that runs past the job's 15-minute limit fails the check rather than passing it.
+
+These do not hide a secret: NUL bytes (git's own binary detection is overridden), `working-tree-encoding` (the commit stores UTF-8), `.mailmap` (it changes only author names), a `.gitattributes` in the pull request, and inline `gitleaks:allow` comments.
 
 ## 2. The `release` environment
 
