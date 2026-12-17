@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {fileHost} from "./sqlite-file-browser.mjs";
 import {catalogHost} from "./sqlite-catalog-browser.mjs";
+import {closeReviewHost} from "../scripts/table-data-browser.mjs";
 
 function tableHost(){
   const upstream=window.__TAURI_INTERNALS__.invoke,files=new Map(),opens=new Map(),copy=structuredClone;
@@ -141,6 +142,7 @@ export async function verifySqliteTable(browser,origin,watch){
   }
   async function review(){await b("Review change").click();await dialog("Review staged change").waitFor();}
   try{
+    await page.addInitScript(closeReviewHost);
     await page.addInitScript({content:`(${fileHost.toString()})();(${catalogHost.toString()})();(${tableHost.toString()})();`});
     await page.goto(origin);await start(true);
     await b("Inspect virtual table search").click();await text("Virtual tables are catalog-only.").waitFor();assert(await b("Browse data").isDisabled());
@@ -225,13 +227,38 @@ export async function verifySqliteTable(browser,origin,watch){
     assert(await b("Refresh rows").isDisabled());
     await tab("Connection").click();await tab("Table Data").click();
     assert.equal(await value.inputValue(),"9223372036854775806");
+    // The open editor names its table, column and row key. Paging and filtering wait for it.
+    assert.equal(await data.locator("h1").innerText(),"orders");
+    await data.getByRole("region",{name:"sequence",exact:true}).getByText("warehouse = north · id = 1",{exact:true}).waitFor();
+    for(const control of [b("Filter rows"),b("Next row page"),pageSize])assert(await control.isDisabled());
+    // Window close and Disconnect ask before discarding the open cell.
+    await page.waitForFunction(()=>window.closeReview.pending()===true);
+    await page.evaluate(()=>window.closeReview.trigger({ticket:"sqlite-cell",quit:false,windows:1}));
+    await dialog("Close this window?").getByRole("button",{name:"Keep editing",exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.closeReview.decisions()),[{ticket:"sqlite-cell",discard:false}]);
+    await tab("Connection").click();await b("Disconnect").click();
+    await dialog("Disconnect this file?").getByRole("button",{name:"Keep editing",exact:true}).click();
+    await tab("Table Data").click();
+    assert.equal(await value.inputValue(),"9223372036854775806");
+    assert.equal((await gridCalls("stage")).length,0);
     await set({lose:true});await b("Save cell").click();
     await b("Check change status").click();await text("SQLite committed this cell.").waitFor();
     assert.equal((await gridCalls("apply")).length,1);
+    await page.waitForFunction(()=>window.closeReview.pending()===false);
+    // Save cell staged one update bound to the captured row handle and version; the native change kept the original row.
+    const saved=(await calls("grid")).find(call=>call.command.kind==="stage");
+    assert.deepEqual(Object.keys(saved).sort(),["command","dataId","sessionId","version"]);
+    assert.match(saved.command.changes[0].rowId,/^r\d+-0$/);
+    assert.equal(saved.command.changes[0].kind,"update");
     assert.deepEqual((await gridCalls("stage"))[0].command.changes[0].fields,[{column:2,value:"9223372036854775806"}]);
+    // Escape closes the editor without staging anything.
+    await cell("sequence").press("F2");await value.fill("1");await value.press("Escape");await value.waitFor({state:"hidden"});
+    assert.equal((await gridCalls("stage")).length,1);
     assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
     await cell("sequence").press("F2");await value.fill("9223372036854775805");
     await set({mode:"conflict"});await value.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");await dialog("Compare conflicting row").waitFor();
+    const compared=dialog("Compare conflicting row").getByRole("row").filter({has:page.getByRole("rowheader",{name:"sequence",exact:true})});
+    assert.match(await compared.innerText(),/^sequence\s+9223372036854775806\s+9223372036854775806\s+9223372036854775805$/);
     await b("Discard conflicting change").click();
     assert.equal((await gridCalls("apply")).length,2);
     await b("Close Table Data").click();await b("Browse data").click();

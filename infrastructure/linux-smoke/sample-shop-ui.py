@@ -49,8 +49,8 @@ class SampleShop(profile.Surface):
         return self.wait(label, lambda node: node.get_name() == label)
 
     def check_file(self, expected):
-        # Use a separate read-only connection. The UI can show a staged value
-        # while other readers must still see the original order.
+        # Use a separate read-only connection. An open cell edit must leave
+        # the original order in place for other readers.
         with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute("SELECT status FROM orders WHERE id = 101").fetchone()
         if row != (expected,):
@@ -105,18 +105,16 @@ class SampleShop(profile.Surface):
         if not self.order_status(1, "Shipped").grab_focus():
             raise RuntimeError("Could not focus order status")
         self.keyboard.keys("F2")
-        self.field("Edit status", None, "Pending")
+        self.field("Value for status", None, "Pending")
         self.request_close()
         self.wait("safe default on close", lambda node: node.get_name() == "Keep editing"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.snapshot("window-close")
         self.keyboard.keys("Escape")
-        self.wait("original edit and focus", lambda node: node.get_name().startswith("Edit status")
+        self.wait("original edit and focus", lambda node: node.get_name().startswith("Value for status")
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED)
                   and Atspi.Text.get_text(node, 0, 512) == "Pending")
         self.check_file("Shipped")
-        self.action("Stage cell edit")
-        self.label("Review changes")
         self.request_close()
         self.label("Close this window?")
         self.check_file("Shipped")
@@ -172,11 +170,13 @@ class SampleShop(profile.Surface):
         self.order_status(1, "Shipped")
         self.order_status(2, "Processing")
         self.snapshot("orders")
+        # The filter form opens with one filter row on its first column.
         self.action("Filter rows")
-        self.action("Add filter")
         self.wait("focused filter column", lambda node: node.get_name().startswith("Filter column 1")
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-        self.keyboard.keys("s")
+        self.action("Filter column 1")
+        self.field("Search filter column 1", None, "status")
+        self.keyboard.keys("Return")
         self.field("Filter value 1", None, "Shipped")
         self.action("Apply filter")
         self.wait("two shipped orders", lambda node: node.get_name() == "id, row 2, 103 · INTEGER")
@@ -185,20 +185,15 @@ class SampleShop(profile.Surface):
             if not self.order_status(1, "Shipped").grab_focus():
                 raise RuntimeError("Could not focus order status")
             self.keyboard.keys("F2")
-            self.field("Edit status", None, "Pending")
-            if cancel:
-                self.action("Cancel edit")
-                self.label("No staged changes.")
-            else:
-                self.action("Stage cell edit")
-                self.action("Review changes")
-                self.label("Review staged changes")
-                preview = self.wait("values to save", lambda node: node.get_name() == "Values to save")
-                self.label("Shipped", preview)
-                self.label("Pending", preview)
+            self.field("Value for status", None, "Pending")
             self.check_file("Shipped")
-        self.snapshot("review")
-        self.action("Apply 1 change")
+            if cancel:
+                # Escape closes the editor without writing anything.
+                self.keyboard.keys("Escape")
+                self.order_status(1, "Shipped")
+                self.check_file("Shipped")
+        self.snapshot("cell-edit")
+        self.action("Save cell")
         self.wait("only order 103 remains", lambda node: node.get_name() == "id, row 1, 103 · INTEGER")
         self.check_file("Pending")
         self.action("Database diagram")
@@ -208,7 +203,7 @@ class SampleShop(profile.Surface):
         self.discard()
         self.open_sample()
         self.discard()
-        profile.progress("Confirmed review, apply, cleanup and sample reset")
+        profile.progress("Confirmed cancel, Save cell, cleanup and sample reset")
 
 
 def main():

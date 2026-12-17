@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
+import {closeReviewHost} from "../scripts/table-data-browser.mjs";
 
 function savedProfileHost(){
   const previous=window.__TAURI_INTERNALS__.invoke;
@@ -236,6 +237,10 @@ function host(){
       }
       if(cmd==="sqlserver_grid_apply"){
         assertObject(a.reviewId===gridReview?.id);
+        if(fixture.gridConflict){
+          fixture.gridConflict=false;
+          return {reviewId:a.reviewId,state:"conflict",affectedRows:0,error:null,connectionRetired:false,canVerify:false,journalError:false};
+        }
         return {reviewId:a.reviewId,state:"committed",affectedRows:gridReview.statements.length,error:null,connectionRetired:false,canVerify:false,journalError:false};
       }
       if(cmd==="sqlserver_grid_close"){
@@ -298,6 +303,7 @@ export async function verifySqlserver(browser,origin,watch){
   const mode=m=>p.evaluate(m=>window.sqlserverFixture.mode=m,m);
   const calls=kind=>p.evaluate(cmd=>window.sqlserverFixture.calls.filter(x=>x.cmd===cmd),kind);
   try{
+    await p.addInitScript(closeReviewHost);
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,host].map(fn=>"("+fn.toString()+")();").join("")});await p.goto(origin);
     await b("Open SQL Server session").click();
     const area=doc().locator("textarea.inputarea").first(),source="select '🧊';\nGO\nSELECT 2;";
@@ -359,14 +365,38 @@ export async function verifySqlserver(browser,origin,watch){
     await doc().getByLabel("Value for recorded_at time picker",{exact:true}).filter({visible:true}).fill("12:14");
     assert.equal(await recorded.inputValue(),"2024-11-03T12:14:00.1234567-04:00");
     await recorded.press("Escape");
+    await recorded.waitFor({state:"hidden"});
+    assert.equal((await calls("sqlserver_grid_review")).length+(await calls("sqlserver_grid_apply")).length,0);
     await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
     const amount=doc().getByRole("textbox",{name:"Value for amount"});
     await amount.fill("9007199254740993.0100");await amount.press("Enter");await amount.press("Tab");
     assert.equal((await calls("sqlserver_grid_review")).length,0);
+    // The open editor names its table, column and row key. Paging and filtering wait for it.
+    assert.equal(await doc().locator("h1").innerText(),"sales.orders");
+    await doc().getByRole("region",{name:"amount",exact:true}).getByText("id = 9007199254740993",{exact:true}).waitFor();
+    for(const control of [p.getByRole("button",{name:/^Filter/}),b("Next row page"),p.getByRole("combobox",{name:"Rows per page",exact:true})])
+      assert(await control.isDisabled());
+    // Another document tab, window close and closing the tab keep the open cell. The unsent query in
+    // Query 1 also holds the window's pending flag here, so the flag alone does not isolate the cell.
+    await p.getByRole("tab",{name:"Query 1",exact:true}).click();await p.getByRole("tab",{name:"sales.orders",exact:true}).click();
+    assert.equal(await amount.inputValue(),"9007199254740993.0100");
+    await p.waitForFunction(()=>window.closeReview.pending()===true);
+    await p.evaluate(()=>window.closeReview.trigger({ticket:"sqlserver-cell",quit:false,windows:1}));
+    await p.getByRole("dialog",{name:"Close this window?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    assert.deepEqual(await p.evaluate(()=>window.closeReview.decisions()),[{ticket:"sqlserver-cell",discard:false}]);
+    await b("Close sales.orders").click();
+    await p.getByRole("dialog",{name:"Close Table Data?",exact:true}).getByRole("button",{name:"Keep tab",exact:true}).click();
+    assert.equal(await amount.inputValue(),"9007199254740993.0100");
+    assert.equal((await calls("sqlserver_grid_review")).length+(await calls("sqlserver_grid_close")).length,0);
     await amount.focus();await p.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");
     await p.getByText("SQL Server committed 1 change.",{exact:true}).waitFor();
     await b("Next row page").waitFor({state:"visible"});
     assert.deepEqual((await calls("sqlserver_grid_review")).at(-1).changes[0].fields,[{column:2,value:"9007199254740993.0100"}]);
+    // Save cell reviewed one update bound to the captured row handle and page version, then applied that review.
+    const saved=(await calls("sqlserver_grid_review")).at(-1);
+    assert.deepEqual([saved.changes.length,saved.changes[0].kind,typeof saved.version],[1,"update","number"]);
+    assert.match(saved.changes[0].rowId,/^grid-row-\d+-0$/);
+    assert.deepEqual((await calls("sqlserver_grid_apply")).map(call=>call.reviewId),["tds-grid-review"]);
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740994",exact:true}).click();
     await doc().getByRole("checkbox",{name:"Select row id = 9007199254740995",exact:true}).click({modifiers:["Shift"]});
     await b("Delete 2 rows").click();await b("Stage deletion").click();
@@ -378,6 +408,22 @@ export async function verifySqlserver(browser,origin,watch){
     const gridBatch=(await calls("sqlserver_grid_review")).at(-1);
     assert.deepEqual(gridBatch.changes.map(change=>change.kind),["delete","delete","insert"]);
     await b("Apply 3 changes").click();await p.getByText("SQL Server committed 3 changes.",{exact:true}).waitFor();
+    // Another writer changed the row: SQL Server rolls back and keeps the change staged. It is not retried
+    // or overwritten; Discard then Refresh rows reads the current row.
+    const appliedBeforeConflict=(await calls("sqlserver_grid_apply")).length;
+    await p.evaluate(()=>{window.sqlserverFixture.gridConflict=true;});
+    // This fixture reuses one review id, so read the committed rows explicitly before the next edit.
+    await b("Refresh rows").click();
+    await p.waitForFunction(()=>[...document.querySelectorAll(".tds-grid-workspace button")].some(button=>button.textContent==="Edit row" && !button.disabled));
+    await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).press("F2");
+    await amount.fill("5.5000");await amount.focus();await p.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");
+    await p.getByText("A captured row changed or disappeared. SQL Server rolled back the batch.",{exact:true}).waitFor();
+    await doc().getByRole("gridcell",{name:"amount · 1.0100, staged 5.5000",exact:true}).waitFor();
+    for(const control of [b("Review changes"),b("Refresh rows")])assert(await control.isDisabled());
+    assert.equal((await calls("sqlserver_grid_apply")).length,appliedBeforeConflict+1);
+    await b("Discard change").click();await b("Refresh rows").click();
+    await doc().getByRole("gridcell",{name:"amount · 1.0100",exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_apply")).length,appliedBeforeConflict+1);
     await p.evaluate(()=>{window.sqlserverFixture.holdGridClose=true;});
     await b("Close sales.orders").click();
     await p.waitForFunction(()=>typeof window.sqlserverFixture.finishGridClose==="function");

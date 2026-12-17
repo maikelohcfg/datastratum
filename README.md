@@ -17,9 +17,7 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Allow time for the first Rust build. Once the window opens, choose **Try a sample database → View orders**. Select **Filter rows → Add filter**, choose **status**, leave the comparison at equals, enter `Shipped` and choose **Apply filter**. You should see orders **101** and **103**. Disconnecting **Sample shop** discards the sample and its changes.
-
-![The sample shop with a visible status filter and two matching orders](docs/images/sample-orders.png)
+Allow time for the first Rust build. Once the window opens, choose **Try a sample database → View orders**. Select **Filter rows**, choose **status** in the first filter, leave the comparison at equals, enter `Shipped` and choose **Apply filter**. You should see orders **101** and **103**. Disconnecting **Sample shop** discards the sample and its changes.
 
 [Follow the sample walkthrough](docs/getting-started.md) to try an edit, undo it and explore the diagram. Docker is only needed for the server fixtures below.
 

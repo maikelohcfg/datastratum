@@ -1,11 +1,56 @@
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "../tests/compact-grid-browser.mjs";
 
+// Register before an engine fixture. It answers the window event bridge so the shell
+// reports unfinished work through workbench_window_changes, and lets a check raise a
+// native close request. Fixtures may replace the bridge or chain its invoke.
+export function closeReviewHost() {
+  const handlers = new Map();
+  let callbackId = 0;
+  const review = window.closeReview = {
+    calls: [],
+    pending: () => review.calls.filter(call => call.cmd === "workbench_window_changes").at(-1)?.args.pending,
+    decisions: () => review.calls.filter(call => call.cmd === "workbench_window_decide").map(call => call.args),
+    trigger: payload => handlers.get(review.handler)({ event: "workbench-close-review", payload }),
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  const bind = next => async function (cmd, args = {}, options) {
+    if (cmd === "plugin:event|listen" || cmd === "plugin:event|unlisten") {
+      // Other event fixtures keep their own listeners; a fixture without events still gets a handle.
+      if (cmd === "plugin:event|listen" && args.event === "workbench-close-review") review.handler = args.handler;
+      try { await next.call(this, cmd, args, options); } catch { /* No event support in this fixture. */ }
+      return cmd === "plugin:event|listen" ? args.handler : undefined;
+    }
+    if (cmd === "workbench_window_changes" || cmd === "workbench_window_decide") {
+      review.calls.push({ cmd, args: structuredClone(args) });
+      return;
+    }
+    return next.call(this, cmd, args, options);
+  };
+  const wrap = internals => {
+    if (!internals || typeof internals !== "object" || internals.closeReviewBridge) return internals;
+    internals.metadata ??= { currentWindow: { label: "main" }, currentWebview: { label: "main" } };
+    let inner = internals.invoke, register = internals.transformCallback;
+    Object.defineProperty(internals, "invoke", { configurable: true, get: () => bind(inner), set: next => { inner = next; } });
+    Object.defineProperty(internals, "transformCallback", { configurable: true, set: next => { register = next; },
+      get: () => callback => {
+        const id = register ? register(callback) : ++callbackId;
+        handlers.set(id, callback);
+        return id;
+      } });
+    internals.closeReviewBridge = true;
+    return internals;
+  };
+  let current = wrap(window.__TAURI_INTERNALS__);
+  Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, get: () => current, set: next => { current = wrap(next); } });
+}
+
 // The real packaged WebKit test checks the PostgreSQL path. This bridge also
 // gives the renderer deterministic access to response loss and conflict states.
 export async function verifyTableData(browser, origin, watch) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
+  await page.addInitScript(closeReviewHost);
   await page.addInitScript(() => {
     window.isTauri = true;
     const production = sessionStorage.getItem("test-production") === "true";
@@ -44,7 +89,7 @@ export async function verifyTableData(browser, origin, watch) {
       role: "fixture_writer",
       columns: [column(1, "id", "bigint"), column(2, "status", "text"), column(3, "total", "numeric(18,2)")],
       keyColumns: [1],
-      foreignKeys: [],
+      foreignKeys: [{ id: 1, name: "orders_summary_fk", columns: [1], targetSchema: "public", targetTable: "order_summary" }],
       canInsert: true,
       canUpdate: true,
       canDelete: true,
@@ -215,9 +260,30 @@ export async function verifyTableData(browser, origin, watch) {
     await page.getByRole("tab", {name:"Structure",exact:true}).click();
     await page.getByRole("tab", {name:"Data",exact:true}).click();
     assert.equal(await amount.inputValue(),"oops");
+    // The open editor names the table, column and row key it targets.
+    await page.getByRole("region", { name: "public.orders Data workspace", exact: true })
+      .getByRole("region", { name: "total", exact: true }).getByText("id = 9007199254740993", { exact: true }).waitFor();
+    // Paging, filtering and relationship navigation wait for the open cell.
+    for (const control of [page.getByRole("button", { name: "Filter", exact: true }), page.getByRole("combobox", { name: "Rows per page", exact: true }),
+      page.getByRole("textbox", { name: "Page number", exact: true }), page.getByRole("button", { name: "Next row page", exact: true })])
+      assert.equal(await control.isDisabled(), true);
+    assert.equal(await grid.getByRole("button", { name: "Follow relationship from id", exact: true }).count(), 0);
+    await page.waitForFunction(() => window.closeReview.pending() === true);
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "open-cell", quit: false, windows: 1 }));
+    await page.getByRole("dialog", { name: "Close this window?", exact: true }).getByRole("button", { name: "Keep editing", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false }]);
+    assert.equal(await amount.inputValue(),"oops");
+    await page.getByRole("button", { name: "Find a command", exact: true }).click();
+    await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog", { name: "Disconnect this session?", exact: true }).getByRole("button", { name: "Keep editing", exact: true }).click();
+    assert.equal(await amount.inputValue(),"oops");
+    assert.equal(await page.evaluate(() => window.tableCalls.filter(call => /disconnect/.test(call.command)).length), 0);
     await amount.press("Escape");
     await amount.waitFor({state:"hidden"});
     assert.equal(await page.evaluate(() => window.tableCalls.filter(call => call.command === "table_stage").length),0);
+    await page.waitForFunction(() => window.closeReview.pending() === false);
+    assert.ok(await grid.getByRole("button", { name: "Follow relationship from id", exact: true }).count() > 0);
 
     const column = name => grid.getByRole("columnheader").filter({
       has: page.getByRole("button", { name: "Column actions for " + name, exact: true }),
@@ -352,7 +418,11 @@ export async function verifyTableData(browser, origin, watch) {
       calls.filter(c => c.command === "table_apply").map(c => c.args.reviewId),
       ["review-1", "review-2"]
     );
-    assert.equal(calls.find(c => c.command === "table_stage").args.edit.fields[0].column, 2);
+    // Save cell stages one change bound to the captured row handle and draft version. The
+    // native draft keeps the original values and the review guards on the original key and xmin.
+    const cellStage = calls.find(c => c.command === "table_stage").args;
+    assert.deepEqual([cellStage.version, cellStage.edit], [0, { kind: "update", rowId: "original-row", fields: [{ column: 2, value: "paid" }] }]);
+    assert.ok(calls.findIndex(c => c.command === "table_review") > calls.findIndex(c => c.command === "table_stage"));
     assert.ok(calls.filter(c => c.command === "table_receipt").length >= 2);
     await page.getByRole("button", { name: "order_summary", exact: true }).click();
     await grid.waitFor();

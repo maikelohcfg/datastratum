@@ -7,12 +7,10 @@ If you haven't opened DataStratum yet, [run the desktop from source](../README.m
 ## Find the two shipped orders
 
 1. On Home, choose **Try a sample database**, then **View orders**. You should see six orders. **Find a command** also offers **Try a sample database**.
-2. Choose **Filter rows → Add filter**. Choose the **status** column and leave the comparison at equals.
+2. Choose **Filter rows**. In the first filter, choose the **status** column and leave the comparison at equals.
 3. Enter `Shipped` and choose **Apply filter**. Only orders **101** and **103** match.
 
-**Using the keyboard?** On Home, press **Tab** to reveal **Skip to workspace** and **Enter** to move into Home. Tab to **Try a sample database** and press **Enter**. Then then tab to **View orders** and press **Enter**. From the first cell, move right twice to **Shipped**. Press **Shift+F10**, use the arrow keys to choose **Filter by this value…** and press **Enter**. Check the filter and choose **Apply filter**. **Escape** closes the filter without applying it.
-
-![The orders grid filtered by status with matching order IDs 101 and 103](images/sample-orders.png)
+**Using the keyboard?** On Home, press **Tab** to reveal **Skip to workspace** and **Enter** to move into Home. Tab to **Try a sample database** and press **Enter**. Then tab to **View orders** and press **Enter**. From the first cell, move right twice to **Shipped**. Press **Shift+F10**, use the arrow keys to choose **Filter by this value…** and press **Enter**. Check the filter and choose **Apply filter**. **Escape** closes the filter without applying it.
 
 The label above the grid shows which filter is active. Select the label to change it or its **×** to remove it. You can also open a column menu to sort or filter that column. Moving a column header changes how you see the table. It leaves the database structure alone.
 
@@ -27,8 +25,6 @@ Order **101 disappears from the filtered list**. It's still in the table. Remove
 ## See which customer placed the order
 
 In **Explorer**, choose **Database diagram** under **Sample shop**. The four cards stand for tables. The three arrows show how rows refer to one another. Select the connector from `orders.customer_id` to `customers.id` to inspect that relationship.
-
-![Sample shop diagram showing orders linked to customers, and order items linked to orders and products](images/sample-diagram.png)
 
 Drag a card by its header to move it. **Fit visible tables** adjusts the zoom. **Show related tables** focuses on a table's neighbors. **Back to catalog diagram** returns to the wider view. Moving cards changes the layout only. Database changes have their own **Edit structure** controls and review.
 

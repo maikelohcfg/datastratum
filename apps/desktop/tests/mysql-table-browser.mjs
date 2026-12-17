@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import { openMysqlCatalogSession } from "./mysql-catalog-browser.mjs";
+import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 // Native-shaped fixtures for UI decisions. Native packet, comparison and transaction behavior
 // is exercised separately against both disposable databases.
@@ -122,7 +123,13 @@ function tableHost() {
         }
       } else if(op==="apply") {
         if(f.mode==="drop-before") throw "Unable to confirm the Apply reply.";
-        if(s.batch){
+        if(s.batch && f.gridConflict){
+          if(args.reviewId!==s.batch.reviewId)throw "Stale review.";
+          f.gridConflict=false;
+          const change=s.batch.changes[0],current=structuredClone(change.original);current[5]=val("text","changed elsewhere");
+          s.receipt={state:"conflict",reviewId:args.reviewId,message:"Native conflict",code:null,sqlstate:null,current,observed:true,
+            verification:null,verificationSession:null,affectedRows:null,changeId:change.id,observations:[]};
+        } else if(s.batch){
           if(args.reviewId!==s.batch.reviewId)throw "Stale review.";
           for(const change of s.batch.changes){
             const row=s.rows.find(row=>row[0].value===change.original?.[0].value);
@@ -140,6 +147,9 @@ function tableHost() {
           observed:state==="conflict",current,verification:null,verificationSession:null};
         if(state==="committed"){s.rows[0][s.draft.column]=s.draft.proposed;s.draft=null;}
         }
+      } else if(op==="resolve" && s.batch && s.receipt?.state==="conflict"){
+        if(args.action==="rebase") {s.batch.changes[0].original=s.receipt.current;s.batch.reviewId=null;s.receipt=null;}
+        else {s.batch=null;s.receipt=null;}
       } else if(op==="resolve"){
         if(args.action==="rebase") {s.draft.row=s.receipt.current;s.draft.reviewId=null;s.draft.bindings=[];s.draft.sql=null;s.receipt=null;}
         else if(args.action==="archive") {s.draft=null;s.receipt.state="archived";}
@@ -283,6 +293,7 @@ async function gridBatch(browser,origin,watch,family) {
   const button=name=>page.getByRole("button",{name,exact:true});
   const cell=(column,row)=>page.getByRole("gridcell",{name:new RegExp("^"+column+", row "+row+",")});
   try {
+    await page.addInitScript(closeReviewHost);
     await openMysqlCatalogSession(page,origin,family,"ds_table_writer");
     await page.evaluate(tableHost);
     await page.evaluate(()=>window.mysqlData.rich=true);
@@ -326,13 +337,39 @@ async function gridBatch(browser,origin,watch,family) {
     assert.equal(await count("grid_stage"),0);
     assert.equal(await count("apply"),0);
     assert(await button("Refresh rows").isDisabled());
+    // The open editor names its table, column and row key. Paging and filtering wait for it.
+    const workspace=page.locator(".mt-workspace:visible");
+    assert.equal(await workspace.locator("h1").innerText(),"fixture_type_samples");
+    await workspace.getByRole("region",{name:"local_time",exact:true}).getByText("id = 1",{exact:true}).waitFor();
+    for(const control of [button("Filter"),button("Next row page"),page.getByRole("combobox",{name:"Rows per page",exact:true})])
+      assert(await control.isDisabled());
     const dataTab=page.getByRole("tab",{name:"Table Data",exact:true});
     await page.getByRole("tab",{name:"Connection",exact:true}).click();
     await dataTab.click();
     assert.equal(await timestamp.inputValue(),"2026-12-05 01:02:03.123456");
+    // Window close and Disconnect ask before discarding the open cell.
+    await page.waitForFunction(()=>window.closeReview.pending()===true);
+    await page.evaluate(()=>window.closeReview.trigger({ticket:"mysql-cell",quit:false,windows:1}));
+    await page.getByRole("dialog",{name:"Close this window?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>window.closeReview.decisions()),[{ticket:"mysql-cell",discard:false}]);
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();await button("Connection profile").click();await button("Disconnect").click();
+    await page.getByRole("dialog",{name:"Disconnect this session?",exact:true}).getByRole("button",{name:"Keep editing",exact:true}).click();
+    await button("Close connection setup").click();await dataTab.click();
+    assert.equal(await timestamp.inputValue(),"2026-12-05 01:02:03.123456");
+    assert.equal(await count("grid_stage"),0);
     await button("Save cell").click();
     await page.getByText("Saved 1 row.",{exact:true}).waitFor();
     assert.equal(await count("apply"),1);
+    await page.waitForFunction(()=>window.closeReview.pending()===false);
+    // Save cell sent one update bound to the page version and row; the native change kept the original row.
+    const saved=await page.evaluate(()=>window.mysqlData.calls.find(call=>call.op==="grid_stage").args);
+    assert.deepEqual([saved.edit.kind,saved.edit.row,saved.edit.field.column],["update",0,4]);
+    assert.equal(typeof saved.version,"number");
+    // Escape closes the editor without staging anything.
+    await cell("notes",2).press("F2");
+    const discarded=page.getByRole("textbox",{name:"Value for notes",exact:true});
+    await discarded.fill("not saved");await discarded.press("Escape");await discarded.waitFor({state:"hidden"});
+    assert.equal(await count("grid_stage"),1);
     assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
 
     await cell("notes",2).dblclick();
@@ -408,6 +445,21 @@ async function gridBatch(browser,origin,watch,family) {
     assert.equal(await count("apply"),beforeInsert);
     await review.getByRole("button",{name:"Back to data",exact:true}).click();
     await button("Discard change").click();
+
+    // Another writer changed the row: Save cell compares original, current and proposed values instead of overwriting.
+    const beforeConflict=await count("apply");
+    await page.evaluate(()=>window.mysqlData.gridConflict=true);
+    await cell("notes",2).dblclick();await text.fill("conflicting proposal");await button("Save cell").click();
+    const conflict=page.getByRole("dialog",{name:"Row conflict",exact:true});
+    const compared=conflict.getByRole("table",{name:"Compared row values",exact:true}).getByRole("row").filter({hasText:"conflicting proposal"});
+    assert.match(await compared.innerText(),/^notes\s+line 1\nline 2\s+changed elsewhere\s+conflicting proposal$/);
+    assert.equal(await count("apply"),beforeConflict+1);
+    await conflict.getByRole("button",{name:"Use current row as base",exact:true}).click();
+    await button("Review changes").click();
+    await review.getByRole("button",{name:"Save 1 row",exact:true}).click();
+    await page.getByText("Saved 1 row.",{exact:true}).waitFor();
+    assert.equal(await count("apply"),beforeConflict+2);
+    assert.equal(await page.evaluate(()=>window.mysqlData.calls.filter(call=>call.op==="resolve").at(-1).args.action),"rebase");
 
     await button("Filter").click();
     await button("Filter column 1").click();
