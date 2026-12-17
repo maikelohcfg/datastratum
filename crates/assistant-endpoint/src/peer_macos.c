@@ -47,6 +47,11 @@ static int holds(pid_t pid, uint16_t peer_port, uint16_t server_port) {
         if (socket.psi.soi_family != AF_INET || socket.psi.soi_kind != SOCKINFO_TCP) {
             continue;
         }
+        // A closed socket keeps its old addresses while a process still holds the fd, but
+        // its port is free for anyone to bind. Only a live connection proves ownership.
+        if (socket.psi.soi_proto.pri_tcp.tcpsi_state != TSI_S_ESTABLISHED) {
+            continue;
+        }
         const struct in_sockinfo *in = &socket.psi.soi_proto.pri_tcp.tcpsi_ini;
         uint32_t loopback = htonl(INADDR_LOOPBACK);
         if (ntohs((uint16_t)in->insi_lport) == peer_port &&

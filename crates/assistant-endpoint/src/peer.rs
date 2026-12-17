@@ -151,4 +151,40 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!Native.owned_by_current_user(peer, server).unwrap());
     }
+
+    /// A client socket that a process still holds after its connection was reset keeps
+    /// the old addresses, but its port is free to bind. It must not count as ours.
+    #[test]
+    fn native_lookup_rejects_a_reset_connection_still_held() {
+        use super::{Native, PeerCheck};
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = listener.local_addr().unwrap();
+        let client = std::net::TcpStream::connect(server).unwrap();
+        let (accepted, peer) = listener.accept().unwrap();
+        assert!(Native.owned_by_current_user(peer, server).unwrap());
+        // Close the server end with an immediate reset.
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        let set = unsafe {
+            libc::setsockopt(
+                accepted.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&linger as *const libc::linger).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(set, 0);
+        drop(accepted);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The client fd is still open here.
+        assert!(!Native.owned_by_current_user(peer, server).unwrap());
+        // Its port can now be bound by anyone; a socket bound there is not connected.
+        let rebound = std::net::TcpListener::bind(peer);
+        assert!(!Native.owned_by_current_user(peer, server).unwrap());
+        drop((client, rebound));
+    }
 }
