@@ -140,6 +140,8 @@ export async function verifyMcpSql(browser, origin, watch) {
     const administratorBoundary = p.getByText(/SELECT on ordinary application tables in the reviewed database/);
     await administratorBoundary.waitFor();
     assert.match(await administratorBoundary.innerText(), /Views, system objects and arbitrary functions are excluded/);
+    // PostgreSQL only: what the table owners can do with this login.
+    await p.getByText("The owner of a table or its schema can run code with this login's rights while a query is planned. For administrator logins and logins with server file rights, DataStratum reads only tables that no ordinary user controls; a login with fewer rights is safer.", { exact: true }).waitFor();
     assert(await b("Grant access as postgres").isEnabled());
     assert.equal(await p.getByRole("region", { name: "Grant SQL access on Staging owner" }).getByRole("checkbox").count(), 0);
     if (process.env.DS_MCP_SET_EVIDENCE_DIR) {

@@ -282,6 +282,7 @@ export async function verifyAiAccess(browser, origin, watch) {
     await preset("Analyze").check();
     await button("Review access", wizard).click();
     await review.getByText("Administrator login · Restricted SQL", { exact: true }).waitFor();
+    assert.equal(await review.getByText(/The owner of a table or its schema can run code/).count(), 0, "the table owner note is for PostgreSQL only");
     assert.equal((await calls("mcp_access_review")).at(-1).args.options.objects, null);
     await button("Use schema only", review).click();
     await button("Grant access", review).waitFor();

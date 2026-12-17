@@ -107,7 +107,11 @@ export function restrictedSql(identity: RestrictedIdentity) {
 
 export function SqlDatabaseBoundary({ engine, identity }: { engine: string; identity?: RestrictedIdentity }) {
   if (/^sqlite\b/i.test(engine)) return <p>DataStratum reads the main schema through a dedicated read-only handle to the selected SQLite file.</p>;
-  if (identity && restrictedSql(identity)) return <p>DataStratum limits this login to SELECT on ordinary application tables in the reviewed database. Views, system objects and arbitrary functions are excluded. Use a dedicated read-only login to limit which tables the assistant can read.</p>;
+  if (identity && restrictedSql(identity)) return <>
+    <p>DataStratum limits this login to SELECT on ordinary application tables in the reviewed database. Views, system objects and arbitrary functions are excluded. Use a dedicated read-only login to limit which tables the assistant can read.</p>
+    {/* PostgreSQL runs table owners' code while planning; see ADR 0021. */}
+    {/^postgres(?:ql)?\b/i.test(engine) && <p>The owner of a table or its schema can run code with this login's rights while a query is planned. For administrator logins and logins with server file rights, DataStratum reads only tables that no ordinary user controls; a login with fewer rights is safer.</p>}
+  </>;
   if (/^(mysql|mariadb)\b/i.test(engine)) return <p>{identity ? "The selected database is the SQL default. Read-only SQL can also reach other databases this login can read." : "A regular read-only login can read other databases it can access. For privileged logins, DataStratum limits SQL to ordinary application tables in the reviewed database."}</p>;
   if (/^postgres(?:ql)?\b/i.test(engine)) return <p>{identity ? "Read-only SQL can read objects in the selected PostgreSQL database that this login can access, including other schemas." : "SQL stays within the selected PostgreSQL database. For privileged logins, DataStratum limits queries to ordinary application tables."}</p>;
   return null;
