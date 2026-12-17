@@ -322,6 +322,7 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
                 ended: tx,
                 last_used: now,
                 in_flight: 1,
+                opened: wall,
             },
         );
         (info, rx)

@@ -218,6 +218,12 @@ pub struct Endpoint {
     address: SocketAddr,
 }
 
+/// Why the endpoint cannot run on this platform, if it cannot. Checks nothing else and
+/// creates nothing.
+pub fn unavailable() -> Option<&'static str> {
+    peer::native().err().map(|u| u.0)
+}
+
 /// Start the endpoint with the native peer-owner check. Fails closed where none exists.
 pub async fn start(
     options: Options,

@@ -177,6 +177,10 @@ pub struct FamilyView {
 pub struct SessionView {
     pub id: String,
     pub family: String,
+    /// Wall-clock seconds when the session opened.
+    pub opened: u64,
+    /// A request of this session is running.
+    pub busy: bool,
 }
 
 pub(crate) struct Client {
@@ -232,6 +236,8 @@ pub(crate) struct Session {
     /// Requests of this session that are running. A session never ends as idle while
     /// one runs.
     pub in_flight: usize,
+    /// Wall-clock seconds when the session opened.
+    pub opened: u64,
 }
 
 #[derive(Default)]
@@ -452,6 +458,9 @@ impl Shared {
             .map(|x| SessionView {
                 id: x.info.id.clone(),
                 family: x.info.family.clone(),
+                opened: x.opened,
+                // The initialize request counts until its answer is sent.
+                busy: x.in_flight > 0,
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
