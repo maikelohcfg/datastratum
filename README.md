@@ -1,153 +1,128 @@
 # <img src="apps/desktop/src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> DataStratum
 
-> **Technical preview — not production-ready.** DataStratum 0.1.0 is an early technical preview for evaluation against disposable or non-critical databases. Interfaces, file formats and stored state may change between preview versions. There is no published release: you build it from source, and the resulting installers are unsigned. Do not point it at production systems you cannot afford to disturb. See [known limitations](#known-limitations).
+DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer, connects directly to the databases you choose, and shows you every change before it is applied.
 
-DataStratum is an Apache-2.0, local-first desktop database workbench for PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, MongoDB, Redis/Valkey and DuckDB. It is a Tauri 2 application with a React/TypeScript interface over a Rust core. The technical preview includes SQL editors, table and document browsing, CSV/JSON/Parquet exchange, schema comparison and migration, backup and restore, and local DuckDB analytics. A portable workspace can carry saved SQL and job definitions. The desktop also supports local formatter plugins and explicitly granted AI and MCP operations. The workflows available depend on the engine. DataStratum has no account, hosted service or telemetry; it connects directly from your machine to the databases you choose. [Engine compatibility](docs/verification/engine-compatibility.md) · [Desktop guide](apps/desktop/README.md) · [CLI guide](apps/cli/README.md) · [Architecture](docs/architecture.md)
+> **Technical preview · 0.1.0.** There is no published release yet. You build it from source, and the installers are not signed. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
 
-## Known limitations
+<!-- Screenshot: the workbench with the sample shop open, Explorer on the left and the orders table filtered by status. Suggested file: docs/images/readme-workbench.png -->
 
-- **No published release.** Nothing is available to download yet. Local candidate builds of an earlier revision were tested; they predate later security fixes and were never published. [Platforms and performance](docs/verification/release-candidate.md)
-- **Unsigned installers.** Packages you build are not code-signed or notarized. Expect macOS Gatekeeper and Windows SmartScreen warnings.
-- **Windows is not yet qualified.** The Windows x64 installer has been cross-built and inspected, but not yet run on Windows 11. Native Windows file-permission, cleanup and file-sharing behavior is unverified.
-- **SQL Server.** Linux x64 fixture checks cover SQL Server 2022 CU20, including verified TLS, plain TCP, grid operations and relationship changes. SQL Server 2025 qualification remains open. [SQL Server driver](crates/sqlserver/README.md)
-- **Manual upgrades.** There is no automatic update. Install a newer package over the old one yourself.
-- **Feature depth varies by engine.** PostgreSQL has the fullest workflow. MongoDB edits are limited to an existing top-level Int64 field. Redis and Valkey support standalone servers, and string edits up to 4 KiB. The PostgreSQL table designer creates a table from typed columns, keys and defaults, and adds a nullable column with an optional UNIQUE constraint to an existing one; it does not alter or drop. [Engine compatibility](docs/verification/engine-compatibility.md)
-- **Shared Explorer.** Saved server connections appear in one tree. Connect once to browse the databases your account can access, then open a query, table or collection alongside work from other connections. SQL Server profiles share this connection manager. [Desktop guide](apps/desktop/README.md#work-with-several-connections)
-- **Bounded import.** PostgreSQL import holds the reviewed input in memory, limited to 32 MiB and 100,000 rows. [Known limits](docs/verification/limits.md)
-- **AI integrations.** Pair a local MCP client and choose which database, metadata and actions to share. Read-only SQL is available for eligible PostgreSQL, MySQL, MariaDB and SQLite connections. The operator reviews each result by default. A proposed SQL draft opens only after review and stays unsent. [Client setup and permissions](docs/ai-integrations.md)
-- **Built-in assistant.** Select a local Ollama model, an OpenAI-compatible or Anthropic endpoint with your own API key, or your installed Codex CLI (experimental). Only Ollama and Codex have been exercised against the real service. The OpenAI-compatible and Anthropic adapters have run against scripted local servers. [AI providers](docs/verification/ai-providers.md)
-- **SSH routes are agent-only.** PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB, Redis and Valkey profiles can connect through a bastion with a pinned ED25519 host key and a key held by your SSH agent. Routed MongoDB connections use a single saved server.
-- **Platform coverage varies by workflow.** Earlier multi-connection, AI, client SQL and SSH route checks ran on Apple Silicon. The transfer and database workbench checks ran on Linux x64. [Verification guide](docs/verification/README.md)
-- **Jobs run only while the desktop is open.** The CLI can run a saved job once on request.
-- **Performance targets are open.** Measured idle memory exceeded the 150 MB target, and the Intel macOS and Linux installers exceeded the 50 MB size target. Accessibility has not yet been checked with a screen reader.
+[Getting started](docs/getting-started.md) · [Engine support](docs/verification/engine-compatibility.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-The [roadmap](ROADMAP.md) lists what works, what comes next and what is out of scope.
+## Who it is for
 
-## Build the technical preview locally
+DataStratum is for developers, database administrators and data engineers who work with more than one kind of database and want to see exactly what will run before it runs. It is not ready for production systems yet.
 
-There are no downloadable packages. To evaluate DataStratum, either [run it from source](#run-the-desktop-from-source) or build an installer for your own machine. Install Rust with rustup (the repository pins the toolchain), Node 24.21.0, pnpm 9.15.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system, then run the build for your host from the repository root.
+## What it does
 
-| Host | Build command | Package location |
+- **One window for nine engines.** Connect to PostgreSQL, MySQL, MariaDB, SQL Server, SQLite, DuckDB, MongoDB, Redis and Valkey, with several connections open at once.
+- **Query.** Write SQL in tabs, run a statement, a selection or the whole tab, and read results with their native types. PostgreSQL adds parameters, estimated plans, history and a query builder.
+- **Browse and edit.** Filter, sort and follow foreign keys in a table. Changes are staged and shown as SQL with its parameters. Nothing is written until you apply them.
+- **Move data.** Export to CSV, JSON or Parquet. Transfer tables between engines after reviewing what will be written and how matching rows are handled.
+- **Schema work for PostgreSQL.** Capture snapshots, compare schemas, review an ordered migration plan, apply it and verify the result. Back up and restore with `pg_dump` and `pg_restore`. Draw a diagram of the tables.
+- **Local analytics.** Query DuckDB files and Parquet files, join them and draw basic charts.
+- **Optional AI.** Ask a model you configure about a table you select, or let an MCP client such as Codex or Claude Code see a database you choose, with limits you set.
+- **Portable workspaces.** Keep saved queries, connection references and jobs in a folder you can put in Git. A command-line tool runs queries and jobs from a terminal.
+
+## Supported engines
+
+| Engine | Versions tested | Main workflows |
 | --- | --- | --- |
-| macOS (Apple Silicon or Intel) | `pnpm tauri build --ci --bundles app,dmg -- --locked` | `target/release/bundle/dmg/*.dmg` |
-| Ubuntu or Debian x64 | `pnpm tauri build --ci --bundles deb -- --locked` | `target/release/bundle/deb/*.deb` |
-| Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
-| Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
+| PostgreSQL | 15, 16, 17, 18 | Everything listed above. Most workflows were tested on 16 only. |
+| MySQL | 8.0, 8.4 | SQL editor, table editing, transfers, comparison with PostgreSQL |
+| MariaDB | 10.11, 11.4, 11.6 | As MySQL |
+| SQL Server | 2022 | SQL editor with `GO` batches, table editing, transfers. 2025 is not tested yet. |
+| SQLite | 3.54 (bundled) | Open or create a file, SQL editor, table editing, transfers |
+| DuckDB and Parquet | DuckDB 1.4 | SQL editor, copies, joins, charts. Parquet is read-only. |
+| MongoDB | 7.0, 8.0 | Collections, typed filters, aggregation, reviewed edits |
+| Redis | 7.4, 8.2 | Key browsing, hash fields, string edits |
+| Valkey | 8.1, 9.2 | As Redis |
 
-Run `pnpm install --frozen-lockfile` first. On macOS open the DMG and copy DataStratum into Applications; because the app is unsigned, Gatekeeper asks you to confirm the first launch. On Ubuntu or Debian install the package with `sudo apt install ./DataStratum_0.1.0_amd64.deb`, and on Fedora with `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm`, using the filename from your build. On Windows run the NSIS installer and expect a SmartScreen warning. Each package includes the desktop app, CLI, MCP companion and DuckDB runtime. PostgreSQL backups require compatible local `pg_dump` and `pg_restore` utilities. [Packaging details](apps/desktop/README.md#package-and-launch)
+[Engine compatibility](docs/verification/engine-compatibility.md) gives the exact versions and what was tested on each.
+
+## How it protects your data and credentials
+
+- **No account, server or telemetry.** Connections go straight from your computer to your databases. Fresh installs on Ubuntu and Fedora made no network connections at startup.
+- **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
+- **Connections are verified.** TLS checks the server certificate and hostname by default. SSH routes use your SSH agent and a bastion host key you confirm.
+- **You review every change.** Edits, imports, migrations and transfers show what will run and where. Nothing is written until you confirm.
+- **Unclear outcomes are reported.** If a connection drops during a commit, DataStratum says the result is unknown and lets you check with a fresh read. It never retries a write on its own.
+- **Files open read-only.** SQLite and DuckDB files need an explicit choice before anything is written. Parquet files are never written.
+- **AI sees only what you allow.** You review each request to a model before it is sent. An MCP client sees only the database you choose, for as long as you choose, and you can revoke its access at any time.
+
+The [architecture](docs/architecture.md) and [threat model](docs/security/threat-model.md) explain these boundaries in detail.
+
+## Install and first launch
+
+There are no downloads yet. [Build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
+
+| System | Install | First launch |
+| --- | --- | --- |
+| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from elsewhere is blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
+| Ubuntu or Debian x64 | `sudo apt install ./DataStratum_0.1.0_amd64.deb` | No warning. |
+| Fedora x64 | `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` | No warning. |
+| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from elsewhere, SmartScreen shows **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
+
+Use the file name from your build. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
+
+## Five-minute start
+
+The sample shop is a small temporary SQLite database with fictional customers and orders. You need no server and no SQL.
+
+1. Start DataStratum and choose **Try a sample database → View orders**.
+2. Choose **Filter rows → Add filter**, pick **status**, enter `Shipped` and choose **Apply filter**. Orders 101 and 103 remain.
+3. Double-click **Shipped** on order 101, enter `Pending` and choose **Stage**. Choose **Review changes** to see the exact change, then **Back to data → Discard**.
+4. In Explorer, open **Database diagram** under **Sample shop** to see how orders, customers and products are linked.
+
+<!-- Screenshot: the review of the staged change to order 101. Suggested file: docs/images/sample-review.png -->
+
+Disconnecting the sample shop discards it. [Getting started](docs/getting-started.md) continues with a query and with your own data.
 
 ## Run the desktop from source
 
-Install Rust with rustup, Node 24.21.0, pnpm 9.15.0 and the native prerequisites for your OS. Run the following from the repository root.
+Install [Rust with rustup](https://rustup.rs/) (the repository pins the version), Node 24.21.0, pnpm 9.15.0, Python 3 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-The desktop starts disconnected. Open **Explorer → New connection** to enter the profile name, environment, database endpoint and user. **Test connection** opens and closes a temporary session. **Save profile** stores the settings on this device. **Connect** opens the saved target in the workbench. Disconnect the active session before editing its profile or opening another target. [Desktop guide](apps/desktop/README.md)
+The first Rust build takes a while. Docker is needed only for the test databases described in [CONTRIBUTING.md](CONTRIBUTING.md#use-the-database-fixtures).
 
-After connecting to PostgreSQL, choose **New SQL**. **Run statement** executes the query under the cursor, **Run selection** executes highlighted complete statements, and **Run all** executes the current tab in source order. Select a statement in the output pane to inspect its results. **Format SQL** formats pasted SQL locally and supports one-step Undo. [Using the SQL workspace](apps/desktop/README.md#use-the-sql-workspace)
+## Build the technical preview locally
 
-Use `:name` or `$1` in a PostgreSQL query to supply values separately from the SQL. **Parameters** shows where each value is used. Review the values for the selected statements and choose **Run** in the inspector. [Using SQL parameters](apps/desktop/README.md#use-sql-parameters)
+After `pnpm install --frozen-lockfile`, run the command for your system from the repository root.
 
-To keep unfinished work, choose **Keep draft on this device…** in the SQL tab. After reconnecting to the saved profile, open **SQL → Private drafts** to resume the text in a fresh editor. [Keeping and recovering SQL drafts](apps/desktop/README.md#keep-and-recover-private-sql-drafts)
+| System | Command | Output |
+| --- | --- | --- |
+| macOS | `pnpm tauri build --ci --bundles app,dmg -- --locked` | `target/release/bundle/dmg/*.dmg` |
+| Ubuntu or Debian x64 | `pnpm tauri build --ci --bundles deb -- --locked` | `target/release/bundle/deb/*.deb` |
+| Fedora x64 | `pnpm tauri build --ci --bundles rpm -- --locked` | `target/release/bundle/rpm/*.rpm` |
+| Windows x64 | `pnpm tauri build --ci --bundles nsis -- --locked` | `target/release/bundle/nsis/*.exe` |
 
-Choose **Estimate** to see how PostgreSQL would process the statement under the cursor or one complete selected statement. In **Plan**, expand a scan or join to inspect its cost, estimated rows and row width. Your last query result stays available in **Results**. [Using estimated plans](apps/desktop/README.md#inspect-a-postgresql-estimated-plan)
+[RELEASING.md](RELEASING.md) describes how release installers are built and checked.
 
-Select a table in **Explorer** to open its Data tab. You can filter, sort, follow foreign keys and inspect exact values. Double-click an editable cell and choose **Save cell** to update just that value. Row operations have a separate review before you apply them. [Using Table Data](apps/desktop/README.md#use-table-data)
+## Known limitations
 
-Choose **Query builder** in a PostgreSQL Data tab to compose a SELECT from the fields and relationships your login can see. **Open in SQL editor** makes an editable copy. Choose **Run statement** or **Run all** when you are ready to execute it. [Using the query builder](apps/desktop/README.md#build-a-postgresql-query)
+- **No published release and no signed installers.** The first release is planned to ship unsigned, with checksums. Signing follows once the project has certificates.
+- **Windows has not run natively.** The installer was built and its contents checked, but it has not been installed on Windows 11. Intel Macs were tested only under Rosetta 2, and Linux mostly in emulated containers.
+- **Depth varies by engine.** PostgreSQL has the most complete workflows. Schema comparison, migration, backup and the table designer are PostgreSQL only. Redis and Valkey work with standalone servers only.
+- **SQL Server.** Tested with 2022 in a Linux container. 2025 and SSH routes through the desktop are not tested yet.
+- **Bounded imports and results.** A PostgreSQL import is limited to 32 MiB and 100,000 rows. Results are paged and limited by rows and bytes.
+- **AI providers.** Only Ollama and the Codex CLI were tested against the real services. OpenAI-compatible and Anthropic endpoints were tested against local test servers.
+- **Jobs run only while the desktop is open.** The command-line tool runs a job only when you start it.
+- **Performance.** Idle memory is above the 150 MB target, and some installers are above 50 MB.
+- **Accessibility.** Only limited keyboard and screen-reader checks have been done.
 
-Choose **Data → Export…** to write PostgreSQL rows to **CSV**, **JSON**, or **Parquet**. Select the entire table or its current filters, choose a local file in Save As, and continue browsing while the job runs. **Activity** shows progress, cancellations and interrupted exports. [Exporting a table](apps/desktop/README.md#export-a-table)
+[Known limits](docs/verification/limits.md) lists every measured bound. The [roadmap](ROADMAP.md) says what comes next.
 
-**Open native entry** opens a protected password field for the displayed database target. The saved-profile workflow has been exercised in the Debian package with a session-only credential through connection, disconnect and restart. The native launcher also accepts PostgreSQL authentication settings through its process environment with `--connect-env`. [Desktop instructions](apps/desktop/README.md)
+## Contribute
 
-## Run the first database workflow
+Read [CONTRIBUTING.md](CONTRIBUTING.md) to set up a checkout, run the checks and sign off your commits. Bug reports and ideas go to the issue tracker. The [documentation index](docs/README.md) lists the architecture, decisions and guides.
 
-Install Python 3 and Docker with Compose. These commands create development and staging PostgreSQL databases on loopback, seed them, then use a restricted reader to list five objects in the development database. Generated credentials and the private SQLite activity journal live under the ignored fixture directory.
+## Report a vulnerability
 
-```sh
-python3 scripts/fixtures/manage.py init
-python3 scripts/fixtures/manage.py up --profile core
-python3 scripts/fixtures/manage.py seed --size small
-python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo run --locked -p datastratum-cli --features fixtures -- --fixture --state-dir fixtures/.local/cli-state schema objects --schema public --limit 5
-```
+Do not open a public issue. Use GitHub's private vulnerability reporting on the **Security** tab, as described in [SECURITY.md](SECURITY.md).
 
-The JSON response includes native object types and a `nextAfter` cursor. Pass the cursor to `--after` for the next page. To test a regular connection, supply `PGHOST`, `PGUSER` and `PGDATABASE` to the CLI, along with its native authentication settings. The normal connection verifies the server certificate and hostname. Use `PGSSLROOTCERT` for a private CA, and `--connection-id` with a stable UUID to correlate activity across invocations.
+## Licence
 
-```sh
-cargo run --locked -p datastratum-cli -- connections test
-```
-
-The fixture tests exercise metadata, typed results, transactions, cancellation, paged storage and the CLI's durable audit trail.
-
-```sh
-python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-postgres --features fixtures --test fixture -- --ignored --test-threads=1
-python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-results --test postgres_pages -- --ignored --nocapture
-python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-cli --features fixtures --test metadata_fixture -- --ignored
-```
-
-The TLS check starts a temporary database and SSH bastion. The profile checks exercise direct and tunneled connections, including a replaced bastion key.
-
-```sh
-python3 scripts/check-postgres-tls.py --ssh --profiles
-```
-
-To exercise native BSON, key structures and TTL, start the NoSQL fixtures and run the contract probe.
-
-```sh
-python3 scripts/fixtures/manage.py up --profile nosql
-cargo run --locked -p datastratum-engine-probes -- mongo redis valkey
-```
-
-The [fixture guide](fixtures/README.md) covers supported profiles, ports, seed sizes, SSH, local files, teardown and data retention.
-
-## Browse Redis and Valkey keys
-
-Choose **Explorer → New connection → Redis** or **Valkey**. Save the standalone endpoint, ACL user and logical database, then choose **Connect**. **Start scan** requests the first key batch in that database. Select a key to inspect its exact bytes, native type and observed expiry. For strings, switch between Hex, Base64 and UTF-8. Choose **Edit string…** to stage a byte replacement and compare it before applying. [Connection settings and key browser](apps/desktop/README.md#browse-redis-and-valkey-keys)
-
-## Browse MongoDB collections
-
-Choose **Explorer → New connection → MongoDB**. Enter the endpoint, choose encryption and authentication, then **Save profile** and **Connect**. For a local server with no authentication or TLS, select **Plain text** and **No authentication**. Open a collection to inspect BSON fields, apply a typed filter or page through documents. The desktop also accepts `--connect-env --engine mongodb` for launcher connections. [Save a MongoDB profile](apps/desktop/README.md#use-a-saved-mongodb-profile) · [Browse collections](apps/desktop/README.md#browse-a-mongodb-collection)
-
-Choose **Aggregation…** in the collection toolbar to count documents by a field or across the collection. Review the generated pipeline, run it, and select a group to see its exact BSON key and count. [Run a MongoDB aggregation](apps/desktop/README.md#run-a-mongodb-aggregation)
-
-Set `DS_MONGO_HOST`, `DS_MONGO_DATABASE`, `DS_MONGO_USERNAME` and `DS_MONGO_PASSWORD_FILE` in the native launch environment. The password file contains one UTF-8 password. The direct connection verifies TLS and the server hostname. Use `DS_MONGO_CA_FILE` for a private CA, `DS_MONGO_AUTH_DATABASE` if the login was created in another database, and `DS_MONGO_PORT` for a port other than 27017.
-
-```sh
-cargo run --locked -p datastratum-cli -- documents collections
-cargo run --locked -p datastratum-cli -- documents find activity --limit 25 --pages 2
-printf '%s\n' '{"$numberLong":"1"}' | cargo run --locked -p datastratum-cli -- documents find activity --field customerId --value-stdin
-```
-
-Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, emits the preceding complete documents and exits with a failure status.
-
-## Engineering checks
-
-```sh
-cargo fmt --all --check
-cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --exclude datastratum-desktop
-cargo run --locked -p datastratum-core --example bindings -- --check
-pnpm desktop:build
-```
-
-Omit `--check` from the bindings command to regenerate the TypeScript contracts after a Rust schema change. CI builds and launches desktop packages and runs database checks against disposable project-owned fixtures. Database changes on a user-selected target belong to the desktop or CLI workflow. Keep database-driver debug/trace logging disabled in diagnostics so SQL and bound values stay private.
-
-Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list` to see the browser test groups. For example, `pnpm desktop:test query-builder sqlserver` runs those two flows against the existing build in one browser. Running `pnpm desktop:test` without group names exercises the whole workbench. Set `CHROME_BIN` to use a local Chromium executable.
-
-## Project references
-
-- [Roadmap](ROADMAP.md)
-- [Architecture overview](docs/architecture.md) and [driver development guide](docs/driver-development.md)
-- [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
-- [Platforms, performance and the ten release scenarios](docs/verification/release-candidate.md)
-- [Portable scheduled job example](examples/workspaces/ecommerce-jobs/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
-- [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
-- [Design guidelines](docs/design-guidelines.md) and [brand](docs/brand.md)
-- [Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security reporting](SECURITY.md), [governance](GOVERNANCE.md) and [changelog](CHANGELOG.md)
-
-## License
-
-DataStratum is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attributions. Database and product names used in this repository are trademarks of their respective owners; DataStratum is an independent project and is not affiliated with or endorsed by them.
+DataStratum is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attributions. Database and product names are trademarks of their owners. DataStratum is an independent project and is not affiliated with or endorsed by them.
