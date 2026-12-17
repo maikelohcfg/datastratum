@@ -3,7 +3,7 @@ use crate::{
     Broker, Endpoint, Options, PeerCheck, StartError, Store, mcp, oauth,
     state::{Shared, State},
 };
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 
-pub(crate) type Body = Full<Bytes>;
+pub(crate) use crate::body::Body;
 
 pub(crate) async fn start(
     options: Options,
@@ -112,7 +112,7 @@ async fn owned(peers: Arc<dyn PeerCheck>, peer: SocketAddr, local: SocketAddr) -
 }
 
 pub(crate) fn respond(status: StatusCode, content_type: &str, body: Vec<u8>) -> Response<Body> {
-    let mut r = Response::new(Full::new(Bytes::from(body)));
+    let mut r = Response::new(Body::new(Bytes::from(body)));
     *r.status_mut() = status;
     let h = r.headers_mut();
     h.insert(
@@ -130,7 +130,7 @@ pub(crate) fn json(status: StatusCode, value: &serde_json::Value) -> Response<Bo
     respond(status, "application/json", value.to_string().into_bytes())
 }
 pub(crate) fn empty(status: StatusCode) -> Response<Body> {
-    let mut r = Response::new(Full::new(Bytes::new()));
+    let mut r = Response::new(Body::new(Bytes::new()));
     *r.status_mut() = status;
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

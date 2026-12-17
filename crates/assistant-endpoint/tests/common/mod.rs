@@ -57,6 +57,23 @@ pub struct TestBroker {
     pub open_slow: std::sync::atomic::AtomicBool,
     /// `open` answers with a response over the limit.
     pub open_big: std::sync::atomic::AtomicBool,
+    /// What each answered request reported about its delivery, in order of report.
+    pub deliveries: Arc<Mutex<Vec<(String, bool)>>>,
+}
+impl TestBroker {
+    fn answer(&self, method: &str, body: String) -> Option<Answer> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let log = self.deliveries.clone();
+        let method = method.to_owned();
+        tokio::spawn(async move {
+            let delivered = rx.await.unwrap_or(false);
+            log.lock().unwrap().push((method, delivered));
+        });
+        Some(Answer {
+            body,
+            delivered: Some(tx),
+        })
+    }
 }
 struct DropFlag<'a>(&'a AtomicUsize, bool);
 impl Drop for DropFlag<'_> {
@@ -88,7 +105,7 @@ impl Broker for TestBroker {
             "serverInfo":{"name":"test","version":"0"}}})
         .to_string())
     }
-    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<String> {
+    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<Answer> {
         let m: Value = serde_json::from_str(message).unwrap();
         let Some(id) = m.get("id").filter(|v| !v.is_null()) else {
             self.notifications.fetch_add(1, Ordering::SeqCst);
@@ -101,14 +118,19 @@ impl Broker for TestBroker {
                 flag.1 = true;
             }
             Some("big") => {
-                return Some(
+                return self.answer(
+                    "big",
                     json!({"jsonrpc":"2.0","id":id,"result":{"x":"a".repeat(600 * 1024)}})
                         .to_string(),
                 );
             }
             _ => {}
         }
-        Some(json!({"jsonrpc":"2.0","id":id,"result":{"session":session.id,"family":session.family}}).to_string())
+        self.answer(
+            m["method"].as_str().unwrap_or(""),
+            json!({"jsonrpc":"2.0","id":id,"result":{"session":session.id,"family":session.family}})
+                .to_string(),
+        )
     }
     fn closed(&self, session: &SessionInfo, reason: Ended) {
         self.closed

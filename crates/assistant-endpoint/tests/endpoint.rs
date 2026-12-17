@@ -1510,3 +1510,23 @@ async fn restart_restores_shows_from_the_decision_until_the_revocation_is_durabl
     until_store(&store, |r| r.is_empty()).await;
     f.until_no_families().await;
 }
+
+#[tokio::test]
+async fn a_response_reports_its_delivery_and_an_unsent_one_does_not() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let sid = f.session(&t.access).await;
+    let sent = f.call(&t.access, &sid, "echo").await;
+    assert!(sent.json()["result"].is_object());
+    let big = f.call(&t.access, &sid, "big").await;
+    assert_eq!(big.json()["error"]["message"], "response_too_large");
+    for _ in 0..100 {
+        if f.broker.deliveries.lock().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut seen = f.broker.deliveries.lock().unwrap().clone();
+    seen.sort();
+    assert_eq!(seen, [("big".to_owned(), false), ("echo".to_owned(), true)]);
+}

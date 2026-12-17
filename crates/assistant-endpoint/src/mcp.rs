@@ -4,7 +4,7 @@
 //! opens no server-to-client stream, so a result can only reach the connection that
 //! presented the session ID together with a live token of the session's family.
 use crate::{
-    Ended, Event, SessionInfo, Trust,
+    Answer, Ended, Event, SessionInfo, Trust,
     http::{Body, empty, error, json, respond},
     state::{After, Session, Shared},
     text,
@@ -136,10 +136,11 @@ fn deliver(
     key: &str,
     info: &SessionInfo,
     id: &Value,
-    response: String,
+    response: Answer,
     extra: Option<&str>,
 ) -> Response<Body> {
-    if response.len() > shared.limits.response_bytes {
+    // A response that is not sent reports itself undelivered when dropped.
+    if response.body.len() > shared.limits.response_bytes {
         return rpc_error(StatusCode::OK, id, -32603, "response_too_large");
     }
     let wall = shared.clock.wall();
@@ -152,7 +153,8 @@ fn deliver(
     if !live {
         return challenge(shared, true);
     }
-    let mut r = respond(StatusCode::OK, "application/json", response.into_bytes());
+    let mut r = respond(StatusCode::OK, "application/json", Vec::new());
+    *r.body_mut() = Body::reporting(response.body.into_bytes().into(), response.delivered);
     if let Some(sid) = extra {
         r.headers_mut()
             .insert(SESSION, HeaderValue::from_str(sid).expect("ascii token"));
@@ -350,7 +352,7 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
     };
     match result {
         Ok(response) => {
-            let r = deliver(shared, &key, &info, id, response, Some(&key));
+            let r = deliver(shared, &key, &info, id, response.into(), Some(&key));
             guard.armed = !r.headers().contains_key(SESSION);
             r
         }

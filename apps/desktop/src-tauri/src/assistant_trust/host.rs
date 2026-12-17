@@ -8,8 +8,8 @@
 use super::store::TrustStore;
 use crate::private_state::{private_dir, private_file};
 use datastratum_assistant_endpoint::{
-    self as endpoint, ApproveError, Broker, Ended, Endpoint, Event, FamilyRecord, FamilyView,
-    Options, Refusal, SessionInfo, StartError, Store, Trust,
+    self as endpoint, Answer, ApproveError, Broker, Ended, Endpoint, Event, FamilyRecord,
+    FamilyView, Options, Refusal, SessionInfo, StartError, Store, Trust,
 };
 use datastratum_core::{
     McpAssistantApproveResult, McpAssistantEndReason, McpAssistantEnded, McpAssistantEndpoint,
@@ -120,7 +120,7 @@ impl Broker for TrustBroker {
             .remember(&session.family, &session.client_name);
         Err(Refusal::new(NOT_CONNECTED))
     }
-    async fn handle(&self, _session: &SessionInfo, _message: &str) -> Option<String> {
+    async fn handle(&self, _session: &SessionInfo, _message: &str) -> Option<Answer> {
         None
     }
     fn closed(&self, session: &SessionInfo, reason: Ended) {

@@ -63,7 +63,7 @@ impl Broker for Echo {
             "protocolVersion": m["params"]["protocolVersion"].as_str().filter(|v| *v == "2025-06-18" || *v == "2025-11-25").unwrap_or("2025-11-25"),
             "capabilities":{"tools":{}},"serverInfo":{"name":"datastratum-fixture","version":"0"}}}).to_string())
     }
-    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<String> {
+    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<Answer> {
         let m: Value = serde_json::from_str(message).ok()?;
         let method = m["method"].as_str().unwrap_or("");
         emit(json!({"event":"message","session":session.id,"method":method}));
@@ -85,11 +85,16 @@ impl Broker for Echo {
             _ => {
                 return Some(
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"not found"}})
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 );
             }
         };
-        Some(json!({"jsonrpc":"2.0","id":id,"result":result}).to_string())
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"result":result})
+                .to_string()
+                .into(),
+        )
     }
     fn closed(&self, session: &SessionInfo, reason: Ended) {
         emit(json!({"event":"closed","session":session.id,"reason":format!("{reason:?}")}));

@@ -4,6 +4,7 @@
 //! the operator approved inside DataStratum. Trust identifies the assistant only. Every
 //! database decision stays with the [`Broker`]. Each MCP session is routed to its own
 //! broker session, and a response is only ever written to the request that asked for it.
+mod body;
 mod http;
 mod mcp;
 mod oauth;
@@ -176,6 +177,22 @@ pub enum Event {
     },
 }
 
+/// A response to one request. When `delivered` is set, it receives true once the whole
+/// response was handed to the client's connection, and false if it was not: the session
+/// or trust ended first, the response was too large, or the connection failed.
+pub struct Answer {
+    pub body: String,
+    pub delivered: Option<tokio::sync::oneshot::Sender<bool>>,
+}
+impl From<String> for Answer {
+    fn from(body: String) -> Self {
+        Self {
+            body,
+            delivered: None,
+        }
+    }
+}
+
 /// The desktop side of the endpoint. Each method is called for one verified session.
 #[async_trait]
 pub trait Broker: Send + Sync + 'static {
@@ -185,7 +202,7 @@ pub trait Broker: Send + Sync + 'static {
     /// Handle one JSON-RPC message. Return the complete response for a request and `None`
     /// for a notification or response. The endpoint drops this future when the session or
     /// its trust ends, which cancels the work.
-    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<String>;
+    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<Answer>;
     /// The session ended. Release its handles, grants and results.
     fn closed(&self, session: &SessionInfo, reason: Ended);
     /// Operator-visible state changed or an audit event occurred.
