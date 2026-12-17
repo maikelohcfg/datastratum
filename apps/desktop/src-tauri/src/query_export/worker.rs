@@ -193,13 +193,11 @@ pub(super) async fn write(
         Err(error) if error == OUTPUT_CLOSED && written.is_err() => None,
         outcome => outcome?,
     };
-    let written = written.map_err(|error| {
-        if dispatch {
-            format!("The database acknowledged the statement. {error}")
-        } else {
-            error
-        }
-    })?;
+    if dispatch {
+        // Every later failure, including cancellation, is recorded with this.
+        run.statement_acknowledged();
+    }
+    let written = written?;
     if let Some(error) = monitor_error {
         return Err(error);
     }
