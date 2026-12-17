@@ -832,9 +832,45 @@ fn equal(left: &Value, right: &Value) -> bool {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    /// On macOS the DuckDB writer changes the process working directory to
+    /// open its file and requires a private file, directory and WAL. The app
+    /// runs it in its own process with a private umask, so a writer test runs
+    /// alone in a child process the same way. Returns whether the caller should
+    /// run the test body.
+    fn writer_process(test: &str, database: &std::path::Path) -> bool {
+        if cfg!(not(target_os = "macos")) {
+            return true;
+        }
+        use std::{fs, os::unix::fs::PermissionsExt};
+        fs::set_permissions(database, fs::Permissions::from_mode(0o600)).unwrap();
+        let directory = database.parent().unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        if std::env::var_os("DS_DUCK_WRITER_TEST").is_some() {
+            // As in the app's writer process, the adjacent WAL is created private.
+            unsafe { libc::umask(0o077) };
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("movement::tests::{test}"),
+                "--test-threads=1",
+            ])
+            .env("DS_DUCK_WRITER_TEST", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
 
     #[test]
     fn duckdb_transfer_reports_native_cell_and_encoded_row_limits() {
@@ -890,6 +926,12 @@ mod tests {
         engine.execute("CREATE TABLE binary_codes(code VARCHAR, id UUID, note VARCHAR, PRIMARY KEY(code,id));
                         CREATE TABLE collated_codes(code VARCHAR COLLATE NOCASE PRIMARY KEY);").unwrap();
         drop(engine);
+        if !writer_process(
+            "duckdb_movement_accepts_binary_text_with_uuid_and_rejects_declared_key_collation",
+            &database,
+        ) {
+            return;
+        }
         let selected = Selection::capture(
             &database,
             &fixture.path().join("private"),
@@ -950,6 +992,12 @@ mod tests {
         engine.execute("CREATE TABLE sample(id BIGINT PRIMARY KEY, amount DECIMAL(24,6), note VARCHAR, payload BLOB);
                         CREATE INDEX sample_note ON sample(note);").unwrap();
         drop(engine);
+        if !writer_process(
+            "duckdb_movement_copies_parquet_into_a_pinned_table_and_verifies_from_a_fresh_handle",
+            &database,
+        ) {
+            return;
+        }
         let engine = Engine::open(None).unwrap();
         engine.execute("LOAD parquet").unwrap();
         engine
