@@ -34,6 +34,8 @@ def build_input(path):
     if path.as_posix() in ROOT_INPUTS:
         return True
     parts = path.parts
+    if parts[0] == "vendor":
+        return True
     if parts[:2] == ("apps", "desktop"):
         rel = Path(*parts[2:])
         return (rel.as_posix() in DESKTOP_INPUTS or rel.parts[:1] == ("src",)
