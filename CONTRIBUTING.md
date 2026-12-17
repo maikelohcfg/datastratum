@@ -26,11 +26,12 @@ From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm desktop:build
 pnpm tauri dev
 ```
 
-Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLite table, an editor and a four-table diagram without starting a server. Include the sample steps when reporting a bug that reproduces there. The [desktop guide](apps/desktop/README.md) explains the workflows and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
+`pnpm tauri dev` starts the frontend development server itself. The checks below build the frontend separately with `pnpm desktop:build`.
+
+Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLite table, an editor and a four-table diagram without starting a server. Include the sample steps when reporting a bug that reproduces there. The [desktop guide](docs/guide/README.md) explains the workflows and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
 
 ## Where things live
 

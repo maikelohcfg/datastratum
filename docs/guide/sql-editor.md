@@ -35,7 +35,7 @@ Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Ser
 
 Choose **Export loaded rows…** for the selected result set. **Entire result** writes every row from the original run, even if the source data has changed. **Current page** writes the exact page you are viewing. If a capture limit was reached, DataStratum marks the result as partial and lists the export scopes still available. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
 
-**Run and export…** starts a separate execution. When the captured result is incomplete, **Run again and export all rows…** also starts a separate execution. The rows could have changed since the previous run. Only rerun SQL whose effects you understand. Review the current statement or one complete selected statement, choose a destination, and confirm to run it on the editor's session and stream its first result set to the file. SQL Server uses one T-SQL batch. Standard transaction and permission rules apply. A file error and a database outcome appear in their respective receipts.
+**Run and export…** starts a separate execution. In a SQL Server editor the same action is **Run batch and export first result set…**, or **Run selection and export first result set…** with a selection. When the captured result is incomplete, **Run again and export all rows…** also starts a separate execution. The rows could have changed since the previous run. Only rerun SQL whose effects you understand. Review the current statement or one complete selected statement, choose a destination, and confirm to run it on the editor's session and stream its first result set to the file. SQL Server uses one T-SQL batch. Standard transaction and permission rules apply. A file error and a database outcome appear in their respective receipts.
 
 CSV keeps duplicate headings in order. JSON needs unique headings and preserves exact numeric values as strings. The query result formats remain bounded by native protocol and writer limits. Parquet requires a lossless declared column schema and remains available for qualifying table exports.
 
@@ -49,7 +49,7 @@ Values live in the editor session’s memory. Closing the tab or replacing the c
 
 ### Inspect a PostgreSQL estimated plan
 
-1. Place the cursor in one statement or select one complete statement. Choose **Estimate**. For example, try `SELECT id, total FROM public.orders WHERE customer_id = :customer_id::bigint` on the development fixture. Supply `16` and choose **Estimate statement**. The database plans the statement on this editor's connection.
+1. Place the cursor in one statement or select one complete statement. Choose **Estimate**. For example, try `SELECT id, total FROM public.orders WHERE customer_id = :customer_id::bigint` on a PostgreSQL database with such a table. Supply a customer id and choose **Estimate statement**. The database plans the statement on this editor's connection.
 2. In **Plan**, select a node to see the relation or index, startup and total costs, estimated rows and average row width. Costs use PostgreSQL planner units. Use the arrow keys to move through the tree, Left or Right to collapse and expand, and Enter for details. **Estimated statement** shows the SQL and range used for that estimate.
 3. Switch back to **Results** or **Messages** to inspect the previous SQL run. Editing the SQL, changing the reviewed range or changing a bound value marks the plan as an earlier estimate. Choose **Estimate again** to request the new plan.
 
@@ -57,7 +57,7 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 
 ### Reopen a query from history
 
-1. Choose **SQL → Query history** on a connected PostgreSQL workbench. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
+1. On a connected PostgreSQL workbench, open the **SQL** side panel and choose **Query history** under **Current connection**. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
 2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
 
@@ -67,7 +67,7 @@ Identifiers such as table and column names can appear in a saved template. Comme
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
 2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.
-3. After restarting, reconnect the saved profile and choose **SQL → Private drafts**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
+3. After restarting, reconnect the saved profile, open the **SQL** side panel and choose **Private drafts** under **Current connection**. Select an entry and choose **Open in SQL editor**. The SQL opens unsent, with empty parameter values and results and an idle transaction. **Focus open editor** returns to a draft already open in this workbench.
 4. **Remove…** deletes the selected device copy. An open tab keeps its current text in memory. After a profile change, **Earlier revisions** lets you read, copy or remove the SQL saved against the old settings. Editors opened through the environment launcher are temporary.
 
 ## Build a PostgreSQL query

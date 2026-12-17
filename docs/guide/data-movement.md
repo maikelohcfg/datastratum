@@ -49,7 +49,7 @@ When a relational transfer stops at one table before any writes to that table, o
 
 ## Import a local file into PostgreSQL
 
-Open an existing PostgreSQL table’s **Data** tab and choose **Import…**. Select **CSV**, **JSON** or **Parquet**, then **Choose file…**. **Map columns** shows the source fields, eligible target columns and a typed preview. Supply every primary-key column and every required column that lacks a default. You can skip extra source fields. Revision 1 supports bigint, bounded exact numeric and text targets. Your database role needs SELECT on the table and INSERT on the columns you map.
+Open an existing PostgreSQL table’s **Data** tab and choose **Import…**. Select **CSV**, **JSON** or **Parquet**, then **Choose file…**. **Map columns** shows the source fields, eligible target columns and a typed preview. Supply every primary-key column and every required column that lacks a default. You can skip extra source fields. Import supports bigint, bounded exact numeric and text target columns. Your database role needs SELECT on the table and INSERT on the columns you map.
 
 CSV uses a UTF-8 header and comma separators. An unquoted empty field represents SQL NULL and a quoted empty field represents empty text. For JSON, use an array of row objects and encode exact numbers as strings. Parquet carries its own native types. The preview shows up to 20 rows. DataStratum validates the whole file before enabling **Review import**.
 

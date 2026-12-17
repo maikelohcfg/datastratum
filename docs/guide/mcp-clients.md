@@ -81,7 +81,7 @@ Stock clients such as Codex hold no signing key. Each new conversation pairs aga
 
 ### After pairing
 
-Choose **Verify it works** and send the test prompt to your assistant. Then use **Choose database access** to select a saved connection. Use **One database** for object-level choices, including SQLite. With **Multiple databases**, check specific names, share all current user databases or explicitly include future user databases. Check the default permissions, exceptions and expiry before confirming. **Add another connection** shares another server with the same paired assistant.
+Setup continues with **Choose database access**: select a saved connection. Use **One database** for object-level choices, including SQLite. With **Multiple databases**, check specific names, share all current user databases or explicitly include future user databases. Check the default permissions, exceptions and expiry before confirming. **Add another connection** shares another server with the same paired assistant. Then choose **Verify it works** and send the test prompt to your assistant.
 
 Review requests in the workbench. In **Manage**, inspect a database set to refresh future access, revoke one grant or end the set. Ordinary MySQL and MariaDB readers can read across databases where their privileges allow it. Privileged SQL stays within the reviewed database. See [AI integrations](../ai-integrations.md) for setup, supported engines, prompt examples and revocation. The following specialized grants remain available under **Manage**.
 
@@ -114,7 +114,7 @@ GRANT SELECT (id, status, is_gift) ON public.orders TO ds_mcp_reader;
 GRANT ds_mcp_reader TO workbench_login WITH INHERIT FALSE, SET TRUE;
 ```
 
-The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns fall outside this revision.
+The reader must have only explicit column read privileges on the table, must be separate from the table owner, and must have no elevated privileges, role memberships or schema creation rights. The desktop checks the ordinary heap table, its primary key and the effective privileges in a dedicated read-only transaction. Inherited and partitioned tables, row policies and generated columns are not supported.
 
 ### Share an estimate or open its SQL in a desktop tab
 
@@ -131,7 +131,7 @@ For 15 minutes, the paired session can discover the opaque handle with `list_que
 3. Choose **Review approval…**. **Approve and apply once** admits one transaction on the reviewed staging connection. If the proposed text already matches the current value, the desktop offers **Decline** and keeps the request pending until you decide or it expires. **Decline** ends the request. The decision expires after five minutes or when its parent scope expires, whichever comes first. The client can read its own approval and job status while its pairing and grant are valid.
 4. If someone changed the row, inspect the conflict and use **Keep database value**. If the commit acknowledgement was lost, choose **Verify on fresh session**. Verification records what another connection sees once the original writer has ended. The original commit receipt remains uncertain.
 
-This revision supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local.
+A row change proposal supports one non-null PostgreSQL `text` field of up to 256 UTF-8 bytes on an ordinary table with a single `bigint` primary key. Empty text is valid. The native writer requires a restricted `ds_mcp_row_writer` role and checks the table for additional effects, including triggers, rules and dependent constraints. The client receives opaque handles and status. The current database value, row identity, SQL and credentials stay local.
 
 ### Let a paired client run its own read-only SQL
 

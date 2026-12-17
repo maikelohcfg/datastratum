@@ -25,30 +25,30 @@ DataStratum is for developers, database administrators and data engineers who wo
 - **Move data.** Export to CSV, JSON or Parquet. Transfer tables between engines after reviewing what will be written and how matching rows are handled.
 - **Schema work for PostgreSQL.** Capture snapshots, compare schemas, review an ordered migration plan, apply it and verify the result. Back up and restore with `pg_dump` and `pg_restore`. Draw a diagram of the tables.
 - **Local analytics.** Query DuckDB files and Parquet files, join them and draw basic charts.
-- **Optional AI.** Ask a model you configure about a table you select, or let an MCP client such as Codex or Claude Code see a database you choose, with limits you set.
+- **Optional AI.** Ask a model you configure about a table you select, or let an MCP client see a database you choose, with limits you set. An MCP client is an assistant app such as Codex or Claude Code that can call tools through the Model Context Protocol. It reaches DataStratum through the small MCP companion program that ships with the app.
 - **Portable workspaces.** Keep saved queries, connection references and jobs in a folder you can put in Git. A command-line tool runs queries and jobs from a terminal.
 
 ## Supported engines
 
 | Engine | Versions tested | Main workflows |
 | --- | --- | --- |
-| PostgreSQL | 15, 16, 17, 18 | Everything listed above. Most workflows were tested on 16 only. |
-| MySQL | 8.0, 8.4 | SQL editor, table editing, transfers |
-| MariaDB | 10.11, 11.4, 11.6 | As MySQL |
+| PostgreSQL | 15, 16, 17, 18 | Everything listed above on 16. On 15, 17 and 18 only the SQL editor and the CLI were tested. |
+| MySQL | 8.0, 8.4 | SQL editor and table browsing. Table editing, transfers, SSH and MCP clients were tested on 8.4 only. |
+| MariaDB | 10.11, 11.4, 11.6, 11.8 | As MySQL. 11.6 for tables, navigation and transfers; Debian's 11.8 package on Linux. |
 | SQL Server | 2022 | SQL editor with `GO` batches, table editing, transfers. 2025 is not tested yet. |
 | SQLite | 3.54 (bundled) | Open or create a file, SQL editor, table editing, transfers |
 | DuckDB and Parquet | DuckDB 1.4 | SQL editor, copies, joins, charts. Parquet is read-only. |
 | MongoDB | 7.0, 8.0 | Collections, typed filters, aggregation, reviewed edits |
-| Redis | 7.4, 8.2 | Key browsing, hash fields, string edits |
+| Redis | 7.4, 8.0, 8.2 | Key browsing, hash fields, string edits. 8.0 on Linux. |
 | Valkey | 8.1, 9.2 | As Redis |
 
 [Engine compatibility](docs/verification/engine-compatibility.md) gives the exact versions and what was tested on each.
 
 ## How it protects your data and credentials
 
-- **No account, server or telemetry.** Connections go straight from your computer to your databases. Fresh installs on Ubuntu and Fedora made no network connections at startup.
+- **No account, server or telemetry.** Connections go straight from your computer to your databases. In offline Ubuntu 24.04 and Fedora 44 containers, an earlier build made no network connection during startup and six idle seconds.
 - **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
-- **Connections are verified by default.** Every saved profile starts with TLS that checks the server certificate and hostname. You can choose **Plain text** for a server without TLS; the connection is then labelled **Unencrypted TCP**. SSH routes use your SSH agent and a bastion host key you confirm.
+- **Connections are verified by default.** Every saved profile starts with TLS that checks the server certificate and hostname. You can choose **Plain text** for a server without TLS; the connection is then labelled **Unencrypted TCP**, or **No database TLS** when it goes through an SSH bastion. SSH routes use your SSH agent and a bastion host key you confirm.
 - **Larger changes are reviewed first.** Inserts, deletes, imports, migrations and transfers show what will run and where, and nothing is written until you confirm. A single cell edit is written when you choose **Save cell**. On a server connection marked **Production**, the cell edit is shown for review first. SQLite and DuckDB files have no such label, so a cell edit in a file opened for writing is always written at once. MongoDB and Redis or Valkey edits are always staged and reviewed.
 - **Unclear outcomes are reported.** If a connection drops during a commit, DataStratum says the result is unknown and lets you check with a fresh read. It never retries a write on its own.
 - **Files open read-only.** SQLite and DuckDB files need an explicit choice before anything is written. Parquet files are never written.

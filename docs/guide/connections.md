@@ -111,4 +111,4 @@ For an environment connection, launch the desktop executable with `--connect-env
 
 ### SQL Server
 
-The environment launcher remains available with `datastratum-desktop --connect-env --engine sqlserver`. The Linux x64 workbench fixture uses SQL Server 2022 CU20. SQL Server 2025 qualification remains open. [Environment settings](../../apps/cli/README.md) · [Driver limits and conformance](../../crates/sqlserver/README.md)
+The environment launcher remains available with `datastratum-desktop --connect-env --engine sqlserver`. The Linux x64 workbench fixture uses SQL Server 2022 CU20. SQL Server 2025 has not been tested. [Environment settings](../../apps/cli/README.md) · [Driver limits and conformance](../../crates/sqlserver/README.md)
