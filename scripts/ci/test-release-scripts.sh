@@ -266,19 +266,149 @@ for outcome in 'success|true|skipped' 'success|maybe|skipped' 'success||skipped'
   IFS='|' read -r s d p <<< "$outcome"
   refuse judge "$s" "$d" "$p"
 done
+# --- Workflow steps, run as written -----------------------------------------
+# The steps below run from the workflow files with a gh stand-in that returns
+# canned answers. When a real gh is installed, the stand-in first passes the
+# same arguments to it, offline: a proxy on a closed local port stops every
+# request, and any answer other than a refused connection (an unknown flag,
+# --slurp with --jq) fails the test.
+real_gh=$(command -v gh || true)
+mkdir -p "$sandbox/bin" "$sandbox/gh-home"
+export GH_SANDBOX="$sandbox/gh-home" REAL_GH="$real_gh" GH_LOG="$sandbox/gh.log" GH_ALL="$sandbox/gh-all.log" \
+  GH_REJECTED="$sandbox/gh-rejected.log"
+cat > "$sandbox/bin/gh" <<'GH'
+#!/usr/bin/env bash
+if [ -n "$REAL_GH" ]; then
+  out=$(env -i PATH="$PATH" HOME="$GH_SANDBOX" GH_CONFIG_DIR="$GH_SANDBOX" GH_TOKEN=offline GH_REPO=owner/name \
+    HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+    GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 "$REAL_GH" "$@" 2>&1 < /dev/null) || true
+  grep -Eq 'proxyconnect|Sigstore verifier' <<< "$out" || printf 'gh %s\n  %s\n' "$*" "$out" >> "$GH_REJECTED"
+fi
+printf '%s\n' "$*" >> "$GH_LOG"
+printf '%s\n' "$*" >> "$GH_ALL"
+case "$*" in
+  "api --paginate --slurp repos/"*/pulls/*/files) cat "$GH_FILES" ;;
+  "api --paginate --slurp repos/"*/releases) cat "$GH_RELEASES" ;;
+  "api --paginate repos/"*/git/matching-refs/tags/*) printf '%s' "${GH_TAGS:-}" ;;
+  "api --paginate repos/"*/releases" "*) printf '%s' "${GH_RELEASE_TAGS:-}" ;;
+  "api --method DELETE "*) ;;
+  "release create "*) [ "$GH_CREATE" = ok ] ;;
+  *) echo "gh stand-in: unexpected call: $*" >&2; exit 2 ;;
+esac
+GH
+chmod +x "$sandbox/bin/gh"
+# step FILE NAME DIR [VAR=VALUE...]: run a step in DIR with GitHub's shell.
+step() {
+  local file=$1 name=$2 dir=$3; shift 3
+  "$python" "$root/scripts/ci/workflow-step.py" "$root/.github/workflows/$file" "$name" > "$sandbox/step.sh"
+  local shell; shell=$(head -1 "$sandbox/step.sh"); shell=${shell#\# shell: }
+  # shellcheck disable=SC2086 # the shell and its options are separate words
+  (cd "$dir" && env PATH="$sandbox/bin:$PATH" GITHUB_REPOSITORY=owner/name RUNNER_TEMP="$sandbox" "$@" \
+    $shell "$sandbox/step.sh" < /dev/null > "$sandbox/step.out" 2>&1)
+}
 # Both native.yml steps must keep pipefail, which only an explicit bash shell sets.
-"$python" - "$root/.github/workflows/native.yml" <<'PY' || fail "native.yml scope or result step lost shell: bash"
+for name in "Decide from the changed files" "Report the package builds"; do
+  header=$("$python" "$root/scripts/ci/workflow-step.py" "$root/.github/workflows/native.yml" "$name" | head -1)
+  test "$header" = '# shell: bash -eo pipefail' || fail "native.yml step lost shell: bash: $name"
+done
+
+# Scope: the current script, and an older one that only prints its decision
+# (as at 1a1f61b) and must not lead to skipped builds.
+base="$sandbox/base"
+mkdir -p "$base/scripts/ci"
+cp "$changed" "$base/scripts/ci/changed-scope.py"
+decision() {
+  : > "$sandbox/github-output"
+  step native.yml "Decide from the changed files" "$base" GITHUB_EVENT_NAME="$1" NUMBER=7 \
+    GITHUB_OUTPUT="$sandbox/github-output" GH_FILES="$sandbox/files.json" || return
+  grep -E '^package=' "$sandbox/github-output" | tail -1
+}
+listing README.md 'docs/a.md=>docs/b.md' > "$sandbox/files.json"
+test "$(decision pull_request)" = package=false || fail "scope step, docs only"
+test "$(decision push)" = package=true || fail "scope step, push"
+listing 'src/x.tsx=>src/x.md' > "$sandbox/files.json"
+test "$(decision pull_request)" = package=true || fail "scope step, renamed code"
+printf 'import sys\nprint("package=true")\n' > "$base/scripts/ci/changed-scope.py"
+listing README.md > "$sandbox/files.json"
+test "$(decision pull_request)" = package=true || fail "scope step, older script that writes no decision"
+printf 'import sys\nsys.exit(3)\n' > "$base/scripts/ci/changed-scope.py"
+if decision pull_request > /dev/null; then fail "scope step, crashing script"; fi
+rm "$base/scripts/ci/changed-scope.py"
+test "$(decision pull_request)" = package=true || fail "scope step, no script"
+# Result: the workflow's own guards, with the current script, an older one
+# that accepts anything, and none.
+outcome() { step native.yml "Report the package builds" "$base" SCOPE="$1" DECISION="$2" PACKAGE="$3"; }
+for script in current permissive none; do
+  case $script in
+    current) cp "$changed" "$base/scripts/ci/changed-scope.py" ;;
+    permissive) printf 'print("package=true")\n' > "$base/scripts/ci/changed-scope.py" ;;
+    none) rm -f "$base/scripts/ci/changed-scope.py" ;;
+  esac
+  outcome success true success || fail "result step ($script): built and passed"
+  [ $script = none ] || outcome success false skipped || fail "result step ($script): documentation only"
+  for refused in 'success||skipped' 'success|true|skipped' 'success|maybe|skipped' 'success||success' \
+      'success|true|failure' 'success|false|cancelled' 'failure|false|skipped' 'cancelled|true|success'; do
+    IFS='|' read -r s d p <<< "$refused"
+    if outcome "$s" "$d" "$p"; then fail "result step ($script) passed $refused"; fi
+  done
+done
+
+# Release: the existence check and the draft, with the real gh checking flags.
+work="$sandbox/draft-work"
+mkdir -p "$work/draft"
+ln -s "$root/scripts" "$work/scripts"
+cp -R "$sandbox/release" "$work/draft/release"
+echo notes > "$work/notes.md"
+releases() {
+  "$python" - "$work/draft/release" "$1" > "$sandbox/releases.json" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+files = sorted(Path(sys.argv[1]).iterdir())
+assets = [{"name": f.name, "size": f.stat().st_size, "state": "uploaded",
+           "digest": "sha256:" + hashlib.sha256(f.read_bytes()).hexdigest()} for f in files]
+mode = sys.argv[2]
+if mode == "missing":
+    assets = assets[1:]
+drafts = [] if mode == "none" else [{"id": 41, "draft": True, "tag_name": "v1.2.3", "assets": assets}]
+print(json.dumps([drafts, [{"id": 7, "draft": False, "tag_name": "v1.0.0", "assets": []}]]))
+PY
+}
+existing() { step release.yml "Refuse a tag or release that already exists" "$work" TAG=v1.2.3 "$@"; }
+existing || fail "existence check, nothing exists"
+if existing GH_TAGS=refs/tags/v1.2.3; then fail "existence check, tag exists"; fi
+if existing GH_RELEASE_TAGS=v1.2.3; then fail "existence check, release exists"; fi
+# draft CREATE LISTING: prints the exit status and the deleted ids.
+draft() {
+  releases "$2"
+  : > "$GH_LOG"
+  local status=0
+  step release.yml "Create the draft release on the built commit" "$work" TAG=v1.2.3 VERSION=1.2.3 PRERELEASE=true \
+    GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 GH_CREATE="$1" GH_RELEASES="$sandbox/releases.json" || status=$?
+  echo "$status $(grep -c 'method DELETE' "$GH_LOG")"
+}
+test "$(draft ok all)" = '0 0' || fail "draft, complete upload"
+test "$(draft ok missing)" = '1 1' || fail "draft, missing asset must be deleted"
+test "$(draft fail missing)" = '1 1' || fail "draft, failed create must be deleted"
+test "$(draft fail none)" = '1 0' || fail "draft, failed create without a draft"
+grep -q -- '--prerelease' "$GH_LOG" || fail "draft, prerelease flag"
+# The attestation command printed in the release notes.
+cp "$work/draft/release/SHA256SUMS" "$work/DOWNLOADED-FILE"
+"$python" - "$sandbox/notes.md" > "$sandbox/verify.sh" <<'PY'
 import sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-for name in ("Decide from the changed files", "Report the package builds"):
-    start = lines.index(f"      - name: {name}")
-    step = []
-    for line in lines[start + 1:]:
-        if line.startswith("      - ") or line.startswith("  ") and not line.startswith("    "):
-            break
-        step.append(line)
-    if "        shell: bash" not in step:
-        sys.exit(f"{name}: no shell: bash")
+start = next(i for i, line in enumerate(lines) if line.startswith("gh attestation verify"))
+command = [lines[start]]
+while command[-1].endswith("\\"):
+    start += 1
+    command.append(lines[start])
+print("\n".join(command))
 PY
+(cd "$work" && PATH="$sandbox/bin:$PATH" bash "$sandbox/verify.sh" > /dev/null 2>&1) || true
+if [ -n "$real_gh" ]; then
+  if [ -s "$GH_REJECTED" ]; then cat "$GH_REJECTED" >&2; fail "gh refused arguments that a workflow passes"; fi
+  echo "Checked the arguments of $(wc -l < "$GH_ALL" | tr -d ' ') gh calls offline with $("$real_gh" --version | head -1)."
+else
+  echo "No gh installed: gh arguments were not checked." >&2
+fi
 
 echo "Release script checks passed."

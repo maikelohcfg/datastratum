@@ -60,6 +60,12 @@ jobs:
             gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" > "$files" || rm -f "$files"
           fi
           python3 scripts/ci/changed-scope.py decide --event "$GITHUB_EVENT_NAME" --files "$files" --github-output "$GITHUB_OUTPUT"
+          # An older script on the base commit may print a decision without
+          # writing it. Without an explicit decision, build.
+          if ! grep -Eq '^package=(true|false)$' "$GITHUB_OUTPUT"; then
+            echo "No decision was written; building."
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          fi
 
   package:
     name: Package and launch on ${{ matrix.os }}
@@ -250,8 +256,21 @@ jobs:
           PACKAGE: ${{ needs.package.result }}
         run: |
           echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
-          # Skipped builds pass only after an explicit package=false. Without
-          # the script, only successful builds pass.
+          # Checked here as well as in the script, so that an older script on
+          # the base commit cannot pass skipped builds without a decision.
+          case "$DECISION" in
+            true | false) ;;
+            *) echo "::error::The scope job gave no decision."; exit 1 ;;
+          esac
+          case "$SCOPE/$PACKAGE" in
+            success/success | success/skipped) ;;
+            *) echo "::error::Scope $SCOPE, package builds $PACKAGE."; exit 1 ;;
+          esac
+          if [ "$PACKAGE" = skipped ] && [ "$DECISION" != false ]; then
+            echo "::error::The package builds were skipped without package=false."
+            exit 1
+          fi
+          # Without the script, only successful builds pass.
           if [ -f scripts/ci/changed-scope.py ]; then
             python3 scripts/ci/changed-scope.py result --scope "$SCOPE" --decision "$DECISION" --package "$PACKAGE"
           else
