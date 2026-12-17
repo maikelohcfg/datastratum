@@ -14,6 +14,18 @@ This record says which operating systems and packages DataStratum 0.1.0 has run 
 
 Every package includes the desktop, the `datastratum` CLI, the `datastratum-mcp` companion, the DuckDB runtime and license notices. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on the host.
 
+### Build of 17 December 2026
+
+`scripts/release/candidate.py` built all five installers from one clean revision, `8f9c71a`, on an Apple Silicon Mac with macOS 27.3. The script checked the notices in each one and wrote its checksum. None is signed or published. This build has not repeated the release scenarios or the measurements below.
+
+| Installer | Size | What ran |
+| --- | --- | --- |
+| macOS Apple Silicon DMG | 58.6 MB | A build from the same sources, made just before a fix to the Linux packaging script, started from its disk image, displayed its page and kept running for 20 seconds. |
+| macOS Intel DMG | 63.2 MB | Not started. |
+| Windows x64 NSIS | 40.5 MB | Not started. |
+| Linux x64 DEB | 70.4 MB | Unpacked and started in the emulated Debian 12 container; the page loaded. |
+| Linux x64 RPM | 70.4 MB | Not installed or started. |
+
 ## Release scenarios
 
 `scripts/release/qualify.py` runs each scenario against a given package and writes a receipt with the host, timestamps, exit status, source revision and package checksum to `target/verification/release/<run>/receipt.json`.
@@ -48,7 +60,7 @@ Targets on an 8-core, 16 GB, SSD reference machine: about 2 seconds to a usable 
 | Startup, Apple Silicon DMG | 1.5 s with fresh state, 0.6 s on relaunch (warm OS caches). |
 | Idle memory, Apple Silicon | 244 MB resident for the whole process group; 117 MB physical footprint. Target missed. |
 | Startup and idle memory, Debian (emulated) | 4.4 s; about 500 MB proportional memory. Emulation inflates both. |
-| Installer size | Apple Silicon DMG and Windows NSIS under 50 MB. Intel DMG, DEB and RPM above. |
+| Installer size (17 December) | Windows NSIS under 50 MB. Both DMGs, DEB and RPM above. |
 | Capacity, Debian | 71 open documents and 20 concurrent editor sessions plus one catalog connection; refusal at capacity and reuse of freed slots. |
 | Million-order table, Debian (emulated) | Next page 0.4 to 0.9 s, filter 1.2 s, sort 0.6 s, cancel 1.1 to 1.6 s. Exporting 1,000,000 rows (56.6 MB of CSV) took 20.6 s while browsing. Peak memory about 1.1 GB for the whole container. |
 | Million-row export, macOS native | 1,000,000 rows of CSV in 1.3 s; cancellation in under 1 s. |
