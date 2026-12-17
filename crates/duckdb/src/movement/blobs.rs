@@ -1,6 +1,6 @@
 use super::{
     Engine, Kind, Outcome, Relation, Result, Session, StreamError, Write, equal, identifier,
-    native_column,
+    native_column, offsets_stated,
     preview::{self, Format},
 };
 use datastratum_core::{
@@ -270,6 +270,7 @@ fn spool_error(_: std::io::Error) -> super::super::Error {
 fn checked(batch: &BlobBatch) -> Result<Write> {
     let statement = Write::bind(&batch.relation, &batch.columns)?;
     if batch.row.values.len() != batch.columns.len()
+        || !offsets_stated(&statement.columns, &batch.row.values)
         || statement
             .keys
             .iter()
