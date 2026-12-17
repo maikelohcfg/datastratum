@@ -33,7 +33,8 @@ impl Desktop {
                 backup_restore,
                 backup_status,
                 backup_stop,
-                backup_verify
+                backup_verify,
+                backup_verify_through
             ])
             .build(crate::desktop_context())
             .unwrap();
@@ -72,6 +73,27 @@ impl Desktop {
             } else {
                 v
             };
+            Ok((uuid(v.profile_id.as_deref().unwrap())?, v.revision))
+        }))
+        .unwrap()
+    }
+    /// Change a saved field other than the name, which changes the profile's
+    /// connection identity and its revision.
+    fn develop(&self, id: Uuid) -> (Uuid, u32) {
+        block_on(self.app.state::<Profiles>().run(move |r| {
+            let v = r.open_engine(Some(id), Some(ProfileEngine::Postgresql))?;
+            let draft = uuid(&v.draft_id)?;
+            let mut f = v.fields;
+            f.environment = ProfileEnvironment::Development;
+            r.accept_entry(
+                draft,
+                f.clone(),
+                Some(EntryChoice {
+                    secret: SecretValue::new(env::var("DS_BACKUP_PASSWORD").unwrap().into_bytes()),
+                    storage: ProfileStorage::Session,
+                }),
+            )?;
+            let v = r.save(draft, f)?;
             Ok((uuid(v.profile_id.as_deref().unwrap())?, v.revision))
         }))
         .unwrap()
@@ -293,4 +315,164 @@ fn journal_recovery_cases(template: &Record) {
             .list(&Uuid::new_v4().to_string(), Some(&cursor))
             .is_err()
     );
+}
+
+/// A failed or unknown restore holds its target until a fresh session observes
+/// it. When the saved target profile changes, the operator names a current
+/// profile instead; that never releases a target with its writer still active.
+#[test]
+#[ignore = "Run apps/desktop/src-tauri/tests/postgres_restore_hold.py"]
+fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation() {
+    let root = PathBuf::from(env::var("DS_BACKUP_TEST_DIR").unwrap());
+    let app = Desktop::new(&root.join("app"));
+    let target = app.profile("orders_recovery", "ds_restore", None);
+    let reader = app.profile("orders_recovery", "ds_backup", None);
+    assert_ne!(reader.0, target.0);
+    let profiles = app.app.state::<Profiles>();
+    let backups = app.app.state::<Backups>();
+    let store = backups.ledger().unwrap();
+    let (endpoint, auth, database, baseline) = block_on(async {
+        let (_, endpoint, auth, _) = profile(&profiles, target.0, Some(target.1)).await.unwrap();
+        let mut db = open_connection(&profiles, &endpoint, &auth, false, false)
+            .await
+            .unwrap();
+        let database = pg::probe(&mut db.live.session).await.unwrap();
+        let blank = pg::Archive {
+            path: root.join("absent.dump"),
+            bytes: 0,
+            sha256: String::new(),
+            origin: database.clone(),
+            baseline: pg::Manifest::default(),
+        };
+        let seen = pg::verify(&mut db.live.session, &database, &blank)
+            .await
+            .unwrap();
+        (endpoint, auth, database, seen.actual)
+    });
+    let status = |id: Uuid, operation, phase| BackupStatus {
+        id: id.to_string(),
+        operation,
+        archive_id: None,
+        phase,
+        stage: String::new(),
+        source: endpoint.clone(),
+        target: None,
+        archive_path: String::new(),
+        archive_bytes: None,
+        archive_hash: None,
+        baseline_hash: None,
+        utilities: None,
+        estimated_bytes: None,
+        approval_id: None,
+        message: String::new(),
+        exit_code: None,
+        sqlstate: None,
+        unknown_outcome: false,
+        updated_ms: now().to_string(),
+        checks: vec![],
+        differences: vec![],
+        baseline_samples: vec![],
+        target_samples: vec![],
+    };
+    let archive_id = Uuid::new_v4();
+    let archived = Record {
+        status: status(archive_id, Op::Backup, Phase::Saved),
+        source_session: String::new(),
+        source_auth: auth.clone(),
+        origin: database.clone(),
+        tools: pg::Utilities {
+            dump: "/absent/pg_dump".into(),
+            restore: "/absent/pg_restore".into(),
+            version: "fixture".into(),
+            major: database.major,
+        },
+        path: root.join("absent.dump"),
+        archive: Some(pg::Archive {
+            path: root.join("absent.dump"),
+            bytes: 0,
+            sha256: String::new(),
+            origin: database.clone(),
+            baseline,
+        }),
+        target_auth: None,
+        target: None,
+        owner: String::new(),
+        held: false,
+        commit_possible: false,
+    };
+    store.save(&archived).unwrap();
+    let id = Uuid::new_v4();
+    let mut held = archived.clone();
+    held.archive = None;
+    held.status = status(id, Op::Restore, Phase::Unknown);
+    held.status.archive_id = Some(archive_id.to_string());
+    held.status.target = Some(endpoint.clone());
+    held.status.unknown_outcome = true;
+    held.target_auth = Some(auth);
+    held.target = Some(database);
+    held.held = true;
+    held.commit_possible = true;
+    store.save(&held).unwrap();
+    let overlapping = || {
+        let mut next = held.clone();
+        next.status.id = Uuid::new_v4().to_string();
+        store.save(&next)
+    };
+    assert!(matches!(overlapping(), Err(e) if e.contains("unverified restore")));
+
+    let unrelated = test_invoke(
+        &app.window,
+        "backup_verify_through",
+        json!({"id":archive_id,"profileId":target.0.to_string(),"revision":target.1}),
+    )
+    .unwrap_err();
+    assert!(
+        unrelated.as_str().unwrap().contains("no restore outcome"),
+        "{unrelated}"
+    );
+    let edited = app.develop(target.0);
+    assert_ne!(edited.1, target.1);
+    // The receipt's own profile no longer matches, so ordinary verification
+    // cannot observe the target and the hold remains.
+    let stale = app.call("backup_verify", json!({"id":id}));
+    assert_eq!(stale["phase"], "unavailable", "{stale}");
+    assert_eq!(stale["message"], STALE);
+    assert!(store.read(id).unwrap().held);
+    let through = |owner: (Uuid, u32)| {
+        test_invoke(
+            &app.window,
+            "backup_verify_through",
+            json!({"id":id,"profileId":owner.0.to_string(),"revision":owner.1}),
+        )
+    };
+    assert_eq!(through(target).unwrap_err(), json!(STALE));
+    // Another role on the same database does not identify the restore target.
+    let other_role = through(reader).unwrap();
+    assert_eq!(other_role["phase"], "unavailable", "{other_role}");
+    assert!(store.read(id).unwrap().held);
+    assert_eq!(store.read(id).unwrap().target_auth, held.target_auth);
+
+    fs::write(root.join("writer-id"), id.to_string()).unwrap();
+    barrier(&root, "writer-active");
+    let active = through(edited).unwrap();
+    assert_eq!(active["phase"], "writer_active", "{active}");
+    assert!(store.read(id).unwrap().held);
+    assert!(matches!(overlapping(), Err(e) if e.contains("unverified restore")));
+    barrier(&root, "writer-ended");
+
+    let released = through(edited).unwrap();
+    assert_eq!(released["phase"], "verified", "{released}");
+    assert_eq!(released["unknownOutcome"], true);
+    let receipt = store.read(id).unwrap();
+    assert!(!receipt.held);
+    assert_eq!(
+        receipt.status.target.as_ref().unwrap().revision,
+        edited.1,
+        "later checks use the profile that observed the target"
+    );
+    assert_eq!(
+        app.call("backup_verify", json!({"id":id}))["phase"],
+        "verified"
+    );
+    overlapping().unwrap();
 }

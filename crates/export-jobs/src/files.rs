@@ -35,9 +35,122 @@ mod tests {
         assert_eq!(fs::read(dest.displaced(id)).unwrap(), b"new version");
         assert_eq!(fs::read(path).unwrap(), b"export");
     }
+
+    #[test]
+    fn a_replaced_temporary_file_is_kept_and_named_by_path() {
+        let root = tempfile::tempdir().unwrap();
+        let dest =
+            Destination::capture(&root.path().join("orders.csv"), ExportFormat::Csv).unwrap();
+        let id = Uuid::new_v4();
+        let (file, partial) = dest.create(id).unwrap();
+        drop(file);
+        // Another program puts a different file at the temporary name.
+        fs::remove_file(dest.partial(id)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(dest.partial(id), b"other").unwrap();
+        let error = dest.remove(id, Some(&partial)).unwrap_err();
+        assert!(
+            error.contains(&dest.partial(id).display().to_string()),
+            "{error}"
+        );
+        assert_eq!(fs::read(dest.partial(id)).unwrap(), b"other");
+    }
+
+    #[test]
+    fn a_temporary_file_renumbered_by_its_first_write_is_still_ours() {
+        let birth =
+            Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_790_000_000_123));
+        let empty = FileId {
+            device: 7,
+            index: u64::MAX - 11,
+            birth,
+        };
+        let written = FileId {
+            index: 36,
+            ..empty.clone()
+        };
+        assert!(same_partial(&empty, &written));
+        assert!(!same_partial(
+            &empty,
+            &FileId {
+                device: 8,
+                ..written.clone()
+            }
+        ));
+        assert!(!same_partial(
+            &empty,
+            &FileId {
+                birth: None,
+                ..written.clone()
+            }
+        ));
+        let unknown = FileId {
+            birth: None,
+            ..empty.clone()
+        };
+        assert!(!same_partial(
+            &unknown,
+            &FileId {
+                birth: None,
+                ..written
+            }
+        ));
+    }
+
+    /// Run with folders on mounted exFAT and FAT32 volumes, separated by `:`.
+    #[test]
+    #[ignore = "requires DATASTRATUM_EXPORT_FAT_DIRS on mounted exFAT or FAT volumes"]
+    fn volumes_without_atomic_rename_are_refused_and_old_partials_can_be_removed() {
+        let folders = std::env::var("DATASTRATUM_EXPORT_FAT_DIRS").unwrap();
+        for folder in folders.split(':').map(Path::new) {
+            let fresh = folder.join("fresh.csv");
+            let existing = folder.join("existing.csv");
+            fs::write(&existing, b"keep").unwrap();
+            for path in [&fresh, &existing] {
+                let error = Destination::capture(path, ExportFormat::Csv).err().unwrap();
+                assert_eq!(error, NOT_ATOMIC, "{}", folder.display());
+            }
+            assert!(!fresh.exists());
+            assert_eq!(fs::read(&existing).unwrap(), b"keep");
+
+            // A temporary file left by an earlier version, stamped while empty.
+            let parent = folder.canonicalize().unwrap();
+            let dir = open_existing(&parent, true).unwrap();
+            let dest = Destination {
+                path: parent.join("fresh.csv"),
+                directory_id: identity(&dir, &dir.metadata().unwrap()).unwrap(),
+                original: None,
+            };
+            let id = Uuid::new_v4();
+            let mut file = private_file(&dest.partial(id)).unwrap();
+            let partial = Partial(stamp(&file).unwrap().id);
+            file.write_all(&[b'x'; 70_000]).unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            assert_ne!(
+                observed(&dest.partial(id)).unwrap().unwrap().id.index,
+                partial.0.index,
+                "{} keeps file numbers stable",
+                folder.display()
+            );
+            assert_eq!(dest.identify(id, Some(&partial)), Ok(true));
+            dest.remove(id, Some(&partial)).unwrap();
+            assert!(!dest.partial(id).exists());
+            fs::remove_file(&existing).unwrap();
+        }
+    }
+
+    #[test]
+    fn ordinary_volumes_keep_atomic_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = File::open(root.path()).unwrap();
+        assert!(!lacks_atomic_rename(&dir, false).unwrap());
+        assert!(!lacks_atomic_rename(&dir, true).unwrap());
+    }
 }
 
 const CHANGED: &str = "The selected file or its folder changed. Choose the destination again.";
+const NOT_ATOMIC: &str = "This volume cannot publish a file without risking a file already at the destination, so nothing was exported. exFAT and FAT drives and memory cards are like this. Export to a folder on another volume, then copy the file.";
 const FILE_ERROR: &str =
     "The export file could not be accessed. Check the folder permissions and available space.";
 
@@ -53,6 +166,62 @@ struct Stamp {
     id: FileId,
     length: u64,
     modified: SystemTime,
+}
+
+/// FAT and exFAT number a file by its directory entry, which moves when an
+/// empty file receives its first data. The volume and creation time still
+/// identify a temporary file whose name already carries the job ID.
+fn same_partial(recorded: &FileId, actual: &FileId) -> bool {
+    recorded == actual
+        || (recorded.device == actual.device
+            && recorded.birth.is_some()
+            && recorded.birth == actual.birth)
+}
+
+/// Whether the volume reports that it cannot rename without replacing
+/// (`replace == false`) or exchange two entries (`replace == true`).
+/// Unreported capabilities are left to the publication call.
+#[cfg(target_os = "macos")]
+fn lacks_atomic_rename(directory: &File, replace: bool) -> io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    let mut volume: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(directory.as_raw_fd(), &mut volume) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut request: libc::attrlist = unsafe { std::mem::zeroed() };
+    request.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    request.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES;
+    #[repr(C)]
+    struct Reply {
+        length: u32,
+        capabilities: libc::vol_capabilities_attr_t,
+    }
+    let mut reply: Reply = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::getattrlist(
+            volume.f_mntonname.as_ptr(),
+            (&raw mut request).cast(),
+            (&raw mut reply).cast(),
+            std::mem::size_of::<Reply>(),
+            libc::FSOPT_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let bit = if replace {
+        libc::VOL_CAP_INT_RENAME_SWAP
+    } else {
+        libc::VOL_CAP_INT_RENAME_EXCL
+    };
+    let interfaces = libc::VOL_CAPABILITIES_INTERFACES;
+    Ok(reply.capabilities.valid[interfaces] & bit != 0
+        && reply.capabilities.capabilities[interfaces] & bit == 0)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn lacks_atomic_rename(_directory: &File, _replace: bool) -> io::Result<bool> {
+    Ok(false)
 }
 
 #[cfg(unix)]
@@ -180,6 +349,9 @@ impl Destination {
         let directory_id =
             identity(&dir, &dir.metadata().map_err(|_| FILE_ERROR)?).map_err(|_| FILE_ERROR)?;
         let original = observed(&path)?;
+        if lacks_atomic_rename(&dir, original.is_some()).map_err(|_| FILE_ERROR)? {
+            return Err(NOT_ATOMIC.into());
+        }
         Ok(Self {
             path,
             directory_id,
@@ -252,6 +424,11 @@ impl Destination {
 
     pub(crate) fn create(&self, id: Uuid) -> Result<(File, Partial), String> {
         self.check()?;
+        if lacks_atomic_rename(&self.directory()?, self.original.is_some())
+            .map_err(|_| FILE_ERROR)?
+        {
+            return Err(NOT_ATOMIC.into());
+        }
         let file = private_file(&self.partial(id))
             .map_err(|_| "Could not create the private temporary export file.")?;
         let file_id = stamp(&file).map_err(|_| FILE_ERROR)?.id;
@@ -262,15 +439,27 @@ impl Destination {
         self.directory()?;
         match observed(&self.partial(id))? {
             None => Ok(false),
-            Some(actual) if partial.is_some_and(|p| p.0 == actual.id) => Ok(true),
-            _ => Err("The temporary file has a different identity. It was left in place.".into()),
+            Some(actual) if partial.is_some_and(|p| same_partial(&p.0, &actual.id)) => Ok(true),
+            _ => Err(format!(
+                "The temporary file at {} has a different identity. It was left in place.",
+                self.partial(id).display()
+            )),
         }
+    }
+
+    /// The private temporary file of a job, for messages about files left behind.
+    pub(crate) fn partial_path(&self, id: Uuid) -> PathBuf {
+        self.partial(id)
     }
 
     pub(crate) fn remove(&self, id: Uuid, partial: Option<&Partial>) -> Result<(), String> {
         if self.identify(id, partial)? {
-            fs::remove_file(self.partial(id))
-                .map_err(|_| "The private temporary file could not be removed.")?;
+            fs::remove_file(self.partial(id)).map_err(|_| {
+                format!(
+                    "The private temporary file at {} could not be removed.",
+                    self.partial(id).display()
+                )
+            })?;
         }
         Ok(())
     }
@@ -285,7 +474,7 @@ impl Destination {
         self.check()?;
         let file = open_existing(&self.partial(id), false).map_err(|_| FILE_ERROR)?;
         let before = stamp(&file).map_err(|_| FILE_ERROR)?;
-        if before.id != partial.0 || before.length != bytes {
+        if !same_partial(&partial.0, &before.id) || before.length != bytes {
             return Err(CHANGED.into());
         }
         // The writer calls sync_all before releasing its own handle.
@@ -312,9 +501,12 @@ impl Destination {
         {
             return Err(CHANGED.into());
         }
-        install(&temporary, &self.path, displaced.as_deref()).map_err(
-            |_| "The operating system could not publish the file at the selected destination.",
-        )?;
+        install(&temporary, &self.path, displaced.as_deref()).map_err(|_| {
+            format!(
+                "The operating system could not publish the file at the selected destination. The completed export remains at {}.",
+                temporary.display()
+            )
+        })?;
         Ok(())
     }
 

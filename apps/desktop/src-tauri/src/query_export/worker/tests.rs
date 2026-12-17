@@ -110,10 +110,61 @@ async fn native_file_failure_waits_for_acknowledgement_and_keeps_its_diagnostic(
     .unwrap()
     .unwrap_err();
     assert!(acknowledged.load(Ordering::Acquire));
-    assert!(failure.contains("database acknowledged the statement"));
     assert!(failure.contains("unique column headings"));
     record_failure(&run, failure).unwrap();
-    assert_eq!(store.get(id).unwrap().unwrap().phase, ExportPhase::Failed);
+    let job = store.get(id).unwrap().unwrap();
+    assert_eq!(job.phase, ExportPhase::Failed);
+    let message = job.message.unwrap();
+    assert!(
+        message.contains("database acknowledged the statement"),
+        "{message}"
+    );
+    assert!(message.contains("unique column headings"), "{message}");
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn cancellation_after_the_statement_completed_records_that_it_completed() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, id, run, path, origin) = fixture(directory.path(), ExportFormat::Csv);
+    let jobs = store.clone();
+    let capture = Capture::Run(RunCapture {
+        origin,
+        review_sql: "fixture DML RETURNING".into(),
+        guard: Arc::new(|| Box::pin(async { Ok(()) })),
+        execute: Box::new(move |sink| {
+            Box::pin(async move {
+                let column = Column {
+                    name: "value".into(),
+                    native_type: "text".into(),
+                };
+                sink.send(QueryExportChunk::Columns(vec![column])).await?;
+                sink.send(QueryExportChunk::Rows(vec![vec![Value::Text("a".into())]]))
+                    .await?;
+                // The database commits; the operator cancels before the file is published.
+                jobs.cancel(id)?;
+                sink.cancelled().await;
+                Ok(())
+            })
+        }),
+    });
+    let failure = tokio::time::timeout(
+        Duration::from_secs(5),
+        write(&run, capture, None, ExportFormat::Csv, id),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    record_failure(&run, failure).unwrap();
+    let job = store.get(id).unwrap().unwrap();
+    assert_eq!(job.phase, ExportPhase::Cancelled);
+    let message = job.message.unwrap();
+    assert!(
+        message.contains("database acknowledged the statement"),
+        "{message}"
+    );
+    assert!(message.contains("not undone"), "{message}");
+    assert!(message.contains("No output was published"), "{message}");
     assert!(!path.exists());
 }
 

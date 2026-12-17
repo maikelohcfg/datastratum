@@ -25,6 +25,58 @@ pub(crate) fn type_name(ty: &Type) -> String {
     format!("{}.{}", quote(ty.schema()), quote(ty.name()))
 }
 
+/// Types that `decode` turns into a typed or text value rather than the
+/// native binary payload. Keep in step with `decode`.
+const TEXT_VALUE_TYPES: [Type; 21] = [
+    Type::BOOL,
+    Type::INT2,
+    Type::INT4,
+    Type::INT8,
+    Type::OID,
+    Type::NUMERIC,
+    Type::FLOAT4,
+    Type::FLOAT8,
+    Type::TEXT,
+    Type::VARCHAR,
+    Type::BPCHAR,
+    Type::NAME,
+    Type::UNKNOWN,
+    Type::BYTEA,
+    Type::UUID,
+    Type::JSON,
+    Type::JSONB,
+    Type::DATE,
+    Type::TIME,
+    Type::TIMESTAMP,
+    Type::TIMESTAMPTZ,
+];
+
+pub(crate) fn has_text_value(ty: &Type) -> bool {
+    TEXT_VALUE_TYPES.contains(ty) || matches!(ty.kind(), Kind::Enum(_))
+}
+
+/// Whether a result column named by [`type_name`] is always kept as a native
+/// binary payload. Built-in types are named without a schema. A type in
+/// another schema may be an enum, which has a text value, so it is not
+/// decided here; its values still carry their native form.
+pub fn binary_result_type(native_type: &str) -> bool {
+    !native_type.starts_with('"') && !TEXT_VALUE_TYPES.iter().any(|ty| ty.name() == native_type)
+}
+
+/// Result columns that would hold native binary payloads, as
+/// `position "name" (type)`, for messages that refuse a text export.
+pub(crate) fn binary_columns<'a>(
+    columns: impl IntoIterator<Item = (&'a str, &'a Type)>,
+) -> Option<String> {
+    let found: Vec<_> = columns
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (_, ty))| !has_text_value(ty))
+        .map(|(index, (name, ty))| format!("{} \"{name}\" ({})", index + 1, type_name(ty)))
+        .collect();
+    (!found.is_empty()).then(|| found.join(", "))
+}
+
 pub(crate) fn decode_row(row: &tokio_postgres::Row, max: usize) -> Result<(Row, usize), Error> {
     let mut values = Vec::with_capacity(row.len());
     let mut encoded = 2;

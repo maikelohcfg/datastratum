@@ -7,6 +7,8 @@ body:
       value: |
         Thanks for taking the time to report a problem. DataStratum is a technical preview, so clear reproduction steps help a lot.
 
+        If possible, reproduce the problem using **Try a sample database → View orders**. Tell us the last action that worked and what you expected to happen next. For layout or keyboard issues, include window size, zoom and how you navigated.
+
         **Use synthetic data only.** Redact passwords, keys, tokens, connection strings, hostnames and any personal or customer data from everything you paste, including logs and screenshots.
 
         **Security problems do not belong here.** Report them privately as described in SECURITY.md.
@@ -24,6 +26,7 @@ body:
       label: Where did it happen?
       options:
         - Desktop workbench
+        - Sample shop
         - CLI (datastratum)
         - MCP companion (datastratum-mcp)
         - Plugin

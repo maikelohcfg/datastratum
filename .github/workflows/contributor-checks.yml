@@ -1,0 +1,106 @@
+name: Contributor checks
+
+# DCO sign-offs, secrets in history, local Markdown links, workflow syntax and
+# workflow security (zizmor).
+# Fast, so it runs for every pull request, documentation included.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contribution:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install checksum-pinned Gitleaks, actionlint and zizmor
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir -p tools
+          curl --fail --silent --show-error --location --output gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
+          tar xzf gitleaks.tar.gz -C tools gitleaks
+          curl --fail --silent --show-error --location --output actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
+          tar xzf actionlint.tar.gz -C tools actionlint
+          # zizmor is published as a wheel that holds one static executable.
+          curl --fail --silent --show-error --location --output zizmor.whl https://files.pythonhosted.org/packages/49/bf/89961bcb9034e7c25af39f6e9d65d37eff9314b49034c2e2bb70ae42d818/zizmor-1.33.1-py3-none-manylinux_2_28_x86_64.whl
+          echo '49eb92a95347e7da58c3123e4d5b297dbb6fe8ecc328e9db68df14c08e25e151  zizmor.whl' | sha256sum --check
+          unzip -q -j zizmor.whl zizmor-1.33.1.data/scripts/zizmor -d tools
+          chmod +x tools/zizmor
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Test contributor checks against disposable commits
+        run: bash scripts/ci/test-contributor-checks.sh
+      - name: Check local Markdown links and images
+        run: python3 scripts/ci/check-doc-links.py
+      - name: Check workflow syntax and expressions
+        # shellcheck on the runner image checks the run: scripts as well.
+        run: actionlint -color
+      # Offline audits only: no token, no network. Inline `zizmor: ignore`
+      # comments are reviewed like any other workflow change.
+      - name: Audit workflow security
+        run: zizmor --offline .github/workflows/
+      # Dependabot's commits are automated dependency updates, not
+      # contributions under the DCO. The pull request author is set by GitHub,
+      # so this cannot be claimed by changing a commit's author.
+      - name: Check introduced commits for DCO sign-offs
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/check-signoffs.py "$BASE" "$HEAD"
+      # A pull request is checked for the secrets its own commits introduce;
+      # main's history is scanned in full (HEAD only, not other fetched refs).
+      # A pull request must not be able to exempt itself, so both steps take
+      # the config and the .gitleaksignore as the base commit (on main, HEAD)
+      # has them, with the default rules and an empty ignore list otherwise,
+      # and neither honours inline gitleaks:allow comments. Gitleaks also
+      # reads .gitleaksignore from the scanned folder whatever
+      # --gitleaks-ignore-path says, so the steps delete the checked-out copy;
+      # they run last, on a throwaway checkout.
+      # A .gitattributes that marks files binary or -diff hides their changes
+      # from git log -p, which Gitleaks reads, and so does git's own binary
+      # detection. info/attributes overrides every in-tree .gitattributes:
+      # `* diff` shows every change as text. A pull request is scanned that
+      # way in full, so it cannot hide a secret in a file type main marks
+      # binary. The full-history scan on main then re-applies HEAD's own root
+      # .gitattributes, so reviewed binary types such as images, already
+      # scanned when their pull request was, do not triple its size.
+      - name: Scan the pull request's commits for secrets
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          config="$RUNNER_TEMP/gitleaks.toml" ignore="$RUNNER_TEMP/gitleaksignore"
+          git show "$BASE:.github/gitleaks.toml" > "$config" 2> /dev/null || printf '[extend]\nuseDefault = true\n' > "$config"
+          git show "$BASE:.gitleaksignore" > "$ignore" 2> /dev/null || : > "$ignore"
+          rm -f .gitleaksignore .gitleaks.toml
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          printf '* diff\n' > "$attributes"
+          gitleaks git --config "$config" --gitleaks-ignore-path "$ignore" --ignore-gitleaks-allow \
+            --redact=100 --no-banner --log-opts="--full-history -m $BASE..$HEAD" .
+      - name: Scan the full history for secrets
+        if: github.event_name != 'pull_request'
+        run: |
+          config="$RUNNER_TEMP/gitleaks.toml" ignore="$RUNNER_TEMP/gitleaksignore"
+          git show "HEAD:.github/gitleaks.toml" > "$config" 2> /dev/null || printf '[extend]\nuseDefault = true\n' > "$config"
+          git show "HEAD:.gitleaksignore" > "$ignore" 2> /dev/null || : > "$ignore"
+          rm -f .gitleaksignore .gitleaks.toml
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          { printf '* diff\n'; git show "HEAD:.gitattributes" 2> /dev/null || :; } > "$attributes"
+          gitleaks git --config "$config" --gitleaks-ignore-path "$ignore" --ignore-gitleaks-allow \
+            --redact=100 --no-banner --log-opts='HEAD --full-history -m' .

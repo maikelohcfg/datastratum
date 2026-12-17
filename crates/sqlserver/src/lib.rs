@@ -175,10 +175,23 @@ pub enum ExportItem {
     Row(datastratum_core::Row),
 }
 
+#[derive(Clone, Copy)]
 enum ScanMode {
+    /// Catalog, diagram and other bounded reads through `execute`.
     Compact,
     Editor,
     Export,
+}
+
+impl ScanMode {
+    /// The wire limit and the deadline after which the driver sends Attention.
+    fn limits(self) -> (usize, Duration) {
+        match self {
+            Self::Compact => (RESPONSE_LIMIT, Duration::from_secs(30)),
+            Self::Editor => (EDITOR_RESPONSE_LIMIT, Duration::from_secs(30)),
+            Self::Export => (EDITOR_RESPONSE_LIMIT, EXPORT_DEADLINE),
+        }
+    }
 }
 
 pub struct Session {
@@ -434,11 +447,7 @@ impl Session {
             connection_retired: true,
             ..Error::new(Kind::Closed)
         })?;
-        let (wire_limit, deadline) = match mode {
-            ScanMode::Compact => (RESPONSE_LIMIT, Duration::from_secs(30)),
-            ScanMode::Editor => (EDITOR_RESPONSE_LIMIT, Duration::from_secs(30)),
-            ScanMode::Export => (EDITOR_RESPONSE_LIMIT, EXPORT_DEADLINE),
-        };
+        let (wire_limit, deadline) = mode.limits();
         self.budget.reset(wire_limit);
         let mut completed_batches = 0;
         let mut result = tokio::select! {biased;
@@ -563,5 +572,16 @@ mod tests {
         assert!(Config::new().get_command_timeout() < Some(EXPORT_DEADLINE));
         let stall = client_config().get_command_timeout().unwrap();
         assert!(stall > EXPORT_DEADLINE && stall > grid::READ_TIMEOUT);
+        for mode in [ScanMode::Compact, ScanMode::Editor, ScanMode::Export] {
+            assert!(mode.limits().1 < stall);
+        }
+    }
+
+    #[test]
+    fn catalog_and_diagram_reads_keep_a_thirty_second_deadline() {
+        // `catalog_rows` and the diagram schema statements run through
+        // `execute`, which scans in compact mode.
+        assert_eq!(ScanMode::Compact.limits().1, Duration::from_secs(30));
+        assert_eq!(ScanMode::Compact.limits().1, grid::READ_TIMEOUT);
     }
 }

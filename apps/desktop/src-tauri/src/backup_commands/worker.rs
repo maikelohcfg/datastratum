@@ -193,7 +193,16 @@ async fn run(
     Ok(())
 }
 
-pub(super) async fn verify(app: &Backups, profiles: &Profiles, id: Uuid) -> Result<BackupStatus> {
+/// `through` is a saved profile the operator chose because the receipt's own
+/// profile was edited or deleted. A fresh session through it must identify
+/// the same cluster, database and role, and the original writer must have
+/// ended, before the receipt records an outcome and releases its target.
+pub(super) async fn verify(
+    app: &Backups,
+    profiles: &Profiles,
+    id: Uuid,
+    through: Option<(BackupEndpoint, String)>,
+) -> Result<BackupStatus> {
     let store = app.ledger()?;
     let _lease = store.lease(id)?;
     let mut r = store.read(id)?;
@@ -216,7 +225,26 @@ pub(super) async fn verify(app: &Backups, profiles: &Profiles, id: Uuid) -> Resu
     let archive = app
         .require_archive(uuid(r.status.archive_id.as_deref().ok_or(STALE)?)?)?
         .1;
+    let bound = (r.status.target.clone(), r.target_auth.clone());
+    if let Some((endpoint, auth)) = through {
+        if !r.held {
+            return Err(
+                "This restore does not hold its target. Verify it with its own profile.".into(),
+            );
+        }
+        let original = r.status.target.as_ref().ok_or(STALE)?;
+        r.status.target = Some(BackupEndpoint {
+            database: original.database.clone(),
+            version: original.version.clone(),
+            ..endpoint
+        });
+        r.target_auth = Some(auth);
+    }
     let result = observe(profiles, &r, &archive).await;
+    if result.is_err() {
+        // Only a session that identified the original target rebinds the receipt.
+        (r.status.target, r.target_auth) = bound;
+    }
     r.status.checks.clear();
     r.status.differences.clear();
     r.status.baseline_samples.clear();

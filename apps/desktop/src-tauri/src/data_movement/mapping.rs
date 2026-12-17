@@ -288,9 +288,15 @@ fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value,
         | (Value::Decimal(_), Decimal { .. })
         | (Value::Temporal(_), Date)
         | (Value::Json(_), Json) => Ok(value.clone()),
-        (Value::Temporal(text), Time { fraction, .. }) => temporal(text, *fraction, false),
-        (Value::Temporal(text), Timestamp { fraction, zoned }) => temporal(text, *fraction, *zoned),
-        (Value::Temporal(text), TimestampOffset { fraction }) => temporal(text, *fraction, true),
+        (Value::Temporal(text), Time { fraction, .. }) => temporal(text, *fraction, None),
+        (Value::Temporal(text), Timestamp { fraction, zoned }) => {
+            temporal(text, *fraction, zoned.then_some("Z"))
+        }
+        // SQL Server datetimeoffset is written through CONVERT style 126.
+        // Keep the numeric zero offset its own readback uses.
+        (Value::Temporal(text), TimestampOffset { fraction }) => {
+            temporal(text, *fraction, Some("+00:00"))
+        }
         (Value::Uuid(value), Uuid) => uuid::Uuid::parse_str(value)
             .map(|value| Value::Uuid(value.to_string()))
             .map_err(|_| "A source UUID is outside the reviewed native representation.".into()),
@@ -338,10 +344,10 @@ fn convert(value: &Value, source: &DataType, target: &DataType) -> Result<Value,
 }
 
 /// Spell temporal text the way every destination reads it: `T` between date
-/// and time, no trailing fraction zeros, and `Z` for an instant's zero UTC
-/// offset. A non-zero fraction digit beyond the destination's precision is
-/// refused, never truncated.
-fn temporal(text: &str, fraction: u8, instant: bool) -> Result<Value, String> {
+/// and time, no trailing fraction zeros, and one spelling, `utc`, for an
+/// instant's zero UTC offset. A non-zero fraction digit beyond the
+/// destination's precision is refused, never truncated.
+fn temporal(text: &str, fraction: u8, utc: Option<&str>) -> Result<Value, String> {
     let mut text = match text.split_once(' ') {
         Some((day, time)) if time.starts_with(|c: char| c.is_ascii_digit()) => {
             format!("{day}T{time}")
@@ -362,13 +368,13 @@ fn temporal(text: &str, fraction: u8, instant: bool) -> Result<Value, String> {
         let cut = if kept == 0 { dot } else { dot + 1 + kept };
         text.replace_range(cut..end, "");
     }
-    if instant
+    if let Some(utc) = utc
         && let Some(start) = text.find(':')
-        && let Some(at) = text[start..].find(['+', '-']).map(|i| start + i)
-        && text.len() > at + 1
-        && text[at + 1..].bytes().all(|b| b == b'0' || b == b':')
+        && let Some(at) = text[start..].find(['+', '-', 'Z']).map(|i| start + i)
+        && (text[at..] == *"Z"
+            || (text.len() > at + 1 && text[at + 1..].bytes().all(|b| b == b'0' || b == b':')))
     {
-        text.replace_range(at.., "Z");
+        text.replace_range(at.., utc);
     }
     Ok(Value::Temporal(text))
 }
@@ -438,6 +444,17 @@ mod tests {
             ),
             temporal("0001-01-01T22:30:00.0000009-01:30")
         );
+        // SQL Server datetimeoffset keeps the numeric zero offset it reads back.
+        for utc in [
+            "2024-01-01T12:00:00.0000000+00:00",
+            "2024-01-01T12:00:00Z",
+            "2024-01-01 12:00:00-00:00",
+        ] {
+            assert_eq!(
+                converted(utc, TimestampOffset { fraction: 7 }),
+                temporal("2024-01-01T12:00:00+00:00")
+            );
+        }
         assert_eq!(converted("2024-01-01", Date), temporal("2024-01-01"));
         assert_eq!(converted("infinity", local(6)), temporal("infinity"));
         for (text, target) in [

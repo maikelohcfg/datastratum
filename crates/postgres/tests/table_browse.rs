@@ -812,3 +812,81 @@ async fn table_data_reads_300_columns_and_pages_up_to_1000_rows() {
     }
     s.close().await.unwrap();
 }
+
+/// PostgreSQL 18 marks a column with a NOT VALID NOT NULL constraint as
+/// attnotnull although earlier rows can still be NULL. On older servers the
+/// same table has no constraint and must behave identically.
+#[tokio::test]
+#[ignore = "requires a PostgreSQL loopback fixture; run on 16 and on 18"]
+async fn unvalidated_not_null_keeps_null_rows_in_sorted_and_keyed_paging() {
+    let mut s = session().await;
+    let version = match &sql(&mut s, "SHOW server_version_num").await[0][0] {
+        Value::Text(text) => text.parse::<u32>().unwrap(),
+        _ => panic!("server version type"),
+    };
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE unvalidated(id int PRIMARY KEY, v int, code int)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE UNIQUE INDEX unvalidated_code ON unvalidated (code)",
+    )
+    .await;
+    sql(&mut s, "INSERT INTO unvalidated VALUES (1,7,10),(2,NULL,NULL),(3,11,30),(4,12,40),(5,NULL,50),(6,10,60)").await;
+    if version >= 180000 {
+        sql(&mut s, "ALTER TABLE unvalidated ADD CONSTRAINT v_present NOT NULL v NOT VALID, ADD CONSTRAINT code_present NOT NULL code NOT VALID").await;
+        let flagged = sql(&mut s, "SELECT count(*) FROM pg_attribute WHERE attrelid='unvalidated'::regclass AND attname IN ('v','code') AND attnotnull").await;
+        assert_eq!(flagged[0][0], integer(2));
+    }
+    let ns = schema(&mut s).await;
+    let table = Table::describe(&mut s, &ns, "unvalidated").await.unwrap();
+    assert!(table.column(2).unwrap().nullable);
+    assert!(table.column(3).unwrap().nullable);
+    assert_eq!(table.key.as_ref().unwrap().columns, [1]);
+    let sorted = TableQuery {
+        order: vec![TableSort {
+            column: 2,
+            descending: false,
+            nulls_first: false,
+        }],
+        ..query(2)
+    };
+    let mut cursor = None;
+    let mut seen = Vec::new();
+    loop {
+        let page = table.page(&mut s, &sorted, cursor.as_ref()).await.unwrap();
+        seen.extend(page.rows.iter().map(|row| row.values[0].clone()));
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(seen, [1, 6, 3, 4, 2, 5].map(integer));
+
+    // Without the primary key the unique index on `code` is not a reliable key.
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE unvalidated_alternate(code int, label text)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "CREATE UNIQUE INDEX unvalidated_alternate_code ON unvalidated_alternate (code)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO unvalidated_alternate VALUES (1,'a'),(NULL,'b'),(3,'c')",
+    )
+    .await;
+    if version >= 180000 {
+        sql(&mut s, "ALTER TABLE unvalidated_alternate ADD CONSTRAINT alternate_present NOT NULL code NOT VALID").await;
+    }
+    let alternate = Table::describe(&mut s, &ns, "unvalidated_alternate")
+        .await
+        .unwrap();
+    assert!(alternate.key.is_none());
+    assert!(alternate.column(1).unwrap().nullable);
+}

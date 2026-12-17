@@ -433,6 +433,13 @@ async fn execute_batch(
                         .collect();
                     let params: Vec<&(dyn ToSql + Sync)> =
                         values.iter().map(|value| value as _).collect();
+                    // A file export writes text. Refuse binary-only columns
+                    // after Describe and before the statement runs.
+                    let operation = if export.is_some() {
+                        operation.require_text_values()
+                    } else {
+                        operation
+                    };
                     let result = operation
                         .run(statement.sql(), &params, PageLimits::default(), |event| {
                             let shared = shared.clone();
@@ -690,6 +697,11 @@ fn render(
     {
         view.state = EditorState::NotRun;
         view.message = Some(EditorError::Target.to_string());
+        return None;
+    }
+    if matches!(error, PgError::NoTextForm(_)) {
+        view.state = EditorState::NotRun;
+        view.message = Some(error.to_string());
         return None;
     }
     match error {
