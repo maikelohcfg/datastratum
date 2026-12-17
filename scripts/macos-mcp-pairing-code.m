@@ -6,8 +6,22 @@ static id attr(AXUIElementRef element, CFStringRef name) {
     if (AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess) return nil;
     return CFBridgingRelease(value);
 }
+// Without Accessibility: whether PID has an on-screen window and is the active app.
+static int window_state(pid_t pid) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    BOOL visible = NO;
+    for (NSDictionary *window in windows) {
+        if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid) visible = YES;
+    }
+    NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    puts(visible ? "visible" : "hidden");
+    puts(owner.active ? "active" : "inactive");
+    return 0;
+}
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 3 && strcmp(argv[1], "--window") == 0 && atoi(argv[2]) > 1) return window_state(atoi(argv[2]));
         if (argc != 2 || !AXIsProcessTrusted() || atoi(argv[1]) <= 1) return 1;
         id application = CFBridgingRelease(AXUIElementCreateApplication(atoi(argv[1])));
         AXUIElementSetAttributeValue((__bridge AXUIElementRef)application, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);

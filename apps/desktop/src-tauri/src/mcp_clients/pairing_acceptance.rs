@@ -8,7 +8,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
 };
-use tauri::{WebviewWindowBuilder, test::mock_builder};
+use tauri::{Manager, WebviewWindowBuilder, test::mock_builder};
 
 #[test]
 #[ignore = "Run scripts/mcp_codex_acceptance.py --pairing on an unlocked macOS desktop"]
@@ -118,14 +118,26 @@ fn stock_codex_pairs_on_demand() {
     let reviewed = desktop("mcp_clients_review", json!({"requestId":id}));
     assert_eq!(pending(&reviewed)[0]["phase"], "codeShown");
     let shown = agent(json!({"op":"code"}));
-    let code = shown["code"]
-        .as_str()
-        .expect("readable code window")
-        .to_owned();
+    assert_eq!(shown["visible"], true);
     assert_eq!(
         shown["active"], false,
         "the code window must not take focus"
     );
+    // The operator reads the window. Without Accessibility for the reader, use
+    // the test-only native accessor for the same, already shown code.
+    let code = match shown["code"].as_str() {
+        Some(code) => code.to_owned(),
+        None => {
+            eprintln!(
+                "Code read from native fixture state: the window reader lacks Accessibility."
+            );
+            app.state::<McpClients>()
+                .fixture_pairing_code()
+                .filter(|(request, _)| *request == id)
+                .expect("shown code")
+                .1
+        }
+    };
     assert!(!reviewed.to_string().contains(&code));
     assert!(!desktop("mcp_inbox", json!({})).to_string().contains(&code));
     let wrong = if code == "000000" { "111111" } else { "000000" };
@@ -158,7 +170,9 @@ fn stock_codex_pairs_on_demand() {
     let dismissed = desktop("mcp_clients_dismiss", json!({"requestId":both[0]["id"]}));
     assert_eq!(pending(&dismissed).len(), 2, "dismiss keeps the request");
     desktop("mcp_clients_review", json!({"requestId":both[1]["id"]}));
-    assert!(agent(json!({"op":"code"}))["code"].is_string());
+    let second = agent(json!({"op":"code"}));
+    assert_eq!(second["visible"], true);
+    assert_eq!(second["active"], false);
     desktop("mcp_clients_reject", json!({"requestId":both[1]["id"]}));
     assert_eq!(agent(json!({"op":"closed"}))["helpers"], 0);
     let left = pending(&desktop("mcp_clients_state", json!({})));

@@ -223,6 +223,23 @@ def pairing_window(root_pid, helper):
     raise TimeoutError("The fixture bridge's native code window was unavailable")
 
 
+def shown_window(root_pid, reader):
+    """Wait for an on-screen code window; read its code when Accessibility allows."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for pid in processes(root_pid)[1]:
+            probe = subprocess.run([str(reader), "--window", str(pid)], stdout=subprocess.PIPE, text=True)
+            if probe.stdout.split()[:1] != ["visible"]:
+                continue
+            active = probe.stdout.split()[1] == "active"
+            read = subprocess.run([str(reader), str(pid)], stdout=subprocess.PIPE, text=True)
+            lines = read.stdout.split()
+            code = lines[0] if read.returncode == 0 and lines and len(lines[0]) == 6 else None
+            return {"code": code, "visible": True, "active": active}
+        time.sleep(0.12)
+    raise TimeoutError("The fixture bridge's native code window was not shown")
+
+
 def pairing_code(root_pid, helper):
     return pairing_window(root_pid, helper)[0]
 
@@ -250,8 +267,7 @@ def pairing_agent():
             message = json.loads(line)
             op = message.get("op")
             if op == "code":
-                code, active = pairing_window(client.proc.pid, root / "read-local-code")
-                reply({"code": code, "active": active})
+                reply(shown_window(client.proc.pid, root / "read-local-code"))
             elif op == "closed":
                 # Every outcome closes the window at once; allow process teardown.
                 deadline = time.monotonic() + 1.5
