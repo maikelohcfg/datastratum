@@ -6,7 +6,7 @@ Status: Accepted · 2026-12-03 · Workstream S3
 
 ## Context
 
-Foundation §16.2 allows an AI client to run read SQL only when the engine itself enforces read-only access. Parsing the SQL is not enough. Before this decision, external MCP clients reached data only through desktop-generated statements: a metadata grant, one reviewed row window, or a plan estimate of a generated query. Clients asked to submit their own `SELECT`s. That needs one reusable service that the desktop, the embedded assistant and later engines can share. It must bound every result and leave the operator in control of what leaves the device.
+The project's security rules allow an AI client to run read SQL only when the engine itself enforces read-only access. Parsing the SQL is not enough. Before this decision, external MCP clients reached data only through desktop-generated statements: a metadata grant, one reviewed row window, or a plan estimate of a generated query. Clients asked to submit their own `SELECT`s. That needs one reusable service that the desktop, the embedded assistant and later engines can share. It must bound every result and leave the operator in control of what leaves the device.
 
 ## Decision
 
