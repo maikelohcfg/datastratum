@@ -8,28 +8,28 @@ Nothing on this page has been exercised on GitHub yet. The workflows were checke
 
 In **Settings**:
 
-1. **General**: keep `main` as the default branch. The release workflow refuses every other branch.
+1. **General**: keep `main` as the default branch. The release workflow on `main` refuses every other branch. Someone with write access could still dispatch a modified copy from another branch, so the control that holds is the `release` environment's branch policy in section 2: the build, attestation and draft jobs cannot run anywhere but `main`.
 2. **Actions › General**:
    - *Actions permissions*: allow actions created by GitHub and these: `EmbarkStudios/cargo-deny-action@*` and `Swatinem/rust-cache@*`. Turn on *Require actions to be pinned to a full-length commit SHA*. Every workflow already pins a SHA, with the version in a comment, and Dependabot proposes updates after a seven-day cooldown.
    - *Fork pull request workflows from outside collaborators*: *Require approval for first-time contributors*, or for all outside collaborators.
-   - *Workflow permissions*: *Read repository contents and packages permissions*. Leave *Allow GitHub Actions to create and approve pull requests* off. Each job asks for the little it needs: only the draft job can write, and only to create the draft release.
+   - *Workflow permissions*: *Read repository contents and packages permissions*. Leave *Allow GitHub Actions to create and approve pull requests* off. Each job asks for the little it needs. The draft job can write repository contents, only to create the draft release; the attestation job can write attestations and request an OIDC token for signing them.
 3. **Code security**:
    - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
    - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
-   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks on every pull request.
+   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits, with the exceptions in `.github/gitleaks.toml` taken from the base branch, and on `main` over the full history.
 4. **Rules › Rulesets › New branch ruleset** named `main`, enforcement *Active*, target the default branch:
    - *Restrict deletions* and *Block force pushes*.
-   - *Require a pull request before merging*. Set the required approvals to 0 while you are the only maintainer: GitHub does not let you approve your own pull request. *Require review from Code Owners* starts to matter once [CODEOWNERS](../.github/CODEOWNERS) names a second person.
+   - *Require a pull request before merging* with 1 required approval and *Require review from Code Owners*. GitHub does not let you approve your own pull request, so add yourself (or, if the list offers only roles, *Repository admin*) to the bypass list for your own pull requests. Every outside pull request then needs your review.
+   - That review is the real boundary. A pull request runs its own version of the workflows, so it can change what any required check does; the checks guard against mistakes, not against a hostile pull request. Read changes to `.github/`, `scripts/ci/` and `scripts/release/` with particular care. [CODEOWNERS](../.github/CODEOWNERS) lists them.
    - *Require status checks to pass*: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.
-   - Add yourself to the bypass list only if you accept merging without checks in an emergency.
-5. **Rules › Rulesets › New tag ruleset** named `release tags`, target `v*`: *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass. Publishing a draft creates its tag as you.
+5. **Rules › Rulesets › New tag ruleset** named `release tags`, target `v*`: *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass (or the *Repository admin* role if individual users are not offered; check this when you set it up). Publishing a draft creates its tag as you, and the ruleset stops anyone from creating the tag first, which would otherwise win at publish time.
 
 ## 2. The `release` environment
 
 **Settings › Environments › New environment**, name `release`:
 
 - *Deployment branches and tags*: *Selected branches and tags*, add `main`. Only `main` can then use the environment or its secrets.
-- *Required reviewers*: optional. With yourself as reviewer, every release run waits twice for your approval, once before the four builds and once before the draft is created. Leave *Prevent self-review* off, or you cannot approve your own runs.
+- *Required reviewers*: optional. With yourself as reviewer, every release run waits for your approval before the four builds, and again before the attestation and the draft, which reach the environment at about the same time. Leave *Prevent self-review* off, or you cannot approve your own runs.
 - *Environment secrets*: the signing secrets below, when you have them. Keep them here, not as repository secrets, so only the release jobs on `main` can read them.
 
 ## 3. Variables and secrets
@@ -62,19 +62,30 @@ macOS signs only when the first three Apple secrets all exist, and notarizes onl
 
 No secret reaches pull requests: `checks.yml`, `native.yml` and `contributor-checks.yml` use none, run with a read-only token, and never use `pull_request_target`.
 
+The build steps that hold signing material also run the project's build scripts and their dependencies: on macOS the `APPLE_*` values are in the environment of `pnpm tauri build`, and on Windows the certificate is imported into the runner's user store before the build. This is how Tauri signs. Once there is a certificate, prefer one held in a cloud HSM with a `signCommand`, so the key never reaches the runner.
+
+**Dependabot and the DCO.** The sign-off check skips pull requests opened by `dependabot[bot]`: they are automated dependency updates, and GitHub sets the pull request author, so a commit cannot claim it. Merge commits, such as those from *Update branch*, are skipped as well. Every other commit needs a `Signed-off-by` with its author's email address.
+
 ## 4. Attestations
 
-Once the repository is public, every release run records a [build provenance attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) for each installer, and the notes show how to check one with `gh attestation verify FILE --repo maikelohcfg/datastratum`. Attestations do not depend on the release being published. While the repository is private, the job is skipped: GitHub offers attestations for private repositories only on Enterprise Cloud.
+Once the repository is public, every release run records a [build provenance attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) for each installer, and the notes show how to check one:
+
+```sh
+gh attestation verify FILE --repo maikelohcfg/datastratum \
+  --signer-workflow maikelohcfg/datastratum/.github/workflows/release.yml --source-ref refs/heads/main
+```
+
+The two last options matter: without them, an attestation from any workflow or branch of the repository would pass. The attestation job runs in the `release` environment, so only `main` can create one. Attestations do not depend on the release being published. While the repository is private, the job is skipped: GitHub offers attestations for private repositories only on Enterprise Cloud.
 
 ## What users see
 
 | Platform | Without signing secrets | What the person installing does |
 | --- | --- | --- |
-| macOS (Apple silicon and Intel) | The app, the bundled `datastratum` CLI, the `datastratum-mcp` companion and the DuckDB framework are signed ad hoc. They are not notarized. | Open the app once, which macOS refuses with "Apple could not verify…". Then open *System Settings › Privacy & Security*, choose *Open Anyway* for DataStratum and confirm. If an assistant cannot start the companion, or the CLI is blocked in Terminal, check the download's checksum and run `xattr -dr com.apple.quarantine /Applications/DataStratum.app`. |
+| macOS (Apple silicon and Intel) | The app, the bundled `datastratum` CLI, the `datastratum-mcp` companion and the DuckDB framework are signed ad hoc. They are not notarized. | Expected, not yet tried with a downloaded build: opening the app once is refused with "Apple could not verify…"; then *System Settings › Privacy & Security › Open Anyway* opens it after confirmation. If an assistant cannot start the companion, or Terminal blocks the CLI, first verify the download with `gh attestation verify` as in section 4 (a checksum from the same page proves only that the download is complete), then run `xattr -dr com.apple.quarantine /Applications/DataStratum.app`. |
 | Windows x64 | The NSIS installer and the application are not signed. | SmartScreen shows "Windows protected your PC": choose *More info › Run anyway*. |
 | Linux x64 | DEB and RPM are not signed. | Compare the SHA-256 with `SHA256SUMS`, then install with `apt` or `dnf`. |
 
-Ad hoc signing matters on Apple silicon: the linker signs each executable, but without a signature over the whole bundle a downloaded app is reported as damaged and has no *Open Anyway* button. The release workflow therefore signs the bundle ad hoc and checks the result with [scripts/release/macos_signature.py](../scripts/release/macos_signature.py). The hardened runtime is left off for ad hoc builds: it exists for notarization, and its library validation would refuse the ad hoc DuckDB framework.
+Ad hoc signing matters on Apple silicon: the linker signs each executable, but without a signature over the whole bundle the bundle fails `codesign --verify` (checked on macOS 27.3), and macOS is expected to report a downloaded copy as damaged, with no *Open Anyway* button. Verify the first-launch behaviour on macOS 15 or later with a real download before the first public preview. The release workflow therefore signs the bundle ad hoc and checks the result with [scripts/release/macos_signature.py](../scripts/release/macos_signature.py). The hardened runtime is left off for ad hoc builds: it exists for notarization, and its library validation would refuse the ad hoc DuckDB framework.
 
 ## Microsoft Store
 

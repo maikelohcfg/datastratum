@@ -74,6 +74,8 @@ sha=0123456789abcdef0123456789abcdef01234567
 assemble notes --release "$sandbox/release" --version "$v" --commit "$sha" --repository example/datastratum \
   --run-url "$url" --attested --output "$sandbox/notes.md"
 grep -Fq 'gh attestation verify' "$sandbox/notes.md" || fail "attested notes need the verify command"
+grep -Fq -- '--signer-workflow example/datastratum/.github/workflows/release.yml --source-ref refs/heads/main' "$sandbox/notes.md" ||
+  fail "the verify command must name the release workflow and main"
 grep -Fq 'Open Anyway' "$sandbox/notes.md" || fail "notes must say how to open the ad hoc macOS app"
 grep -Fq 'Run anyway' "$sandbox/notes.md" || fail "notes must say how to pass SmartScreen"
 assemble notes --release "$sandbox/release" --version "$v" --commit "$sha" --repository example/datastratum \
@@ -106,6 +108,37 @@ for breaker in "${breakers[@]}"; do
 done
 make_dist "$sandbox/other" 1.2.4
 refuse assemble collect --dist "$sandbox/other" --output "$sandbox/out-release" --version "$v"
+# The version must be a whole token in each name.
+for other in 11.2.3 1.2.3-rc.1; do
+  make_dist "$sandbox/other" "$other"
+  rm -rf "$sandbox/out-release"
+  refuse assemble collect --dist "$sandbox/other" --output "$sandbox/out-release" --version "$v"
+done
+make_dist "$sandbox/other" 1.2.3-rc.1
+rm -rf "$sandbox/out-release"
+assemble collect --dist "$sandbox/other" --output "$sandbox/out-release" --version 1.2.3-rc.1 > /dev/null
+
+# The uploaded draft must hold exactly the release files.
+listing() {
+  "$python" - "$sandbox/release" "$@" <<'PY'
+import json, sys
+from pathlib import Path
+files = sorted(Path(sys.argv[1]).iterdir())
+drop = sys.argv[2] if len(sys.argv) > 2 else ""
+assets = [{"name": f.name, "size": f.stat().st_size, "state": "uploaded"} for f in files if f.name != drop]
+drafts = [{"id": 41, "draft": True, "tag_name": "v1.2.3", "assets": assets}]
+if drop == "twice":
+    drafts.append(dict(drafts[0], id=42))
+print(json.dumps([drafts, [{"id": 40, "draft": False, "tag_name": "v1.2.2", "assets": []}]]))
+PY
+}
+test "$(listing | assemble uploaded --release "$sandbox/release" --tag v1.2.3)" = 41 || fail "matching draft"
+listing SHA256SUMS > "$sandbox/listing.json"
+refuse assemble uploaded --release "$sandbox/release" --tag v1.2.3 < "$sandbox/listing.json"
+listing twice > "$sandbox/listing.json"
+refuse assemble uploaded --release "$sandbox/release" --tag v1.2.3 < "$sandbox/listing.json"
+listing > "$sandbox/listing.json"
+refuse assemble uploaded --release "$sandbox/release" --tag v9.9.9 < "$sandbox/listing.json"
 
 # --- MSIX ------------------------------------------------------------------
 msix() { "$python" "$root/scripts/release/msix.py" "$@"; }

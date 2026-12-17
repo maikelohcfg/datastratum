@@ -26,16 +26,16 @@ Every installer contains the desktop application, the `datastratum` CLI, the `da
 
 ## 2. Start the release
 
-On GitHub, open **Actions › Release draft › Run workflow**, keep the branch at `main`, enter the version (for example `0.1.0`) and, only for a Store submission, a Store version (see [the Store section](docs/release-setup.md#microsoft-store)). If the `release` environment requires a reviewer, approve the waiting jobs.
+On GitHub, open **Actions › Release draft › Run workflow**, keep the branch at `main`, enter the version (for example `0.1.0`) and, only for a Store submission, a Store version (see [the Store section](docs/release-setup.md#microsoft-store)). If the `release` environment requires a reviewer, approve the waiting jobs: the builds, then the attestation and the draft.
 
 The [release workflow](.github/workflows/release.yml):
 
-- refuses any branch but `main`, a malformed version, a version that differs from the files, and a tag or release that already exists;
+- refuses any branch but `main` (the `release` environment enforces this even for a modified copy of the workflow), a malformed version, a version that differs from the files, and a tag or release that already exists;
 - builds the macOS Apple silicon and Intel DMG, the Windows x64 NSIS `.exe`, and the Linux DEB and RPM from that one commit, without caches;
 - signs when signing secrets exist; otherwise Windows and Linux are unsigned and the macOS app, CLI, companion and DuckDB framework are signed ad hoc, which the workflow verifies;
 - confirms the licence files in every installer, writes a `.sha256` and an SPDX 2.3 inventory per installer and one `SHA256SUMS`;
 - records build provenance attestations for every installer once the repository is public;
-- creates one **draft** release on the built commit, marked as a prerelease below 1.0 or with a label, with notes that state per platform what the signing means for the person installing it.
+- creates one **draft** release on the built commit, checks that GitHub holds exactly the verified files and deletes the draft if not, marked as a prerelease below 1.0 or with a label, with notes that state per platform what the signing means for the person installing it.
 
 If any platform fails, no release is created. Fix the cause on `main` and run it again with the same version: no tag exists until a draft is published.
 
@@ -45,7 +45,8 @@ If any platform fails, no release is created. Fix the cause on `main` and run it
 
    ```sh
    shasum -a 256 -c SHA256SUMS
-   gh attestation verify DataStratum_0.1.0_aarch64.dmg --repo maikelohcfg/datastratum
+   gh attestation verify DataStratum_0.1.0_aarch64.dmg --repo maikelohcfg/datastratum \
+     --signer-workflow maikelohcfg/datastratum/.github/workflows/release.yml --source-ref refs/heads/main
    ```
 
 2. Qualify the downloaded installers with the gates in the [qualification guide](docs/verification/release-candidate.md), using `python3 scripts/release/qualify.py <check> --dmg|--deb PATH --sha256 HASH` so each receipt records the checksum it exercised. Record any accepted exception with the failed check, user impact, owner and decision.

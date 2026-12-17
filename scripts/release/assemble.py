@@ -13,6 +13,8 @@ and then runs
     python3 scripts/release/assemble.py collect --dist dist --output release --version 0.1.0
     python3 scripts/release/assemble.py notes --release release --version 0.1.0 \
         --commit SHA --repository OWNER/NAME --run-url URL [--attested] --output notes.md
+    gh api --paginate --slurp repos/OWNER/NAME/releases | \
+        python3 scripts/release/assemble.py uploaded --release release --tag v0.1.0
 
 `collect` refuses anything unexpected: a missing or extra platform, a missing
 or extra installer, a checksum that does not match the file, an inventory that
@@ -94,7 +96,9 @@ def collect(dist, output, version):
         if found != sorted(suffixes):
             raise AssemblyError(f"{folder.name} must contain one {' and one '.join(suffixes)}, found {found}")
         for installer in installers:
-            if version not in installer.name:
+            # The version must be a whole token: DataStratum_0.1.0_x64-setup.exe or
+            # DataStratum-0.1.0-1.x86_64.rpm, not 10.1.0 or 0.1.0-rc.1.
+            if not re.search(rf"(?<=[_-]){re.escape(version)}(?=_|-[0-9])", installer.name):
                 raise AssemblyError(f"{installer.name} does not carry version {version}")
             checksum = folder / (installer.name + ".sha256")
             inventory = folder / (installer.name + ".spdx.json")
@@ -192,15 +196,39 @@ def notes(release, version, commit, repository, run_url, attested, signing):
     ]
     if attested:
         lines += [
-            "Every installer has a GitHub build provenance attestation. Verify a download with:",
+            "Every installer has a GitHub build provenance attestation. Verify that a download was built "
+            "by this repository's release workflow from `main` with:",
             "",
             "```sh",
-            f"gh attestation verify DOWNLOADED-FILE --repo {repository}",
+            f"gh attestation verify DOWNLOADED-FILE --repo {repository} \\",
+            f"  --signer-workflow {repository}/.github/workflows/release.yml --source-ref refs/heads/main",
             "```",
             "",
         ]
     lines += ["```", sums.rstrip("\n"), "```", ""]
     return "\n".join(lines)
+
+
+def uploaded(release, tag, listing):
+    """Return the id of the draft for TAG if its assets match RELEASE exactly.
+
+    LISTING is the output of `gh api --paginate --slurp repos/OWNER/NAME/releases`.
+    """
+    pages = json.loads(listing)
+    drafts = [r for page in pages for r in page if r.get("draft") and r.get("tag_name") == tag]
+    if len(drafts) != 1:
+        raise AssemblyError(f"Expected one draft for {tag}, found {len(drafts)}")
+    draft = drafts[0]
+    expected = {p.name: p.stat().st_size for p in release.iterdir() if p.is_file()}
+    found = {a["name"]: a["size"] for a in draft.get("assets", []) if a.get("state") == "uploaded"}
+    if found != expected:
+        missing = sorted(set(expected) - set(found))
+        extra = sorted(set(found) - set(expected))
+        changed = sorted(n for n in set(expected) & set(found) if expected[n] != found[n])
+        raise AssemblyError(
+            f"Draft {draft['id']} does not match the release files: missing {missing}, extra {extra}, size {changed}"
+        )
+    return draft["id"]
 
 
 def main(argv=None):
@@ -218,9 +246,14 @@ def main(argv=None):
     n.add_argument("--run-url", required=True)
     n.add_argument("--attested", action="store_true")
     n.add_argument("--output", type=Path, required=True)
+    u = commands.add_parser("uploaded", help="check a draft's assets; reads the releases listing on stdin")
+    u.add_argument("--release", type=Path, required=True)
+    u.add_argument("--tag", required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command == "collect":
+        if args.command == "uploaded":
+            print(uploaded(args.release, args.tag, sys.stdin.read()))
+        elif args.command == "collect":
             sums, signing = collect(args.dist, args.output, args.version)
             print("".join(sums), end="")
             print(json.dumps(signing))
@@ -230,7 +263,7 @@ def main(argv=None):
             text = notes(args.release, args.version, args.commit, args.repository, args.run_url,
                          args.attested, signing)
             args.output.write_text(text, encoding="utf-8")
-    except (AssemblyError, VersionError, OSError, ValueError) as error:
+    except (AssemblyError, VersionError, OSError, ValueError, KeyError, TypeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0
