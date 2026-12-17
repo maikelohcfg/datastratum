@@ -76,7 +76,9 @@ enum Access {
     Rejected,
     Unavailable,
     ProofRequired,
-    Refused(String),
+    // One neutral refusal: the reason can concern other processes, so it
+    // stays in the operator's activity.
+    Refused,
     Closed,
 }
 #[derive(Deserialize)]
@@ -186,7 +188,7 @@ fn authorization(access: &Access, error: bool) -> CallToolResponse {
             true,
             "Complete io.datastratum/prove with this client's signing key before using DataStratum tools.",
         ),
-        Access::Refused(_) => (
+        Access::Refused => (
             "refused",
             true,
             "DataStratum is not accepting another request from this assistant now. Ask the user to review the pending requests in DataStratum, then try again later.",
@@ -199,9 +201,6 @@ fn authorization(access: &Access, error: bool) -> CallToolResponse {
         "desktopReachable":reachable,
         "nextStep":next,
     });
-    if let Access::Refused(reason) = access {
-        body["reason"] = json!(reason);
-    }
     if error {
         body["code"] = json!("authorization_required");
     }
@@ -236,7 +235,7 @@ impl Bridge {
                     // The desktop refused this peer, for example a second
                     // session of a remembered assistant.
                     Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-                        return Access::Refused("unverified_peer".into());
+                        return Access::Refused;
                     }
                     Err(_) => return Access::Unavailable,
                 },
@@ -256,9 +255,9 @@ impl Bridge {
                             Access::Pending
                         }
                         Ok(Err(code)) if code == "session_ended" => Access::Unavailable,
-                        Ok(Err(code)) => {
+                        Ok(Err(_)) => {
                             *state = State::Unpaired(client);
-                            Access::Refused(code)
+                            Access::Refused
                         }
                         Err(_) => Access::Unavailable,
                     };

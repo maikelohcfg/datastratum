@@ -78,6 +78,7 @@ const REJECT_COOLDOWN: Duration = Duration::from_secs(60);
 // Ended pairing requests stay visible to every window this long, at most this many.
 const ENDED_LIFETIME: Duration = Duration::from_secs(300);
 const MAX_ENDED: usize = 16;
+const PAIRING_REFUSED: &str = "pairing_refused";
 const CODES_EXHAUSTED: &str =
     "This request has shown all its codes. Ask the assistant to request access again.";
 const NO_CODE: &str = "Choose Review request to show a code in the assistant's pairing window.";
@@ -620,21 +621,26 @@ impl Registry {
         let Some(unpaired) = self.unpaired.get(session) else {
             return Ok(Err("session_ended"));
         };
-        if unpaired.rejected {
-            return Ok(Err("authorization_rejected"));
-        }
-        if unpaired.requests >= MAX_SESSION_REQUESTS {
-            return Ok(Err("request_limit"));
-        }
-        if self
+        // The process gets one neutral refusal; the reason, which can concern
+        // other processes, goes only to the operator's activity.
+        let refusal = if unpaired.rejected {
+            Some("Pairing request refused: this process was rejected")
+        } else if unpaired.requests >= MAX_SESSION_REQUESTS {
+            Some("Pairing request refused: this process asked three times")
+        } else if self
             .rejected_labels
             .iter()
             .any(|(label, _)| label == &unpaired.label)
         {
-            return Ok(Err("recently_rejected"));
-        }
-        if self.pairs.len() >= MAX_PENDING {
-            return Ok(Err("pairing_limit"));
+            Some("Pairing request refused: this label was rejected in the last minute")
+        } else if self.pairs.len() >= MAX_PENDING {
+            Some("Pairing request refused: 16 requests are waiting")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.store.event("unpaired", reason, 0)?;
+            return Ok(Err(PAIRING_REFUSED));
         }
         let id = new_id();
         self.store.event(&id, "Pairing requested", 0)?;

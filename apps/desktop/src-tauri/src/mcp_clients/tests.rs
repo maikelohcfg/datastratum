@@ -144,7 +144,7 @@ fn opening_a_session_never_creates_a_request_or_a_code() {
     assert_eq!(notices(&mut r, &session), ["expired"]);
     assert_eq!(
         r.request_pairing(&c, now, &session).unwrap(),
-        Err("request_limit")
+        Err(PAIRING_REFUSED)
     );
     // Approval reaches only its own session.
     let other = peer(2, None).session;
@@ -231,8 +231,12 @@ fn rejection_and_flooding_are_bounded() {
     }
     assert_eq!(
         r.request_pairing(&c, now, &peer(17, None).session).unwrap(),
-        Err("pairing_limit")
+        Err(PAIRING_REFUSED)
     );
+    // The process learns nothing about others; the operator sees why.
+    let logged =
+        |r: &Registry, text: &str| r.store.activity().unwrap().iter().any(|a| a.contains(text));
+    assert!(logged(&r, "16 requests are waiting"));
     // Rejecting one leaves the others pending and independent.
     let first = peer(1, None).session;
     let id = r
@@ -248,7 +252,7 @@ fn rejection_and_flooding_are_bounded() {
     assert_eq!(r.pairs.len(), 15);
     assert_eq!(
         r.request_pairing(&c, now, &first).unwrap(),
-        Err("authorization_rejected")
+        Err(PAIRING_REFUSED)
     );
     // Closing another session ends only its own request.
     r.close(&peer(2, None).session).unwrap();
@@ -258,12 +262,13 @@ fn rejection_and_flooding_are_bounded() {
     let copy = peer(30, None).session;
     assert_eq!(
         r.request_pairing(&c, now, &copy).unwrap(),
-        Err("recently_rejected")
+        Err(PAIRING_REFUSED)
     );
+    assert!(logged(&r, "this label was rejected in the last minute"));
     r.prune(&c, later(now, 59)).unwrap();
     assert_eq!(
         r.request_pairing(&c, later(now, 59), &copy).unwrap(),
-        Err("recently_rejected")
+        Err(PAIRING_REFUSED)
     );
     r.prune(&c, later(now, 60)).unwrap();
     r.request_pairing(&c, later(now, 60), &copy)

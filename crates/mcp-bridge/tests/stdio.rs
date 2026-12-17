@@ -2108,7 +2108,9 @@ async fn a_looping_client_cannot_flood_the_operator() {
                 assert_eq!(authorization(&result), "pending");
             } else {
                 assert_eq!(authorization(&result), "refused");
-                assert_eq!(result["structuredContent"]["reason"], "pairing_limit");
+                // Neutral: nothing about other processes or the limit.
+                assert!(result["structuredContent"].get("reason").is_none());
+                assert!(!result.to_string().contains("pairing_limit"));
             }
         }
         clients.push(client);
