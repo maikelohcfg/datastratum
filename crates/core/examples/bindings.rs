@@ -132,9 +132,9 @@ use datastratum_core::{
     McpClient, McpClientsState, McpComparisonGrant, McpComparisonOpen, McpComparisonReview,
     McpGrant, McpGrantBound, McpGrantDuration, McpPairingOutcome, McpPending, McpPersistentAccess,
     McpQueryGrant, McpQueryOpen, McpQueryReview, McpRowGrant, McpRowReview, McpRowScope, McpScope,
-    McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState, RestrictedEngine,
-    RestrictedExplain, RestrictedIdentity, RestrictedReadCaps, RestrictedReadError,
-    RestrictedReadErrorKind, RestrictedReadResult, RestrictedTruncation,
+    McpSignedIn, McpSqlConnection, McpSqlGrant, McpSqlResult, McpSqlReview, McpSqlState,
+    RestrictedEngine, RestrictedExplain, RestrictedIdentity, RestrictedReadCaps,
+    RestrictedReadError, RestrictedReadErrorKind, RestrictedReadResult, RestrictedTruncation,
 };
 use datastratum_core::{
     MigrationApplyEvidence, MigrationApplyEvidencePage, MigrationApplyPhase, MigrationApplyStatus,
@@ -311,6 +311,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         PluginExportReview::decl(&config),
         PluginRun::decl(&config),
         PortableJob::decl(&config),
+        McpSignedIn::decl(&config),
         McpClient::decl(&config),
         McpScope::decl(&config),
         McpPersistentAccess::decl(&config),

@@ -65,6 +65,7 @@ pub(crate) mod tests {
     pub(crate) fn fixture() -> Trusted {
         Trusted {
             family: "family-1".into(),
+            session: "session-1".into(),
             name: "Signed in".into(),
         }
     }

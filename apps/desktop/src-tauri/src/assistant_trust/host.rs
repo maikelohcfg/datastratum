@@ -150,6 +150,7 @@ impl Broker for TrustBroker {
         // The family and the name the operator approved, both verified by the endpoint.
         let trusted = datastratum_mcp_bridge::Trusted {
             family: session.family.clone(),
+            session: session.id.clone(),
             name: session.client_name.clone(),
         };
         let link = links(&trusted).map_err(|_| Refusal::new(NOT_CONNECTED))?;

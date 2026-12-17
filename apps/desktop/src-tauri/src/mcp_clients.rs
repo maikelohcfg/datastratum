@@ -40,7 +40,8 @@ pub(crate) use sql::commands::*;
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
 use clock::{Clock, Deadline, Now};
 use datastratum_core::{
-    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, WorkbenchTarget,
+    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, McpSignedIn,
+    WorkbenchTarget,
 };
 use datastratum_mcp_bridge::{Denial, Notice, Pairing, Peer, Trusted};
 use datastratum_postgres::{administration::Identity, ai_context::Table};
@@ -338,6 +339,7 @@ impl Registry {
                         connected: false,
                         status: "active".into(),
                         grant: Some(grant.view.clone()),
+                        signed_in: None,
                         comparison: None,
                         row_read: None,
                         query: None,
@@ -678,6 +680,10 @@ impl Registry {
                     connected: true,
                     status: "paired".into(),
                     grant: None,
+                    signed_in: Some(McpSignedIn {
+                        trust_id: family.to_owned(),
+                        session_id: trusted.session.clone(),
+                    }),
                     comparison: None,
                     row_read: None,
                     query: None,
@@ -970,6 +976,7 @@ impl Registry {
                     connected: true,
                     status: "paired".into(),
                     grant: None,
+                    signed_in: None,
                     comparison: None,
                     row_read: None,
                     query: None,
@@ -1103,6 +1110,15 @@ impl McpClients {
     pub(crate) fn listed_clients(&self) -> Vec<McpClient> {
         self.access(|r, _| Ok(r.clients.values().map(|c| c.view.clone()).collect()))
             .unwrap_or_default()
+    }
+    /// Let the clock run out on one database grant, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn expire_access(&self, id: &str) {
+        self.access(|r, now| {
+            r.expire_share(id, &self.clock, now);
+            Ok(())
+        })
+        .unwrap();
     }
     fn access<T>(&self, f: impl FnOnce(&mut Registry, Now) -> Result<T>) -> Result<T> {
         let mut inner = self.inner.lock().map_err(|_| store::PRIVATE)?;

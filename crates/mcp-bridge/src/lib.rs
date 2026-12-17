@@ -22,11 +22,13 @@ pub use link::Link;
 pub use local::Endpoint;
 
 /// What the loopback endpoint verified about a trusted session (ADR 0027): its trust
-/// family and the client name the operator approved at sign-in. The desktop labels the
+/// family, the endpoint's internal ID of the session (never the header value the client
+/// presents) and the client name the operator approved at sign-in. The desktop labels the
 /// session with this name, never with the name the assistant sends in `initialize`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trusted {
     pub family: String,
+    pub session: String,
     pub name: String,
 }
 

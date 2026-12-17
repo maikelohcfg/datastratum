@@ -242,6 +242,7 @@ pub(super) fn load(
                     connected: false,
                     status: "disconnected".into(),
                     grant: None,
+                    signed_in: None,
                     comparison: None,
                     row_read: None,
                     query: None,

@@ -620,6 +620,17 @@ impl Registry {
         Ok(view)
     }
 
+    /// The next check finds this grant, and the SQL grant linked to it, out of time.
+    #[cfg(test)]
+    pub(super) fn expire_share(&mut self, id: &str, clock: &Clock, now: Now) {
+        let share = self.access.shares.get_mut(id).unwrap();
+        share.deadline = clock.deadline(now, Duration::ZERO);
+        let (minutes, deadline) = (share.view.options.minutes, share.deadline.clone());
+        if let Some(sql) = share.view.sql_grant_id.clone() {
+            self.change_linked_sql_duration(&sql, minutes, &deadline, deadline.expires().ok());
+        }
+    }
+
     pub(super) fn close_workspace_access(&mut self, workspace: uuid::Uuid) {
         self.close_workspace_sets(workspace);
         self.access

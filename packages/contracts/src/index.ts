@@ -433,7 +433,22 @@ export type PluginRun = { id: string, pluginId: string, phase: string, rows: num
 
 export type PortableJob = { id: string, name: string, path: string, reference: string, };
 
-export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, change?: McpChangeGrant, };
+export type McpSignedIn = {
+/**
+ * The trust in `McpAssistantsState.trusts`.
+ */
+trustId: string,
+/**
+ * The session of that trust. Not the session header value the assistant holds.
+ */
+sessionId: string, };
+
+export type McpClient = { id: string, label: string, keyFingerprint: string, clientKeyFingerprint: string | null, connected: boolean, status: string, grant: McpGrant | null,
+/**
+ * Present only for a session signed in through the loopback endpoint. A label never
+ * says this: any assistant can choose any name.
+ */
+signedIn?: McpSignedIn, comparison?: McpComparisonGrant, rowRead?: McpRowGrant, query?: McpQueryGrant, change?: McpChangeGrant, };
 
 export type McpScope = { id: string, connectionName: string, connectionRevision: string, database: string, schema: string, table: string, role: string, columns: Array<AiColumn>, };
 

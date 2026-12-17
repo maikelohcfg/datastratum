@@ -2,10 +2,12 @@
 use super::*;
 
 const FAMILY: &str = "0123456789abcdef0123456789abcdef";
+const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
 fn signed_in(family: &str) -> Trusted {
     Trusted {
         family: family.into(),
+        session: SESSION.into(),
         name: "Codex".into(),
     }
 }
@@ -35,6 +37,11 @@ fn a_trusted_session_is_paired_without_a_grant_or_a_pairing_request() {
     assert_eq!(p.label, "Same test label");
     assert_eq!(r.clients[&id].view.label, "Codex");
     assert_eq!(r.clients[&id].family.as_deref(), Some(FAMILY));
+    let signed_in = r.clients[&id].view.signed_in.clone().unwrap();
+    assert_eq!(
+        (signed_in.trust_id.as_str(), signed_in.session_id.as_str()),
+        (FAMILY, SESSION)
+    );
     // Trust alone opens no database.
     assert!(r.admitted(&p.session).is_err());
     assert!(r.clients[&id].grant.is_none());
@@ -104,6 +111,7 @@ fn a_sign_in_name_that_imitates_another_is_refused() {
     for name in ["", " ", "Co\u{202E}dex", "Co\u{200B}dex", "Co\u{0007}dex"] {
         let t = Trusted {
             family: FAMILY.into(),
+            session: SESSION.into(),
             name: name.into(),
         };
         assert!(r.opened_trusted(&trusted(1), &t).is_err(), "{name:?}");
@@ -131,4 +139,27 @@ fn a_trusted_session_needs_a_family_and_a_fresh_session() {
     let q = peer(2, None);
     r.opened(&c, now, &q).unwrap();
     assert!(r.opened_trusted(&q, &signed_in(FAMILY)).is_err());
+}
+
+/// The operator and the interface tell a signed-in session from any other by what the
+/// endpoint verified. A companion that uses the same name still needs its own code.
+#[test]
+fn the_name_of_a_trusted_assistant_earns_a_companion_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    r.opened_trusted(&trusted(1), &signed_in(FAMILY)).unwrap();
+    let mut imitator = peer(2, None);
+    imitator.label = "Codex".into();
+    assert!(matches!(
+        r.opened(&c, now, &imitator).unwrap(),
+        Pairing::Unpaired
+    ));
+    assert!(!r.sessions.contains_key(&imitator.session));
+    let (id, code) = r.test_code(&c, now, &imitator.session);
+    r.confirm(&id, &code).unwrap();
+    let client = &r.clients[&r.sessions[&imitator.session]];
+    assert_eq!(client.view.label, "Codex");
+    assert!(client.view.signed_in.is_none() && client.family.is_none());
 }
