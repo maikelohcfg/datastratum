@@ -8,6 +8,9 @@ mod ai_context_integration;
 mod ai_index_integration;
 mod ai_providers;
 mod application_menu;
+// Not wired yet; remove the allowance when the desktop starts the assistant endpoint.
+#[allow(dead_code)]
+mod assistant_trust;
 mod background_jobs;
 mod backup_commands;
 mod data_movement;

@@ -1274,6 +1274,7 @@ dependencies = [
  "datastratum-activity",
  "datastratum-ai-provider",
  "datastratum-application",
+ "datastratum-assistant-endpoint",
  "datastratum-core",
  "datastratum-credentials",
  "datastratum-duckdb",

@@ -20,6 +20,7 @@ datastratum-plugin-host = { path = "../../../crates/plugin-host" }
 datastratum-workspace = { path = "../../../crates/workspace" }
 async-trait = "0.1"
 datastratum-mcp-bridge = { path = "../../../crates/mcp-bridge" }
+datastratum-assistant-endpoint = { path = "../../../crates/assistant-endpoint" }
 time = { version = "0.3", features = ["formatting"] }
 getrandom = "0.4"
 datastratum-duckdb = { path = "../../../crates/duckdb" }
