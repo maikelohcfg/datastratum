@@ -43,6 +43,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
   - treat a private certificate authority the same way on every engine;
   - clear launch passwords from the environment after reading them, and wipe driver copies where the driver allows;
   - refuse Codex versions newer than the tested one until they are checked.
+  - give workspace windows a smaller set of app permissions than the main window; today one capability covers both.
 
 ## Later (0.3 to 1.0)
 
