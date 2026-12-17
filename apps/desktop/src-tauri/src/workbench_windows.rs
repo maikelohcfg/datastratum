@@ -365,4 +365,51 @@ mod tests {
         assert!(windows.release_exit(MAIN_WINDOW));
         assert_eq!(windows.close_app(MAIN_WINDOW, true), Ok(false));
     }
+
+    /// Compiles and runs the AppKit control test for the quit guard. It
+    /// creates the shared NSApplication but opens no window, so it needs no
+    /// unlocked screen and no Accessibility access.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_quit_guard_cancels_terminate_while_work_is_held() {
+        use std::process::Command;
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/workbench_windows/tests/quit_guard.m");
+        let dir =
+            std::env::temp_dir().join(format!("datastratum-quit-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("quit-guard");
+        let built = Command::new("xcrun")
+            .args([
+                "clang",
+                "-fobjc-arc",
+                "-Wall",
+                "-Werror",
+                "-framework",
+                "AppKit",
+            ])
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .expect("xcrun clang runs");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = Command::new(&binary)
+            .output()
+            .expect("the quit guard test runs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "Quit guard checks passed."
+        );
+    }
 }
