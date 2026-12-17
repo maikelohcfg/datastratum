@@ -216,7 +216,7 @@ def drafts(tag, listing):
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise AssemblyError("Unexpected releases listing")
     ids = [r.get("id") for page in pages for r in page
-           if isinstance(r, dict) and r.get("draft") and r.get("tag_name") == tag]
+           if isinstance(r, dict) and r.get("draft") is True and r.get("tag_name") == tag]
     # The ids go into an API path, so only plain positive integers pass.
     if not all(type(draft_id) is int and draft_id > 0 for draft_id in ids):
         raise AssemblyError(f"Unexpected draft id in the releases listing: {ids!r}")
@@ -229,7 +229,7 @@ def uploaded(release, tag, listing):
     LISTING is the output of `gh api --paginate --slurp repos/OWNER/NAME/releases`.
     """
     pages = json.loads(listing)
-    matching = [r for page in pages for r in page if r.get("draft") and r.get("tag_name") == tag]
+    matching = [r for page in pages for r in page if r.get("draft") is True and r.get("tag_name") == tag]
     if len(matching) != 1:
         raise AssemblyError(f"Expected one draft for {tag}, found {len(matching)}")
     draft = matching[0]

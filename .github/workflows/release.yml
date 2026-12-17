@@ -422,7 +422,8 @@ jobs:
           }
           gh release create "$TAG" "${flags[@]}" --title "$title" --notes-file notes.md draft/release/* ||
             discard "Creating the draft failed."
-          listing=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases")
+          listing=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases") ||
+            discard "Listing the releases to check the draft failed."
           python3 scripts/release/assemble.py uploaded --release draft/release --tag "$TAG" <<< "$listing" ||
             discard "The draft's files differ from the verified release files."
 

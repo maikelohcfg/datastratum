@@ -157,6 +157,9 @@ test "$(listing twice | assemble drafts --tag v1.2.3 | tr '\n' ' ')" = '41 42 ' 
 test -z "$(listing | assemble drafts --tag v1.2.2)" || fail "a published release is not a draft"
 printf '{"id": 1}' > "$sandbox/listing.json"
 refuse assemble drafts --tag v1.2.3 < "$sandbox/listing.json"
+# Only "draft": true counts as a draft.
+printf '[[{"id": 41, "draft": "yes", "tag_name": "v1.2.3"}, {"id": 42, "draft": 1, "tag_name": "v1.2.3"}]]' > "$sandbox/listing.json"
+test -z "$(assemble drafts --tag v1.2.3 < "$sandbox/listing.json")" || fail "a truthy non-boolean draft flag"
 for bad_id in '"41"' '"41/../../x"' '41.5' 'true' '0' '-1' 'null'; do
   printf '[[{"id": %s, "draft": true, "tag_name": "v1.2.3"}]]' "$bad_id" > "$sandbox/listing.json"
   refuse assemble drafts --tag v1.2.3 < "$sandbox/listing.json"
@@ -292,7 +295,10 @@ printf '%s\n' "$*" >> "$GH_LOG"
 printf '%s\n' "$*" >> "$GH_ALL"
 case "$*" in
   "api --paginate --slurp repos/"*/pulls/*/files) cat "$GH_FILES" ;;
-  "api --paginate --slurp repos/"*/releases) cat "$GH_RELEASES" ;;
+  "api --paginate --slurp repos/"*/releases)
+    # Fail once when asked, as a flaky API would.
+    if [ -e "$GH_RELEASES.fail-once" ]; then rm -f "$GH_RELEASES.fail-once"; exit 1; fi
+    cat "$GH_RELEASES" ;;
   "api --paginate repos/"*/git/matching-refs/tags/*) printf '%s' "${GH_TAGS:-}" ;;
   "api --paginate repos/"*/releases" "*) printf '%s' "${GH_RELEASE_TAGS:-}" ;;
   "api --method DELETE "*) ;;
@@ -381,9 +387,12 @@ existing() { step release.yml "Refuse a tag or release that already exists" "$wo
 existing || fail "existence check, nothing exists"
 if existing GH_TAGS=refs/tags/v1.2.3; then fail "existence check, tag exists"; fi
 if existing GH_RELEASE_TAGS=v1.2.3; then fail "existence check, release exists"; fi
-# draft CREATE LISTING: prints the exit status and the deleted ids.
+# draft CREATE LISTING [listfail]: prints the exit status and the number of
+# deletions. With listfail, the first releases listing after create fails.
 draft() {
   releases "$2"
+  rm -f "$sandbox/releases.json.fail-once"
+  if [ "${3:-}" = listfail ]; then touch "$sandbox/releases.json.fail-once"; fi
   : > "$GH_LOG"
   local status=0
   step release.yml "Create the draft release on the built commit" "$work" TAG=v1.2.3 VERSION=1.2.3 PRERELEASE=true \
@@ -394,6 +403,7 @@ test "$(draft ok all)" = '0 0' || fail "draft, complete upload"
 test "$(draft ok missing)" = '1 1' || fail "draft, missing asset must be deleted"
 test "$(draft fail missing)" = '1 1' || fail "draft, failed create must be deleted"
 test "$(draft fail none)" = '1 0' || fail "draft, failed create without a draft"
+test "$(draft ok all listfail)" = '1 1' || fail "draft, a failing listing after create must discard the draft"
 grep -q -- '--prerelease' "$GH_LOG" || fail "draft, prerelease flag"
 # The attestation command printed in the release notes.
 cp "$work/draft/release/SHA256SUMS" "$work/DOWNLOADED-FILE"
