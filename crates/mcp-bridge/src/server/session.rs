@@ -57,21 +57,29 @@ impl Transport<RoleServer> for InProcess {
         &mut self,
         item: TxJsonRpcMessage<RoleServer>,
     ) -> impl Future<Output = io::Result<()>> + Send + 'static {
-        let id = match &item {
-            JsonRpcMessage::Response(r) => Some(key(&r.id)),
-            JsonRpcMessage::Error(e) => e.id.as_ref().map(key),
+        let answer = match &item {
+            JsonRpcMessage::Response(r) => Some(Some(key(&r.id))),
+            JsonRpcMessage::Error(e) => Some(e.id.as_ref().map(key)),
             _ => None,
         };
-        let waiter = id.and_then(|id| {
-            self.waiting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id)
+        let waiter = answer.as_ref().map(|id| {
+            id.as_ref().and_then(|id| {
+                self.waiting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(id)
+            })
         });
         let body = serde_json::to_string(&item);
         async move {
+            // Server notifications and requests have no stream to go to.
             let Some(waiter) = waiter else {
                 return Ok(());
+            };
+            // A response whose caller stopped waiting was not delivered, so its
+            // receipt is never confirmed.
+            let Some(waiter) = waiter else {
+                return Err(io::ErrorKind::BrokenPipe.into());
             };
             let body = body.map_err(io::Error::other)?;
             let (delivered, ack) = oneshot::channel();
@@ -275,5 +283,23 @@ mod tests {
             reply.delivered.send(delivered).unwrap();
             assert_eq!(sent.await.unwrap().is_ok(), delivered);
         }
+    }
+
+    #[tokio::test]
+    async fn a_response_nobody_waits_for_is_not_delivered() {
+        let (_input, incoming) = mpsc::channel(1);
+        let mut transport = InProcess {
+            incoming,
+            waiting: Waiting::default(),
+        };
+        let response: TxJsonRpcMessage<RoleServer> =
+            serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":7,"result":{}}))
+                .unwrap();
+        assert!(transport.send(response).await.is_err());
+        let notice: TxJsonRpcMessage<RoleServer> = serde_json::from_value(
+            serde_json::json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),
+        )
+        .unwrap();
+        assert!(transport.send(notice).await.is_ok());
     }
 }
