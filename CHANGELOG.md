@@ -32,7 +32,7 @@ Keyboard navigation from shared SQL editors returns to their own document tabs. 
 
 Transfer larger text and binary values between supported databases. A failed multi-table transfer receipt can reopen one eligible mapping for correction or an explicit skip. The other table settings carry forward into a fresh review. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
 
-SQL Server query cancellation now recognizes an acknowledgement delivered in a later message. After checking the session and transaction, the editor can run the next query on the same connection. [Driver verification](crates/sqlserver/README.md)
+SQL Server query cancellation now recognizes an acknowledgement delivered in a later message. When the cancel lands between results, for example while the server is still working before it sends rows, the editor checks the session and transaction and keeps the same connection. Cancelling while rows are streaming usually closes that session instead: SQL Server rolls back its open transaction and the editor reports the outcome as unknown. [Driver verification](crates/sqlserver/README.md)
 
 Multi-table transfers to MySQL and MariaDB now group eligible inserts and destination checks. Transfer receipts identify the affected source table and the applicable size limit when a source read is too large. [Transfer guide](apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
 
