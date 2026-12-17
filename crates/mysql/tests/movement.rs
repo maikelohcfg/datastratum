@@ -41,7 +41,7 @@ async fn ddl(statement: &str) {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
 async fn wide_source_and_destination_preserve_keyed_write_boundaries() {
     let source = "fixture_movement_wide_from";
     let target = "fixture_movement_wide_to";
@@ -276,7 +276,7 @@ async fn wide_source_and_destination_preserve_keyed_write_boundaries() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
 async fn integer_batches_keep_order_and_roll_back_unrelated_unique_conflicts() {
     const NAME: &str = "fixture_movement_batch_integer";
     ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
@@ -456,7 +456,7 @@ async fn integer_batches_keep_order_and_roll_back_unrelated_unique_conflicts() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
 async fn native_text_batch_readback_preserves_collation_and_input_ordinals() {
     const NAME: &str = "fixture_movement_batch_text";
     ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
@@ -572,7 +572,7 @@ async fn native_text_batch_readback_preserves_collation_and_input_ordinals() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MariaDB 10.7+ fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mariadb; requires a disposable verified TLS MariaDB 10.7+ fixture with database grants"]
 async fn mariadb_native_uuid_and_bit_keys_batch_without_text_coercion() {
     if env::var("DS_TABLE_FAMILY").as_deref() != Ok("mariadb") {
         return;
@@ -641,7 +641,7 @@ async fn mariadb_native_uuid_and_bit_keys_batch_without_text_coercion() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
 async fn foreign_keys_that_rewrite_other_tables_are_reported() {
     const TABLES: [&str; 4] = [
         "fixture_ref_cascade",
@@ -722,7 +722,7 @@ async fn foreign_keys_that_rewrite_other_tables_are_reported() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants, DS_TABLE_LIMITED_USER naming an account with the fixture password and SELECT, INSERT and UPDATE but not TRIGGER on the database, and permission for the fixture account to create triggers"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants, DS_TABLE_LIMITED_USER naming an account with the fixture password and SELECT, INSERT and UPDATE but not TRIGGER on the database, and permission for the fixture account to create triggers"]
 async fn triggers_hidden_from_the_account_block_writes() {
     const NAME: &str = "fixture_hidden_trigger";
     ddl(&format!("DROP TABLE IF EXISTS {NAME}")).await;
@@ -805,7 +805,7 @@ async fn sees_everything(account: &str) {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL 8.4 fixture with partial_revokes=ON and the ds_partial_* accounts and roles of the movement runner"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql; requires a disposable verified TLS MySQL 8.4 fixture with partial_revokes=ON and the ds_partial_* accounts and roles that script creates"]
 async fn partial_revokes_do_not_prove_trigger_or_foreign_key_visibility() {
     if env::var("DS_TABLE_FAMILY").unwrap() != "mysql" {
         return;
@@ -849,7 +849,7 @@ async fn partial_revokes_do_not_prove_trigger_or_foreign_key_visibility() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with the ds_process and ds_role_* accounts of the movement runner"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with the ds_process and ds_role_* accounts that script creates"]
 async fn active_roles_and_process_prove_metadata_visibility() {
     // Global privileges through a role count while the role is active. The
     // account holds its write privileges on the database directly, because
@@ -906,7 +906,7 @@ async fn active_roles_and_process_prove_metadata_visibility() {
 }
 
 #[tokio::test]
-#[ignore = "requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with database grants"]
 async fn a_foreign_key_added_during_a_write_never_commits_unseen() {
     use std::{sync::Arc, time::Duration};
     use tokio::sync::Mutex;

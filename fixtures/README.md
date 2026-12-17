@@ -51,6 +51,13 @@ Seeding each PostgreSQL database commits atomically. Retrying verifies a complet
 
 MySQL and MariaDB each expose `datastratum_fixture`. The fixture login is `root` with the service's generated `fixtures/.local/<service>-owner` credential. The seed adds `fixture_type_samples` for native unsigned integers, decimals, binary data and temporal precision, leaving the customer destination available for transfer. Verification checks each server’s identity and reads back the exact values.
 
+The MySQL and MariaDB transfer driver tests need accounts the fixture login cannot create: a writer without TRIGGER, accounts with PROCESS, and accounts with global privileges through active and inactive roles. On MySQL they also need partial revokes. Each command below starts its own disposable TLS container with Docker, creates these accounts with the container's generated secret, runs `crates/mysql/tests/movement.rs`, and removes the container. Add exact test names to run only those tests.
+
+```sh
+python3 scripts/check-mysql-movement-native.py --engine mysql
+python3 scripts/check-mysql-movement-native.py --engine mariadb
+```
+
 MongoDB authenticates `ds_fixture` against `admin`, using `fixtures/.local/mongo-owner`. Synthetic events live in `datastratum_fixture.activity` and exercise ObjectId, Decimal128, binary, date, null and empty-string values. Redis and Valkey each use their default ACL user and a separate generated password. Keys under `ds:fixture:data:` cover string, hash, list, set, sorted set and stream. The first key has a TTL. There is one additional fixture-size marker per server. For independent contract probes, use a separate MongoDB collection and a separate key prefix.
 
 SQLite and DuckDB use separate, locally generated files. Run the SQLite command using a Python build with SQLite 3.37 or newer. The DuckDB command uses `uv` and a pinned Python dependency. Docker is optional for these commands.
