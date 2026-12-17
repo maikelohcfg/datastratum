@@ -94,13 +94,13 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
         {!inbox && <p className="mcp-section" role="status">Waiting for the desktop to confirm SQL results and assistant requests.</p>}
         {inbox && !waiting.length && !state.pending.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
       </section>
-      <nav aria-label="Client registrations" className="mcp-card ai-assistants">
-        <header><h2>Installed assistants · {assistants.length}</h2><p>Assistants that have connected to DataStratum on this computer.</p></header>
+      <section aria-label="Assistants" className="mcp-card ai-assistants">
+        <header><h2>Assistants · {assistants.length}</h2><p>Assistants that have paired with DataStratum on this computer.</p></header>
         {assistants.map(a=><AssistantCard key={a.key} assistant={a} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
         {!assistants.length && <div className="mcp-section"><h3>Connect your first assistant</h3>
           <p>Connect an assistant, then ask it to explain a schema, investigate a slow query or prepare a draft for review. When it asks for data, DataStratum shows its request here and at the bottom of the window.</p>
           <button onClick={connect} disabled={busy}>See setup instructions</button></div>}
-      </nav>
+      </section>
       <ActiveSessions state={state} busy={busy} manage={manage} status={status}/>
     </div>
     <aside className="ai-stack">

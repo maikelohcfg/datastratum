@@ -23,6 +23,8 @@ export type Assistant = {
   // Clients that Pause applies to: each live session, and each remembered
   // assistant, which the host can pause while it is disconnected.
   pauseTargets: string[];
+  // Databases approved until revoked, available again when it reconnects.
+  rememberedScopes: string[];
   grants: McpAccessGrant[];
   persistent: McpPersistentAccess[];
   databases: string[];
@@ -73,12 +75,20 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
       paused: pauseState.size > 0 && [...pauseState.values()].every(Boolean),
       pauseTargets: [...pauseState.keys()],
       persistent: remembered,
+      rememberedScopes: [...new Set(remembered.flatMap(item => {
+        const server = text(item.connectionName);
+        if (item.future) return [server + " / all user databases"];
+        const names = item.database !== null ? [item.database] : item.databases;
+        return names.length ? names.map(db => server + " / " + text(db)) : [server];
+      }))],
       databases: [...databases], permissions: [...permissions],
       sharing: !sharing.size ? "No SQL results" : sharing.size > 1 ? "Depends on the database"
         : sharing.has(true) ? "Sent automatically within limits" : "Held for your review",
       lastActivity: times[times.length - 1],
     };
-  }).sort((a, b) => Number(b.sessions.length > 0) - Number(a.sessions.length > 0));
+  });
+  // Keep the order the assistants were first registered in. Connecting or
+  // pausing changes a card's status, never its position under the pointer.
 }
 
 export function forgettable(a: Assistant) {
@@ -104,8 +114,11 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
     </header>
     <dl className="ai-assistant-facts">
       <div><dt>Connection</dt><dd>{a.sessions.length ? `Connected · ${a.sessions.length} active ${a.sessions.length === 1 ? "session" : "sessions"}` : "Offline · No active sessions"}</dd></div>
-      <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
-      <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
+      {a.databases.length || !a.rememberedScopes.length || a.sessions.length ? <>
+        <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
+        <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
+      </> : <div><dt>Remembered access</dt><dd>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
+        <small>{a.paused ? "Paused. It stays paused when the assistant reconnects." : "Resumes when the assistant reconnects."}</small></dd></div>}
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
       {a.lastActivity && <div><dt>Last activity</dt><dd><time dateTime={a.lastActivity}>{new Date(a.lastActivity).toLocaleString()}</time></dd></div>}
     </dl>
