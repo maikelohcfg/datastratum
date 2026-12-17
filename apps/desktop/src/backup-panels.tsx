@@ -145,7 +145,7 @@ export function VerifyThrough({s, profiles, dismiss, confirm}: {s:BackupStatus; 
     {chosen && <><Fact name="Checks cluster"><code>{label(chosen.host)} · {chosen.port}</code></Fact>
       <Fact name="Checks database"><code>{label(original.database)}</code></Fact>
       <Fact name="Checks as role"><code>{label(chosen.role)}</code></Fact></>}
-    <Fact name="Effect">Nothing connects until you choose Verify. The restore receipt releases its target only after a fresh read finds the original cluster, database and role and no active restore writer.</Fact>
+    <Fact name="Effect">Nothing connects until you choose Verify. The restore receipt releases its target only after a fresh read finds the original cluster, database and role and no active restore writer. A standby server is refused. A copy promoted from the original cluster looks the same to this check, so choose a profile that reaches the server the restore wrote to.</Fact>
     <footer><button className="snap-button" ref={cancel} autoFocus onClick={dismiss}>Cancel</button>
       <Button primary disabled={!chosen} run={() => {
         if (!sent.current && chosen) { sent.current = true; confirm(chosen); }

@@ -36,6 +36,10 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 - Measure startup time, idle memory and installer size on reference hardware and reduce the gaps against the targets (about 2 s cold start, 150 MB idle memory, 50 MB installer).
 - Test accessibility with people who use assistive technology, and with VoiceOver and a Windows screen reader.
 - Exercise closing stalled connections on every engine, not only PostgreSQL.
+- Accept MySQL and MariaDB transfer destinations whose write rights come from a role.
+- Show current and proposed values when a SQL Server **Save cell** conflicts, as the other engines do.
+- Run the SQL Server transfer checks on a real server.
+- Recognise a promoted copy during restore verification while the old primary still runs.
 - Hardening found before publication ([known limits](docs/verification/limits.md#connections-and-sessions)):
   - remove or replace a pinned bastion host key;
   - offer the bastion only the key chosen for that profile;

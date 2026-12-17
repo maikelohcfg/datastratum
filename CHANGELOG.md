@@ -6,7 +6,7 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
-Assistants now pair only when they need DataStratum. Starting a conversation in Codex or another MCP client asks you nothing. The assistant's first DataStratum call leaves a request in **AI integrations**. Choose **Review request**, and type the six-digit code that the assistant's own window shows. A request allows three wrong codes in total and at most five codes. A refused assistant gets one neutral answer, and the reason appears only in your recent activity. Pairing alone shares no database. [External MCP clients](docs/guide/mcp-clients.md#pair-an-external-mcp-client)
+Assistants now pair only when they need DataStratum. Starting a conversation in Codex or another MCP client asks you nothing. The assistant's first DataStratum call leaves a request in **AI integrations**. Choose **Review request**, and type the six-digit code that the assistant's own window shows. A request allows three wrong codes in total and at most five codes. After 10 wrong codes in 10 minutes, across all requests, pairing pauses until the oldest of them is 10 minutes old. Choosing **Review request** again shows the same code while it is still valid. A refused assistant gets one neutral answer, and the reason appears only in your recent activity. Pairing alone shares no database. [External MCP clients](docs/guide/mcp-clients.md#pair-an-external-mcp-client)
 
 Read-only SQL from an assistant through an elevated PostgreSQL login now locks every table of a statement before checking them, and refuses qualified names that are not columns. Under an administrator login, or one with server file rights, it reads only tables that no ordinary role controls. [Threat model](docs/security/threat-model.md#restricted-select)
 
@@ -15,6 +15,12 @@ MySQL and MariaDB connections now always use utf8mb4, even when the server force
 PostgreSQL 18: columns whose NOT NULL constraint is not yet validated are treated as nullable, so Table Data no longer skips rows that still hold NULL. CSV and JSON exports of PostgreSQL query results refuse interval, inet, array and similar columns before writing, instead of writing them as values that look like bytea. Exports to FAT and exFAT volumes on macOS are refused before anything is written. A cancelled **Run and export** says when the database had already completed the statement. In a STRICT SQLite table, editing a REAL value in an ANY column to a whole number is no longer rolled back.
 
 PostgreSQL 18 schema snapshots now record an unvalidated (NOT VALID) NOT NULL constraint as its own key and its column as nullable; earlier DataStratum builds cannot read snapshots that contain such a key.
+
+On macOS, quitting with Command-Q, the application menu, the Dock or logout now asks first when work is unfinished. Table designs, running imports and the open sample shop count as unfinished work. If the window does not answer, a system dialog asks after about three seconds.
+
+A restore whose target is still held can be verified through another saved profile that signs in with the same role: choose **Verify with another saved profile…** on its receipt. A standby server is refused.
+
+**Local providers only** now accepts only an Ollama server on this computer, added with the Ollama type. An OpenAI-compatible server on this computer, such as LM Studio or llama.cpp, is labelled **Local endpoint** and refused under that setting, because DataStratum cannot see where it forwards requests. [Built-in assistant](docs/guide/assistant.md#configure-ai-providers)
 
 One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
 

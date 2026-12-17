@@ -57,6 +57,9 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - The PostgreSQL–MySQL comparison works only for a PostgreSQL `public.customers` table and a MySQL `customers` table with one fixed seven-field mapping.
 - A transfer copies at most 64 tables, and a source snapshot is limited to 2 GiB.
 - DuckDB analytics joins one Parquet file with one DuckDB table; copies into DuckDB are limited to 100,000 rows.
+- MySQL and MariaDB: an account whose write rights come only from a role is refused as a transfer destination, although its rights would be enough. An account without the TRIGGER right cannot be a transfer destination in any write mode.
+- SQL Server: the transfer checks for foreign keys, triggers and row-level security have not run on a real server. On an x64 host with SQL Server 2022 or 2025, set up the [disposable conformance fixture](../../crates/sqlserver/README.md#disposable-x64-conformance) and run `cargo test -p datastratum-sqlserver --locked --test conformance -- --ignored --nocapture` as `sa`.
+- Restore verification cannot recognise a promoted copy of the server while the old primary is still running.
 
 ## AI and MCP
 
