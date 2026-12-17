@@ -39,6 +39,13 @@ def accounts(engine, secret):
         "CREATE DATABASE ds_hidden",
         f"CREATE TABLE ds_hidden.partial_child (id INT PRIMARY KEY, code VARCHAR(20), CONSTRAINT partial_follows FOREIGN KEY (code) REFERENCES {DATABASE}.partial_parent(code) ON UPDATE CASCADE) ENGINE=InnoDB",
         f"CREATE TABLE ds_hidden.`child-x` (id INT PRIMARY KEY, code VARCHAR(20), CONSTRAINT `odd-follows` FOREIGN KEY (code) REFERENCES {DATABASE}.`partial-parent$x`(code) ON UPDATE SET NULL) ENGINE=InnoDB",
+        # A column named like a privilege list, and a trigger the account
+        # cannot see. Its column grant must not read as table-wide TRIGGER.
+        f"CREATE TABLE {DATABASE}.rv_t (id INT PRIMARY KEY, `q), TRIGGER, INSERT (z` INT) ENGINE=InnoDB",
+        f"CREATE TRIGGER {DATABASE}.rv_t_insert AFTER INSERT ON {DATABASE}.rv_t FOR EACH ROW INSERT INTO {DATABASE}.partial_audit VALUES (NEW.id)",
+        user("ds_column_name"),
+        f"GRANT {WRITE} ON {DATABASE}.* TO 'ds_column_name'@'%'",
+        f"GRANT REFERENCES (`q), TRIGGER, INSERT (z`), REFERENCES (id) ON {DATABASE}.rv_t TO 'ds_column_name'@'%'",
         # Database grants only, with PROCESS to read the InnoDB dictionary.
         user("ds_process"),
         f"GRANT {WRITE} ON {DATABASE}.* TO 'ds_process'@'%'",

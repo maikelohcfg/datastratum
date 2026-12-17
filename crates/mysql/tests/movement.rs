@@ -849,7 +849,7 @@ async fn partial_revokes_do_not_prove_trigger_or_foreign_key_visibility() {
 }
 
 #[tokio::test]
-#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with the ds_process and ds_role_* accounts that script creates"]
+#[ignore = "run python3 scripts/check-mysql-movement-native.py --engine mysql or --engine mariadb; requires a disposable verified TLS MySQL or MariaDB fixture with the ds_process, ds_role_* and ds_column_name accounts that script creates"]
 async fn active_roles_and_process_prove_metadata_visibility() {
     // Global privileges through a role count while the role is active. The
     // account holds its write privileges on the database directly, because
@@ -865,6 +865,12 @@ async fn active_roles_and_process_prove_metadata_visibility() {
         inactive
             .unlisted_reference_columns
             .contains(&"code".to_owned())
+    );
+    // A column grant on a column named like a privilege list proves no
+    // table-wide TRIGGER, so the hidden trigger still blocks writes.
+    assert_eq!(
+        partial_parent("ds_column_name", "rv_t").await.write_blocker,
+        Some(datastratum_mysql::HIDDEN_TRIGGERS)
     );
     // PROCESS reads every InnoDB foreign key, so database grants suffice.
     let process = partial_parent("ds_process", "partial_parent").await;
