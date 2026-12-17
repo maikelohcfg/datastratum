@@ -318,6 +318,15 @@ impl Registry {
             );
         }
         let remembered = durable::load(&mut store, &mut clients)?;
+        let live = clients
+            .values()
+            .filter_map(|client| client.grant.as_ref().map(|grant| grant.id.clone()))
+            .chain(remembered.values().flat_map(|item| {
+                std::iter::once(item.id.clone())
+                    .chain(item.members.iter().map(|member| member.id.clone()))
+            }))
+            .collect();
+        store.prune_summaries(&live)?;
         Ok(Self {
             remembered,
             pending_forget: Default::default(),
