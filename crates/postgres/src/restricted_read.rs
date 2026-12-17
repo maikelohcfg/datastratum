@@ -553,10 +553,13 @@ async fn checked_sql<'a>(
     let select = parsed.bind(None, |name| resolved.get(name).cloned())?;
     // Lock every table in one statement before checking any. Checking each one
     // as it is locked would let the owner of an earlier table change it while
-    // this transaction waits for a later one.
-    let tables: Vec<String> = select
-        .relations
-        .iter()
+    // this transaction waits for a later one. Lock in one order, by schema and
+    // name, so that two reads of the same tables cannot deadlock.
+    let mut order: Vec<&approved::Relation> = select.relations.iter().collect();
+    order.sort_by(|x, y| (&x.schema, &x.name).cmp(&(&y.schema, &y.name)));
+    order.dedup_by(|x, y| x.schema == y.schema && x.name == y.name);
+    let tables: Vec<String> = order
+        .into_iter()
         .map(|r| {
             format!(
                 "ONLY {}.{}",
