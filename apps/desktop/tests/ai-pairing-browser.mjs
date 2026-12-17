@@ -252,7 +252,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
       ["rejected", "Request from Codex rejected. The assistant can ask again later."],
       ["attempts", "The request from Codex ended after too many incorrect codes."],
       ["expired", "The request from Codex expired. The assistant can ask again."],
-      ["disconnected", "Codex disconnected before pairing finished."],
+      ["ended", "The request from Codex ended. The assistant can ask again."],
       ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
     ];
     for (const [id, message] of outcomes) {
@@ -308,19 +308,19 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     });
     await p.getByRole("button", { name: "AI integrations", exact: true }).first().click();
     const page = p.locator(".ai-integrations");
-    for (const name of ["Pending requests", "Installed assistants · 2", "Active sessions · 1", "Trusted assistants", "Database grants · 1", "Recent activity"])
+    for (const name of ["Pending requests", "Installed assistants · 2", "Active sessions · 1", "Database grants · 1", "Recent activity"])
       await page.getByRole("heading", { name, exact: true }).waitFor();
+    // Trust is not available yet, so nothing on the page mentions it.
+    assert.equal(await page.getByText(/trust/i).count(), 0, "no trust section or status until trust exists");
     const codex = page.getByRole("article", { name: "Codex" });
     const fact = async (name, value) => assert.equal(await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: name }) }).locator("dd").innerText(), value);
     await fact("Connection", "Connected · 1 active session");
-    assert.match(await codex.locator("dd").nth(1).innerText(), /^Not trusted/);
     await fact("Databases", "Warehouse / sales");
     await fact("Permissions", "Schema · Read-only SQL");
     await fact("Result sharing", "Held for your review");
     const claude = page.getByRole("article", { name: "Claude Code" });
     await claude.getByText("Offline · No active sessions").waitFor();
     assert.equal(await claude.getByRole("button", { name: "Pause access" }).count(), 0, "an offline assistant has nothing to pause");
-    assert.equal(await page.getByRole("button", { name: /trust/i }).count(), 0, "no trust controls until trust exists");
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
 
     const sessions = codex.getByRole("list", { name: "Sessions" });
@@ -373,6 +373,6 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1 && document.documentElement.scrollHeight <= window.innerHeight + 1));
     const content = await p.locator(".mcp-scroll").boundingBox();
     assert(content.y + content.height <= box.y + 1, "the notice must not cover AI integrations");
-    console.log("Assistant dashboard passed · assistants first, trust placeholder without controls, sessions, grants, pause, forget and 760 by 500.");
+    console.log("Assistant dashboard passed · assistants first, no trust until it exists, sessions, grants, pause, forget and 760 by 500.");
   } finally { await p.close(); }
 }

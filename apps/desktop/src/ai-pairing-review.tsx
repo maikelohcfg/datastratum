@@ -28,7 +28,8 @@ function inferOutcome(remaining: number, id: string, clients: McpClient[], own?:
   if (own) return own;
   if (clients.some(c => c.id === id && c.connected)) return "confirmed";
   if (remaining <= 2) return "expired";
-  return "disconnected";
+  // Say only what is known: the request ended without a decision here.
+  return "ended";
 }
 
 // Review one or several requests that share a client label. Each request
@@ -85,7 +86,7 @@ export function PairingReview({ initial, requests, clients, close, refresh }: {
   // A request that leaves the pending list ended. Close with its outcome, or
   // stay open for the other requests from the same assistant.
   useEffect(() => {
-    if (!opened && !known.current.size && !group.length) { current.current.close(outcomeMessage("disconnected", name)); return; }
+    if (!opened && !known.current.size && !group.length) { current.current.close(outcomeMessage("ended", name)); return; }
     for (const r of group) known.current.set(r.id, r);
     const ended = [...known.current.values()].filter(r => !group.some(g => g.id === r.id));
     if (!ended.length) return;
@@ -152,7 +153,7 @@ export function PairingReview({ initial, requests, clients, close, refresh }: {
   return <dialog ref={dialog} className="mcp-modal ai-pairing-review" aria-labelledby={title} aria-describedby={describe}
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id={title}>Review request from <bdi>{name}</bdi></h2>
-    <p id={describe}>Pairing confirms that this request comes from the assistant you started. Trusting the assistant and sharing a database are separate decisions in AI integrations.</p>
+    <p id={describe}>Pairing confirms that this request comes from the assistant you started. It shares no database. You choose database access separately in AI integrations.</p>
     {group.length > 1 && <fieldset className="ai-pairing-choice"><legend>{group.length} requests from <bdi>{name}</bdi></legend>
       {group.map((r, i) => <label key={r.id}><input type="radio" name={title + "-request"} checked={r.id === selected} disabled={busy}
         onChange={() => { select(r.id); setCode(""); setProblem(""); }}/>

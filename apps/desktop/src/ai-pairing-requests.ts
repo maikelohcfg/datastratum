@@ -5,7 +5,7 @@ import type { McpClientsState, McpInbox, McpPending } from "../../../packages/co
 // `waiting`; a code exists only after the operator opens its review. The
 // renderer never receives the code itself.
 export type PairingRequest = McpPending;
-export type PairingOutcomeKind = "confirmed" | "rejected" | "expired" | "attempts" | "disconnected";
+export type PairingOutcomeKind = "confirmed" | "rejected" | "expired" | "attempts" | "disconnected" | "ended";
 
 export function validRequest(value: unknown): value is PairingRequest {
   const r = value as PairingRequest;
@@ -56,7 +56,8 @@ export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
     case "rejected": return `Request from ${label} rejected. The assistant can ask again later.`;
     case "expired": return `The request from ${label} expired. The assistant can ask again.`;
     case "attempts": return `The request from ${label} ended after too many incorrect codes.`;
-    default: return `${label} disconnected before pairing finished.`;
+    case "disconnected": return `${label} disconnected before pairing finished.`;
+    default: return `The request from ${label} ended. The assistant can ask again.`;
   }
 }
 

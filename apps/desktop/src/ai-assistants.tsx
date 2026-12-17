@@ -20,7 +20,6 @@ export type Assistant = {
   primary: McpClient;
   verified: boolean;
   paused: boolean;
-  reconnect: boolean;
   grants: McpAccessGrant[];
   persistent: McpPersistentAccess[];
   databases: string[];
@@ -66,7 +65,6 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
       primary: sessions[sessions.length - 1] ?? registrations[registrations.length - 1],
       verified: registrations.some(c => !!c.clientKeyFingerprint),
       paused: !!summaries.length && summaries.every(s => s.paused),
-      reconnect: registrations.some(c => !!c.clientKeyFingerprint && c.status === "active" && !!c.grant?.reconnect && live(c.grant.expiresAt)),
       persistent: (state.persistent ?? []).filter(item => ids.has(item.clientId)),
       databases: [...databases], permissions: [...permissions],
       sharing: !sharing.size ? "No SQL results" : sharing.size > 1 ? "Depends on the database"
@@ -99,7 +97,6 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
     </header>
     <dl className="ai-assistant-facts">
       <div><dt>Connection</dt><dd>{a.sessions.length ? `Connected · ${a.sessions.length} active ${a.sessions.length === 1 ? "session" : "sessions"}` : "Offline · No active sessions"}</dd></div>
-      <div><dt>Trust</dt><dd>Not trusted<small>{a.reconnect ? "Its verified key can reconnect until the current grant expires." : "Each new session asks for access and pairs with a code."}</small></dd></div>
       <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
       <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
@@ -118,14 +115,6 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
       </li>)}
     </ul>
   </article>;
-}
-
-export function TrustedAssistants() {
-  return <section className="mcp-card" aria-labelledby="ai-trusted-heading">
-    <header><h2 id="ai-trusted-heading">Trusted assistants</h2></header>
-    <div className="mcp-section"><p>No assistant is trusted. Each new session asks for access and pairs with a code shown on this computer.</p>
-      <p>Trust and database access are separate. Pairing an assistant never shares a database.</p></div>
-  </section>;
 }
 
 export function DatabaseGrants({ assistants, busy, manage }: { assistants: Assistant[]; busy: boolean; manage: (id: string) => void }) {

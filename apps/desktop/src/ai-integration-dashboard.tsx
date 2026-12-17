@@ -4,7 +4,7 @@ import {text} from "./mcp-grant-review";
 import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
-import {ActiveSessions, AssistantCard, DatabaseGrants, TrustedAssistants, assistantsFrom, type Assistant} from "./ai-assistants";
+import {ActiveSessions, AssistantCard, DatabaseGrants, assistantsFrom, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
   execute_read_query:"Run a read-only query", explain_query:"Explain a query plan", list_objects:"List database objects",
@@ -105,7 +105,6 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
       <ActiveSessions state={state} busy={busy} manage={manage} status={status}/>
     </div>
     <aside className="ai-stack">
-      <TrustedAssistants/>
       <DatabaseGrants assistants={assistants} busy={busy} manage={manage}/>
       <section className="mcp-card"><header><h2>Recent activity</h2></header><div className="mcp-section">
         {state.activity.length ? <ol className="ai-events">{(allActivity ? [...state.activity] : state.activity.slice(-5)).reverse().map((entry,i)=><li key={i}>{text(entry)}</li>)}</ol>
