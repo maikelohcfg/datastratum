@@ -4,7 +4,7 @@ import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
 import {clock} from "./ai-pairing-requests";
-import {ActiveSessions, AssistantCard, DatabaseGrants, RecentActivity, assistantsFrom, type Assistant} from "./ai-assistants";
+import {ActiveSessions, AssistantCard, DatabaseGrants, RecentActivity, assistantsFrom, useSteadyAssistants, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
   execute_read_query:"Run a read-only query", explain_query:"Explain a query plan", list_objects:"List database objects",
@@ -64,6 +64,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
   const summaries=new Map(inbox?.clients.map(s=>[s.clientId,s]));
   const waiting=state.clients.filter(c=>paired(c) && (c.change?.phase==="review" || summaries.get(c.id)?.pendingSql || summaries.get(c.id)?.requests.some(r=>!r.automatic)));
   const assistants=assistantsFrom(state,inbox);
+  const {cards,hold}=useSteadyAssistants(assistants);
   const status=(c:McpClient)=>{
     const summary=summaries.get(c.id);
     const dormant = (state.persistent ?? []).some(item=>item.clientId===c.id && !item.active);
@@ -94,9 +95,9 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
         {!inbox && <p className="mcp-section" role="status">Waiting for the desktop to confirm SQL results and assistant requests.</p>}
         {inbox && !waiting.length && !state.pending.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
       </section>
-      <section aria-label="Assistants" className="mcp-card ai-assistants">
+      <section aria-label="Assistants" className="mcp-card ai-assistants" {...hold}>
         <header><h2 tabIndex={-1}>Assistants · {assistants.length}</h2><p>Assistants that have paired with DataStratum on this computer.</p></header>
-        {assistants.map(a=><AssistantCard key={a.key} assistant={a} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
+        {cards.map(({assistant:a,ended})=><AssistantCard key={a.key} assistant={a} ended={ended} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
         {!assistants.length && <div className="mcp-section"><h3>Connect your first assistant</h3>
           <p>Connect an assistant, then ask it to explain a schema, investigate a slow query or prepare a draft for review. When it asks for data, DataStratum shows its request here and at the bottom of the window.</p>
           <button onClick={connect} disabled={busy}>See setup instructions</button></div>}

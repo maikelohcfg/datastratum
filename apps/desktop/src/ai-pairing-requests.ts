@@ -66,7 +66,7 @@ export function outcomeMessage(kind: PairingOutcomeKind, label: string) {
     case "confirmed": return `${label} is paired. It has no database access until you grant it in AI integrations.`;
     case "rejected": return `Request from ${label} rejected. The assistant can ask again later.`;
     case "expired": return `The request from ${label} expired. The assistant can ask again.`;
-    case "attempts": return `The request from ${label} ended after too many incorrect codes or new codes.`;
+    case "attempts": return `The request from ${label} ended after too many incorrect codes, or a new code was asked for too often.`;
     case "disconnected": return `${label} disconnected before pairing finished.`;
     default: return `The request from ${label} ended. The assistant can ask again.`;
   }
