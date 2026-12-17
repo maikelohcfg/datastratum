@@ -12,7 +12,7 @@ import time
 from postgres_desktop_fixture import ROOT, database_fixture
 from postgres_snapshot_acceptance import sql
 
-EXAMPLE = ROOT / "docs/design/portable-workspace-v1/example/ecommerce-database"
+EXAMPLE = ROOT / "examples/workspaces/ecommerce-database"
 GTK = ROOT / "infrastructure/linux-smoke"
 
 

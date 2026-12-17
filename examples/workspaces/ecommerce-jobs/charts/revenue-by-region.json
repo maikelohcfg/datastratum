@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "name": "Revenue by region",
+  "chartKind": "bar",
+  "inputs": [
+    {
+      "kind": "parquet",
+      "alias": "samples",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT"
+        },
+        {
+          "name": "metric",
+          "nativeType": "DECIMAL(18,4)"
+        }
+      ]
+    },
+    {
+      "kind": "database",
+      "alias": "regions",
+      "columns": [
+        {
+          "name": "id",
+          "nativeType": "BIGINT"
+        },
+        {
+          "name": "region",
+          "nativeType": "VARCHAR"
+        }
+      ]
+    }
+  ],
+  "config": {
+    "leftKey": "id",
+    "rightKey": "id",
+    "group": "region",
+    "measure": "metric"
+  },
+  "sql": "SELECT r.region, sum(s.metric) AS total FROM samples AS s JOIN regions AS r ON s.id = r.id GROUP BY r.region ORDER BY r.region"
+}

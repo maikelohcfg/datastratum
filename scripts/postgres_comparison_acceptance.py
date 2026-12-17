@@ -15,7 +15,7 @@ from postgres_snapshot_acceptance import (
     sql,
 )
 
-DESIGN = ROOT / "docs/design/postgres-schema-comparison-v1"
+DESIGN = ROOT / "fixtures/probes/postgres-schema-comparison"
 model = run_path(str(DESIGN / "fixture_probe.py"))
 examples = json.loads(
     (DESIGN / "fixture.js")

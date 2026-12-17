@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 fixture = importlib.import_module("postgres_desktop_fixture")
 sql = importlib.import_module("postgres_snapshot_acceptance").sql
 design = runpy.run_path(
-    str(ROOT / "docs/design/private-customer-order-fixture-v1/fixture_probe.py")
+    str(ROOT / "fixtures/probes/private-customer-order-fixture/fixture_probe.py")
 )
 
 

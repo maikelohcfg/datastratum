@@ -394,7 +394,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
 
     await button("Add another connection", receipt).click();
     await page.evaluate(() => { window.databaseSetsFixture.inspectError = "Database discovery was denied."; });
-    await catalog.selectOption({ label: "Quality-local · MariaDB" });
+    await catalog.selectOption({ label: "Shop-local · MariaDB" });
     await page.waitForFunction(() => typeof window.host.releaseSavedConnection === "function");
     await page.evaluate(() => window.host.releaseSavedConnection());
     await picker.getByRole("alert").getByText("Database discovery was denied.").waitFor();
@@ -428,7 +428,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
     assert.equal((await snapshot()).sets.length, 3);
 
     await button("Back to client", receipt).click();
-    const archive = memberRegion("Archive"), production = memberRegion("Orders prod"), future = memberRegion("Quality-local");
+    const archive = memberRegion("Archive"), production = memberRegion("Orders prod"), future = memberRegion("Shop-local");
     await archive.getByText("3 databases shared", { exact: true }).waitFor();
     await production.getByText("15 databases shared", { exact: true }).waitFor();
     await future.getByText("0 databases shared", { exact: true }).waitFor();
@@ -550,7 +550,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
     await confirmAction("Revoke new_user_database from database set", "Revoke database from set?", "Revoke database access", future);
     await future.getByText("0 databases shared", { exact: true }).waitFor();
     await future.getByText("Excluded from future sharing by this set.", { exact: true }).waitFor();
-    await page.getByText(/Revoked the new_user_database database grant on Quality-local and excluded it from future sharing by this set/).waitFor();
+    await page.getByText(/Revoked the new_user_database database grant on Shop-local and excluded it from future sharing by this set/).waitFor();
     assert.deepEqual((await snapshot()).sets.find(set => set.mode === "future").excluded, ["new_user_database"]);
     await confirmAction("Refresh database set…", "Refresh database set?", "Refresh database set", future);
     await future.getByText("0 databases shared", { exact: true }).waitFor();
@@ -640,7 +640,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
     await page.evaluate(() => { window.databaseSetsFixture.includeSqlSibling = true; });
     await button("Choose database access").click();
     await wizard.getByRole("radio", { name: "Multiple databases", exact: true }).check();
-    await catalog.selectOption({ label: "Quality-local · MariaDB" });
+    await catalog.selectOption({ label: "Shop-local · MariaDB" });
     await mode("All current user databases");
     await defaultPreset("Analyze");
     const sqlMode=defaults.getByRole("combobox",{name:"Default access · Run read-only SQL"});
@@ -678,7 +678,7 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
     const reachWarning = /A separate SQL grant using a regular read-only login can still read this database if its privileges allow cross-database access/;
     await confirmAction("Revoke new_user_database from database set", "Revoke database from set?", "Revoke database access", future, reachWarning);
     await future.getByText("1 database shared", { exact: true }).waitFor();
-    const revocation = page.getByText(/Revoked the new_user_database database grant on Quality-local.*A separate SQL grant/);
+    const revocation = page.getByText(/Revoked the new_user_database database grant on Shop-local.*A separate SQL grant/);
     await revocation.waitFor();
     assert.match(await revocation.innerText(), reachWarning);
     assert.deepEqual((await snapshot()).sql.map(grant => grant.database), ["quality_sibling"]);

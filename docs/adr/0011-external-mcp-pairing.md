@@ -6,4 +6,4 @@ A standard client proves control of its fresh bridge session key. The desktop ve
 
 A grant names one saved PostgreSQL profile revision, database, role, table and up to three columns. An authorized request obtains column definitions in a dedicated, read-only database session. The desktop rechecks current authority before handing the bounded response to the authenticated bridge. This handoff is the disclosure point. External software may retain or forward the result. The desktop records administrative events locally.
 
-The initial tool is `describe_object`. Schema comparison, change proposals and trusted write approval have separate acceptance criteria. [Wire protocol](../../crates/mcp-bridge/README.md) · [Desktop walkthrough](../../apps/desktop/README.md#pair-an-external-mcp-client)
+The initial tool is `describe_object`. Schema comparison, change proposals and trusted write approval have separate acceptance criteria. [Wire protocol](../../crates/mcp-bridge/README.md) · [Desktop walkthrough](../guide/mcp-clients.md#pair-an-external-mcp-client)

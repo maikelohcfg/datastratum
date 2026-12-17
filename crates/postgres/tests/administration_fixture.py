@@ -53,7 +53,7 @@ def verify_saved_profile(db, root):
 def main():
     spec = importlib.util.spec_from_file_location(
         "admin_design_fixture",
-        ROOT / "docs/design/postgres-dba-metadata-v1/fixture_probe.py",
+        ROOT / "fixtures/probes/postgres-dba-metadata/fixture_probe.py",
     )
     design = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(design)

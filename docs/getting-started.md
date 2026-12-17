@@ -22,6 +22,13 @@ The label above the grid shows which filter is active. Select the label to chang
 
 Order **101 disappears from the filtered list**. It's still in the table. Remove the filter to see it with the new status. To change several rows at once, select them and stage a deletion or use **Insert row**. Both open a review before saving.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/sample-shop-review-dark.png">
+  <img src="images/sample-shop-review-light.png" width="1280" alt="Review staged changes for the sample shop: deleting order item 6 from order_items, with the DELETE statement and its id parameter shown before anything is applied.">
+</picture>
+
+*A staged deletion in the review, before anything is written. Rendered from the built frontend in a browser with the sample shop.*
+
 ## See which customer placed the order
 
 In **Explorer**, choose **Database diagram** under **Sample shop**. The four cards stand for tables. The three arrows show how rows refer to one another. Select the connector from `orders.customer_id` to `customers.id` to inspect that relationship.
@@ -56,10 +63,10 @@ Choose the **×** beside **Sample shop** in Explorer and confirm **Disconnect**.
 | Read a file | Choose **Open a file**, then SQLite, DuckDB or Parquet. Start read-only. Check the full file path before enabling writes on a database file. Parquet stays read-only. |
 | Connect to a server | Choose **Create a connection** or the **+** in Explorer. Give it a distinct name and choose the environment. **Test connection** checks the settings, **Save profile** keeps them on this device and **Connect** opens the server. |
 | Choose a database | Expand a connected server, then expand the database you want. Your login determines what you can see. Selecting another database leaves existing tabs attached to their original targets. |
-| Export a query | **Export loaded rows…** uses the original results. If only the first rows were kept, **Run again and export all rows…** starts a new execution where available. Data may have changed. Review the statement before rerunning it. [Export options](../apps/desktop/README.md#export-sql-results) |
+| Export a query | **Export loaded rows…** uses the original results. If only the first rows were kept, **Run again and export all rows…** starts a new execution where available. Data may have changed. Review the statement before rerunning it. [Export options](guide/sql-editor.md#export-sql-results) |
 | Copy tables | Open the source and destination in one window. [Review a copy without writing](#review-a-copy-without-writing) to check the destination and how matching rows would be handled. |
 
-For a server connection, keep verified TLS unless you know the endpoint requires plain text. Plain text leaves the database connection unencrypted. Choose a passwordless option only when the server is configured for it. [Encryption and authentication by engine](../apps/desktop/README.md#choose-encryption-and-authentication)
+For a server connection, keep verified TLS unless you know the endpoint requires plain text. Plain text leaves the database connection unencrypted. Choose a passwordless option only when the server is configured for it. [Encryption and authentication by engine](guide/connections.md#choose-encryption-and-authentication)
 
 ### Review a copy without writing
 
@@ -69,7 +76,7 @@ Use two disposable databases with matching tables and primary keys. A source is 
 2. In Explorer, choose **Transfer data…**. Check both connection names and the destination environment. Search for the tables you need. **Select matching** selects the search results, including tables below the visible list.
 3. Choose **Go to write mode**. Use **Insert missing** to keep existing destination rows with the same key. For example, if order 101 already exists, it stays as it is. **Append** stops the table on a duplicate key. **Upsert** can change existing rows.
 4. Use **Edit mapping** to choose a different destination table or skip one. If the plan needs a destination, choose **Find first incomplete mapping** when available.
-5. Choose **Review transfer**. Check the destination, matching keys, write modes and skipped count. Stop here to leave both databases unchanged. [Transfer options and limits](../apps/desktop/README.md#transfer-data-or-migrate-schema-and-data)
+5. Choose **Review transfer**. Check the destination, matching keys, write modes and skipped count. Stop here to leave both databases unchanged. [Transfer options and limits](guide/data-movement.md#transfer-data-or-migrate-schema-and-data)
 
 ### When something looks wrong
 
@@ -79,4 +86,4 @@ Use two disposable databases with matching tables and primary keys. A source is 
 - **A query completed but only the first rows are shown.** Page size and the amount of data kept are separate limits. Changing page size won't recover rows that weren't kept. Use the export options above for a new capture.
 - **An operation says the outcome is unknown.** Check the affected data in a fresh session before retrying. A server can save a change even if its reply never arrives.
 
-For more, see the [desktop guide](../apps/desktop/README.md) and [engine feature matrix](verification/engine-compatibility.md). If a step fails, a [report with the sample steps](../CONTRIBUTING.md#before-you-start) helps maintainers reproduce it without access to your data.
+For more, see the [desktop guide](guide/README.md) and [engine feature matrix](verification/engine-compatibility.md). If a step fails, a [report with the sample steps](../CONTRIBUTING.md#before-you-start) helps maintainers reproduce it without access to your data.

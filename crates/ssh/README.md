@@ -8,4 +8,4 @@ Per-connection SSH routes for saved database profiles. The desktop app implement
 
 The driver keeps the logical database hostname for TLS in every case. Nothing retries, buffers for replay or reconnects. When a channel ends, the database connection it carried ends. Dropping a forward closes its listener and every channel it opened. `live_forwards()` reports the listeners still open in this process.
 
-The live proof for MySQL, MariaDB, MongoDB, Redis and Valkey is `scripts/check-ssh-engines.py`. [Verification](../../docs/verification/ssh-all-engines.md)
+The live proof for MySQL, MariaDB, MongoDB, Redis and Valkey is `scripts/check-ssh-engines.py`.

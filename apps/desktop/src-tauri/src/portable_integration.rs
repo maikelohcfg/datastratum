@@ -16,7 +16,7 @@ fn inspect_map_connect_and_open_unsent_sql() {
     let workspace = temp.path().join("shop");
     let directory = temp.path().join("private");
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/design/portable-workspace-v1/example/ecommerce-database");
+        .join("../../../examples/workspaces/ecommerce-database");
     let query = "queries/monthly-revenue.sql";
     let reference = "ecommerce-development";
     for path in ["datastratum.yaml", "connections/development.yaml", query] {

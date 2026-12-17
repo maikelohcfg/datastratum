@@ -10,7 +10,7 @@ By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). Re
 - **Larger changes** (a new workflow, a new engine, a change to a shared contract) should start with an issue that describes the use case, the engines affected and the expected behavior, so the approach can be agreed before you invest in it.
 - Pick one workflow or defect per pull request. Name the engine and version, the fixture you used and the result you expect.
 
-Read the [architecture overview](docs/architecture.md) before changing shared behavior. The [foundation](docs/foundation.md) is the product and engineering specification, and the [implementation plan](docs/implementation-plan.md) defines milestone scope. If you are extending a database engine, read the [driver development guide](docs/driver-development.md).
+Read the [architecture overview](docs/architecture.md) before changing shared behavior, and the [roadmap](ROADMAP.md) to see what is planned and what is out of scope. If you are extending a database engine, read the [driver development guide](docs/driver-development.md).
 
 ## Set up a checkout
 
@@ -20,17 +20,18 @@ You need:
 - Node 24.21.0 and pnpm 9.15.0.
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
 - Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
-- For Linux installers, GNU `readelf` from `binutils`. The [Linux package check](scripts/linux-package.mjs) uses it to read the minimum glibc version from the linked files.
+- For Linux installers, GNU `readelf` from `binutils`. The [Linux packaging step](scripts/linux-package.mjs) uses it to read the oldest glibc the binaries need and declare it as a package dependency.
 
 From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm desktop:build
 pnpm tauri dev
 ```
 
-Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLite table, an editor and a four-table diagram without starting a server. Include the sample steps when reporting a bug that reproduces there. The [desktop guide](apps/desktop/README.md) explains the workflows and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
+`pnpm tauri dev` starts the frontend development server itself. The checks below build the frontend separately with `pnpm desktop:build`.
+
+Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLite table, an editor and a four-table diagram without starting a server. Include the sample steps when reporting a bug that reproduces there. The [desktop guide](docs/guide/README.md) explains the workflows and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
 
 ## Where things live
 
@@ -51,8 +52,9 @@ Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLi
 | [`scripts`](scripts/README.md) | Choose a check, find its prerequisites and see which commands can change data |
 | `docs/adr` | Architecture decision records |
 | `docs/verification` | What has been exercised, on which platform and engine version |
-| `docs/design` | Design concepts and reviews for workbench surfaces |
+| `docs/design-guidelines.md`, `docs/brand.md` | Palette, layout and wording rules for the workbench, and the logo |
 | `examples/markdown-export` | A separately built formatter plugin |
+| `examples/workspaces` | Portable example workspaces used by tests and release checks |
 
 The [architecture overview](docs/architecture.md) explains how these fit together. The [verification guide](docs/verification/README.md) maps workflows to checks and lists the versions and platforms exercised.
 
@@ -68,13 +70,17 @@ These rules hold across the codebase. Reviews check them.
 - **Report uncertain outcomes honestly.** If a write may or may not have committed, say so, and verify with a fresh read before anything retries it. Never retry a mutating operation automatically.
 - **Keep the operator in control.** Decisions about credentials, trust, database changes and disclosures to AI providers or external clients belong to the person running DataStratum, through an explicit review in the desktop.
 - **Keep secrets and data out of version control.** No credentials, database outputs, generated fixture state or real customer data in commits, issues or screenshots.
-- **Follow the existing workbench design.** New surfaces should match the Cobalt workbench in `docs/design/workbench-shell-v2`; ask in the issue if a change needs a new pattern.
+- **Treat inputs as untrusted.** Validate in Rust even when the interface already did. Workspace files, plugin output and database content are data, never instructions. Escape identifiers for the target dialect and use parameters for application-generated values. Never run an imported job, script or plugin until the operator trusts it.
+- **Verify identity by default.** Check TLS certificates and SSH host keys. Keep secrets and sensitive values out of logs and diagnostics; keep database-driver debug and trace logging off so SQL and bound values stay private.
+- **Keep AI access narrow.** Classifying SQL text is not a security boundary. Prefer restricted logins and native read-only sessions. An AI write needs an operator approval bound to the client, the target, the exact statement and values, and an expiry; it is used once and the requester cannot approve it.
+- **Avoid premature abstraction.** No local HTTP servers, custom protocols, custom cryptography or universal SQL layers. Extract a shared abstraction once two real uses need it.
+- **Follow the existing workbench design.** New surfaces should match the [design guidelines](docs/design-guidelines.md); ask in the issue if a change needs a new pattern.
 
 ## Run the checks
 
 The [repository checks](.github/workflows/checks.yml) include the commands below. Run the ones your change affects before opening a pull request.
 
-For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the repository root. It checks local inline links, images and Markdown headings without contacting external sites. Review the rendered page as well, especially when moving screenshots or renaming sections.
+For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the repository root. It checks local inline links, images and Markdown headings without contacting external sites. Review the rendered page as well, especially when moving screenshots or renaming sections. To redraw the pictures in `docs/images`, run `pnpm desktop:build`, then `pnpm docs:pictures`. It renders the built interface in headless Chromium with the sample shop's rows, in light and dark.
 
 ```sh
 cargo fmt --all --check
@@ -93,6 +99,16 @@ The default workspace test suite checks both generated TypeScript contracts. The
 The workspace commands above exclude the desktop host. If you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The [native workflow](.github/workflows/native.yml) includes the default host suite on Linux and separate packaging and startup checks by platform. For workbench changes, try the [sample shop walkthrough](docs/getting-started.md) and follow the [desktop verification guide](docs/verification/desktop-usability.md) to check the native window, keyboard navigation and write boundaries.
 
 CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. If you add, remove or update a Rust dependency, run `python3 scripts/release/licenses.py` (it needs `cargo-about` 0.9.3) and commit the regenerated `licenses/THIRD-PARTY-RUST.txt`; CI fails while it is stale. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
+
+Changes to CI, release or contribution tooling have their own checks:
+
+| If you change | Run |
+| --- | --- |
+| A workflow under `.github/workflows` | `actionlint` and `zizmor --offline .github/workflows/` for injection, permission and pinning findings. The contributor checks run both at the pinned versions. |
+| The sign-off or secret-scan checks | `bash scripts/ci/test-contributor-checks.sh`, with the Gitleaks version pinned in the [contributor checks workflow](.github/workflows/contributor-checks.yml). |
+| A release or version script | `bash scripts/ci/test-release-scripts.sh`. It uses synthetic inputs and runs on Linux and macOS. |
+
+Mark a binary file type, such as a new image format, in the root `.gitattributes` only. That file needs code owner review. The secret scan reads every change in a pull request as text, whatever any `.gitattributes` says. On `main`, the full-history scan skips the binary types in the root file, because their changes were scanned when they were proposed. [What the secret scan cannot see](docs/release-setup.md#what-the-secret-scan-cannot-see) lists the remaining gaps.
 
 ## Use the database fixtures
 
@@ -135,9 +151,11 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
 - The engine(s) and version(s) affected, and the fixture and entry point you used to exercise it: desktop workbench, CLI or MCP companion. Exercise a feature through its real entry point, not only a unit test.
 - Tests at the natural boundary: unit tests for pure logic, fixture tests for database behavior, browser tests for workbench flows.
 - The checks you ran, with your operating system and architecture. Say what you could not run.
-- Updated user documentation (`apps/desktop/README.md`, `apps/cli/README.md` or the engine's README) and a `CHANGELOG.md` entry under **Unreleased** for user-visible changes.
+- Updated user documentation (the desktop guide in `docs/guide/`, `apps/cli/README.md` or the engine's README) and a `CHANGELOG.md` entry under **Unreleased** for user-visible changes.
 - Regenerated contracts if a Rust contract changed.
 - Known limitations stated plainly. A partial feature with honest limits is better than an overstated one.
+
+A change is finished when it does what it claims against a real database where applicable, handles expected failures, reports errors accurately, releases its resources, has tests and documentation, and states its limits. Do not leave buttons that do nothing or placeholder results; mark unfinished features as unavailable.
 
 Keep commits focused, with a subject that is one imperative sentence, as in the existing history. The [pull request template](.github/pull_request_template.md) has a checklist.
 
@@ -145,7 +163,7 @@ Changes to execution, credential handling, authorization or data integrity get a
 
 ## Record architecture decisions
 
-Changes to shared contracts, authorization, data semantics, process boundaries or platform support should be recorded in an architecture decision record (ADR) in [`docs/adr`](docs/adr/README.md). An ADR states the context, the decision, the alternatives considered and their trade-offs, and how the decision was verified. Follow the format of the existing records, take the next unused identifier from section 24.1 of the [foundation](docs/foundation.md#241-required-adrs) or the next number after the highest existing one, and add a row to the index in `docs/adr/README.md`. Propose the ADR in the same pull request as the change, or in an earlier one for a decision that several changes depend on.
+Changes to shared contracts, authorization, data semantics, process boundaries or platform support should be recorded in an architecture decision record (ADR) in [`docs/adr`](docs/adr/README.md). An ADR states the context, the decision, the alternatives considered and their trade-offs, and how the decision was verified. Follow the format of the existing records, take the next number after the highest existing one, and add a row to the index in `docs/adr/README.md`. Propose the ADR in the same pull request as the change, or in an earlier one for a decision that several changes depend on.
 
 ## Governance
 

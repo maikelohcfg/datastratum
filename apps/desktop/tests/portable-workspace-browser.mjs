@@ -56,7 +56,7 @@ function portableBridge(files){
 }
 export async function verifyPortableWorkspace(browser,origin,watch){
   const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
-  const folder=new URL("../../../docs/design/portable-workspace-v1/example/ecommerce-database/",import.meta.url);
+  const folder=new URL("../../../examples/workspaces/ecommerce-database/",import.meta.url);
   const files=[["datastratum.yaml","manifest"],["connections/development.yaml","reference"],["queries/monthly-revenue.sql","sql"]].map(([path,kind])=>({path,kind,contents:readFileSync(new URL(path,folder),"utf8")}));
   files.push(...["\u{10000}","\ue000"].map((name,i)=>({path:"queries/"+name+".sql",kind:"sql",contents:"SELECT "+i+";\n"})));
   const b=name=>p.getByRole("button",{name,exact:true}),h=name=>p.getByRole("heading",{name,exact:true});

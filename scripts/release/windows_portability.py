@@ -1,4 +1,4 @@
-"""Installed Windows portability regression (POC-10) for an NSIS-installed DataStratum.
+"""Installed Windows portability regression (release scenario 10) for an NSIS-installed DataStratum.
 
 Run on Windows after a silent NSIS install, against the installation folder:
 
@@ -36,7 +36,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKSPACE = ROOT / "docs/design/workspace-schedules-v1/example"
+WORKSPACE = ROOT / "examples/workspaces/ecommerce-jobs"
 USERS = "*S-1-5-32-545"  # BUILTIN\Users, independent of the OS display language
 
 

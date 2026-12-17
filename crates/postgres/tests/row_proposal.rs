@@ -72,10 +72,7 @@ async fn guarded_writer() {
     assert_eq!(original.expected, "open");
     assert_eq!(
         original.sql(),
-        include_str!("../../../docs/design/mcp-postgres-row-proposal-v1/operation.js")
-            .split('`')
-            .nth(1)
-            .unwrap()
+        include_str!("../../../fixtures/mcp/row-proposal.sql").trim_end()
     );
     assert_eq!(
         original.next_xmin_cycle,

@@ -16,7 +16,7 @@ from postgres_snapshot_acceptance import (
     sql,
 )
 
-DESIGN = ROOT / "docs/design/postgres-migration-plan-v1"
+DESIGN = ROOT / "fixtures/probes/postgres-migration-plan"
 model = run_path(str(DESIGN / "fixture_probe.py"))
 example = json.loads(
     (DESIGN / "fixture.js")

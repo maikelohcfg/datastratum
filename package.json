@@ -13,6 +13,7 @@
     "tauri": "node scripts/tauri.mjs",
     "desktop:build": "pnpm --filter @datastratum/desktop run build",
     "desktop:smoke": "node apps/desktop/scripts/native-smoke.mjs",
-    "desktop:test": "pnpm --filter @datastratum/desktop run test:browser"
+    "desktop:test": "pnpm --filter @datastratum/desktop run test:browser",
+    "docs:pictures": "node apps/desktop/scripts/docs-screenshots.mjs"
   }
 }

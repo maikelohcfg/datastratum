@@ -1,6 +1,6 @@
 # ADR-022 · Sessions, transactions and open connections
 
-**Status** Implemented in the desktop. Extends the session ownership in [ADR-004–007](0004-native-results.md) to several open connections. **Owner** Coordinating engineer.
+**Status** Implemented in the desktop. Extends the session ownership in [ADR-004–007](0004-native-results.md) to several open connections.
 
 The desktop window can hold several database connections at once, in any mix of engines and including two profiles of the same engine. Each open connection lives in its own native workspace. A workspace owns one connection's state machine (PostgreSQL from a saved profile or the launcher, MySQL or MariaDB, Redis or Valkey, SQLite, DuckDB or local analytics) and its own MongoDB browser. Rust keeps an ordered registry of up to 32 workspaces and always keeps one, so the window has a place to connect. Rust issues each workspace key as a random UUID. The key is not derived from a profile or a session. [Registry](../../apps/desktop/src-tauri/src/workspaces.rs)
 
@@ -22,7 +22,7 @@ A command that also takes the desktop-wide profile action lock (connect, disconn
 
 ## Sessions and transactions
 
-The SQL Server host returns a typed `busy` error if an execution request cannot claim its session before dispatch. At that point it has neither consumed the request sequence nor sent SQL. The editor can preserve its transaction and previous results. When its own completion lookup holds the session, it can wait with the operator's original selection and cancel the pending submission if the operator leaves the document. A claimed batch follows the existing acknowledgement and uncertain-outcome rules. [Host execution claim](../../apps/desktop/src-tauri/src/sqlserver.rs) · [Workbench verification](../verification/workbench-qa-2026-12-09.md)
+The SQL Server host returns a typed `busy` error if an execution request cannot claim its session before dispatch. At that point it has neither consumed the request sequence nor sent SQL. The editor can preserve its transaction and previous results. When its own completion lookup holds the session, it can wait with the operator's original selection and cancel the pending submission if the operator leaves the document. A claimed batch follows the existing acknowledgement and uncertain-outcome rules. [Host execution claim](../../apps/desktop/src-tauri/src/sqlserver.rs)
 
 A transaction belongs to one editor or data session. That session belongs to one catalog session in one workspace. Switching connections changes only which pane is visible. Every pane stays mounted, hidden and inert, so its documents, results, staged edits and open transactions remain as they were. No native call runs on a switch. Disconnecting a connection ends only that workspace's sessions. Quitting closes every workspace concurrently. Each PostgreSQL workbench shutdown is bounded at two seconds.
 
@@ -73,4 +73,4 @@ The first release held 16. The review that measured the costs above named the co
 - One workspace can take all 20 shared PostgreSQL editor sessions and all three job slots. There is no per-workspace share.
 - Each open connection keeps its React tree and native state. That memory is bounded by the 32-workspace limit and the shared session limits.
 
-[Registry and isolation tests](../../apps/desktop/src-tauri/src/workspaces/tests.rs) · [Review tests](../../apps/desktop/src-tauri/src/workspaces/tests/review.rs) · [Live proof](../../apps/desktop/src-tauri/src/workspaces/live_proof.rs) · [Switching browser checks](../../apps/desktop/tests/multi-connection-browser.mjs) · [Verification](../verification/multi-connection.md)
+[Registry and isolation tests](../../apps/desktop/src-tauri/src/workspaces/tests.rs) · [Review tests](../../apps/desktop/src-tauri/src/workspaces/tests/review.rs) · [Live proof](../../apps/desktop/src-tauri/src/workspaces/live_proof.rs) · [Switching browser checks](../../apps/desktop/tests/multi-connection-browser.mjs)

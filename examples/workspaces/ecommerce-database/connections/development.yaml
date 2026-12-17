@@ -1,0 +1,4 @@
+version: 1
+id: ecommerce-development
+driver: postgresql
+environment: development

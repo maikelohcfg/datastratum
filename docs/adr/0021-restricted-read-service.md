@@ -6,7 +6,7 @@ Status: Accepted · 2026-12-03 · Workstream S3
 
 ## Context
 
-Foundation §16.2 allows an AI client to run read SQL only when the engine itself enforces read-only access. Parsing the SQL is not enough. Before this decision, external MCP clients reached data only through desktop-generated statements: a metadata grant, one reviewed row window, or a plan estimate of a generated query. Clients asked to submit their own `SELECT`s. That needs one reusable service that the desktop, the embedded assistant and later engines can share. It must bound every result and leave the operator in control of what leaves the device.
+The project's security rules allow an AI client to run read SQL only when the engine itself enforces read-only access. Parsing the SQL is not enough. Before this decision, external MCP clients reached data only through desktop-generated statements: a metadata grant, one reviewed row window, or a plan estimate of a generated query. Clients asked to submit their own `SELECT`s. That needs one reusable service that the desktop, the embedded assistant and later engines can share. It must bound every result and leave the operator in control of what leaves the device.
 
 ## Decision
 
@@ -52,7 +52,7 @@ These checks refuse statements before they reach the engine. They narrow what a 
 
   The match is a case-insensitive substring of the statement text. On both engines, a refusal by these screens counts toward a grant's failure budget like any other refusal, even when the name appears only in a string literal or an alias. `E'…'` strings are not refused. Their escapes only produce values, and a value runs as SQL only through a function that runs query text. Such a function would accept a name built by concatenation anyway.
 
-  **This screen is a safeguard that a determined caller can still get around.** An extension, or a function the login can already call that runs dynamic SQL (a PL/pgSQL `EXECUTE`, for example), reaches the same functions. Before the Unicode-escape and query-text checks were added, a reviewer ended another session of the same login with `U&"pg_terminate_backen\0064"(pid)` and with `ts_stat('SELECT … pg_terminate_' || 'backend(pid) …')`. The real control is the review warning together with revoking EXECUTE on `pg_terminate_backend` and `pg_cancel_backend`. See Consequences.
+  **This screen is a safeguard that a determined caller can still get around.** An extension, or a function the login can already call that runs dynamic SQL (a PL/pgSQL `EXECUTE`, for example), reaches the same functions. Before the Unicode-escape and query-text checks were added, a test ended another session of the same login with `U&"pg_terminate_backen\0064"(pid)` and with `ts_stat('SELECT … pg_terminate_' || 'backend(pid) …')`. The real control is the review warning together with revoking EXECUTE on `pg_terminate_backend` and `pg_cancel_backend`. See Consequences.
 
 ### Limits
 

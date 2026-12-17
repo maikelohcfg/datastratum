@@ -18,7 +18,7 @@ def check(directory, state):
     suffix = ".exe" if os.name == "nt" else ""
     cli = directory / ("datastratum" + suffix)
     mcp = directory / ("datastratum-mcp" + suffix)
-    example = ROOT / "docs/design/workspace-schedules-v1/example"
+    example = ROOT / "examples/workspaces/ecommerce-jobs"
     env = dict(os.environ, DATASTRATUM_STATE_DIR=str(state))
     version = output(cli, "--version", env=env)
     job = json.loads(

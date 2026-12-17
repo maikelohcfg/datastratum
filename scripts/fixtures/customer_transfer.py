@@ -11,7 +11,7 @@ from postgres_desktop_fixture import ROOT, database_fixture, tls
 from .mysql_profile import IMAGES
 
 design = runpy.run_path(
-    str(ROOT / "docs/design/postgres-mysql-transfer-v1/fixture_probe.py")
+    str(ROOT / "fixtures/probes/postgres-mysql-transfer/fixture_probe.py")
 )
 MYSQL_HOST = "mysql.datastratum.test"
 MYSQL_DB = "datastratum_fixture"

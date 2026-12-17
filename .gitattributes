@@ -3,7 +3,3 @@
 *.png binary
 *.ico binary
 *.icns binary
-
-# Retain Markdown hard line breaks and spacing from the supplied source documents.
-docs/foundation.md whitespace=-blank-at-eol
-docs/engineering-directive.md whitespace=-blank-at-eol

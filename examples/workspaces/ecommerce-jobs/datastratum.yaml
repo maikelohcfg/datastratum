@@ -1,0 +1,14 @@
+version: 1
+name: Ecommerce
+connections:
+  - connections/development.yaml
+queries:
+  - path: queries/monthly-revenue.sql
+    connection: ecommerce-development
+jobs:
+  - jobs/daily-backup.yaml
+models: [models/ecommerce.json]
+schemas: [schemas/empty-public.json]
+migrations: [migrations/add-shipping-date.sql]
+charts: [charts/revenue-by-region.json]
+documents: [docs/overview.md]

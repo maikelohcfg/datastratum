@@ -18,7 +18,7 @@ from postgres_snapshot_acceptance import (
 )
 
 DESIGN = runpy.run_path(
-    str(ROOT / "docs/design/postgres-physical-er-v1/fixture_probe.py")
+    str(ROOT / "fixtures/probes/postgres-physical-er/fixture_probe.py")
 )
 CARRIER = (
     "ALTER TABLE dispatch.orders DROP CONSTRAINT orders_carrier_fk; "
