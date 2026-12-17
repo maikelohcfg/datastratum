@@ -132,7 +132,9 @@ export async function verifyPostgresBackup(browser, origin, watch) {
       assert(await dialog.getByRole("button",{name:"Cancel"}).evaluate(e=>e===document.activeElement));
       assert.match(await dialog.innerText(),/Original cluster\s+db\.invalid · 5432/);
       assert.match(await dialog.innerText(),/Original database\s+orders_recovery/);assert.match(await dialog.innerText(),/Original role\s+ds_restore/);
-      assert.equal(await dialog.getByLabel("Saved PostgreSQL profile").inputValue(),"");assert.equal(await dialog.getByText("Checks cluster").count(),0);
+      assert.equal(await dialog.getByLabel("Saved PostgreSQL profile").inputValue(),"");
+      const development=dialog.getByRole("option",{name:"Development · orders_dev · ds_backup · r2 · different role"});
+      assert(await development.isDisabled());assert(!(await dialog.getByRole("option",{name:/Recovery TLS/}).isDisabled()));assert.equal(await dialog.getByText("Checks cluster").count(),0);
       const verify=dialog.getByRole("button",{name:"Verify",exact:true});assert(await verify.isDisabled());
       const profile=dialog.getByLabel("Saved PostgreSQL profile");await profile.selectOption("recovery-tls@3");await dialog.getByText("Checks cluster").waitFor();
       assert.match(await dialog.innerText(),/Checks cluster\s+db\.invalid · 5432\s+Checks database\s+orders_recovery\s+Checks as role\s+ds_restore/);

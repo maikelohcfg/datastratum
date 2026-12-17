@@ -128,7 +128,9 @@ export function VerifyThrough({s, profiles, dismiss, confirm}: {s:BackupStatus; 
   }, []);
   const original = s.target!;
   const id = (p:BackupEndpoint) => p.profileId + "@" + p.revision;
-  const chosen = profiles.find(p => id(p) === key);
+  // Verification must log in as the original role, so another role is not offered.
+  const otherRole = (p:BackupEndpoint) => p.role !== original.role;
+  const chosen = profiles.find(p => id(p) === key && !otherRole(p));
   return <dialog ref={dialog} className="bk-dialog snap-dialog" aria-labelledby={title} onCancel={e => { e.preventDefault(); dismiss(); }}>
     <h2 id={title}>Verify with another saved profile</h2>
     <Fact name="Original cluster"><code>{label(original.host)} · {original.port}</code></Fact>
@@ -137,7 +139,8 @@ export function VerifyThrough({s, profiles, dismiss, confirm}: {s:BackupStatus; 
     <Fact name="Recorded profile">{label(original.name)} · Revision {original.revision}</Fact>
     <label className="bk-select">Saved PostgreSQL profile<select value={key} onChange={e => setKey(e.target.value)}>
       <option value="">Choose a profile…</option>
-      {profiles.map(p => <option key={id(p)} value={id(p)}>{label(p.name)} · {label(p.database)} · {label(p.role)} · r{p.revision}</option>)}</select></label>
+      {profiles.map(p => <option key={id(p)} value={id(p)} disabled={otherRole(p)}>{label(p.name)} · {label(p.database)} · {label(p.role)} · r{p.revision}{otherRole(p) ? " · different role" : ""}</option>)}</select></label>
+    {profiles.some(otherRole) && <p>Profiles that sign in as another role than {label(original.role)} cannot verify this restore.</p>}
     {!profiles.length && <p>Save a PostgreSQL connection for this server to verify the restore through it.</p>}
     {chosen && <><Fact name="Checks cluster"><code>{label(chosen.host)} · {chosen.port}</code></Fact>
       <Fact name="Checks database"><code>{label(original.database)}</code></Fact>
