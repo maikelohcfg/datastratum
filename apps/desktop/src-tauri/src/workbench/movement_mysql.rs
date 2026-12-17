@@ -279,6 +279,7 @@ fn describe(object: DiagramObjectRef, native: &MovementTable) -> Table {
                 columns: native.unlisted_reference_columns.clone(),
             }))
             .collect(),
+        source_notice: None,
     }
 }
 

@@ -99,6 +99,7 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
             unique_keys: vec![],
             write_blocker: None,
             update_references: vec![],
+            source_notice: None,
         },
     })
 }
@@ -152,6 +153,20 @@ async fn physical_scope_distinguishes_identical_table_names_and_native_object_id
             .issues
             .iter()
             .any(|issue| issue.contains("same native table"))
+    );
+}
+
+#[tokio::test]
+async fn unprovable_source_reads_are_stated_without_blocking_the_review() {
+    let mut source = catalog("cluster1.database42", "reader", true);
+    Arc::get_mut(&mut source).unwrap().table.source_notice =
+        Some("This login cannot see SQL Server security policies.".into());
+    let destination = catalog("cluster1.database43", "writer", true);
+    let review = preview(source, destination).await;
+    assert!(review.issues.is_empty(), "{:?}", review.issues);
+    assert_eq!(
+        review.steps[0].description,
+        "This login cannot see SQL Server security policies."
     );
 }
 

@@ -240,6 +240,8 @@ async fn describe(session: &mut Session, table: &NativeTable) -> Result<Table, S
                 columns: reference.columns,
             })
             .collect(),
+        // Reads run with row_security off, so a filtering policy fails loudly.
+        source_notice: None,
     })
 }
 

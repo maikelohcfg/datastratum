@@ -189,6 +189,9 @@ pub(crate) struct Table {
     /// Foreign keys whose ON UPDATE action changes rows in other tables when
     /// these columns change. Engines include this evidence in `revision`.
     pub update_references: Vec<UpdateReference>,
+    /// What a review should state about reading this table as a source when
+    /// the engine cannot prove that the read returns every row.
+    pub source_notice: Option<String>,
 }
 
 /// An inbound foreign key, or keys the account cannot list, that can rewrite

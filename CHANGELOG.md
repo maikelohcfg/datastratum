@@ -6,6 +6,16 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Transfers now refuse writes that would silently change other tables or miss rows:
+- Upsert and Update only stop when a foreign key with ON UPDATE CASCADE, SET NULL or SET DEFAULT references an assigned column. This applies to PostgreSQL, MySQL, MariaDB, SQLite and SQL Server.
+- PostgreSQL and SQL Server refuse source tables that row-level security filters.
+- MySQL, MariaDB and SQL Server block writes when the account cannot see whether the table has triggers.
+- SQL Server, like the other engines, no longer writes transfers into tables with triggers.
+- PostgreSQL table identity survives server restarts. Large PostgreSQL tables are read in bounded fetches.
+- Receipts with an unknown outcome are never pruned.
+
+**The SQL Server checks have not yet run on a real server.** [SQL Server transfer guards](crates/sqlserver/README.md#transfer-guards)
+
 One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
 
 **Tools → AI integrations** helps you connect Codex, Claude Code, Claude Desktop, Cursor, VS Code or another local MCP client. Verify the connection, choose a database and grant temporary access. The assistant can discover available tools, explain schema and index metadata, and request that you open a table, diagram or unsent SQL draft. Review incoming requests and query results in the workbench. SQLite joins PostgreSQL, MySQL and MariaDB for restricted read-only SQL. Pairing alone shares no database. [Getting started](docs/ai-integrations.md) · [Verification](docs/verification/ai-integrations.md)

@@ -463,6 +463,12 @@ async fn review_relational(
                 &mut review.mappings,
                 issues,
             );
+            if let Some(notice) = &from.source_notice {
+                review.steps.push(MovementStep {
+                    description: notice.clone(),
+                    statement: None,
+                });
+            }
             review.steps.push(MovementStep {
                 description:
                     "Append rows and independently read back every mapped value by primary key."

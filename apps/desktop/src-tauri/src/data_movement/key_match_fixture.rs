@@ -695,6 +695,143 @@ fn postgres_temporal_values_copy_into_duckdb_and_verify() {
     ));
 }
 
+#[test]
+#[ignore = "requires a disposable SQL Server TLS fixture; not yet run on a real server"]
+fn sqlserver_reviews_block_rewriting_foreign_keys_triggers_and_row_filters() {
+    assert_eq!(env::var("DS_SQLSERVER_FIXTURE").as_deref(), Ok("1"));
+    let files = tempfile::tempdir().unwrap();
+    let sqlite_path = files.path().join("guards.sqlite3");
+    let edit = Connection::open(&sqlite_path).unwrap();
+    edit.execute_batch(
+        "CREATE TABLE incoming(id INTEGER PRIMARY KEY, code TEXT NOT NULL, note TEXT);
+         INSERT INTO incoming VALUES (1,'renamed','note');
+         CREATE TABLE tenants(id INTEGER PRIMARY KEY, tenant INTEGER NOT NULL);",
+    )
+    .unwrap();
+    let desktop = Desktop::open();
+    let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
+    let second = desktop.invoke("workspace_open", json!({}));
+    let sqlite = desktop.admit(&first, &sqlite_path, "read_write");
+    let (sqlserver, mut observer) = block_on(desktop.connect_sqlserver(&second));
+    let suffix = Uuid::new_v4().simple().to_string();
+    let schema = format!("guards_{suffix}");
+    for statement in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.parent (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL UNIQUE, note NVARCHAR(20))"
+        ),
+        format!("INSERT INTO {schema}.parent VALUES (1,N'code',NULL)"),
+        format!(
+            "CREATE TABLE {schema}.child (id BIGINT PRIMARY KEY, code NVARCHAR(20) CONSTRAINT child_follows REFERENCES {schema}.parent(code) ON UPDATE CASCADE)"
+        ),
+        format!(
+            "CREATE TABLE {schema}.audited (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL, note NVARCHAR(20))"
+        ),
+        format!(
+            "CREATE TABLE {schema}.audit_log (id BIGINT IDENTITY PRIMARY KEY, seen DATETIME2 NOT NULL)"
+        ),
+        format!(
+            "EXEC(N'CREATE TRIGGER {schema}.audited_insert ON {schema}.audited AFTER INSERT AS INSERT INTO {schema}.audit_log(seen) VALUES (SYSUTCDATETIME())')"
+        ),
+        format!("CREATE TABLE {schema}.tenants (id BIGINT PRIMARY KEY, tenant INT NOT NULL)"),
+        format!("INSERT INTO {schema}.tenants VALUES (1,1),(2,2)"),
+        format!(
+            "EXEC(N'CREATE FUNCTION {schema}.own_tenant(@tenant INT) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS allowed WHERE @tenant = 1')"
+        ),
+        format!(
+            "CREATE SECURITY POLICY {schema}.tenant_filter ADD FILTER PREDICATE {schema}.own_tenant(tenant) ON {schema}.tenants WITH (STATE = ON)"
+        ),
+    ] {
+        block_on(sqlserver_sql(&mut observer, &statement));
+    }
+    let review = |source: &Value,
+                  destination: &Value,
+                  from: (&str, &str),
+                  to: (&str, &str),
+                  mode: &str| {
+        desktop.invoke(
+            "data_movement_review",
+            json!({"request":{
+                "mode":"copy","source":source,"destination":destination,"sourceObjects":[],
+                "tables":[{
+                    "source":{"schema":from.0,"name":from.1},"destination":{"schema":to.0,"name":to.1},
+                    "action":"copy","writeMode":mode,"matchColumns":["id"],
+                }],
+            }}),
+        )
+    };
+    for mode in ["upsert", "update_only"] {
+        let issues = review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "parent"),
+            mode,
+        )["issues"]
+            .clone();
+        assert!(
+            issues
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue.as_str().unwrap().contains(&format!(
+                    "through foreign key \"child_follows\" on {schema}.child (ON UPDATE CASCADE)"
+                ))),
+            "{issues}"
+        );
+    }
+    assert_eq!(
+        review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "parent"),
+            "insert_missing"
+        )["issues"],
+        json!([])
+    );
+    for mode in ["append", "insert_missing", "update_only"] {
+        let issues = review(
+            &sqlite,
+            &sqlserver,
+            ("main", "incoming"),
+            (&schema, "audited"),
+            mode,
+        )["issues"]
+            .clone();
+        assert!(
+            issues.as_array().unwrap().iter().any(|issue| issue
+                .as_str()
+                .unwrap()
+                .ends_with(crate::sqlserver::movement::TRIGGERS)),
+            "{issues}"
+        );
+    }
+    let refused = review(
+        &sqlserver,
+        &sqlite,
+        (&schema, "tenants"),
+        ("main", "tenants"),
+        "insert_missing",
+    );
+    assert!(
+        refused["issues"].to_string().contains(&format!(
+            "security policy [{schema}].[tenant_filter] filters rows of {schema}.tenants"
+        )),
+        "{refused}"
+    );
+    for statement in [
+        format!("DROP SECURITY POLICY {schema}.tenant_filter"),
+        format!("DROP FUNCTION {schema}.own_tenant"),
+        format!(
+            "DROP TABLE {schema}.child, {schema}.parent, {schema}.audited, {schema}.audit_log, {schema}.tenants"
+        ),
+        format!("DROP SCHEMA {schema}"),
+    ] {
+        block_on(sqlserver_sql(&mut observer, &statement));
+    }
+}
+
 async fn sqlserver_sql(session: &mut datastratum_sqlserver::Session, sql: &str) {
     let (_cancel, receiver) = tokio::sync::watch::channel(false);
     session

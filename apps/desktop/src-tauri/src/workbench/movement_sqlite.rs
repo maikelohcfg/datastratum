@@ -137,6 +137,7 @@ impl Endpoint {
                     columns: reference.columns.clone(),
                 })
                 .collect(),
+            source_notice: None,
         }
     }
 

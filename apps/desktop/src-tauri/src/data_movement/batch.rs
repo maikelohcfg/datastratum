@@ -934,6 +934,12 @@ async fn inspect_pair(
     state.tables[index]
         .match_columns
         .clone_from(&result.match_columns);
+    if let Some(notice) = &from.source_notice {
+        result.steps.push(MovementStep {
+            description: notice.clone(),
+            statement: None,
+        });
+    }
     if entry.write_mode != MovementWriteMode::Append
         && to.has_text_key(&result.match_columns)
         && let Some(description) = destination.text_key_check_description()

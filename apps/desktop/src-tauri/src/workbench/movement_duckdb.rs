@@ -180,6 +180,7 @@ impl Endpoint {
             }),
             // DuckDB rejects foreign keys with CASCADE, SET NULL or SET DEFAULT.
             update_references: Vec::new(),
+            source_notice: None,
         }
     }
 
