@@ -1,0 +1,688 @@
+//! The assistant endpoint in the desktop (ADR 0027): off by default, switched only by
+//! the operator, with sign-in approved by the code the operator types.
+//!
+//! While the endpoint has never been enabled, nothing is created: no listener, no
+//! directory and no file. The first enable picks the installation's port and keeps it.
+//! Turning it off closes the listener and ends every session; stored trust stays listed
+//! and revocable.
+use super::store::TrustStore;
+use crate::private_state::{private_dir, private_file};
+use datastratum_assistant_endpoint::{
+    self as endpoint, ApproveError, Broker, Ended, Endpoint, Event, FamilyRecord, FamilyView,
+    Options, Refusal, SessionInfo, StartError, Store, Trust,
+};
+use datastratum_core::{
+    McpAssistantApproveResult, McpAssistantEndReason, McpAssistantEnded, McpAssistantEndpoint,
+    McpAssistantEndpointStatus as Status, McpAssistantLogin, McpAssistantSessionView,
+    McpAssistantTrust, McpAssistantTrustView, McpAssistantsState,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const DIRECTORY: &str = "assistant-trust";
+const SETTINGS: &str = "endpoint.json";
+const MAX_ENDED: usize = 16;
+/// Random ports tried on the first enable, before any client is configured for one.
+const FIRST_PORTS: usize = 8;
+const FAILED: &str = "Assistant sign-in could not start. Pairing with a code still works.";
+const IMPOSTOR: &str = "An assistant set up for this port may be talking to another program. Stop assistants that use DataStratum.";
+const NOT_DURABLE: &str = "Revoked for now, but DataStratum could not save the revocation. Keep DataStratum open until it is removed, or it may return after a restart.";
+const STORE_UNREADABLE: &str = "DataStratum could not read the saved assistant sign-ins, so none is trusted. Pairing with a code still works.";
+/// Until trusted sessions reach the database broker, every session is refused.
+const NOT_CONNECTED: &str = "broker_unavailable";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    enabled: bool,
+    port: u16,
+}
+
+fn now() -> u32 {
+    let s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    u32::try_from(s).unwrap_or(u32::MAX)
+}
+fn seconds(s: u64) -> u32 {
+    u32::try_from(s).unwrap_or(u32::MAX)
+}
+
+/// Session and trust outcomes for the operator, newest first.
+#[derive(Default)]
+struct Outcomes {
+    ended: Mutex<VecDeque<McpAssistantEnded>>,
+    /// Unverified client names of families seen, for outcomes reported by ID.
+    names: Mutex<HashMap<String, String>>,
+    /// The operator turned the endpoint off, so a shutdown is reported.
+    switching_off: AtomicBool,
+}
+impl Outcomes {
+    fn name(&self, family: &str) -> String {
+        self.names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(family)
+            .cloned()
+            .unwrap_or_else(|| "Assistant".into())
+    }
+    fn remember(&self, family: &str, name: &str) {
+        self.names
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(family.into(), name.into());
+    }
+    fn push(&self, trust_id: &str, session_id: Option<&str>, reason: McpAssistantEndReason) {
+        let mut ended = self.ended.lock().unwrap_or_else(|e| e.into_inner());
+        ended.push_front(McpAssistantEnded {
+            trust_id: trust_id.into(),
+            session_id: session_id.map(Into::into),
+            client_name: self.name(trust_id),
+            reason,
+            at: now(),
+        });
+        ended.truncate(MAX_ENDED);
+    }
+    fn list(&self) -> Vec<McpAssistantEnded> {
+        self.ended
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+    fn shutdown(&self) -> Option<McpAssistantEndReason> {
+        self.switching_off
+            .load(Ordering::SeqCst)
+            .then_some(McpAssistantEndReason::EndpointOff)
+    }
+}
+
+/// The desktop side of each verified session. Trust alone opens no database: until
+/// trusted sessions are connected to the database broker, every session is refused.
+struct TrustBroker {
+    outcomes: Arc<Outcomes>,
+}
+#[async_trait::async_trait]
+impl Broker for TrustBroker {
+    async fn open(&self, session: &SessionInfo, _initialize: &str) -> Result<String, Refusal> {
+        self.outcomes
+            .remember(&session.family, &session.client_name);
+        Err(Refusal::new(NOT_CONNECTED))
+    }
+    async fn handle(&self, _session: &SessionInfo, _message: &str) -> Option<String> {
+        None
+    }
+    fn closed(&self, session: &SessionInfo, reason: Ended) {
+        self.outcomes
+            .remember(&session.family, &session.client_name);
+        let reason = match reason {
+            Ended::Client => McpAssistantEndReason::Client,
+            Ended::Revoked => McpAssistantEndReason::Operator,
+            Ended::Idle => McpAssistantEndReason::Idle,
+            Ended::Shutdown => match self.outcomes.shutdown() {
+                Some(r) => r,
+                None => return,
+            },
+            // The trust's own outcome says why.
+            Ended::TrustEnded => return,
+        };
+        self.outcomes
+            .push(&session.family, Some(&session.id), reason);
+    }
+    fn notify(&self, event: Event) {
+        let Event::FamilyEnded { family, reason } = event else {
+            return;
+        };
+        let reason = match reason {
+            "operator" => McpAssistantEndReason::Operator,
+            "expired" => McpAssistantEndReason::Expired,
+            "idle" => McpAssistantEndReason::Idle,
+            "session_ended" => McpAssistantEndReason::SessionEnded,
+            "refresh_reuse" => McpAssistantEndReason::TokenReuse,
+            "shutdown" => match self.outcomes.shutdown() {
+                Some(r) => r,
+                None => return,
+            },
+            _ => McpAssistantEndReason::Operator,
+        };
+        self.outcomes.push(&family, None, reason);
+    }
+}
+
+struct Inner {
+    store: Option<Arc<TrustStore>>,
+    store_error: Option<String>,
+    settings: Option<Settings>,
+    endpoint: Option<Endpoint>,
+    status: Status,
+    message: Option<String>,
+    warning: Option<String>,
+    /// Revoked trust whose revocation could not be saved. Retried at every read while
+    /// the endpoint is off; the endpoint does not start until each is saved.
+    unsaved: BTreeSet<String>,
+}
+
+pub(crate) struct AssistantTrust {
+    private: PathBuf,
+    inner: tokio::sync::Mutex<Inner>,
+    outcomes: Arc<Outcomes>,
+}
+
+fn trust_view(trust: Trust) -> McpAssistantTrust {
+    match trust {
+        Trust::SessionOnly => McpAssistantTrust::SessionOnly,
+        Trust::Day => McpAssistantTrust::Day,
+        Trust::UntilRevoked => McpAssistantTrust::UntilRevoked,
+    }
+}
+fn trust_choice(trust: McpAssistantTrust) -> Trust {
+    match trust {
+        McpAssistantTrust::SessionOnly => Trust::SessionOnly,
+        McpAssistantTrust::Day => Trust::Day,
+        McpAssistantTrust::UntilRevoked => Trust::UntilRevoked,
+    }
+}
+
+fn read_settings(directory: &Path) -> Result<Option<Settings>, String> {
+    match fs::read(directory.join(SETTINGS)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| FAILED.to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(FAILED.into()),
+    }
+}
+fn write_settings(directory: &Path, settings: Settings) -> std::io::Result<()> {
+    private_dir(directory)?;
+    let temporary = directory.join("endpoint.json.tmp");
+    private_file(&temporary)?;
+    let mut file = fs::File::options()
+        .write(true)
+        .truncate(true)
+        .open(&temporary)?;
+    file.write_all(&serde_json::to_vec(&settings).map_err(std::io::Error::other)?)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temporary, directory.join(SETTINGS))?;
+    #[cfg(unix)]
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+/// A random port in the dynamic range.
+fn random_port() -> Result<u16, String> {
+    let n = getrandom::u32().map_err(|_| FAILED.to_owned())?;
+    Ok(49152 + (n % (65536 - 49152)) as u16)
+}
+
+impl AssistantTrust {
+    /// Reads what an earlier enable left. Creates nothing.
+    pub fn new(private: PathBuf) -> Self {
+        Self {
+            private,
+            inner: tokio::sync::Mutex::new(Inner {
+                store: None,
+                store_error: None,
+                settings: None,
+                endpoint: None,
+                status: Status::Off,
+                message: None,
+                warning: None,
+                unsaved: BTreeSet::new(),
+            }),
+            outcomes: Arc::default(),
+        }
+    }
+
+    fn directory(&self) -> PathBuf {
+        self.private.join(DIRECTORY)
+    }
+
+    /// At launch: open stored trust if the endpoint was ever enabled, and start the
+    /// endpoint if the operator left it on.
+    pub async fn launch(&self) {
+        let mut inner = self.inner.lock().await;
+        if !self.directory().exists() {
+            return;
+        }
+        match read_settings(&self.directory()) {
+            Ok(settings) => inner.settings = settings,
+            Err(message) => {
+                inner.status = Status::Failed;
+                inner.message = Some(message);
+                return;
+            }
+        }
+        self.open_store(&mut inner);
+        if inner.settings.is_some_and(|s| s.enabled) {
+            self.start(&mut inner, false).await;
+        }
+    }
+
+    fn open_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
+        if let Some(store) = &inner.store {
+            return Some(store.clone());
+        }
+        match TrustStore::open(&self.private) {
+            Ok(store) => {
+                let store = Arc::new(store);
+                inner.store = Some(store.clone());
+                inner.store_error = None;
+                Some(store)
+            }
+            Err(_) => {
+                inner.store_error = Some(STORE_UNREADABLE.into());
+                None
+            }
+        }
+    }
+
+    /// Start on the installation's port; on the first enable, choose one.
+    async fn start(&self, inner: &mut Inner, first: bool) {
+        inner.warning = None;
+        inner.message = None;
+        if let Some(reason) = endpoint::unavailable() {
+            inner.status = Status::Unavailable;
+            inner.message = Some(reason.into());
+            return;
+        }
+        let Some(store) = self.open_store(inner) else {
+            inner.status = Status::Failed;
+            inner.message = Some(STORE_UNREADABLE.into());
+            return;
+        };
+        // No trust starts while a revocation is not saved.
+        if !self.retry_unsaved(inner).await {
+            inner.status = Status::Failed;
+            inner.message = Some(NOT_DURABLE.into());
+            return;
+        }
+        let attempts = if first { FIRST_PORTS } else { 1 };
+        for _ in 0..attempts {
+            let port = match inner.settings {
+                Some(s) if !first => s.port,
+                _ => match random_port() {
+                    Ok(p) => p,
+                    Err(message) => {
+                        inner.status = Status::Failed;
+                        inner.message = Some(message);
+                        return;
+                    }
+                },
+            };
+            let broker = Arc::new(TrustBroker {
+                outcomes: self.outcomes.clone(),
+            });
+            let store: Arc<dyn Store> = store.clone();
+            match endpoint::start(Options::new(port), broker, store).await {
+                Ok(running) => {
+                    let settings = Settings {
+                        enabled: true,
+                        port,
+                    };
+                    // The port is kept only once it is saved.
+                    if inner.settings != Some(settings)
+                        && write_settings(&self.directory(), settings).is_err()
+                    {
+                        running.stop().await;
+                        inner.status = Status::Failed;
+                        inner.message = Some(FAILED.into());
+                        return;
+                    }
+                    inner.settings = Some(settings);
+                    inner.endpoint = Some(running);
+                    inner.status = Status::On;
+                    self.outcomes.switching_off.store(false, Ordering::SeqCst);
+                    return;
+                }
+                Err(StartError::PortInUse) if first => continue,
+                Err(e @ StartError::PortInUse) => {
+                    inner.status = Status::PortInUse;
+                    inner.message = Some(e.to_string());
+                    inner.warning = Some(IMPOSTOR.into());
+                    return;
+                }
+                Err(StartError::Unavailable(u)) => {
+                    inner.status = Status::Unavailable;
+                    inner.message = Some(u.0.into());
+                    return;
+                }
+                Err(StartError::Io(_)) => {
+                    inner.status = Status::Failed;
+                    inner.message = Some(FAILED.into());
+                    return;
+                }
+            }
+        }
+        inner.status = Status::Failed;
+        inner.message = Some(FAILED.into());
+    }
+
+    /// Close the listener and release the store, as at app exit.
+    #[cfg(test)]
+    pub async fn shutdown(&self) {
+        let mut inner = self.inner.lock().await;
+        if let Some(running) = inner.endpoint.take() {
+            running.stop().await;
+        }
+        inner.store = None;
+    }
+
+    /// The operator's switch. Only an explicit operator action calls this.
+    pub async fn set_enabled(&self, enabled: bool) -> McpAssistantEndpoint {
+        let mut inner = self.inner.lock().await;
+        if enabled {
+            if inner.endpoint.is_none() {
+                let first = inner.settings.is_none();
+                if !first
+                    && let Some(s) = inner.settings
+                    && !s.enabled
+                {
+                    let on = Settings { enabled: true, ..s };
+                    if write_settings(&self.directory(), on).is_err() {
+                        inner.status = Status::Failed;
+                        inner.message = Some(FAILED.into());
+                        return Self::endpoint_view(&inner);
+                    }
+                    inner.settings = Some(on);
+                }
+                self.start(&mut inner, first).await;
+            }
+        } else {
+            self.outcomes.switching_off.store(true, Ordering::SeqCst);
+            if let Some(running) = inner.endpoint.take() {
+                // The endpoint's own retries stop with it.
+                let unsaved: Vec<String> = running
+                    .families()
+                    .into_iter()
+                    .filter(|f| f.removal_pending)
+                    .map(|f| f.id)
+                    .collect();
+                running.stop().await;
+                inner.unsaved.extend(unsaved);
+                self.retry_unsaved(&mut inner).await;
+            }
+            if let Some(s) = inner.settings {
+                let off = Settings {
+                    enabled: false,
+                    ..s
+                };
+                // Failing to save only means the endpoint starts again at the next launch.
+                if write_settings(&self.directory(), off).is_ok() {
+                    inner.settings = Some(off);
+                }
+            }
+            inner.status = Status::Off;
+            inner.message = None;
+            inner.warning = None;
+        }
+        Self::endpoint_view(&inner)
+    }
+
+    fn endpoint_view(inner: &Inner) -> McpAssistantEndpoint {
+        McpAssistantEndpoint {
+            status: inner.status,
+            port: inner.settings.map(|s| s.port),
+            url: inner.endpoint.as_ref().map(|e| e.resource().to_owned()),
+            message: inner.message.clone(),
+            warning: inner.warning.clone(),
+        }
+    }
+
+    pub async fn state(&self) -> McpAssistantsState {
+        let mut inner = self.inner.lock().await;
+        let mut logins = Vec::new();
+        let trusts = if let Some(running) = &inner.endpoint {
+            logins = running
+                .pending()
+                .into_iter()
+                .map(|l| McpAssistantLogin {
+                    id: l.id,
+                    client_name: l.client_name,
+                    redirect_port: l.redirect_port,
+                    remaining_seconds: seconds(l.remaining_seconds),
+                    attempts_left: l.attempts_left,
+                })
+                .collect();
+            let sessions = running.sessions();
+            running
+                .families()
+                .into_iter()
+                .map(|f| {
+                    self.outcomes.remember(&f.id, &f.client_name);
+                    let mine = sessions
+                        .iter()
+                        .filter(|s| s.family == f.id)
+                        .map(|s| McpAssistantSessionView {
+                            id: s.id.clone(),
+                            opened_at: seconds(s.opened),
+                            busy: s.busy,
+                        })
+                        .collect();
+                    family_view(&f, mine)
+                })
+                .collect()
+        } else if let Some(store) = self.listing_store(&mut inner) {
+            self.retry_unsaved(&mut inner).await;
+            let wall = u64::from(now());
+            match store.load() {
+                Ok(records) => records
+                    .iter()
+                    .filter(|r| !r.revoked && r.expires.is_none_or(|e| e > wall))
+                    .map(|r| {
+                        self.outcomes.remember(&r.id, &r.client_name);
+                        let mut view = record_view(r);
+                        if inner.unsaved.contains(&r.id) {
+                            view.disabled = true;
+                            view.removal_pending = true;
+                            view.restart_restores = true;
+                        }
+                        view
+                    })
+                    .collect(),
+                Err(_) => {
+                    inner.store_error = Some(STORE_UNREADABLE.into());
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        McpAssistantsState {
+            endpoint: Self::endpoint_view(&inner),
+            logins,
+            trusts,
+            ended: self.outcomes.list(),
+            store_error: inner.store_error.clone(),
+        }
+    }
+
+    /// The store, only if the endpoint was ever enabled. Listing creates nothing.
+    fn listing_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
+        if inner.store.is_none() && !self.directory().exists() {
+            return None;
+        }
+        self.open_store(inner)
+    }
+
+    pub async fn approve(
+        &self,
+        login: &str,
+        typed: &str,
+        trust: McpAssistantTrust,
+    ) -> McpAssistantApproveResult {
+        let inner = self.inner.lock().await;
+        let Some(running) = &inner.endpoint else {
+            return McpAssistantApproveResult::Ended;
+        };
+        match running.approve(login, typed, trust_choice(trust)) {
+            Ok(()) => McpAssistantApproveResult::Approved,
+            Err(ApproveError::WrongCode { attempts_left }) => {
+                McpAssistantApproveResult::WrongCode { attempts_left }
+            }
+            Err(ApproveError::Cancelled) => {
+                McpAssistantApproveResult::WrongCode { attempts_left: 0 }
+            }
+            Err(ApproveError::Ended) => McpAssistantApproveResult::Ended,
+        }
+    }
+
+    pub async fn deny(&self, login: &str) {
+        if let Some(running) = &self.inner.lock().await.endpoint {
+            running.deny(login);
+        }
+    }
+
+    /// End every session of a trust, including running work, and make the revocation
+    /// durable. Works while the endpoint is off.
+    pub async fn revoke_trust(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.inner.lock().await;
+        if let Some(running) = &inner.endpoint {
+            return running
+                .revoke_family(id)
+                .await
+                .map_err(|_| NOT_DURABLE.to_owned());
+        }
+        let Some(store) = self.listing_store(&mut inner) else {
+            return Ok(());
+        };
+        let result = revoke_blocking(store, id).await;
+        match &result {
+            Ok(()) => {
+                inner.unsaved.remove(id);
+                self.outcomes
+                    .push(id, None, McpAssistantEndReason::Operator);
+            }
+            Err(_) => {
+                inner.unsaved.insert(id.to_owned());
+            }
+        }
+        result
+    }
+
+    /// Retry each unsaved revocation. True when none is left.
+    async fn retry_unsaved(&self, inner: &mut Inner) -> bool {
+        if inner.unsaved.is_empty() {
+            return true;
+        }
+        let Some(store) = inner.store.clone() else {
+            return false;
+        };
+        for id in inner.unsaved.clone() {
+            if revoke_blocking(store.clone(), &id).await.is_ok() {
+                inner.unsaved.remove(&id);
+            }
+        }
+        inner.unsaved.is_empty()
+    }
+
+    /// End one session. Other sessions of the trust continue.
+    pub async fn end_session(&self, id: &str) -> bool {
+        self.inner
+            .lock()
+            .await
+            .endpoint
+            .as_ref()
+            .is_some_and(|running| running.revoke_session(id))
+    }
+}
+
+async fn revoke_blocking(store: Arc<TrustStore>, id: &str) -> Result<(), String> {
+    let id = id.to_owned();
+    tauri::async_runtime::spawn_blocking(move || revoke_stored(&store, &id))
+        .await
+        .unwrap_or_else(|_| Err(NOT_DURABLE.into()))
+}
+
+/// Revoke a stored family while the endpoint is off, in the endpoint's order: the
+/// journal entry with the revoked marker, then the removal. A failed removal is applied
+/// at the next start from the journal.
+fn revoke_stored(store: &TrustStore, id: &str) -> Result<(), String> {
+    let records = store.load().map_err(|_| STORE_UNREADABLE.to_owned())?;
+    let Some(record) = records.into_iter().find(|r| r.id == id) else {
+        return Ok(());
+    };
+    store
+        .save(&FamilyRecord {
+            revoked: true,
+            ..record
+        })
+        .map_err(|_| NOT_DURABLE.to_owned())?;
+    let _ = store.remove(id);
+    Ok(())
+}
+
+fn family_view(f: &FamilyView, sessions: Vec<McpAssistantSessionView>) -> McpAssistantTrustView {
+    McpAssistantTrustView {
+        id: f.id.clone(),
+        client_name: f.client_name.clone(),
+        trust: trust_view(f.trust),
+        created_at: seconds(f.created),
+        expires_at: f.expires.map(seconds),
+        disabled: f.disabled,
+        removal_pending: f.removal_pending,
+        restart_restores: f.restart_restores,
+        sessions,
+    }
+}
+fn record_view(r: &FamilyRecord) -> McpAssistantTrustView {
+    McpAssistantTrustView {
+        id: r.id.clone(),
+        client_name: r.client_name.clone(),
+        trust: trust_view(r.trust),
+        created_at: seconds(r.created),
+        expires_at: r.expires.map(seconds),
+        disabled: false,
+        removal_pending: false,
+        restart_restores: false,
+        sessions: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod broker_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_trusted_session_opens_nothing_until_the_broker_is_connected() {
+        let broker = TrustBroker {
+            outcomes: Arc::default(),
+        };
+        let session = SessionInfo {
+            id: "s".into(),
+            family: "f".into(),
+            client_name: "Codex".into(),
+            trust: Trust::UntilRevoked,
+        };
+        let refused = broker.open(&session, "{}").await.unwrap_err();
+        assert_eq!(refused.code(), NOT_CONNECTED);
+        assert!(broker.handle(&session, "{}").await.is_none());
+        broker.closed(&session, Ended::Revoked);
+        let ended = broker.outcomes.list();
+        assert_eq!(ended[0].reason, McpAssistantEndReason::Operator);
+        assert_eq!(ended[0].client_name, "Codex");
+        // A shutdown at app exit is not reported; one from the switch is.
+        broker.closed(&session, Ended::Shutdown);
+        assert_eq!(broker.outcomes.list().len(), 1);
+        broker.outcomes.switching_off.store(true, Ordering::SeqCst);
+        broker.notify(Event::FamilyEnded {
+            family: "f".into(),
+            reason: "shutdown",
+        });
+        assert_eq!(
+            broker.outcomes.list()[0].reason,
+            McpAssistantEndReason::EndpointOff
+        );
+    }
+}

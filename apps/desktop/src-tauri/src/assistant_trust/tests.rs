@@ -8,7 +8,7 @@ use std::path::Path;
 const A: &str = "0123456789abcdef0123456789abcdef";
 const B: &str = "fedcba9876543210fedcba9876543210";
 
-fn record(id: &str) -> FamilyRecord {
+pub(super) fn record(id: &str) -> FamilyRecord {
     FamilyRecord {
         id: id.into(),
         client_id: "dsc-0011".into(),

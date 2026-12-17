@@ -59,6 +59,7 @@ impl TrustStore {
     }
 
     /// Revocations decided but not yet applied to the database.
+    #[cfg(test)]
     pub fn pending_revocations(&self) -> io::Result<usize> {
         Ok(self.journal.pending()?.len())
     }

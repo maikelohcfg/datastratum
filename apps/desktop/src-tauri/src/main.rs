@@ -8,8 +8,6 @@ mod ai_context_integration;
 mod ai_index_integration;
 mod ai_providers;
 mod application_menu;
-// Not wired yet; remove the allowance when the desktop starts the assistant endpoint.
-#[allow(dead_code)]
 mod assistant_trust;
 mod background_jobs;
 mod backup_commands;
@@ -350,6 +348,7 @@ fn main() {
             app.manage(workbench::snapshots::Snapshots::open(&directory));
             app.manage(workbench::live_diagram::schema::Reviews::default());
             app.manage(mcp_clients::McpClients::new(directory.clone()));
+            app.manage(assistant_trust::AssistantTrust::new(directory.clone()));
             app.manage(index_proposals::IndexProposals::new(directory.clone()));
             app.manage(ai_context::AiContexts::new(directory.clone()));
             app.manage(ai_providers::install(directory.clone()));
@@ -378,6 +377,15 @@ fn main() {
             app.manage(workbench_windows::WorkbenchWindows::default());
             schedules::start(app.handle().clone());
             mcp_clients::start_mcp_host(app.handle().clone());
+            {
+                // Starts the assistant endpoint only if the operator left it on.
+                let app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    app.state::<assistant_trust::AssistantTrust>()
+                        .launch()
+                        .await;
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -459,6 +467,12 @@ fn main() {
             mcp_clients::mcp_access_duration,
             mcp_clients::mcp_access_forget,
             mcp_clients::mcp_access_restore,
+            assistant_trust::mcp_assistants_state,
+            assistant_trust::mcp_assistants_endpoint_set,
+            assistant_trust::mcp_assistants_login_approve,
+            assistant_trust::mcp_assistants_login_deny,
+            assistant_trust::mcp_assistants_revoke_trust,
+            assistant_trust::mcp_assistants_end_session,
             mcp_clients::mcp_access_set_inspect,
             mcp_clients::mcp_access_set_review,
             mcp_clients::mcp_access_set_grant,
