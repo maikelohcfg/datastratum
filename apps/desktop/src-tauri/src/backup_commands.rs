@@ -175,14 +175,14 @@ impl Backups {
                         "The desktop stopped before it recorded a complete backup and baseline. Choose a new archive name for another backup.",
                     );
                 }
-                ledger.save(&r)?;
+                ledger.save(&mut r)?;
             }
             Phase::Ready if r.owner != self.instance.to_string() || !current(s) => {
                 s.approval_id = None;
                 stage(s, Phase::Blocked, "Review expired", STALE);
                 // An instance inspecting a receipt cannot revoke another live window's review.
                 if r.owner == self.instance.to_string() {
-                    ledger.save(&r)?;
+                    ledger.save(&mut r)?;
                 }
             }
             _ => {}
@@ -279,6 +279,7 @@ async fn select(
         exit_code: None,
         sqlstate: None,
         unknown_outcome: false,
+        holds_target: false,
         updated_ms: now().to_string(),
         checks: vec![],
         differences: vec![],
@@ -296,7 +297,7 @@ async fn select(
             "Choose an unused local filename for the backup.",
         );
     }
-    let record = Record {
+    let mut record = Record {
         status: s,
         source_session: session_id.into(),
         source_auth: source.auth,
@@ -311,7 +312,7 @@ async fn select(
         commit_possible: false,
     };
     let _lease = app.ledger()?.lease(id)?;
-    app.ledger()?.save(&record)?;
+    app.ledger()?.save(&mut record)?;
     Ok(record.status)
 }
 
@@ -429,7 +430,7 @@ pub(crate) async fn backup_prepare(
         Err(e) => stage(&mut r.status, Phase::Blocked, "Destination check failed", e),
     }
     let _lease = app.ledger()?.lease(next)?;
-    app.ledger()?.save(&r)?;
+    app.ledger()?.save(&mut r)?;
     Ok(r.status)
 }
 

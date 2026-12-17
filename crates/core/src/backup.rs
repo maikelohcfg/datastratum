@@ -122,6 +122,9 @@ pub struct BackupStatus {
     pub sqlstate: Option<String>,
     /// Original outcome, independent of what the subsequent target observation found.
     pub unknown_outcome: bool,
+    /// The receipt still excludes other restores into its target until a fresh observation resolves it.
+    #[serde(default)]
+    pub holds_target: bool,
     pub updated_ms: String,
     pub checks: Vec<BackupCheck>,
     pub differences: Vec<BackupDifference>,

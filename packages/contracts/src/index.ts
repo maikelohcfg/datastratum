@@ -681,7 +681,11 @@ export type BackupStatus = { id: string, operation: BackupOperation, archiveId: 
 /**
  * Original outcome, independent of what the subsequent target observation found.
  */
-unknownOutcome: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, baselineSamples: Array<BackupTableSample>, targetSamples: Array<BackupTableSample>, };
+unknownOutcome: boolean,
+/**
+ * The receipt still excludes other restores into its target until a fresh observation resolves it.
+ */
+holdsTarget: boolean, updatedMs: string, checks: Array<BackupCheck>, differences: Array<BackupDifference>, baselineSamples: Array<BackupTableSample>, targetSamples: Array<BackupTableSample>, };
 
 export type TransferPhase = "mapping" | "ready" | "running" | "stopping" | "paused" | "conflict" | "unknown" | "writer_active" | "resumable" | "retryable" | "transferred" | "verified" | "different" | "blocked";
 

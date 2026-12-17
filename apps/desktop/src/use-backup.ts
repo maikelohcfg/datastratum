@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BackupEntry, BackupStatus } from "../../../packages/contracts/src/index";
+import type { BackupEndpoint, BackupEntry, BackupStatus } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
-import { backupAction, chooseBackup, inProgress, openBackup, openBackupReceipt, prepareRestore, type BackupAction } from "./backup-native";
+import { backupAction, chooseBackup, inProgress, openBackup, openBackupReceipt, prepareRestore, verifyThrough, type BackupAction } from "./backup-native";
 
 function errorText(error: unknown) {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
@@ -59,6 +59,10 @@ export function useBackup(target: Target, opened: boolean, active: boolean) {
     return () => window.clearTimeout(timer);
   }, [s,active,busy,error,uncertain,act]);
 
+  function verifyWith(prior: BackupStatus, profile: BackupEndpoint) {
+    if (!active || lock.current || uncertain) return;
+    void run("Checking fresh connection", () => verifyThrough(prior,profile), publish);
+  }
   function choose() {
     if (!entry || !active) return;
     void run("Choosing a backup file", () => chooseBackup(target,entry.source), next => { if (next) publish(next); });
@@ -91,5 +95,5 @@ export function useBackup(target: Target, opened: boolean, active: boolean) {
     setReceipt(null); setTargetId(""); setSelecting(false);
     void refresh();
   }
-  return {entry,s,selecting,reviewed,targetId,destination,busy,error,uncertain,refresh,more,choose,reopen,act,changeTarget,prepare,reset};
+  return {entry,s,selecting,reviewed,targetId,destination,busy,error,uncertain,refresh,more,choose,reopen,act,verifyWith,changeTarget,prepare,reset};
 }
