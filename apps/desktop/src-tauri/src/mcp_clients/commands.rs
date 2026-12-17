@@ -59,6 +59,37 @@ pub(crate) fn mcp_clients_confirm(
     state.access(|r, _| r.confirm(&request_id, &code))?;
     state.view()
 }
+/// Create a fresh six-digit code for this pending request and ask its own
+/// bridge process to show it. The code is never returned to the renderer.
+#[tauri::command]
+pub(crate) fn mcp_clients_review(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    let _ = request_id;
+    let _ = state;
+    Err("Pairing review is not available in this build.".into())
+}
+/// End this pending request. Only this command ends a request on purpose.
+#[tauri::command]
+pub(crate) fn mcp_clients_reject(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    let _ = request_id;
+    let _ = state;
+    Err("Pairing review is not available in this build.".into())
+}
+/// Hide the in-app notice for this request. The request stays pending.
+#[tauri::command]
+pub(crate) fn mcp_clients_dismiss(
+    state: State<'_, McpClients>,
+    request_id: String,
+) -> Result<McpClientsState> {
+    let _ = request_id;
+    let _ = state;
+    Err("Pairing review is not available in this build.".into())
+}
 #[tauri::command]
 pub(crate) fn mcp_clients_decline(
     state: State<'_, McpClients>,

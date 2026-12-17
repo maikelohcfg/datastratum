@@ -78,6 +78,7 @@ impl Registry {
             paired: clients.len() as u32,
             pending,
             clients,
+            pairing: Vec::new(),
         }
     }
     /// Count only a successful context handoff to this exact paired socket.

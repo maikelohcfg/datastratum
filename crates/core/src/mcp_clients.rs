@@ -3,15 +3,37 @@ use crate::{AiColumn, SnapshotReceipt};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// One assistant process asking to be paired. It never carries a code.
+///
+/// A request starts in `waiting`. Nothing is shown outside DataStratum until the
+/// operator calls `mcp_clients_review`; the desktop then creates a six-digit code
+/// and asks that exact bridge process to display it in its own window
+/// (`codeShown`). The operator types it into `mcp_clients_confirm`. Closing the
+/// bridge window or calling `mcp_clients_dismiss` keeps the request; only
+/// `mcp_clients_reject` (or expiry, exhausted attempts or a disconnect) ends it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct McpPending {
     pub id: String,
+    /// Untrusted presentation text from the client process.
     pub label: String,
     pub key_fingerprint: String,
+    /// Seconds until this request ends if the operator does not decide.
     pub remaining_seconds: u32,
+    /// Attempts left for the code currently shown. Zero while `waiting`.
     pub attempts_left: u32,
     pub client_key_fingerprint: Option<String>,
+    /// `waiting` (no code exists) or `codeShown` (the bridge window shows one).
+    pub phase: String,
+    /// Seconds left for the shown code. Null while `waiting`.
+    pub code_remaining_seconds: Option<u32>,
+    /// Equal for requests with the same client label, so they can be shown
+    /// together. Each request still needs its own decision.
+    pub group: String,
+    /// Arrival order across all requests, oldest first.
+    pub sequence: u32,
+    /// The operator hid the in-app notice. The request is still pending.
+    pub dismissed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
