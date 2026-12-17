@@ -141,6 +141,7 @@ fn main() {
         "backup_status",
         "backup_stop",
         "backup_verify",
+        "backup_verify_through",
         "mcp_clients_state",
         "mcp_inbox",
         "mcp_client_pause",

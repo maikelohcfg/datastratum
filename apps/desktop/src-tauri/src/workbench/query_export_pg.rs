@@ -9,8 +9,9 @@ use crate::{
 };
 use datastratum_application::editor::Editor;
 use datastratum_core::{
-    EditorState, QueryExportSink, QueryResultPage, QueryResultSource, QueryRunSource,
+    Column, EditorState, QueryExportSink, QueryResultPage, QueryResultSource, QueryRunSource,
 };
+use datastratum_postgres::binary_result_type;
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -30,6 +31,26 @@ fn guard(editor: &Editor, result: Option<(Uuid, u32)>) -> PublishGuard {
             }
             Ok(())
         })
+    })
+}
+
+/// Built-in PostgreSQL types without a text value are kept as their binary
+/// wire payload, which a file would show as bytea hex. Values of other
+/// schemas' types are refused by the writer when they reach it.
+fn text_unavailable(columns: &[Column]) -> Option<String> {
+    let found: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| binary_result_type(&column.native_type))
+        .map(|(index, column)| {
+            format!("{} \"{}\" ({})", index + 1, column.name, column.native_type)
+        })
+        .collect();
+    (!found.is_empty()).then(|| {
+        datastratum_export::ExportError::NoExactText {
+            columns: found.join(", "),
+        }
+        .to_string()
     })
 }
 
@@ -119,6 +140,7 @@ impl Workbench {
         let (columns, rows, _, complete) = editor
             .completed_output(run, statement)
             .map_err(|error| error.to_string())?;
+        let text_unavailable = text_unavailable(&columns);
         let guard = guard(&editor, Some((run, statement)));
         let read: PageReader = Arc::new(move |page: QueryResultPage| {
             let editor = editor.clone();
@@ -140,6 +162,7 @@ impl Workbench {
             rows,
             read,
             guard,
+            text_unavailable,
             entire_unavailable: (!complete)
                 .then(|| "The original result was only partially captured.".into()),
         })
@@ -171,5 +194,36 @@ impl Workbench {
             guard,
             execute: Box::new(move |sink| Box::pin(execute(editor, request, sink))),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_results_name_builtin_columns_without_a_text_value() {
+        let column = |name: &str, native_type: &str| Column {
+            name: name.into(),
+            native_type: native_type.into(),
+        };
+        let columns = [
+            column("id", "int4"),
+            column("span", "interval"),
+            // Another schema's type may be an enum. The writer checks its values.
+            column("mood", r#""public"."mood""#),
+            column("tags", "_text"),
+            column("raw", "bytea"),
+        ];
+        let reason = text_unavailable(&columns).unwrap();
+        assert!(
+            reason.contains(r#"2 "span" (interval), 4 "tags" (_text)"#),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains("mood") && !reason.contains("raw"),
+            "{reason}"
+        );
+        assert_eq!(text_unavailable(&columns[..1]), None);
     }
 }

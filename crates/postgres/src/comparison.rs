@@ -157,19 +157,24 @@ async fn lock_mapping(client: &Client, oid: u32) -> Result<Vec<MappedColumn>> {
     let projection = client.prepare(PROBE).await?;
     client.query(&projection, &[]).await?;
     let rows = client.query(
-        "SELECT attnum,attname::text,atttypid,atttypmod,NOT attnotnull,attcollation,attidentity<>'',attidentity='a',
+        "SELECT attnum,attname::text,atttypid,atttypmod,NOT required,attcollation,attidentity<>'',attidentity='a',
                 EXISTS(SELECT FROM pg_locks WHERE locktype='relation' AND relation=$1
                        AND pid=pg_backend_pid() AND granted AND mode='AccessShareLock')
                 AND attgenerated='' AND CASE attname
-                  WHEN 'id' THEN atttypid='bigint'::regtype AND attnotnull
-                  WHEN 'credit_limit' THEN format_type(atttypid,atttypmod)='numeric(24,8)' AND attnotnull
-                  WHEN 'joined_at' THEN atttypid='timestamptz'::regtype AND atttypmod IN (-1,6) AND attnotnull
-                  WHEN 'name' THEN atttypid='text'::regtype AND attnotnull
-                  WHEN 'email' THEN atttypid='text'::regtype AND attnotnull
-                  WHEN 'notes' THEN atttypid='text'::regtype AND NOT attnotnull
-                  WHEN 'phone' THEN atttypid='text'::regtype AND NOT attnotnull
+                  WHEN 'id' THEN atttypid='bigint'::regtype AND required
+                  WHEN 'credit_limit' THEN format_type(atttypid,atttypmod)='numeric(24,8)' AND required
+                  WHEN 'joined_at' THEN atttypid='timestamptz'::regtype AND atttypmod IN (-1,6) AND required
+                  WHEN 'name' THEN atttypid='text'::regtype AND required
+                  WHEN 'email' THEN atttypid='text'::regtype AND required
+                  WHEN 'notes' THEN atttypid='text'::regtype AND NOT required
+                  WHEN 'phone' THEN atttypid='text'::regtype AND NOT required
                   ELSE false END
-           FROM pg_attribute WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped
+           FROM pg_attribute a
+           -- PostgreSQL 18 sets attnotnull for a NOT VALID constraint too.
+           CROSS JOIN LATERAL (SELECT a.attnotnull AND NOT EXISTS (SELECT FROM pg_constraint nn
+               WHERE nn.conrelid=a.attrelid AND nn.contype='n' AND nn.conkey[1]=a.attnum
+                 AND NOT nn.convalidated) AS required) v
+           WHERE attrelid=$1 AND attnum>0 AND NOT attisdropped
            ORDER BY attnum LIMIT 8",
         &[&oid],
     ).await?;
