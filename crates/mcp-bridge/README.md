@@ -14,7 +14,7 @@ Before the operator approves this process, `get_session_context` returns a succe
 
 Any other tool call, and `request_access` (which takes `{}`), creates the process's single pending request or reuses it, then returns at once. Protected tools return that status as a tool error with `"code":"authorization_required"`. `request_access` succeeds while the request is pending and returns `{"status":"authorized"}` once approved. No call waits for the operator. After approval, the next call on the same process works. A rejected process never asks again.
 
-The request appears in DataStratum without a code. When the operator chooses **Review request**, the desktop creates a six-digit code and asks this exact companion process to show it in its own small window, which does not take keyboard focus. The window closes at once on confirmation, rejection, code or request expiry, three wrong attempts, or when either side disconnects. The code never appears in a tool response, MCP message, log, event or renderer payload.
+The request appears in DataStratum without a code. When the operator chooses **Review request**, the desktop creates a six-digit code and asks this exact companion process to show it in its own small window, which does not take keyboard focus. The window closes at once on confirmation, rejection, code or request expiry, three wrong codes for the request (shared by every code it shows, at most five codes), or when either side disconnects. The code never appears in a tool response, MCP message, log, event or renderer payload.
 
 ## Session context
 
