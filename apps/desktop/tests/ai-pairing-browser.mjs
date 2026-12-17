@@ -379,7 +379,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     assert.equal(await code.inputValue(), "135790");
     await p.keyboard.press("Enter");
     await review(p).waitFor({ state: "hidden" });
-    await notices(p).getByText("Codex is paired. It can use only the database access you approve in AI integrations.").waitFor();
+    await notices(p).getByText("Codex is paired. It has no database access until you grant it in AI integrations.").waitFor();
     assert.equal(await notice(p, "Codex").count(), 0);
     assert.equal(await p.evaluate(() => document.body.innerHTML.includes("135790")), false);
     assert.deepEqual(await calls(p, "mcp_clients_review"), [{ cmd: "mcp_clients_review", requestId: "r1" }]);
@@ -411,7 +411,7 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
       ["attempts", "The request from Codex ended after too many incorrect codes."],
       ["expired", "The request from Codex expired. The assistant can ask again."],
       ["disconnected", "Codex disconnected before pairing finished."],
-      ["paired-elsewhere", "Codex is paired. It can use only the database access you approve in AI integrations."],
+      ["paired-elsewhere", "Codex is paired. It has no database access until you grant it in AI integrations."],
       // Without a report from the host the review waits briefly, then says only that the request ended.
       ["unreported", "The request from Codex ended. The assistant can ask again."],
     ];
@@ -452,6 +452,9 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     await notice(p, "Codex").getByRole("button", { name: "Review request" }).click();
     await review(p).getByText(/A DataStratum window opened by Codex shows a six-digit code/).waitFor();
     const chosen = (await calls(p, "mcp_clients_review"))[0].requestId;
+    const numbered = async () => (await review(p).locator(".ai-pairing-choice label").allInnerTexts()).map(t => t.trim());
+    const before = await numbered();
+    assert(before.length === 3 && before.every(label => /^Request \d+$/.test(label)), "requests carry the host's arrival number");
     // The typed code never reaches the DOM as an attribute or markup.
     await review(p).getByLabel("Six-digit code").pressSequentially("13579");
     assert.equal(await review(p).getByLabel("Six-digit code").getAttribute("value"), null);
@@ -462,6 +465,8 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     await review(p).getByText("Choose a request to continue.").waitFor();
     await review(p).getByText("The request from Codex expired. The assistant can ask again.").waitFor();
     const left = review(p).getByRole("group", { name: "2 requests from Codex" });
+    const after = await numbered();
+    assert(after.length === 2 && after.every(label => before.includes(label)), "numbers stay the same when a request ends");
     assert.equal(await reject.count(), 0, "no request is chosen, so nothing can be rejected");
     assert.equal(await left.getByRole("radio", { checked: true }).count(), 0);
     assert(await left.getByRole("radio").first().evaluate(e => e === document.activeElement), "focus moves to the choice");
@@ -486,11 +491,11 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
   try {
     await fixture(p, () => {
       const f = window.pairFixture, verified = "a".repeat(64), expiresAt = new Date(Date.now() + 3600000).toISOString();
-      // Claude Code registered first; Codex is connected now.
+      // Codex registered first and is connected; Claude Code is offline.
       f.clients.push(
-        { id: "claude", label: "Claude Code", keyFingerprint: "e".repeat(58) + "cla003", clientKeyFingerprint: "b".repeat(64), connected: false, status: "disconnected", grant: null },
         { id: "codex-old", label: "Codex", keyFingerprint: "d".repeat(58) + "old001", clientKeyFingerprint: verified, connected: false, status: "disconnected", grant: null },
         { id: "codex-now", label: "Codex", keyFingerprint: "d".repeat(58) + "now002", clientKeyFingerprint: verified, connected: true, status: "paired", grant: null },
+        { id: "claude", label: "Claude Code", keyFingerprint: "e".repeat(58) + "cla003", clientKeyFingerprint: "b".repeat(64), connected: false, status: "disconnected", grant: null },
       );
       f.access["codex-now"] = [{ id: "grant-sales", clientId: "codex-now", sqlGrantId: "sql-sales", expiresAt, operations: ["list_objects", "execute_read_query"],
         scope: { connectionName: "Warehouse", database: "sales", engine: "postgresql", environment: "development", role: "reader" },
@@ -513,8 +518,8 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     const page = p.locator(".ai-integrations");
     for (const name of ["Pending requests", "Assistants · 2", "Active sessions · 1", "Database grants · 1", "Recent activity"])
       await page.getByRole("heading", { name, exact: true }).waitFor();
-    // Cards keep the order the assistants were first registered in, so a
-    // connection never moves a card under the pointer.
+    // Cards are ordered by name, not by connection, so a connection never
+    // moves a card under the pointer.
     const order = () => page.locator("article.ai-assistant h3").allInnerTexts();
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
     // Trust is not available yet, so nothing on the page mentions it.
@@ -537,10 +542,23 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await claude.getByRole("button", { name: "Pause access" }).waitFor();
     assert.deepEqual((await calls(p, "mcp_client_pause")).map(c => [c.clientId, c.paused]), [["claude", true], ["claude", false]]);
     await p.evaluate(() => { window.pairFixture.calls = []; });
-    // Connecting changes the status, not the position.
+    // The review's probe: the pointer rests on Claude Code's Pause access
+    // while Claude Code connects. The card stays, so the click pauses it.
+    const spot = await claude.getByRole("button", { name: "Pause access" }).boundingBox();
+
+    await p.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2);
     await fixture(p, () => { Object.assign(window.pairFixture.clients.find(c => c.id === "claude"), { connected: true, status: "paired" }); window.pairFixture.poll(); });
     await claude.getByText("Connected · 1 active session").waitFor();
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
+    const under = await p.evaluate(([x, y]) => { const e = document.elementFromPoint(x, y)?.closest("button");
+      return e ? [e.closest(".ai-assistant")?.querySelector("h3")?.textContent, e.textContent] : null; }, [spot.x + spot.width / 2, spot.y + spot.height / 2]);
+    assert.deepEqual(under, ["Claude Code", "Pause access"], "the pointer is still on the button it rested on");
+    await p.mouse.down(); await p.mouse.up();
+    await claude.getByRole("button", { name: "Resume access" }).waitFor();
+    assert.deepEqual((await calls(p, "mcp_client_pause")).map(c => [c.clientId, c.paused]), [["claude", true]], "only the card under the pointer");
+    await claude.getByRole("button", { name: "Resume access" }).click();
+    await claude.getByRole("button", { name: "Pause access" }).waitFor();
+    await p.evaluate(() => { window.pairFixture.calls = []; });
     await fixture(p, () => { Object.assign(window.pairFixture.clients.find(c => c.id === "claude"), { connected: false, status: "disconnected" }); window.pairFixture.poll(); });
     await claude.getByText("Offline · No active sessions").waitFor();
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
@@ -570,6 +588,18 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await codex.getByRole("button", { name: "Pause access" }).click();
     await codex.getByRole("button", { name: "Resume access" }).waitFor();
     assert.deepEqual(await calls(p, "mcp_client_pause"), [{ cmd: "mcp_client_pause", clientId: "codex-now", paused: true }]);
+    await codex.getByRole("button", { name: "Resume access" }).click();
+    await codex.getByRole("button", { name: "Pause access" }).waitFor();
+    // A button acts only if the host still reports the state it was drawn
+    // for: Codex was paused elsewhere just before the click.
+    await p.evaluate(() => { window.pairFixture.calls = []; });
+    await p.evaluate(() => {
+      window.pairFixture.paused["codex-now"] = true;
+      [...document.querySelectorAll(".ai-assistant")].find(card => card.querySelector("h3")?.textContent === "Codex")
+        .querySelectorAll("button").forEach(button => { if (button.textContent === "Pause access") button.click(); });
+    });
+    await page.getByText("Codex changed before your click. Nothing was paused. Check its status and try again.").waitFor();
+    assert.deepEqual(await calls(p, "mcp_client_pause"), [], "nothing is sent for a stale button");
     await codex.getByRole("button", { name: "Resume access" }).click();
     await codex.getByRole("button", { name: "Pause access" }).waitFor();
 

@@ -153,6 +153,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     await p.evaluate(()=>{window.mcpFixture.previewPath="/isolated/assistant/config.toml";});
     await action("Preview removal").click();
     await install.getByText("A comment written directly above the datastratum section may be removed with it.").waitFor();
+    await install.getByText("It is saved with permissions for your user only; other permissions, access lists and extended attributes on it are not kept.").waitFor();
     await action("Cancel").click();
     await p.evaluate(()=>{delete window.mcpFixture.previewPath;});
     await action("Preview install").click();
@@ -211,7 +212,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     await code.fill("000000"); await dialog.getByRole("button",{name:"Confirm pairing"}).click();
     await dialog.getByText(/2 attempts remain/).waitFor();
     await code.fill("024680");await p.keyboard.press("Enter"); await dialog.waitFor({state:"hidden"});
-    await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It can use only the database access you approve in AI integrations.").waitFor();
+    await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It has no database access until you grant it in AI integrations.").waitFor();
     assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="review").map(c=>c.requestId)),["agentB","agentA"]);
     await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h("Paired").waitFor();
     await assistantStatus.getByText("1 paired assistant", {exact:true}).waitFor();
