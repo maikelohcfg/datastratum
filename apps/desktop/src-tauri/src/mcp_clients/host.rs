@@ -201,12 +201,28 @@ impl<R: Runtime> Host<R> {
     }
 }
 
+/// Links for sessions of assistants trusted through the loopback endpoint (ADR 0027):
+/// each runs the bridge's handshake and session loop against this broker in process,
+/// admitted through `opened_trusted` with the family the endpoint verified.
+pub(crate) fn trusted_links<R: Runtime>(app: AppHandle<R>) -> crate::assistant_trust::Links {
+    let host = Arc::new(Host(app));
+    Arc::new(move |family: &str| {
+        datastratum_mcp_bridge::Link::trusted(host.clone(), family.to_owned())
+    })
+}
+
 #[async_trait::async_trait]
 impl<R: Runtime> Broker for Host<R> {
     fn opened(&self, peer: &Peer) -> std::result::Result<Pairing, Denial> {
         let state = self.0.state::<McpClients>();
         state
             .access(|r, now| r.opened(&state.clock, now, peer))
+            .map_err(|_| denied())
+    }
+    fn opened_trusted(&self, peer: &Peer, family: &str) -> std::result::Result<Pairing, Denial> {
+        self.0
+            .state::<McpClients>()
+            .access(|r, _| r.opened_trusted(peer, family))
             .map_err(|_| denied())
     }
     fn check_session(&self, session: &str) -> std::result::Result<(), Denial> {

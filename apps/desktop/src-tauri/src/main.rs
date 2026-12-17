@@ -381,9 +381,9 @@ fn main() {
                 // Starts the assistant endpoint only if the operator left it on.
                 let app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    app.state::<assistant_trust::AssistantTrust>()
-                        .launch()
-                        .await;
+                    let trust = app.state::<assistant_trust::AssistantTrust>();
+                    trust.link(mcp_clients::trusted_links(app.clone()));
+                    trust.launch().await;
                 });
             }
             Ok(())

@@ -252,7 +252,8 @@ impl Bridge {
                     return match client.request_pairing().await {
                         Ok(Ok(())) => {
                             *state = State::Pending;
-                            tokio::spawn(watch(self.state.clone(), client, label));
+                            let windows = !self.link.in_process();
+                            tokio::spawn(watch(self.state.clone(), client, label, windows));
                             Access::Pending
                         }
                         Ok(Err(code)) if code == "session_ended" => Access::Unavailable,
@@ -269,13 +270,21 @@ impl Bridge {
 }
 /// Own the desktop link while the request is pending. Show the code only when
 /// the desktop asks, and close the window at once on any outcome or disconnect.
-async fn watch(state: std::sync::Arc<Mutex<State>>, mut client: Client, label: String) {
+/// Inside the desktop no window is ever opened: it would start another process.
+async fn watch(
+    state: std::sync::Arc<Mutex<State>>,
+    mut client: Client,
+    label: String,
+    windows: bool,
+) {
     let mut window = None;
     let outcome = loop {
         match client.notice().await {
             Ok(Notice::Show(code)) => {
                 drop(window.take());
-                window = crate::window::open(code).await.ok();
+                if windows {
+                    window = crate::window::open(code).await.ok();
+                }
             }
             Ok(Notice::Hide) => drop(window.take()),
             other => break other,

@@ -155,6 +155,7 @@ These rules are binding. Stage 2b does not enable the endpoint in the desktop un
 | Token replay against another resource | Audience is the exact resource URL. No other tokens accepted. No token passthrough. | None identified. |
 | Refresh token theft | Rotation and reuse detection revoke the family. | A thief who presents a token within 30 seconds of its own replacement receives the same pair as the client; detection follows on the next divergence. A token stolen earlier than that revokes the family whenever it is presented. A token more than eight rotations old is unknown rather than reuse: it is refused but does not revoke the family. |
 | Session hijacking or cross-session results | Session ID bound to family; token on every request; responses only on the requesting POST; separate broker per session. | None identified. |
+| One-use result confirmed but not received | A result that may be released once (a row, an estimate, an editor handoff, a SQL result) is confirmed only after the endpoint reports that hyper took the whole response for the client's connection. A response whose request was dropped is never confirmed. | Weaker than STDIO, which confirms after the pipe write: a response handed to the connection can still be lost in the socket buffer, and the result is then confirmed but never read. |
 | Synced or committed configuration | Only the URL is written. | Port disclosure. |
 | Logs and URLs | No tokens in URLs. No secrets or query strings in logs. | The authorization code passes through the client's loopback redirect, as OAuth requires. |
 | Resource exhaustion | Connection, header, body, registration and pending-review limits. | A same-user process can still keep the endpoint busy. Another OS user cannot be served, but each of its connections costs a scan of the desktop user's processes and holds one of the 32 connection slots during it, so it can keep legitimate connections refused: availability only. |
@@ -199,13 +200,19 @@ Nothing is issued or rotated before its store write succeeds, and no revocation 
 
 Chosen by the architect on December 17, 2026. One tool layer serves both kinds of assistant. Trusted sessions run the bridge's MCP server inside the desktop, against the same broker, grants, reviews, limits, pause and audit as paired STDIO clients. Rejected: spawning the bridge binary for each trusted session with a per-family signing key (design B). It keeps a private key on disk and adds a second path to the same data.
 
-Status on branch `claude/mcp-trust-3a2381`: step 1 is done. Until step 6, the desktop refuses every trusted `initialize` with `broker_unavailable`.
+Status on branch `claude/mcp-trust-3a2381`, December 17, 2026:
+- Steps 1–4 and 6 are built.
+- Step 5 is built as the conservative first increment described under it.
+- Step 7 has the tests listed under it; Codex acceptance against the desktop host has not been run.
+
+The desktop refuses a trusted `initialize` with `broker_unavailable` only while the host has no link to the broker, as in its own unit tests.
 
 1. **Move** (`0b49507`, no behaviour change): the MCP server (`server.rs`, `server/receipt.rs`, `server/tools.rs`, `server/tools/catalog.rs`) and the pairing window (`window.rs`) move from the `datastratum-mcp` binary into the `datastratum-mcp-bridge` library. The binary calls `server::run` and `window::present`. The 19 STDIO tests in `crates/mcp-bridge/tests/stdio.rs` pass unmodified.
 2. **Desktop link seam** (bridge library):
    - The server reaches the desktop through a `Link` that yields a connected client socket. `Endpoint` is the STDIO link, connecting to the desktop's private socket.
    - A trusted link, Unix only, creates a socket pair. It runs the library's existing per-connection `handle` on the desktop end, with the desktop's `Broker`, and returns the other end. The signed handshake runs unchanged over the pair.
-   - `Peer` gains `family: Option<String>`. Only the trusted link sets it; the wire protocol cannot. `handle` takes it as an argument, and `serve` passes `None`.
+   - The family is an argument of the per-connection `handle`, not a `Peer` field. `serve` passes `None`; only the trusted link passes the family. The broker receives it through `Broker::opened_trusted(peer, family)`, whose default refuses, and the wire protocol cannot reach it.
+   - A link inside the desktop never opens the pairing window, because that would start the desktop executable again (`Link::in_process`).
 3. **In-process MCP session** (bridge library):
    - A session object runs the same `Bridge` handler over an in-process rmcp transport instead of STDIO. `open(initialize)` returns the initialize response.
    - `handle(message)` returns the response to a request, matched by JSON-RPC id. It returns nothing for notifications and responses. Server notifications are dropped, because ADR 0027 opens no server-to-client stream.
@@ -213,20 +220,37 @@ Status on branch `claude/mcp-trust-3a2381`: step 1 is done. Until step 6, the de
    - **Receipts.** The transport's `send` of a response that carries a delivery receipt completes only when the endpoint reports the HTTP response handed to the client connection. Until then, `receipt::Output` does not confirm the one-use grant. If the connection fails first, the grant is not confirmed, as with a failed STDIO flush. This is weaker than an OS pipe flush: the response may still sit in the HTTP server's write buffer when it is confirmed. State it in the threat table.
 4. **Endpoint crate:** `Broker::handle` returns the response together with a delivery signal. The crate wraps the body so the signal fires `true` when hyper has taken the whole body, and `false` if the body is dropped first.
 5. **Broker (`mcp_clients.rs`):**
-   - `opened()` admits a `Peer` with a family as the registry client `trusted:<family>`: status paired, connected, with no grant. Trust alone opens no database. `request_pairing` is refused for such a peer, so no code or window ever exists for a trusted session.
-   - Binding rules 1–4 above:
+   - Admission: a trusted session is a paired, connected registry client with no grant. Trust alone opens no database. `request_pairing` is refused for it (`session_ended`), so no code or window ever exists for a trusted session.
+   - Planned for remembered approvals of trusted assistants (binding rules 1–4 above):
      - Remembered approvals of a trusted assistant are keyed by the family ID.
      - They are forgotten in the same authority step that ends the family: revocation, reuse, expiry or port change. The desktop host calls the registry from `Broker::notify(FamilyEnded)` and before it reports a revocation durable.
      - Session-only trust never creates a remembered approval.
      - One live holder: a second session of the same family that would restore a remembered approval waits until the operator confirms which session holds it.
      - A dropped write is an uncertain outcome.
    - This replaces the current rule "Use one session for a remembered assistant" in `opened()` for trusted families only. Paired STDIO clients keep it.
-6. **Desktop host** (`assistant_trust/host.rs`): `TrustBroker` keeps one in-process session per endpoint session. `open` and `handle` forward to it, `closed` drops it, and every endpoint event is written to the paired audit (`store.event`).
+   - **Built first increment** (`Registry::opened_trusted`):
+     - Each trusted session is its own registry client, created with the audit event "Trusted assistant session opened": paired, connected, no grant.
+     - It has no verified client key, and any client key the assistant offers in the pairing extension is ignored. So it can hold neither a reconnect grant (`mcp_clients_grant` refuses reconnect without a key) nor a remembered approval (`verified_client_key` refuses).
+     - Every database approval of a trusted session is session-bound and ends with the session.
+     - Rules 1–3 hold because no remembered approval of a trusted assistant can exist. Offering one needs family-keyed registrations, the holder choice of rule 3 and forgetting from `FamilyEnded`. None of these is built.
+     - Several sessions of one family run as separate clients. When the registry is full, a disconnected client without grant or remembered approval is evicted, as for pairing.
+     - Rule 4: a trusted session ends through the same path as a STDIO client that exits. The endpoint drops the session, the link reaches end of file, and the broker's `close` retires grants and staged work.
+     - When the endpoint drops a request without ending the session, the bridge finishes the call. The response then fails to send, so its receipt is not confirmed. There is no separate test of rule 4 for trusted sessions yet.
+6. **Desktop host** (`assistant_trust/host.rs`): `TrustBroker` keeps one in-process session per endpoint session. `open` and `handle` forward to it, and `closed` drops it.
+   - `main.rs` hands the host `mcp_clients::trusted_links(app)` through `AssistantTrust::link` before `launch`.
+   - Not built: writing endpoint events (sign-in, trust revoked, token reuse) to the paired audit. Today they reach the operator through the trust view's outcomes only.
 7. **Tests:**
-   - The STDIO tests unchanged.
-   - The desktop end-to-end test extended: `tools/list`, `get_session_context` reports no grant, a database tool asks for access through the existing review, the grant works, and revoking the session or the trust retires the grant during a running call.
-   - One test per binding rule.
-   - Codex acceptance against the desktop host with the fixture database.
+   - Built:
+     - bridge `link::tests`: admission only through `opened_trusted`; refusal; close on drop.
+     - bridge `server::session::tests`: same tools; desktop reached only through the family; send only after delivery; an unwaited response is never delivered; malformed input.
+     - endpoint `body` and `a_response_reports_its_delivery_and_an_unsent_one_does_not`.
+     - desktop `mcp_clients::tests::trusted`.
+     - desktop `assistant_trust::host_tests::a_trusted_session_reaches_the_broker_with_no_grant`: sign-in, `initialize`, `tools/list`, `get_session_context` through the real registry; paired with no grant; revocation disconnects; 401 afterwards.
+   - Still planned:
+     - The STDIO tests unchanged (they pass at every step so far).
+     - The desktop end-to-end test extended: a database tool asks for access through the existing review, the grant works, and revoking the session or the trust retires the grant during a running call.
+     - One test per binding rule once remembered approvals are offered to trusted assistants.
+     - Codex acceptance against the desktop host with the fixture database.
 
 ## Verification for stage 2
 

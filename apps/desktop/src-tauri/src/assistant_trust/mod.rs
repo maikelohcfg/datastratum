@@ -11,4 +11,4 @@ pub(crate) mod store;
 mod tests;
 
 pub(crate) use commands::*;
-pub(crate) use host::AssistantTrust;
+pub(crate) use host::{AssistantTrust, Links};

@@ -28,7 +28,7 @@ pub(crate) use comparison::commands::*;
 pub(crate) use durable::*;
 #[cfg(all(test, feature = "fixtures"))]
 pub(crate) use host::hold_metadata;
-pub(crate) use host::start_mcp_host;
+pub(crate) use host::{start_mcp_host, trusted_links};
 pub(crate) use inbox::*;
 pub(crate) use policy::*;
 pub(crate) use queries::commands::*;
@@ -576,6 +576,67 @@ impl Registry {
         );
         Ok(Pairing::Unpaired)
     }
+    /// Admit one session of an assistant trusted through the loopback endpoint
+    /// (ADR 0027). The desktop's in-process link supplies `family`; nothing on the
+    /// wire can. Each session is its own client: paired, with no grant, so trust
+    /// alone opens no database, and no pairing request or code ever exists for it.
+    /// It has no verified client key, so it can hold neither a reconnect grant nor
+    /// a remembered approval: every approval ends with the session. A client key
+    /// the assistant offers is ignored.
+    fn opened_trusted(&mut self, peer: &Peer, family: &str) -> Result<Pairing> {
+        if family.len() != 32
+            || !family
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            || self.sessions.contains_key(&peer.session)
+            || self.unpaired.contains_key(&peer.session)
+            || self.pairs.values().any(|p| p.session == peer.session)
+        {
+            return Err(UNPAIRED.into());
+        }
+        if self.clients.len() >= MAX_CLIENTS {
+            let old = self
+                .clients
+                .iter()
+                .find(|(id, c)| !c.view.connected && c.grant.is_none() && !self.remembers(id))
+                .map(|(k, _)| k.clone())
+                .ok_or("Revoke an unused client before another assistant connects.")?;
+            self.clients.remove(&old);
+        }
+        let id = new_id();
+        self.store
+            .event(&id, "Trusted assistant session opened", 0)?;
+        let key_fingerprint = fingerprint(&peer.bridge_key);
+        self.peers.insert(
+            peer.session.clone(),
+            (peer.label.clone(), key_fingerprint.clone()),
+        );
+        self.sessions.insert(peer.session.clone(), id.clone());
+        self.clients.insert(
+            id.clone(),
+            Client {
+                key: None,
+                grant: None,
+                binding: None,
+                review: None,
+                reviewing: None,
+                view: McpClient {
+                    id,
+                    label: peer.label.clone(),
+                    key_fingerprint,
+                    client_key_fingerprint: None,
+                    connected: true,
+                    status: "paired".into(),
+                    grant: None,
+                    comparison: None,
+                    row_read: None,
+                    query: None,
+                    change: None,
+                },
+            },
+        );
+        Ok(Pairing::Resumed)
+    }
     /// Test stand-in for an operator who requests, reviews and reads a code.
     #[cfg(test)]
     fn test_code(&mut self, clock: &Clock, now: Now, session: &str) -> (String, String) {
@@ -941,6 +1002,12 @@ impl McpClients {
         })
         .ok()
         .flatten()
+    }
+    /// The registry's clients, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn listed_clients(&self) -> Vec<McpClient> {
+        self.access(|r, _| Ok(r.clients.values().map(|c| c.view.clone()).collect()))
+            .unwrap_or_default()
     }
     fn access<T>(&self, f: impl FnOnce(&mut Registry, Now) -> Result<T>) -> Result<T> {
         let mut inner = self.inner.lock().map_err(|_| store::PRIVATE)?;

@@ -38,8 +38,13 @@ const FAILED: &str = "Assistant sign-in could not start. Pairing with a code sti
 const IMPOSTOR: &str = "An assistant set up for this port may be talking to another program. Stop assistants that use DataStratum.";
 const NOT_DURABLE: &str = "Revoked for now, but DataStratum could not save the revocation. Keep DataStratum open until it is removed, or it may return after a restart.";
 const STORE_UNREADABLE: &str = "DataStratum could not read the saved assistant sign-ins, so none is trusted. Pairing with a code still works.";
-/// Until trusted sessions reach the database broker, every session is refused.
+/// Refusal while the desktop has not connected trusted sessions to its database broker.
 const NOT_CONNECTED: &str = "broker_unavailable";
+
+/// Opens the desktop link for one trusted family: the same broker, grants, reviews,
+/// limits, pause and audit as a paired STDIO session.
+pub(crate) type Links =
+    Arc<dyn Fn(&str) -> std::io::Result<datastratum_mcp_bridge::Link> + Send + Sync>;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -108,22 +113,65 @@ impl Outcomes {
     }
 }
 
-/// The desktop side of each verified session. Trust alone opens no database: until
-/// trusted sessions are connected to the database broker, every session is refused.
+/// The desktop side of each verified session: the bridge's MCP server, run in process
+/// for that session and reaching the database broker only through its family's link.
+/// Trust alone opens no database: the broker admits the session with no grant.
 struct TrustBroker {
     outcomes: Arc<Outcomes>,
+    links: Option<Links>,
+    sessions: Mutex<HashMap<String, Arc<datastratum_mcp_bridge::server::Session>>>,
+}
+impl TrustBroker {
+    fn new(outcomes: Arc<Outcomes>, links: Option<Links>) -> Self {
+        Self {
+            outcomes,
+            links,
+            sessions: Mutex::default(),
+        }
+    }
+    fn session(&self, id: &str) -> Option<Arc<datastratum_mcp_bridge::server::Session>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
 }
 #[async_trait::async_trait]
 impl Broker for TrustBroker {
-    async fn open(&self, session: &SessionInfo, _initialize: &str) -> Result<String, Refusal> {
+    async fn open(&self, session: &SessionInfo, initialize: &str) -> Result<String, Refusal> {
         self.outcomes
             .remember(&session.family, &session.client_name);
-        Err(Refusal::new(NOT_CONNECTED))
+        let links = self.links.as_ref().ok_or(Refusal::new(NOT_CONNECTED))?;
+        let link = links(&session.family).map_err(|_| Refusal::new(NOT_CONNECTED))?;
+        let mcp = Arc::new(datastratum_mcp_bridge::server::Session::start(link));
+        let reply = mcp
+            .handle(initialize)
+            .await
+            .ok_or(Refusal::new(NOT_CONNECTED))?;
+        // An initialize result carries no receipt; the endpoint sends it with the
+        // session ID or ends the session.
+        let _ = reply.delivered.send(true);
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session.id.clone(), mcp);
+        Ok(reply.body)
     }
-    async fn handle(&self, _session: &SessionInfo, _message: &str) -> Option<Answer> {
-        None
+    async fn handle(&self, session: &SessionInfo, message: &str) -> Option<Answer> {
+        let reply = self.session(&session.id)?.handle(message).await?;
+        Some(Answer {
+            body: reply.body,
+            delivered: Some(reply.delivered),
+        })
     }
     fn closed(&self, session: &SessionInfo, reason: Ended) {
+        // Ends the in-process server and its desktop link: the broker retires the
+        // session's grants and running work, as when a STDIO client exits.
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&session.id);
         self.outcomes
             .remember(&session.family, &session.client_name);
         let reason = match reason {
@@ -175,6 +223,7 @@ struct Inner {
 
 pub(crate) struct AssistantTrust {
     private: PathBuf,
+    links: std::sync::OnceLock<Links>,
     inner: tokio::sync::Mutex<Inner>,
     outcomes: Arc<Outcomes>,
 }
@@ -231,6 +280,7 @@ impl AssistantTrust {
     pub fn new(private: PathBuf) -> Self {
         Self {
             private,
+            links: std::sync::OnceLock::new(),
             inner: tokio::sync::Mutex::new(Inner {
                 store: None,
                 store_error: None,
@@ -251,6 +301,11 @@ impl AssistantTrust {
 
     /// At launch: open stored trust if the endpoint was ever enabled, and start the
     /// endpoint if the operator left it on.
+    /// Connect trusted sessions to the database broker. Set once, before `launch`;
+    /// without it every trusted session is refused with `broker_unavailable`.
+    pub fn link(&self, links: Links) {
+        let _ = self.links.set(links);
+    }
     pub async fn launch(&self) {
         let mut inner = self.inner.lock().await;
         let directory = self.directory();
@@ -333,9 +388,10 @@ impl AssistantTrust {
                     }
                 },
             };
-            let broker = Arc::new(TrustBroker {
-                outcomes: self.outcomes.clone(),
-            });
+            let broker = Arc::new(TrustBroker::new(
+                self.outcomes.clone(),
+                self.links.get().cloned(),
+            ));
             let store: Arc<dyn Store> = store.clone();
             match endpoint::start(Options::new(port), broker, store).await {
                 Ok(running) => {
@@ -678,9 +734,7 @@ mod broker_tests {
 
     #[tokio::test]
     async fn a_trusted_session_opens_nothing_until_the_broker_is_connected() {
-        let broker = TrustBroker {
-            outcomes: Arc::default(),
-        };
+        let broker = TrustBroker::new(Arc::default(), None);
         let session = SessionInfo {
             id: "s".into(),
             family: "f".into(),

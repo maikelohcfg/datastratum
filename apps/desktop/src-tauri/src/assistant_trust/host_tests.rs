@@ -331,3 +331,158 @@ async fn the_operator_signs_in_an_assistant_with_the_typed_code() {
     assert!(host.state().await.trusts.is_empty());
     host.shutdown().await;
 }
+
+/// Register, show the sign-in page, approve with the shown code and fetch the tokens.
+/// Returns the access token.
+async fn sign_in(host: &AssistantTrust, port: u16) -> String {
+    use datastratum_core::McpAssistantTrust;
+    let resource = format!("http://127.0.0.1:{port}/mcp");
+    let registration = format!(
+        r#"{{"client_name":"Codex","redirect_uris":["{REDIRECT}"],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"application_type":"native"}}"#
+    );
+    let json = [("Content-Type", "application/json")];
+    let (_, _, body) = http(port, "POST", "/register", &json, &registration).await;
+    let client = field(&body, "\"client_id\":\"", '"');
+    let authorize = format!(
+        "/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={CHALLENGE}&code_challenge_method=S256&state=st-1&scope=mcp&resource={}",
+        enc(&client),
+        enc(REDIRECT),
+        enc(&resource)
+    );
+    let (_, _, page) = http(port, "GET", &authorize, &[], "").await;
+    let shown: String = field(&field(&page, "letter-spacing", '<'), ">", '<')
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let login = host.state().await.logins[0].id.clone();
+    host.approve(&login, &shown, McpAssistantTrust::UntilRevoked)
+        .await;
+    let (_, head, _) = http(
+        port,
+        "GET",
+        &format!("/authorize/status?login={login}"),
+        &[],
+        "",
+    )
+    .await;
+    let code = field(&head, "code=", '&');
+    let form = format!(
+        "grant_type=authorization_code&code={code}&code_verifier={VERIFIER}&client_id={}&redirect_uri={}&resource={}",
+        enc(&client),
+        enc(REDIRECT),
+        enc(&resource)
+    );
+    let (status, _, tokens) = http(
+        port,
+        "POST",
+        "/token",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &form,
+    )
+    .await;
+    assert_eq!(status, 200, "{tokens}");
+    field(&tokens, "\"access_token\":\"", '"')
+}
+
+/// A trusted session runs the bridge's MCP server in the desktop against the real
+/// client registry: it is admitted as a paired client with no grant, lists the same
+/// tools, asks the broker for its context, and ends when the operator revokes trust.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_session_reaches_the_broker_with_no_grant() {
+    use crate::mcp_clients::{McpClients, trusted_links};
+    use tauri::Manager;
+    let dir = tempfile::tempdir().unwrap();
+    let app = tauri::test::mock_builder()
+        .manage(crate::workspaces::Workspaces::single(
+            crate::Workbench::new(None),
+        ))
+        .manage(McpClients::new(dir.path().join("clients")))
+        .build(crate::desktop_context())
+        .unwrap();
+    let host = AssistantTrust::new(dir.path().join("private"));
+    host.link(trusted_links(app.handle().clone()));
+    host.launch().await;
+    let port = host.set_enabled(true).await.port.unwrap();
+    let access = sign_in(&host, port).await;
+    let bearer = format!("Bearer {access}");
+    let post = |session: Option<String>, body: &'static str| {
+        let bearer = bearer.clone();
+        async move {
+            let mut headers = vec![
+                ("Authorization", bearer.clone()),
+                ("Content-Type", "application/json".to_owned()),
+                ("Accept", "application/json, text/event-stream".to_owned()),
+                ("MCP-Protocol-Version", "2025-06-18".to_owned()),
+            ];
+            if let Some(s) = session {
+                headers.push(("Mcp-Session-Id", s));
+            }
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            http(port, "POST", "/mcp", &headers, body).await
+        }
+    };
+    let (status, head, body) = post(
+        None,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex","version":"1"}}}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("datastratum-mcp"), "{body}");
+    let session = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("mcp-session-id")
+                .then(|| v.trim().to_owned())
+        })
+        .unwrap();
+    let (status, _, _) = post(
+        Some(session.clone()),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    )
+    .await;
+    assert_eq!(status, 202);
+    let (status, _, tools) = post(
+        Some(session.clone()),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(tools.contains("get_session_context"), "{tools}");
+    let (status, _, context) = post(
+        Some(session.clone()),
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_session_context","arguments":{}}}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{context}");
+    assert!(context.contains("\"id\":3"), "{context}");
+
+    // Admitted as a paired client with no grant: trust alone opens no database.
+    let clients = app.state::<McpClients>();
+    let listed = clients.listed_clients();
+    assert_eq!(listed.len(), 1, "{context}");
+    assert_eq!(listed[0].status, "paired");
+    assert!(listed[0].connected && listed[0].grant.is_none());
+    assert_eq!(host.state().await.trusts[0].sessions.len(), 1);
+
+    // Revoking the trust ends the session and its desktop link.
+    let trust = host.state().await.trusts[0].id.clone();
+    host.revoke_trust(&trust).await.unwrap();
+    let mut connected = true;
+    for _ in 0..200 {
+        connected = clients.listed_clients().iter().any(|c| c.connected);
+        if !connected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!connected);
+    let (status, _, _) = post(
+        Some(session),
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#,
+    )
+    .await;
+    assert_eq!(status, 401);
+    host.shutdown().await;
+}

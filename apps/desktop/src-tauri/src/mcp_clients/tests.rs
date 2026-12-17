@@ -1,5 +1,6 @@
 use super::*;
 mod remembered;
+mod trusted;
 
 fn peer(n: u8, independent: Option<u8>) -> Peer {
     Peer {

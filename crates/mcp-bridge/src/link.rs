@@ -23,6 +23,10 @@ impl From<Endpoint> for Link {
 }
 
 impl Link {
+    /// True for a link run inside the desktop, which must never open a window.
+    pub(crate) fn in_process(&self) -> bool {
+        !matches!(self.0, Kind::Socket(_))
+    }
     pub(crate) async fn connect(&self) -> io::Result<ClientSocket> {
         match &self.0 {
             Kind::Socket(endpoint) => endpoint.connect().await,
