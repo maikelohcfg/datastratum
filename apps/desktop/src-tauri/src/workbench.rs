@@ -530,14 +530,15 @@ impl Workbench {
         let State::Connected(c) = &mut *state else {
             return Err("Open a saved PostgreSQL database to back it up.".into());
         };
-        let EditorSource::Saved(profiles, ..) = &c.editors.source else {
-            return Err("Reopen the database through its saved PostgreSQL profile.".into());
+        let saved = match &c.editors.source {
+            EditorSource::Saved(profiles, ..) => Some(profiles),
+            EditorSource::Launcher(_) => None,
         };
-        if c.metadata.session_id() != session
-            || c.metadata.transaction_status() == TransactionStatus::Unknown
-        {
-            return Err("Reopen the database through its saved PostgreSQL profile.".into());
-        }
+        let profiles = saved_backup_source(
+            saved,
+            c.metadata.session_id() == session,
+            c.metadata.transaction_status(),
+        )?;
         let origin = c
             .metadata
             .backup_origin()
@@ -1020,6 +1021,44 @@ async fn server_identity(native: &mut Session) -> Result<(String, String, String
         .await
         .map_err(|e| e.to_string())?;
     identity.ok_or_else(|| "The database did not identify its current session.".into())
+}
+
+/// A backup reads through the saved profile's own catalog session. A launcher
+/// connection, a different session or one whose transaction state is unknown is refused.
+fn saved_backup_source<T>(
+    saved: Option<T>,
+    same_session: bool,
+    status: TransactionStatus,
+) -> Result<T, String> {
+    match saved {
+        Some(source) if same_session && status != TransactionStatus::Unknown => Ok(source),
+        _ => Err("Reopen the database through its saved PostgreSQL profile.".into()),
+    }
+}
+
+#[cfg(test)]
+mod backup_source_tests {
+    use super::{TransactionStatus, saved_backup_source};
+
+    const REFUSAL: &str = "Reopen the database through its saved PostgreSQL profile.";
+
+    #[test]
+    fn backup_needs_the_saved_profile_session() {
+        assert_eq!(
+            saved_backup_source(Some("saved"), true, TransactionStatus::Idle),
+            Ok("saved")
+        );
+        for (saved, same_session, status) in [
+            (None, true, TransactionStatus::Idle),
+            (Some("saved"), false, TransactionStatus::Idle),
+            (Some("saved"), true, TransactionStatus::Unknown),
+        ] {
+            assert_eq!(
+                saved_backup_source(saved, same_session, status),
+                Err(REFUSAL.to_string())
+            );
+        }
+    }
 }
 
 #[cfg(all(test, feature = "fixtures"))]
