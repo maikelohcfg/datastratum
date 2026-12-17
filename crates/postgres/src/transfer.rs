@@ -110,7 +110,11 @@ async fn describe(
         ("notes", "text", false),
         ("phone", "text", false),
     ];
-    let cols=client.query("SELECT attname::text, format_type(atttypid,atttypmod), attnotnull,
+    // PostgreSQL 18 sets attnotnull for a NOT VALID NOT NULL constraint too,
+    // while earlier rows can still hold NULL. Only a validated one counts.
+    let cols=client.query("SELECT attname::text, format_type(atttypid,atttypmod),
+        attnotnull AND NOT EXISTS(SELECT FROM pg_constraint nn WHERE nn.conrelid=attrelid
+          AND nn.contype='n' AND nn.conkey[1]=attnum AND NOT nn.convalidated),
         has_column_privilege(attrelid,attnum,'SELECT'),
         encode(sha256(convert_to(jsonb_build_array(attnum,attcollation,attidentity,attgenerated,
           (SELECT pg_get_expr(adbin,adrelid) FROM pg_attrdef WHERE adrelid=attrelid AND adnum=attnum))::text,'UTF8')),'hex')

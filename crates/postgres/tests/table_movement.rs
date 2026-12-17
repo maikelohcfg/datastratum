@@ -168,3 +168,57 @@ async fn roles_that_may_not_read_the_system_identifier_get_a_marked_identity() {
     })
     .await;
 }
+
+/// PostgreSQL 18 sets attnotnull for a NOT VALID NOT NULL constraint although
+/// earlier rows can still be NULL. The customer transfer must refuse such a
+/// source instead of failing on a NULL part way. Older servers have no such
+/// constraint and refuse the nullable column directly.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture; run on 16 and on 18"]
+async fn customer_transfer_refuses_unvalidated_not_null_columns() {
+    with_schema(|schema| async move {
+        let mut owner = session().await;
+        let version = match &rows(&mut owner, "SHOW server_version_num").await[0][0] {
+            datastratum_core::Value::Text(text) => text.parse::<u32>().unwrap(),
+            other => panic!("server version {other:?}"),
+        };
+        for table in ["checked", "unchecked"] {
+            let name = if table == "checked" { "TEXT NOT NULL" } else { "TEXT" };
+            rows(&mut owner, &format!(
+                "CREATE TABLE {schema}.{table} (id BIGINT PRIMARY KEY, name {name}, email TEXT NOT NULL UNIQUE,
+                   credit_limit NUMERIC(24,8) NOT NULL, joined_at TIMESTAMPTZ NOT NULL, notes TEXT, phone TEXT)"
+            )).await;
+        }
+        rows(&mut owner, &format!(
+            "INSERT INTO {schema}.unchecked VALUES (1,NULL,'a@example.test',1,'2026-01-01Z',NULL,NULL)"
+        )).await;
+        if version >= 180000 {
+            rows(&mut owner, &format!(
+                "ALTER TABLE {schema}.unchecked ADD CONSTRAINT name_present NOT NULL name NOT VALID"
+            )).await;
+        }
+        for (table, accepted) in [("checked", true), ("unchecked", false)] {
+            let oid = match &rows(
+                &mut owner,
+                &format!("SELECT '{schema}.{table}'::regclass::oid::text"),
+            )
+            .await[0][0]
+            {
+                datastratum_core::Value::Text(text) => text.parse::<u32>().unwrap(),
+                other => panic!("oid {other:?}"),
+            };
+            let mut reader = session().await;
+            let result = datastratum_postgres::transfer::begin(&mut reader, &schema, table, oid).await;
+            match (accepted, result) {
+                (true, Ok(_)) => (),
+                (false, Err(error)) => assert!(
+                    error.message.contains("column definitions"),
+                    "{}", error.message
+                ),
+                (_, Ok(_)) => panic!("{table} was accepted"),
+                (_, Err(error)) => panic!("{table}: {}", error.message),
+            }
+        }
+    })
+    .await;
+}
