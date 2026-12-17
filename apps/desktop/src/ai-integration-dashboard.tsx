@@ -1,11 +1,10 @@
-import {useState} from "react";
 import type {McpAssistantRequest, McpAssistantSummary, McpClient, McpClientsState, McpInbox} from "../../../packages/contracts/src/index";
 import {text} from "./mcp-grant-review";
 import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
 import {clock} from "./ai-pairing-requests";
-import {ActiveSessions, AssistantCard, DatabaseGrants, assistantsFrom, type Assistant} from "./ai-assistants";
+import {ActiveSessions, AssistantCard, DatabaseGrants, RecentActivity, assistantsFrom, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
   execute_read_query:"Run a read-only query", explain_query:"Explain a query plan", list_objects:"List database objects",
@@ -62,7 +61,6 @@ export function PairingList({state,busy,pair}:Pick<Props,"state"|"busy"|"pair">)
 }
 
 export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,reviewRequest,pause,forget}:Props) {
-  const [allActivity,setAllActivity]=useState(false);
   const summaries=new Map(inbox?.clients.map(s=>[s.clientId,s]));
   const waiting=state.clients.filter(c=>paired(c) && (c.change?.phase==="review" || summaries.get(c.id)?.pendingSql || summaries.get(c.id)?.requests.some(r=>!r.automatic)));
   const assistants=assistantsFrom(state,inbox);
@@ -107,11 +105,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
     </div>
     <aside className="ai-stack">
       <DatabaseGrants assistants={assistants} busy={busy} manage={manage}/>
-      <section className="mcp-card"><header><h2>Recent activity</h2></header><div className="mcp-section">
-        {state.activity.length ? <ol className="ai-events">{(allActivity ? [...state.activity] : state.activity.slice(-5)).reverse().map((entry,i)=><li key={i}>{text(entry)}</li>)}</ol>
-          : <p>No activity recorded yet.</p>}
-        {state.activity.length>5 && <button type="button" aria-expanded={allActivity} onClick={()=>setAllActivity(!allActivity)}>{allActivity ? "Show latest five" : "Show all activity ("+state.activity.length+")"}</button>}
-      </div></section>
+      <RecentActivity state={state} inbox={inbox}/>
       <section className="ai-guide"><Icon name="database"/><h2>What can I share?</h2>
         <p>Choose Manage permissions beside an assistant to grant access, copy a prompt for an available task or revoke access.</p>
         <p>Pairing alone grants no database access. Your assistant may send shared data to its provider or retain it.</p>

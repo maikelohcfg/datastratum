@@ -117,6 +117,59 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
   </article>;
 }
 
+// The host records each event as one line:
+// "<UTC time> · Client <id prefix> · <what happened>[ · Grant <id prefix> · …]".
+// Name the assistant and the database it concerns, and show when. A line in
+// another form is shown as it is.
+const eventLine = /^(\S+) · Client (\S+) · (.+?)(?: · (.*))?$/;
+type ActivityEntry = { what: string; who?: string; where?: string; details: string[]; at?: string; raw?: string };
+
+export function activityEntries(state: McpClientsState, inbox?: McpInbox): ActivityEntry[] {
+  const labels = new Map<string, string>();
+  for (const c of state.clients) labels.set(c.id, c.label);
+  for (const s of inbox?.clients ?? []) labels.set(s.clientId, s.clientLabel);
+  const grants = (inbox?.clients ?? []).flatMap(s => s.access);
+  const unique = <T,>(items: T[]) => items.length === 1 ? items[0] : undefined;
+  return state.activity.map(line => {
+    const m = eventLine.exec(line);
+    if (!m) return { what: text(line), details: [], raw: line };
+    const [, time, client, what, rest = ""] = m;
+    const who = unique([...labels].filter(([id]) => id.startsWith(client)).map(([, label]) => label));
+    const parts = rest ? rest.split(" · ") : [];
+    const grantId = parts.find(p => p.startsWith("Grant "))?.slice(6);
+    const grant = grantId ? unique(grants.filter(g => g.id.startsWith(grantId))) : undefined;
+    const details = parts.filter(p => /^\d+ (column\(s\)|row\(s\)|bytes)$/.test(p))
+      .map(p => p.replace("column(s)", Number.parseInt(p) === 1 ? "column" : "columns").replace("row(s)", Number.parseInt(p) === 1 ? "row" : "rows"));
+    return {
+      what: text(what), details,
+      who: who ? text(who) : "Client " + text(client),
+      where: grant ? text(grant.scope.connectionName) + " / " + text(grant.scope.database) : undefined,
+      at: Number.isFinite(Date.parse(time)) ? time : undefined,
+    };
+  });
+}
+
+function when(at: string) {
+  const date = new Date(at), today = new Date().toDateString() === date.toDateString();
+  return today ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+export function RecentActivity({ state, inbox }: { state: McpClientsState; inbox?: McpInbox }) {
+  const [all, setAll] = useState(false);
+  const entries = activityEntries(state, inbox);
+  const shown = (all ? entries : entries.slice(-5)).reverse();
+  return <section className="mcp-card"><header><h2>Recent activity</h2></header><div className="mcp-section">
+    {entries.length ? <ol className="ai-events">{shown.map((e, i) => <li key={i}>
+      {e.raw !== undefined ? e.what : <>
+        <span className="ai-event-head"><strong>{e.what}</strong>{e.at && <time dateTime={e.at}>{when(e.at)}</time>}</span>
+        <small><bdi>{e.who}</bdi>{e.where && <> · <bdi>{e.where}</bdi></>}{e.details.map(d => " · " + d).join("")}</small>
+      </>}
+    </li>)}</ol> : <p>No activity recorded yet.</p>}
+    {entries.length > 5 && <button type="button" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show latest five" : "Show all activity (" + entries.length + ")"}</button>}
+  </div></section>;
+}
+
 export function DatabaseGrants({ assistants, busy, manage }: { assistants: Assistant[]; busy: boolean; manage: (id: string) => void }) {
   const rows = assistants.flatMap(a => a.grants.map(g => ({ a, g, summary: a.summaries.find(s => s.clientId === g.clientId) })));
   return <section className="mcp-card" aria-labelledby="ai-grants-heading">

@@ -391,7 +391,11 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
         scope: { connectionName: "Warehouse", database: "sales", engine: "postgresql", environment: "development", role: "reader" },
         options: { capabilities: ["schema", "sql"], objects: null, automaticRelease: false, minutes: 60 } }];
       f.sql["codex-now"] = [{ id: "sql-sales", clientId: "codex-now", expiresAt, status: "active", automaticRelease: false }];
-      f.activity.push("assistant paired", "database access granted");
+      // Activity lines as the host writes them, with id prefixes only.
+      const at = new Date(Date.now() - 120000).toISOString();
+      f.activity.push(at + " · Client codex-no · Pairing confirmed",
+        at + " · Client codex-no · Reviewed catalog discovery approved · Grant grant-sa · Profile warehous r1 · 3 column(s)",
+        "registration revoked");
       f.request("p1", "Cursor");
     });
     await p.getByRole("button", { name: "AI integrations", exact: true }).first().click();
@@ -410,6 +414,13 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await claude.getByText("Offline · No active sessions").waitFor();
     assert.equal(await claude.getByRole("button", { name: "Pause access" }).count(), 0, "an offline assistant has nothing to pause");
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
+    // Recent activity names the assistant, the database and the time.
+    const events = page.locator(".ai-events > li");
+    assert.equal(await events.count(), 3);
+    assert.equal(await events.nth(0).innerText(), "registration revoked", "a line in another form is shown as it is");
+    assert.match(await events.nth(1).innerText(), /^Reviewed catalog discovery approved\s+.*\d{1,2}:\d{2}.*\nCodex · Warehouse \/ sales · 3 columns$/);
+    assert.match(await events.nth(2).innerText(), /^Pairing confirmed\s+.*\d{1,2}:\d{2}.*\nCodex$/);
+    assert(await events.nth(2).locator("time[datetime]").count() === 1);
 
     const sessions = codex.getByRole("list", { name: "Sessions" });
     assert(await sessions.isHidden());
