@@ -1,4 +1,4 @@
-use datastratum_mcp_bridge::{MAX_PAGE, MAX_SQL_TEXT};
+use crate::{MAX_PAGE, MAX_SQL_TEXT};
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 

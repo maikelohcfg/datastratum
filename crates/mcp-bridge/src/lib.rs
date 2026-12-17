@@ -4,6 +4,8 @@ mod client;
 mod crypto;
 mod delivery;
 mod local;
+pub mod server;
+pub mod window;
 mod wire;
 
 use async_trait::async_trait;

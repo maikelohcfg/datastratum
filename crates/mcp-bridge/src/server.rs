@@ -1,4 +1,4 @@
-use datastratum_mcp_bridge::{Challenge, Client, Endpoint, Notice, Pairing};
+use crate::{Challenge, Client, Endpoint, Notice, Pairing};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -468,7 +468,8 @@ impl ServerHandler for Bridge {
 mod receipt;
 mod tools;
 
-pub(crate) async fn run(endpoint: Endpoint) -> i32 {
+/// Serve one MCP client over STDIO for the life of this process.
+pub async fn run(endpoint: Endpoint) -> i32 {
     let state = std::sync::Arc::new(Mutex::new(State::New));
     let bridge = Bridge {
         endpoint,
