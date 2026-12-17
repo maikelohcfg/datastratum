@@ -1,7 +1,9 @@
 //! Resolve the scope of a close on the native side. A renderer can mark only
 //! its own window. Only an application exit request can ask to quit all windows.
-//! If the page never confirms that it is showing the question, because it is
-//! frozen or has crashed, a later close or quit request asks natively instead.
+//! Each window has its own close question, and a quit has one of its own, so
+//! closing one window never shows or answers another window's question.
+//! If the page does not confirm that it shows a question within a few seconds,
+//! because it is frozen or has crashed, DataStratum asks natively instead.
 use super::{WorkbenchWindows, close_alert, require_window};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -9,8 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 use uuid::Uuid;
 
 const STALE: &str = "Work changed in an open window. Keep editing and try closing again.";
-/// How long a page has to confirm the close question before a repeated
-/// request asks natively.
+/// How long a page has to confirm the close question before DataStratum asks
+/// natively.
 const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -52,7 +54,8 @@ enum Request {
 #[derive(Default)]
 pub(super) struct Unfinished {
     owners: BTreeSet<String>,
-    review: Option<Review>,
+    /// At most one question per window close, plus at most one for quitting.
+    reviews: Vec<Review>,
 }
 
 impl Unfinished {
@@ -63,7 +66,7 @@ impl Unfinished {
             self.owners.remove(label)
         };
         if changed {
-            self.review.take_if(|r| r.quit || r.owner == label);
+            self.reviews.retain(|r| !r.quit && r.owner != label);
         }
     }
 
@@ -72,7 +75,13 @@ impl Unfinished {
     }
 
     pub(super) fn revoke_approval(&mut self) {
-        self.review.take_if(|r| r.approved);
+        self.reviews.retain(|r| !r.approved);
+    }
+
+    fn find(&mut self, owner: &str, ticket: Uuid) -> Option<usize> {
+        self.reviews
+            .iter()
+            .position(|r| r.owner == owner && r.ticket == ticket && !r.approved)
     }
 
     fn request(&mut self, window: Option<&str>, now: Instant) -> Request {
@@ -86,22 +95,32 @@ impl Unfinished {
         };
         // Repeated OS requests must not stack dialogs or turn a one-window
         // decision into an application exit. A scheduled job can delay closing.
-        if let Some(review) = &mut self.review {
-            if !review.approved {
+        let quit = window.is_none();
+        let scope = self
+            .reviews
+            .iter()
+            .position(|r| r.quit == quit && (quit || r.owner == owner));
+        if let Some(index) = scope {
+            let review = &mut self.reviews[index];
+            if review.approved {
+                if review.owner == owner {
+                    return Request::Pass;
+                }
+                self.reviews.remove(index);
+            } else {
                 if review.native {
                     return Request::Wait;
                 }
-                // Measure from the first request, so a page that never
-                // answers still gets its native question on a later one.
-                let unanswered = now.saturating_duration_since(review.asked) >= ANSWER_WAIT;
-                if !review.acknowledged && unanswered {
+                if review.acknowledged {
+                    // A page can stop listening after it confirmed, so every
+                    // re-sent question needs a fresh confirmation.
+                    review.acknowledged = false;
+                    review.asked = now;
+                } else if now.saturating_duration_since(review.asked) >= ANSWER_WAIT {
                     review.native = true;
                     return Request::Native(review.clone());
                 }
                 return Request::Page(review.clone());
-            }
-            if review.quit == window.is_none() && review.owner == owner {
-                return Request::Pass;
             }
         }
         let review = Review {
@@ -118,27 +137,28 @@ impl Unfinished {
             acknowledged: false,
             native: false,
         };
-        self.review = Some(review.clone());
+        self.reviews.push(review.clone());
         Request::Page(review)
+    }
+
+    /// The question the page has not confirmed in time, to ask natively once.
+    fn overdue(&mut self, ticket: Uuid, asked: Instant) -> Option<Review> {
+        let review = self.reviews.iter_mut().find(|r| {
+            r.ticket == ticket && r.asked == asked && !r.approved && !r.acknowledged && !r.native
+        })?;
+        review.native = true;
+        Some(review.clone())
     }
 
     /// The page shows the question. Only the window that was asked counts.
     fn acknowledge(&mut self, owner: &str, ticket: Uuid) {
-        if let Some(review) = self
-            .review
-            .as_mut()
-            .filter(|r| r.owner == owner && r.ticket == ticket && !r.approved)
-        {
-            review.acknowledged = true;
+        if let Some(index) = self.find(owner, ticket) {
+            self.reviews[index].acknowledged = true;
         }
     }
 
     fn decide(&mut self, owner: &str, ticket: Uuid, discard: bool) -> Result<Decision, String> {
-        let Some(review) = self
-            .review
-            .as_mut()
-            .filter(|r| r.owner == owner && r.ticket == ticket && !r.approved)
-        else {
+        let Some(index) = self.find(owner, ticket) else {
             return if discard {
                 Err(STALE.into())
             } else {
@@ -146,9 +166,10 @@ impl Unfinished {
             };
         };
         if !discard {
-            self.review = None;
+            self.reviews.remove(index);
             return Ok(Decision::Keep);
         }
+        let review = &mut self.reviews[index];
         review.native = false;
         review.approved = true;
         Ok(if review.quit {
@@ -193,10 +214,31 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
     if !window.is_focused().unwrap_or(false) {
         let _ = window.set_focus();
     }
-    if !native {
-        let _ = app.emit_to(review.owner.as_str(), "workbench-close-review", &review);
+    if native {
+        ask_natively(window, review);
         return true;
     }
+    let _ = app.emit_to(review.owner.as_str(), "workbench-close-review", &review);
+    // Ask natively without another click if the page does not confirm in time.
+    let (app, ticket, asked) = (app.clone(), review.ticket, review.asked);
+    std::thread::spawn(move || {
+        std::thread::sleep(ANSWER_WAIT);
+        let windows = app.state::<WorkbenchWindows>();
+        let due = windows
+            .changes
+            .lock()
+            .expect("window changes")
+            .overdue(ticket, asked);
+        if let Some(review) = due
+            && let Some(window) = app.get_webview_window(&review.owner)
+        {
+            ask_natively(window, review);
+        }
+    });
+    true
+}
+
+fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
     let scope = match (review.quit, review.windows) {
         (false, _) => "this window".to_owned(),
         (true, 1) => "one window".to_owned(),
@@ -237,7 +279,6 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
             }
         }),
     );
-    true
 }
 
 #[tauri::command]
@@ -314,7 +355,7 @@ mod tests {
         assert!(page(&mut state, Some("one")).is_none());
         let prompt = page(&mut state, Some("two")).unwrap();
         assert!(!prompt.quit);
-        assert_eq!(page(&mut state, None).unwrap().ticket, prompt.ticket);
+        assert_eq!(page(&mut state, Some("two")).unwrap().ticket, prompt.ticket);
         assert!(state.decide("one", prompt.ticket, true).is_err());
         assert_eq!(
             state.decide("two", prompt.ticket, false),
@@ -358,6 +399,30 @@ mod tests {
     }
 
     #[test]
+    fn each_window_gets_its_own_question() {
+        let mut state = Unfinished::default();
+        state.report("a", true);
+        state.report("b", true);
+        let a = page(&mut state, Some("a")).unwrap();
+        // Closing B while A's question is open asks B, not A.
+        let b = page(&mut state, Some("b")).unwrap();
+        assert_eq!(b.owner, "b");
+        assert_ne!(b.ticket, a.ticket);
+        // A quit is a separate question, shown in the first window.
+        let quit = page(&mut state, None).unwrap();
+        assert!(quit.quit && quit.ticket != a.ticket && quit.ticket != b.ticket);
+        // Answering B leaves A's question and the quit untouched.
+        assert_eq!(state.decide("b", b.ticket, false), Ok(Decision::Keep));
+        assert_eq!(page(&mut state, Some("a")).unwrap().ticket, a.ticket);
+        assert_eq!(page(&mut state, None).unwrap().ticket, quit.ticket);
+        // B cannot answer A's question.
+        assert!(state.decide("b", a.ticket, true).is_err());
+        assert_eq!(state.decide("a", a.ticket, true), Ok(Decision::Close));
+        assert!(page(&mut state, Some("a")).is_none());
+        assert_eq!(page(&mut state, None).unwrap().ticket, quit.ticket);
+    }
+
+    #[test]
     fn an_unanswered_page_gets_one_native_question_and_never_an_automatic_discard() {
         let start = Instant::now();
         let mut state = Unfinished::default();
@@ -375,12 +440,13 @@ mod tests {
             panic!("ask natively after the wait")
         };
         assert_eq!(native.ticket, first.ticket);
-        // Further requests neither stack questions nor close.
+        // Further requests neither stack questions nor close, and the timer
+        // of the first request does not ask a second time.
         assert!(matches!(
             state.request(Some("frozen"), later),
             Request::Wait
         ));
-        assert!(matches!(state.request(None, later), Request::Wait));
+        assert!(state.overdue(first.ticket, first.asked).is_none());
         // Keeping clears the question. The next request asks the page again.
         assert_eq!(
             state.decide("frozen", native.ticket, false),
@@ -406,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_shows_the_question_keeps_it_in_the_page() {
+    fn the_timer_asks_natively_only_for_the_unconfirmed_question_it_started_with() {
         let start = Instant::now();
         let mut state = Unfinished::default();
         state.report("live", true);
@@ -417,12 +483,49 @@ mod tests {
         // Another window cannot acknowledge, and a wrong ticket is ignored.
         state.acknowledge("other", review.ticket);
         state.acknowledge("live", Uuid::new_v4());
-        assert!(!state.review.as_ref().unwrap().acknowledged);
-        state.acknowledge("live", review.ticket);
-        let much_later = start + ANSWER_WAIT * 10;
+        assert!(state.overdue(review.ticket, review.asked).is_some());
+        assert!(state.overdue(review.ticket, review.asked).is_none());
+        assert_eq!(
+            state.decide("live", review.ticket, false),
+            Ok(Decision::Keep)
+        );
+
+        let Request::Page(shown) = state.request(Some("live"), start) else {
+            panic!("ask the page")
+        };
+        state.acknowledge("live", shown.ticket);
+        assert!(state.overdue(shown.ticket, shown.asked).is_none());
+        // A re-send needs a new confirmation. The old timer no longer applies.
+        let resent_at = start + ANSWER_WAIT * 10;
+        let Request::Page(resent) = state.request(Some("live"), resent_at) else {
+            panic!("re-send in the page")
+        };
+        assert_eq!(resent.ticket, shown.ticket);
+        assert!(state.overdue(shown.ticket, shown.asked).is_none());
+        // Without a confirmation the re-sent question goes native in time.
+        assert!(state.overdue(resent.ticket, resent.asked).is_some());
         assert!(matches!(
-            state.request(Some("live"), much_later),
-            Request::Page(again) if again.ticket == review.ticket
+            state.request(Some("live"), resent_at),
+            Request::Wait
         ));
+    }
+
+    #[test]
+    fn a_page_that_confirms_each_question_keeps_it_in_the_page() {
+        let start = Instant::now();
+        let mut state = Unfinished::default();
+        state.report("live", true);
+        let Request::Page(review) = state.request(Some("live"), start) else {
+            panic!("ask the page")
+        };
+        state.acknowledge("live", review.ticket);
+        for step in 1..5 {
+            let at = start + ANSWER_WAIT * step * 2;
+            let Request::Page(again) = state.request(Some("live"), at) else {
+                panic!("stay in the page")
+            };
+            assert_eq!(again.ticket, review.ticket);
+            state.acknowledge("live", again.ticket);
+        }
     }
 }

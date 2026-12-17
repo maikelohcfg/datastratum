@@ -25,15 +25,20 @@ export function WindowCloseReview() {
       if (!live || deciding.current) return;
       setIssue("");
       setReview(payload);
-      // Confirm the question reached a working page. Without this, a repeated
-      // close or quit asks natively after a few seconds.
-      void invoke("workbench_window_acknowledge", { ticket: payload.ticket }).catch(() => {});
     }, { target: label }).then(remove => {
       if (live) setReady(true);
       return remove;
     }).catch(() => { if (live) setFailed(true); });
     return () => { live = false; void registration.then(remove => remove?.()); };
   }, [attempt]);
+
+  useEffect(() => {
+    if (!review) return;
+    // Confirm after the question has rendered. Each emitted question is a new
+    // object and needs its own confirmation; without one, DataStratum asks
+    // natively after a few seconds.
+    void invoke("workbench_window_acknowledge", { ticket: review.ticket }).catch(() => {});
+  }, [review]);
 
   useLayoutEffect(() => {
     if (!ready || failed || reported.current === pending) return;
