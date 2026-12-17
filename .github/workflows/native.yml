@@ -32,12 +32,17 @@ jobs:
     outputs:
       package: ${{ steps.scope.outputs.package }}
     steps:
+      # Run the scope script from the base commit, never from the pull
+      # request, so a pull request cannot decide its own scope. A change to
+      # the script itself is not documentation and gets a full build.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           sparse-checkout: scripts/ci
       - name: List the changed files
         id: scope
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
@@ -48,9 +53,19 @@ jobs:
             echo "package=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename' > "$RUNNER_TEMP/changed" ||
-            : > "$RUNNER_TEMP/changed"
-          python3 scripts/ci/changed-scope.py < "$RUNNER_TEMP/changed" | tee -a "$GITHUB_OUTPUT"
+          # A rename lists its new name under filename and its old name under
+          # previous_filename; both count. An API failure means "build".
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/changed" || : > "$RUNNER_TEMP/changed"
+          if [ ! -f scripts/ci/changed-scope.py ]; then
+            echo "package=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          decision=$(python3 scripts/ci/changed-scope.py < "$RUNNER_TEMP/changed")
+          case "$decision" in
+            package=true | package=false) echo "$decision" >> "$GITHUB_OUTPUT"; echo "$decision" ;;
+            *) echo "::error::Unexpected scope decision: $decision"; exit 1 ;;
+          esac
 
   package:
     name: Package and launch on ${{ matrix.os }}
@@ -229,8 +244,10 @@ jobs:
       - name: Report the package builds
         env:
           SCOPE: ${{ needs.scope.result }}
+          DECISION: ${{ needs.scope.outputs.package }}
           PACKAGE: ${{ needs.package.result }}
         run: |
-          echo "Scope: $SCOPE. Package builds: $PACKAGE."
-          # "skipped" means a documentation-only change; anything else must succeed.
-          [ "$SCOPE" = success ] && { [ "$PACKAGE" = success ] || [ "$PACKAGE" = skipped ]; }
+          echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
+          # Skipped builds pass only for an explicit documentation-only
+          # decision; anything else must have built and succeeded.
+          [ "$SCOPE" = success ] && { [ "$PACKAGE" = success ] || { [ "$PACKAGE" = skipped ] && [ "$DECISION" = false ]; }; }
