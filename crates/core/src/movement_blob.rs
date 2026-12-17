@@ -14,6 +14,48 @@ pub const MOVEMENT_BLOB_INLINE_BYTES: usize = 16 * 1024;
 pub const MOVEMENT_BLOB_CHUNK_BYTES: usize = 64 * 1024;
 pub const MOVEMENT_BLOB_MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const MOVEMENT_BLOB_ROW_BYTES: usize = 128 * 1024 * 1024;
+pub const MOVEMENT_INLINE_VALUE_OVERHEAD_BYTES: usize = 16;
+
+/// Size of a decoded inline value for the native transfer budget.
+pub fn movement_inline_value_bytes(value: &Value) -> usize {
+    let payload = match value {
+        Value::Null | Value::Bool(_) => 8,
+        Value::Bytes(value) | Value::NativeBinary(value) => value.len(),
+        Value::Int64(value)
+        | Value::UInt64(value)
+        | Value::Decimal(value)
+        | Value::Float(value)
+        | Value::Text(value)
+        | Value::Temporal(value)
+        | Value::Uuid(value)
+        | Value::Json(value)
+        | Value::NativeText(value) => value.len(),
+    };
+    payload.saturating_add(MOVEMENT_INLINE_VALUE_OVERHEAD_BYTES)
+}
+
+/// Totals decoded inline values, returning `None` if their sizes overflow.
+pub fn movement_inline_bytes<'a>(values: impl IntoIterator<Item = &'a Value>) -> Option<usize> {
+    values.into_iter().try_fold(0usize, |size, value| {
+        size.checked_add(movement_inline_value_bytes(value))
+    })
+}
+
+#[test]
+fn movement_inline_budget_counts_decoded_values() {
+    let rows = [
+        vec![Value::Null, Value::Bool(true), Value::Text("λ水".into())],
+        vec![
+            Value::NativeText("💾".into()),
+            Value::Bytes(vec![0, 255]),
+            Value::NativeBinary(vec![127, 128, 255]),
+        ],
+    ];
+
+    assert_eq!(movement_inline_bytes(&rows[0]), Some(24 + 24 + 21));
+    assert_eq!(movement_inline_bytes(&rows[1]), Some(20 + 18 + 19));
+    assert_eq!(movement_inline_bytes(rows.iter().flatten()), Some(126));
+}
 
 /// Large values have NULL in the inline slot. Only the presence of a descriptor
 /// at that position distinguishes them from SQL NULL.
