@@ -25,6 +25,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 - SQLite editor: 512 KiB of SQL and 128 statements, 10,000 rows and 256 columns per statement, 64 KiB per displayed value.
 - DuckDB editor: 128 KiB of SQL and 10,000 rows per result.
 - Table Data pages hold up to 1,000 rows; MySQL and MariaDB show up to 384 fields per row. A PostgreSQL cell edit is limited to 256 KiB.
+- Paging is exact on tables with a primary key or unique key, except that a row whose sort value changes between pages can appear twice or be skipped. Tables without such a key, and MongoDB collections sorted by a field you choose, page on a best-effort basis: concurrent changes can repeat or skip rows.
 - Query history keeps templates of up to 16 KiB with literal values removed, for 1, 7 or 30 days. A private SQL draft holds up to 512 KiB; anyone using your device account can read it.
 
 ## Engine-specific editing
@@ -38,7 +39,11 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 ## Data exchange
 
 - PostgreSQL import holds the reviewed file in memory: at most 32 MiB, 100,000 rows and 64 columns.
-- PostgreSQL backups need a `pg_dump` and `pg_restore` with the same major version as the server. Archives are limited to 1 GiB.
+- PostgreSQL backups and restores need `pg_dump` and `pg_restore` with the same major version as the server, from a release that supports `--restrict-key`: 15.14, 16.10, 17.6, any 18, or later. Archives are limited to 1 GiB.
+- After `pg_dump` finishes, a backup records a verification manifest of definitions, row counts and up to 128 sampled rows from each table. The backup fails if the database has more than 256 ordinary tables, the manifest has more than 16,000 entries or 4 MiB (each sampled column value is one entry), or a sampled row exceeds 8 KiB. For example, 13 tables of 10 columns with 128 or more rows each already exceed the entry limit.
+- Restore accepts only ordinary schema and data statements. Archives that refresh populated materialized views or contain large objects cannot be restored.
+- Exported files are private to your user account: mode 0600 on macOS and Linux, a private access list on Windows. Replacing an existing file gives it these permissions too, and drops the old file's extended attributes and tags.
+- Spreadsheet CSV has no byte order mark, so Excel may misread non-ASCII text unless you import the file as UTF-8. Excel also shows at most 15 significant digits; the file itself keeps the exact values.
 - A transfer copies at most 64 tables, and a source snapshot is limited to 2 GiB.
 - DuckDB analytics joins one Parquet file with one DuckDB table; copies into DuckDB are limited to 100,000 rows.
 
