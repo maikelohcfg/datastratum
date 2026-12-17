@@ -103,11 +103,11 @@ Changes to CI, release or contribution tooling have their own checks:
 
 | If you change | Run |
 | --- | --- |
-| A workflow under `.github/workflows` | `actionlint`, which the contributor checks also run, and `zizmor --offline .github/workflows/` for injection, permission and pinning findings. |
+| A workflow under `.github/workflows` | `actionlint` and `zizmor --offline .github/workflows/` for injection, permission and pinning findings. The contributor checks run both at the pinned versions. |
 | The sign-off or secret-scan checks | `bash scripts/ci/test-contributor-checks.sh`, with the Gitleaks version pinned in the [contributor checks workflow](.github/workflows/contributor-checks.yml). |
 | A release or version script | `bash scripts/ci/test-release-scripts.sh`. It uses synthetic inputs and runs on Linux and macOS. |
 
-Mark a binary file type, such as a new image format, in the root `.gitattributes` only. That file needs code owner review. The secret scan reads every diff as text except for the binary types already listed in the root `.gitattributes` of the base branch, so `.gitattributes` files in subfolders and a pull request's own changes to the root file do not hide anything from it.
+Mark a binary file type, such as a new image format, in the root `.gitattributes` only. That file needs code owner review. The secret scan reads every change in a pull request as text, whatever any `.gitattributes` says. On `main`, the full-history scan skips the binary types in the root file, because their changes were scanned when they were proposed. [What the secret scan cannot see](docs/release-setup.md#what-the-secret-scan-cannot-see) lists the remaining gaps.
 
 ## Use the database fixtures
 
