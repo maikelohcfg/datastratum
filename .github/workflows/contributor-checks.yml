@@ -60,9 +60,13 @@ jobs:
       # --gitleaks-ignore-path says, so the steps delete the checked-out copy;
       # they run last, on a throwaway checkout.
       # A .gitattributes that marks files binary or -diff hides their changes
-      # from git log -p, which Gitleaks reads. info/attributes overrides every
-      # in-tree .gitattributes: `* diff` restores all diffs, then the base
-      # commit's own root file (on main, HEAD's) keeps its reviewed binaries.
+      # from git log -p, which Gitleaks reads, and so does git's own binary
+      # detection. info/attributes overrides every in-tree .gitattributes:
+      # `* diff` shows every change as text. A pull request is scanned that
+      # way in full, so it cannot hide a secret in a file type main marks
+      # binary. The full-history scan on main then re-applies HEAD's own root
+      # .gitattributes, so reviewed binary types such as images, already
+      # scanned when their pull request was, do not triple its size.
       - name: Scan the pull request's commits for secrets
         if: github.event_name == 'pull_request'
         env:
@@ -75,7 +79,7 @@ jobs:
           rm -f .gitleaksignore .gitleaks.toml
           attributes=$(git rev-parse --git-path info/attributes)
           mkdir -p "$(dirname "$attributes")"
-          { printf '* diff\n'; git show "$BASE:.gitattributes" 2> /dev/null || :; } > "$attributes"
+          printf '* diff\n' > "$attributes"
           gitleaks git --config "$config" --gitleaks-ignore-path "$ignore" --ignore-gitleaks-allow \
             --redact=100 --no-banner --log-opts="--full-history -m $BASE..$HEAD" .
       - name: Scan the full history for secrets
