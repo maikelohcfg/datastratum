@@ -192,7 +192,7 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(known ? error : error instanceof RestoreFailure ? error.message : "The action was not confirmed. Check the current request or registration below.");
+            setNotice(known ? error : error instanceof RestoreFailure ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
         } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false);}}
       }

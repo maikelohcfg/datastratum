@@ -281,7 +281,7 @@ export function AssistantRequestReview({ request, label, inbox, available, close
     {review && !retracted && <>
       <dl className="ai-inbox-facts"><div><dt>Connection</dt><dd><bdi>{text(review.scope.connectionName)}</bdi></dd></div>
         <div><dt>Database</dt><dd><bdi>{text(review.scope.database)}</bdi></dd></div>
-        <div><dt>Assistant registration</dt><dd><code>{text(request.clientId.slice(0, 8))}</code></dd></div>
+        <div><dt>Assistant session</dt><dd><code>{text(request.clientId.slice(0, 8))}</code></dd></div>
         <div><dt>Engine</dt><dd>{text(review.scope.engine)}</dd></div><div><dt>Environment</dt><dd>{text(review.scope.environment)}</dd></div>
         <div><dt>Role</dt><dd><code>{text(review.scope.role)}</code></dd></div><div><dt>Connection revision</dt><dd>{review.scope.connectionRevision}</dd></div>
         {review.object && <div><dt>Object</dt><dd><bdi>{text(review.object.namespace)}</bdi> / <bdi>{text(review.object.name)}</bdi> · {text(review.object.kind)}</dd></div>}
