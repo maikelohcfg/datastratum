@@ -2,16 +2,15 @@
 // Run `pnpm desktop:build` first, then `pnpm docs:pictures [output folder]`.
 // It writes light and dark PNGs at twice the 1280 × 800 window size to docs/images unless given another folder.
 // The pictures show the interface code with sample data in headless Chromium, not a recording of the native app.
-import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 import { multiHost } from "../tests/multi-connection-browser.mjs";
 
 // Answers the SQLite commands the sample shop uses with the rows the desktop seeds (src-tauri/src/workbench/sqlite_files/sample.rs).
-export function shopHost() {
+function shopHost() {
   const upstream = window.__TAURI_INTERNALS__.invoke, copy = structuredClone;
   const int = value => ({ kind: "int64", value: String(value) }), text = value => ({ kind: "text", value });
   const col = (name, declaredType, key = false) => ({ name, declaredType, key });
@@ -182,7 +181,7 @@ JOIN order_items AS i ON i.order_id = o.id
 GROUP BY c.id
 ORDER BY total_cents DESC;`;
 
-export async function main() {
+async function main() {
   const out = resolve(process.argv[2] ?? fileURLToPath(new URL("../../../docs/images/", import.meta.url)));
   await mkdir(out, { recursive: true });
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -190,7 +189,10 @@ export async function main() {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
   try {
-    for (const scheme of ["light", "dark"]) await pictures(browser, origin, out, scheme);
+    let saved = 0;
+    for (const scheme of ["light", "dark"]) saved += await pictures(browser, origin, out, scheme);
+    const expected = 2 * Object.keys(scenes).length;
+    if (saved !== expected) throw new Error(`Saved ${saved} of ${expected} pictures.`);
   } finally {
     await browser.close();
     await new Promise(done => server.httpServer.close(done));
@@ -200,7 +202,7 @@ export async function main() {
 // The assistant side of the host, in one of three states set by the scene:
 // nothing paired; Codex waiting for review; or Codex paired with the sample
 // shop's schema shared for this session. Only the host's own states appear.
-export function assistantHost() {
+function assistantHost() {
   const upstream = window.__TAURI_INTERNALS__.invoke;
   const mode = window.docsAssistants ?? "none";
   const id = "7c1e52a9-4d0b-4f3e-9a61-2b8d0c5e9f13", key = "5f0c9e1d".repeat(8);
@@ -279,6 +281,7 @@ const scenes = {
 const assistants = { "ai-integrations": "shared", "ai-request": "request" };
 
 async function pictures(browser, origin, out, scheme) {
+  let saved = 0;
   for (const [name, scene] of Object.entries(scenes)) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
     page.setDefaultTimeout(8000);
@@ -299,8 +302,11 @@ async function pictures(browser, origin, out, scheme) {
     const file = resolve(out, `${name}-${scheme}.png`);
     await page.screenshot({ path: file });
     console.log("Saved " + file);
+    saved++;
     await page.close();
   }
+  return saved;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
+// This file is a command, not a module: it always runs, and fails unless it saved every picture.
+await main();

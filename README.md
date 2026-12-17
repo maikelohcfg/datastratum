@@ -25,7 +25,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 - **Move data.** Export to CSV, JSON or Parquet. Transfer tables between engines after reviewing what will be written and how matching rows are handled.
 - **Schema work for PostgreSQL.** Capture snapshots, compare schemas, review an ordered migration plan, apply it and verify the result. Back up and restore with `pg_dump` and `pg_restore`. Draw a diagram of the tables.
 - **Local analytics.** Query DuckDB files and Parquet files, join them and draw basic charts.
-- **Optional AI.** Ask a model you configure about a table you select, or let an MCP client see a database you choose, with limits you set. An MCP client is an assistant app such as Codex or Claude Code that can call tools through the Model Context Protocol. It reaches DataStratum through the small MCP companion program that ships with the app.
+- **Optional AI.** Ask a model you configure about a table you select, or let an MCP client (an assistant app such as Codex or Claude Code) see a database you choose, with limits you set.
 - **Portable workspaces.** Keep saved queries, connection references and jobs in a folder you can put in Git. A command-line tool runs queries and jobs from a terminal.
 
 ## Supported engines
@@ -46,7 +46,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 ## How it protects your data and credentials
 
-- **No account, server or telemetry.** Connections go straight from your computer to your databases. In offline Ubuntu 24.04 and Fedora 44 containers, an earlier build made no network connection during startup and six idle seconds.
+- **No account, server or telemetry.** Connections go straight from your computer to your databases.
 - **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
 - **Connections are verified by default.** Every saved profile starts with TLS that checks the server certificate and hostname. You can choose **Plain text** for a server without TLS; the connection is then labelled **Unencrypted TCP**, or **No database TLS** when it goes through an SSH bastion. SSH routes use your SSH agent and a bastion host key you confirm.
 - **Larger changes are reviewed first.** Inserts, deletes, imports, migrations and transfers show what will run and where, and nothing is written until you confirm. A single cell edit is written when you choose **Save cell**. On a server connection marked **Production**, the cell edit is shown for review first. SQLite and DuckDB files have no such label, so a cell edit in a file opened for writing is always written at once. MongoDB and Redis or Valkey edits are always staged and reviewed.
@@ -69,7 +69,7 @@ Releases will be published on the **Releases** page of the project's GitHub repo
 | Fedora x64 | `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` | No warning. |
 | Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from the Releases page, SmartScreen shows **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
 
-Use the file name from your build. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
+Use the file name from your build. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion (the program an MCP client starts to reach DataStratum) and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
 
 ## Five-minute start
 
