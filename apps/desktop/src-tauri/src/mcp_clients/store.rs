@@ -57,12 +57,29 @@ const RETAIN_DAYS: u32 = 30;
 const RETENTION: &str = r#"
     DROP TRIGGER IF EXISTS retain_mcp_activity;
     DROP TRIGGER IF EXISTS retain_sql_events;
+    -- Three classes: 0 keeps by age and bytes, 1 (routine attempts and
+    -- refusals) keeps the newest 16, 2 (repeated discovery) the newest 64.
+    DROP INDEX IF EXISTS events_retention;
+    ALTER TABLE events DROP COLUMN routine;
+    ALTER TABLE events ADD COLUMN routine INTEGER GENERATED ALWAYS AS (
+        CASE
+        WHEN outcome IN ('Pairing expired', 'Verified client reconnected',
+            'Tool request denied', 'Ungranted metadata request denied',
+            'describe_object denied', 'describe_object admitted',
+            'describe_object withheld', 'describe_object cancelled', 'describe_object timed out',
+            'Row request denied', 'Row request withheld pending STDIO receipts',
+            'Query request denied', 'Comparison request denied',
+            'Comparison request admitted', 'Comparison request withheld or ended')
+            OR outcome LIKE 'Pairing request refused: %' THEN 1
+        WHEN outcome IN ('Session context admitted', 'Discovery disclosure admitted') THEN 2
+        ELSE 0 END) VIRTUAL;
+    CREATE INDEX events_retention ON events(routine, seq);
     ALTER TABLE events ADD COLUMN size INTEGER GENERATED ALWAYS AS (
         64 + length(client) + length(outcome) + coalesce(length(utc),0) + coalesce(length(grant_id),0)
         + coalesce(length(profile_id),0) + coalesce(length(operation_id),0) + coalesce(length(tool),0)) VIRTUAL;
     -- Deliveries to the assistant. SQL deliveries record their row count as the count.
     ALTER TABLE events ADD COLUMN disclosed INTEGER GENERATED ALWAYS AS (
-        outcome IN ('describe_object delivered', 'Catalog disclosure admitted', 'Session context admitted', 'SQL result delivered to STDIO', 'Estimate delivered to STDIO', 'Editor receipt delivered to STDIO', 'Reviewed row page delivered to STDIO', 'Comparison request delivered')) VIRTUAL;
+        outcome IN ('describe_object delivered', 'Catalog disclosure admitted', 'Discovery disclosure admitted', 'Session context admitted', 'SQL result delivered to STDIO', 'Estimate delivered to STDIO', 'Editor receipt delivered to STDIO', 'Reviewed row page delivered to STDIO', 'Comparison request delivered')) VIRTUAL;
     ALTER TABLE events ADD COLUMN disclosed_rows INTEGER GENERATED ALWAYS AS (
         coalesce(rows_count, CASE outcome WHEN 'SQL result delivered to STDIO' THEN columns_count ELSE 0 END)) VIRTUAL;
     ALTER TABLE sql_events ADD COLUMN size INTEGER GENERATED ALWAYS AS (
@@ -112,11 +129,13 @@ const RETENTION: &str = r#"
         UPDATE journal_state SET sql_bytes = sql_bytes - OLD.size,
             dropped_sql = dropped_sql + 1 WHERE id = 1;
     END;
-    -- Routine attempts keep a small window. Other rows leave only when older
+    -- Routine attempts and discovery keep small windows. Other rows leave only when older
     -- than 30 days, or oldest first while the journal exceeds 4 MiB.
     CREATE TRIGGER retain_mcp_activity AFTER INSERT ON events BEGIN
         DELETE FROM events WHERE NEW.routine = 1 AND seq IN (
             SELECT seq FROM events WHERE routine = 1 ORDER BY seq DESC LIMIT -1 OFFSET 16);
+        DELETE FROM events WHERE NEW.routine = 2 AND seq IN (
+            SELECT seq FROM events WHERE routine = 2 ORDER BY seq DESC LIMIT -1 OFFSET 64);
         DELETE FROM events WHERE seq IN (
             SELECT seq FROM (SELECT seq, utc FROM events
                 WHERE routine = 0 AND utc IS NOT NULL ORDER BY seq LIMIT 64)
@@ -213,7 +232,10 @@ impl Store {
     }
     /// Recorded totals for every grant, newest activity first, and how many
     /// journal rows retention removed. A summary outlives the rows it counts.
-    pub fn journal_summary(&self) -> Result<(Vec<String>, i64, i64)> {
+    pub fn journal_summary(
+        &self,
+        live: &std::collections::HashSet<String>,
+    ) -> Result<(Vec<String>, i64, i64)> {
         let (events, sql): (i64, i64) = self
             .db
             .query_row(
@@ -225,11 +247,13 @@ impl Store {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT substr(grant_id,1,8),substr(client,1,8),disclosures,rows_count,bytes_count,first_utc,last_utc
-                 FROM journal_summary ORDER BY last_utc DESC LIMIT 16",
+                "SELECT substr(grant_id,1,8),substr(client,1,8),disclosures,rows_count,bytes_count,first_utc,last_utc,grant_id
+                 FROM journal_summary ORDER BY disclosures > 0 DESC, last_utc DESC",
             )
             .map_err(|_| PRIVATE)?;
-        let lines = stmt
+        // Grants that still exist come first, then those that disclosed
+        // anything, newest first. At most 16 are listed.
+        let mut rows: Vec<(bool, String)> = stmt
             .query_map([], |r| {
                 Ok(format!(
                     "Grant {} · Client {} · {} disclosure(s) · {} row(s) · {} bytes · first {} · last {}",
@@ -241,10 +265,13 @@ impl Store {
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
                 ))
+                .map(|line| (live.contains(&r.get::<_, String>(7).unwrap_or_default()), line))
             })
             .map_err(|_| PRIVATE)?
             .collect::<rusqlite::Result<_>>()
             .map_err(|_| PRIVATE)?;
+        rows.sort_by_key(|(live, _)| !live);
+        let lines = rows.into_iter().take(16).map(|(_, line)| line).collect();
         Ok((lines, events, sql))
     }
     /// Remove summaries of grants that ended more than the retention age ago.
@@ -355,8 +382,13 @@ impl Store {
         Ok(())
     }
     /// Grant summaries and the retention notice first, then the latest rows.
+    #[cfg(test)]
     pub fn activity(&self) -> Result<Vec<String>> {
-        let (summaries, events, sql) = self.journal_summary()?;
+        self.activity_with(&Default::default())
+    }
+    /// `live` names grants that still exist; their summaries are listed first.
+    pub fn activity_with(&self, live: &std::collections::HashSet<String>) -> Result<Vec<String>> {
+        let (summaries, events, sql) = self.journal_summary(live)?;
         let mut lines = Vec::new();
         if events + sql > 0 {
             lines.push(format!(

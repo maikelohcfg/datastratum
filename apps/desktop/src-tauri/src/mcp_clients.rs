@@ -1031,7 +1031,12 @@ impl McpClients {
                 pending,
                 clients,
                 persistent: r.persistent_views(),
-                activity: r.store.activity()?,
+                activity: {
+                    let mut live = live_grants(&r.clients, &r.remembered);
+                    live.extend(r.access.share_ids().cloned());
+                    live.extend(r.sql.grants.keys().cloned());
+                    r.store.activity_with(&live)?
+                },
                 change_receipts: r.store.change_receipts()?,
             })
         })

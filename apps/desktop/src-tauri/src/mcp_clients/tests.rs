@@ -1027,3 +1027,65 @@ fn an_assistant_cannot_flush_its_own_disclosures_from_the_journal() {
         0
     );
 }
+#[test]
+fn repeated_discovery_cannot_push_out_disclosures_or_hide_live_summaries() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let path = directory.path().join("external-mcp/grants.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let clock = Clock::new();
+    let g = grant(&clock, clock.now().unwrap());
+    let audit = Audit::describe("assistant", &g);
+    store
+        .scoped(&audit, "describe_object delivered", 3)
+        .unwrap();
+    // Session context, many times over, with long ids to fill bytes fast.
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20000)
+         INSERT INTO events(client,outcome,columns_count,utc,grant_id,profile_id,revision)
+         SELECT 'assistant','Discovery disclosure admitted',0,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'share'||substr(hex(zeroblob(128)),1,250),'profile',1 FROM n;
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000)
+         INSERT INTO events(client,outcome,columns_count,utc) SELECT 'assistant','Session context admitted',0,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM n;",
+    )
+    .unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM events WHERE outcome='describe_object delivered'"),
+        1,
+        "discovery has its own window"
+    );
+    assert_eq!(count("SELECT count(*) FROM events WHERE routine=2"), 64);
+    assert_eq!(count("SELECT dropped_events FROM journal_state"), 0);
+    // The repeated discovery is still counted in its grant's summary.
+    assert_eq!(
+        count("SELECT disclosures FROM journal_summary WHERE grant_id LIKE 'share%'"),
+        20000
+    );
+    // Twenty newer grants with activity and no disclosure do not hide the
+    // summary of a grant that still exists.
+    for _ in 0..20 {
+        let other = grant(&clock, clock.now().unwrap());
+        store
+            .scoped(
+                &Audit::describe("assistant", &other),
+                "Tool request denied",
+                0,
+            )
+            .unwrap();
+    }
+    db.execute(
+        "UPDATE journal_summary SET last_utc='2000-01-01T00:00:00Z' WHERE grant_id=?",
+        [&g.id],
+    )
+    .unwrap();
+    let listed = |live: &std::collections::HashSet<String>| {
+        store
+            .activity_with(live)
+            .unwrap()
+            .iter()
+            .filter(|line| line.starts_with("Summary · "))
+            .take(1)
+            .any(|line| line.contains(&g.id[..8]))
+    };
+    assert!(listed(&std::collections::HashSet::from([g.id.clone()])));
+}
