@@ -544,6 +544,31 @@ static id enabledButton(NSString *label) {
     });
 }
 
+static void expandExplorerBranch(NSString *label) {
+    NSString *prefix = [label stringByAppendingString:@" "];
+    id (^branch)(void) = ^id {
+        return matches(^BOOL(AXUIElementRef element) {
+            NSString *elementRole = role(element);
+            if ((![elementRole isEqualToString:@"AXButton"] && ![elementRole isEqualToString:@"AXDisclosureTriangle"])
+                || !attribute(element, kAXExpandedAttribute)) return NO;
+            for (NSString *name in names(element))
+                if ([name isEqualToString:label] || [name hasPrefix:prefix]) return YES;
+            return NO;
+        }, YES).firstObject;
+    };
+    id item = await(label, branch);
+    if (![attribute((__bridge AXUIElementRef)item, kAXExpandedAttribute) boolValue]) press(item);
+    await([@"Expanded " stringByAppendingString:label], ^id {
+        id expanded = branch();
+        return expanded && [attribute((__bridge AXUIElementRef)expanded, kAXExpandedAttribute) boolValue] ? expanded : nil;
+    });
+}
+
+static void selectExplorerServerAction(NSString *label, NSString *action) {
+    press(waitName([@"Actions for " stringByAppendingString:label], nil, NO));
+    press(enabledButton(action));
+}
+
 static id builderPopup(NSString *label) {
     return matches(^BOOL(AXUIElementRef e) {
         return [role(e) isEqualToString:@"AXPopUpButton"] &&

@@ -9,6 +9,7 @@ import { DuckdbSourceSheet } from "./duckdb-source-sheet";
 import type { DuckdbSourceKind } from "./duckdb-source-native";
 import { SqliteFileSheet } from "./sqlite-file-sheet";
 import { Icon } from "./icons";
+import { DescribedChoice } from "./described-choice";
 import { navigateTabs } from "./layout";
 import { closedProfileMessage, keyFamily, type SessionContext, type Target } from "./native";
 import { engineLabels, initialDatabase, legacyPostgresLogin, profileEngine, savedConnectionIssue, useScopedProfileApi } from "./profiles";
@@ -144,19 +145,19 @@ export function ConnectionSheet({ profileId, startSqlite = false, startDuckdb, c
     onCancel={event => { event.preventDefault(); document.getElementById("close-profile")?.click(); }}>
     {choosing ? <>
       <header className="sheet-head"><div className="title-icon"><Icon name="plug" /></div>
-        <div><h1 id="sheet-title">New connection</h1><p>Select a database engine.</p></div>
+        <div><h1 id="sheet-title">New connection</h1><p>Choose the software your server uses or open a file.</p></div>
         <button id="close-profile" className="icon-button" aria-label="Close engine selection" onClick={close}><Icon name="close" /></button></header>
       <div className="engine-list" aria-label="Database engines">
-        {engines.map(({ engine, id, icon, description }) => <button key={engine} id={id} className="engine-card"
-          aria-label={engineLabels[engine]} aria-describedby={engine + "-description"} onClick={() => setSelection({ id: null, engine })}>
-          <span className="engine-icon"><Icon name={icon} /></span><span><strong>{engineLabels[engine]}</strong>
-            <small id={engine + "-description"}>{description}</small></span><Icon name="chevron" /></button>)}
-        <button id="sqlite-engine" className="engine-card" aria-label="SQLite" aria-describedby="sqlite-description" onClick={() => setSqlite(true)}>
-          <span className="engine-icon"><Icon name="database"/></span><span><strong>SQLite</strong><small id="sqlite-description">Local file database</small></span><Icon name="chevron"/>
-        </button>
-        <button id="duckdb-engine" className="engine-card" aria-label="DuckDB" aria-describedby="duckdb-description" onClick={() => setDuckdb("database")}>
-          <span className="engine-icon"><Icon name="database"/></span><span><strong>DuckDB</strong><small id="duckdb-description">Local database or Parquet file</small></span><Icon name="chevron"/>
-        </button>
+        <h2>Connect to a server</h2>
+        {engines.map(({ engine, id, icon, description }) => <DescribedChoice key={engine} id={id} className="engine-card"
+          icon={<span className="engine-icon"><Icon name={icon} /></span>} description={description} onClick={() => setSelection({ id: null, engine })}>
+          {engineLabels[engine]}
+        </DescribedChoice>)}
+        <h2>Open a local file</h2>
+        <DescribedChoice id="sqlite-engine" className="engine-card" icon={<span className="engine-icon"><Icon name="database"/></span>}
+          description="Local file database" onClick={() => setSqlite(true)}>SQLite</DescribedChoice>
+        <DescribedChoice id="duckdb-engine" className="engine-card" icon={<span className="engine-icon"><Icon name="database"/></span>}
+          description="Local database or Parquet file" onClick={() => setDuckdb("database")}>DuckDB</DescribedChoice>
       </div></> : duckdb ? <DuckdbSourceSheet startKind={duckdb} close={close} back={() => setDuckdb(undefined)} occupied={occupied}
         opened={receipt => { props.accept({ state: "duckdb", receipt }); close(); }}/> : sqlite ? <SqliteFileSheet close={close} back={() => setSqlite(false)}
         occupied={occupied}
@@ -241,7 +242,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
 
   useLayoutEffect(() => {
     const focus = issue === "trust" ? "tab-trust" : issue === "credential" ? "profile-recovery-action"
-      : initial.fields.mongo || initial.fields.key || initial.fields.mysql || initial.fields.sqlserver ? initial.profileId ? "tab-profile" : "profile-name" : "close-profile";
+      : initial.profileId ? "tab-profile" : "profile-name";
     document.getElementById(focus)?.focus();
   }, [initial]);
   useLayoutEffect(() => {
@@ -439,7 +440,8 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
         setSavedCredential({ attached: next.credentialAttached, override: next.credentialSessionOverride });
         await reload();
         setNote(freshConnect ? { title: "Profile saved", message: "Revision " + next.revision + " is saved on this device. "
-          + (differentActive ? "The existing workspace session remains active." : mysql ? "Connect to verify its target and open a session." : "Connect to open a key workspace."), tone: "pass" }
+          + (differentActive ? "The existing workspace session remains active." : fields.sqlserver ? "Choose Connect to open SQL Server."
+            : mysql ? "Connect to verify its target and open a session." : "Connect to open a key workspace."), tone: "pass" }
           : { title: "Profile saved on this device", message: differentActive ? "Disconnect the active session before connecting this profile."
           : failedCheck || trustBlocked || noVault ? "Resolve the connection issue and test again." : "Choose Connect to open a database session.", tone: "info" });
       });

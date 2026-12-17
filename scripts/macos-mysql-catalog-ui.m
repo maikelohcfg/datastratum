@@ -106,10 +106,7 @@ static void exerciseMysqlCatalog(NSString *shot) {
                 press(button);
             } else press(mongoControl(action[1]));
         } else if ([op isEqualToString:@"tab"]) {
-            id tab = await(action[1], ^id {
-                return lookup(action[1],@"AXRadioButton",NO) ?: lookup(action[1],@"AXTabButton",NO);
-            });
-            press(tab);
+            press(mysqlWorkspaceTab(action[1]));
         } else if ([op isEqualToString:@"absent"]) {
             require(!lookup(action[1],nil,NO), [@"A retired table or out-of-page object remained visible: " stringByAppendingString:action[1]]);
         } else if ([op isEqualToString:@"rows"]) {

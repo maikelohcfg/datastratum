@@ -86,7 +86,7 @@ class TransferSurface(snapshot.SnapshotSurface):
     def wait_button(self, name):
         self.wait_transfer_state(
             name,
-            lambda node, role, title: role == "push button"
+            lambda node, role, title: role in ("button", "push button")
             and title == name
             and node.get_state_set().contains(ui.Atspi.StateType.ENABLED),
         )

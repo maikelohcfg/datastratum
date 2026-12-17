@@ -1,0 +1,14 @@
+name: Request a maintainer contact
+description: Ask how to reach a maintainer privately for any reason.
+title: Request a maintainer contact
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This request and your GitHub username will be public. Leave the title unchanged and share no details or contact information. A maintainer can point you to a private channel. If you need to keep the request itself confidential, do not submit this form.
+  - type: checkboxes
+    attributes:
+      label: Contact request
+      options:
+        - label: Please tell me how to reach a maintainer privately.
+          required: true

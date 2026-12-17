@@ -23,7 +23,7 @@ class Sources(local_file.LocalFile):
                     "GTK source state:",
                     node.get_role_name(),
                     repr(node.get_name()),
-                    repr(text.get_text(0, -1)[:320]) if text is not None else "",
+                    repr(ui.Atspi.Text.get_text(node, 0, -1)[:320]) if text is not None else "",
                     flush=True,
                 )
             except ui.GLib.Error:
@@ -67,7 +67,7 @@ class Sources(local_file.LocalFile):
             raise RuntimeError("GTK refused the fixture path")
         self.wait(
             "selected file",
-            lambda n: n.get_text_iface() and n.get_text(0, 4096) == target,
+            lambda n: n.get_text_iface() and ui.Atspi.Text.get_text(n, 0, 4096) == target,
             dialog,
         )
         self.action("Open", dialog)

@@ -9,7 +9,7 @@ static void saveTarget(NSDictionary *env) {
     raiseWorkbench();
     step(@"Opening the saved MySQL connection form");
     press(mongoControl(@"New connection"));
-    waitName(@"Select a database engine.", nil, NO);
+    waitName(@"Choose the software your server uses or open a file.", nil, NO);
     press(mongoControl(@"MySQL"));
     profileText(@"Profile name", @"profile-name", @"Reporting");
     profileText(@"Database host", @"db-host", @"127.0.0.1");

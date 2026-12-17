@@ -56,6 +56,7 @@ static void exerciseMongoAggregation(NSString *shot) {
     NSArray *steps = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     require([directory.lastPathComponent isEqualToString:@"gui"] && [steps isKindOfClass:NSArray.class] && steps.count > 0,
             @"Use the dedicated read-only aggregation fixture to launch this check.");
+    press(mongoControl(@"Collection catalog"));
     for (NSArray *action in steps) {
         NSString *op = action.firstObject;
         if ([op isEqualToString:@"press"]) {

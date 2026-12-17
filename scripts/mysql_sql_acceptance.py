@@ -44,7 +44,8 @@ def steps():
         out.append([op, *args])
     add("press", "New query")
     add("write", 1, SOURCE)
-    add("press", "New query tab")
+    add("tab", "Connection")
+    add("press", "New query")
     add("write", 2, READ + ";")
     add("checkpoint", "two-drafts")
     add("tab", "Query 1")
@@ -111,6 +112,7 @@ def steps():
     add("tab", "Statement 1 · Failed")
     add("text", "Statement 2 · Not run")
     add("text", "1242 · SQLSTATE 21000")
+    add("text", "A subquery returned more than one row. Check that it returns a single value.")
     add("checkpoint", "failed")
     add("write", 1, SLOW + ";\n" + UNSENT + ";")
     add("press", "Run all")
@@ -175,7 +177,7 @@ def server_checks(fixture, bridge, child):
 
 def check_receipts(state, fixture):
     with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-        [(owner, revision, engine, user, database)] = db.execute("SELECT id,revision,engine,username,db_name FROM saved_profile")
+        [(owner, revision, engine, user, database)] = db.execute("SELECT id,revision,engine,username,db_name FROM server_profile")
     if (revision, engine, user, database) != (1, fixture.engine, USER, DATABASE):
         raise RuntimeError("The journal did not belong to the selected saved profile")
     with sqlite3.connect((state / "activity.sqlite").as_uri() + "?mode=ro", uri=True) as db:

@@ -1,3 +1,4 @@
+import { SqlExecutionTarget } from "./sql-execution-target";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {DuckdbEditorSnapshot} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
@@ -37,14 +38,13 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   const recheck=useRef(check);recheck.current=check;
   useEffect(()=>{if(available && (lost || run.uncertain))recheck.current();},[available,lost,run.uncertain]);
   return <section className="sql-document mysql-query duck-query" role="tabpanel" id={"duckdb-query-"+id} aria-labelledby={draft.tabId} hidden={!visible}>
-    <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
-      <span className={"target-tag"+(available&&!lost?"":" inactive")}><span className="connection-dot"/>Read only</span><Icon name="database"/>
-      <strong className="target-connection"><bdi>{sourceName}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>{catalogText(initial.relation).text}</bdi></code></div>
+    <section className="target-bar sql-toolbar" aria-label="Execution target">
+      <SqlExecutionTarget name={sourceName} database={initial.relation} access="Read only" available={available && !lost}/>
       <div className="sql-actions">
         <button className="sql-button sql-format" disabled={!draft.formatOK} onClick={()=>void draft.format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{draft.formatting?"Formatting…":"Format SQL"}</button>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available||checking||closing||run.working||!snapshot.batch?.active||snapshot.batch.cancelRequested||run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
-        <button className="sql-button sql-run-all" disabled={!draft.canRun("all")} onClick={()=>draft.execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
+        <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!draft.canRun("all")} onClick={()=>draft.execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
         <QueryExportButton disabled={!draft.canExport} request={()=>{
           const input=draft.exportInput();
           if(!input)return null;

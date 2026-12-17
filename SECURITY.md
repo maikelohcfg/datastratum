@@ -15,9 +15,9 @@ DataStratum is a technical preview and is not production-ready. Security fixes a
 
 **Please do not report security vulnerabilities in public issues, pull requests or discussions.**
 
-Report them privately through GitHub's private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**. Only the maintainers can see the report. GitHub documents the process in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
+Open the repository's **Security** tab and choose **Report a vulnerability**. GitHub documents who can see these reports and how to submit one in [Privately reporting a security vulnerability](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
 
-If that option is not available to you, open a public issue that asks for a private contact *without* describing the vulnerability, and a maintainer will follow up.
+If the button is unavailable, you can use **Issues → New issue → Request a maintainer contact** to ask for a private channel. This general request and your username will be public. Omit the reason, technical details and contact information. If even the request must remain confidential, wait for a verified private channel.
 
 ## What to include
 

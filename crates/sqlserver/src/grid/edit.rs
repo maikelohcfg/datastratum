@@ -1,11 +1,11 @@
 use super::{
-    GRID_COLUMN_LIMIT, GRID_EDIT_LIMIT, GridTable, READ_TIMEOUT, RowBudget, Statement, meta,
-    movement_row_bytes, quote, select_projected_rows, select_rows,
+    GRID_COLUMN_LIMIT, GRID_EDIT_LIMIT, GridTable, READ_TIMEOUT, RowBudget, Statement, meta, quote,
+    select_projected_rows, select_rows,
 };
 use crate::{Error, Kind, Session, Tds, net::Budget, observe};
 use datastratum_core::{
     MovementRowDisposition, MovementWriteMode, Row, TableApplyState, TableEditRequest,
-    TableFieldEdit, TableReviewStatement, Value,
+    TableFieldEdit, TableReviewStatement, Value, movement_inline_bytes,
 };
 use futures_util::TryStreamExt;
 use serde::Serialize;
@@ -175,10 +175,8 @@ impl GridPlan {
         }
         // Movement pages stay native. The decimal-array JSON representation of
         // binary data is not part of their write-plan memory budget.
-        let bytes = rows.iter().fold(0usize, |bytes, row| {
-            bytes.saturating_add(movement_row_bytes(row))
-        });
-        if bytes > super::BYTE_LIMIT {
+        let bytes = movement_inline_bytes(rows.iter().flatten());
+        if bytes.is_none_or(|bytes| bytes > super::BYTE_LIMIT) {
             return Err(Error::new(Kind::Limit));
         }
         let indexes = super::movement::mapped_columns(table, columns)?;
@@ -442,8 +440,10 @@ impl Session {
                     RowBudget::Encoded => serde_json::to_vec(&(&key, &observed))
                         .map_err(|_| Error::new(Kind::Limit))?
                         .len(),
-                    RowBudget::Decoded => movement_row_bytes(&key)
-                        .saturating_add(observed.as_ref().map_or(0, movement_row_bytes)),
+                    RowBudget::Decoded => {
+                        movement_inline_bytes(key.iter().chain(observed.iter().flatten()))
+                            .unwrap_or(usize::MAX)
+                    }
                 };
                 bytes = bytes.saturating_add(observed_bytes);
                 if bytes > super::BYTE_LIMIT {

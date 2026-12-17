@@ -1,7 +1,7 @@
 import { ConnectedHome } from "./workbench-home";
 import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { networkObject } from "./explorer-identity";
-import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DiagramObjectRef, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
@@ -15,6 +15,7 @@ import { MongoAggregation, defaultPipeline, sameAggregateSource, type AggregateT
 import { MongoValidator } from "./mongo-validator";
 import { invoke, signalReady, type Target } from "./native";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
+import type { GridDraftGuard } from "./nosql-grid-controls";
 import "./mongo-workbench.css";
 
 // Retain only the open tab name across a native reconnect in this WebView.
@@ -34,6 +35,11 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const [catalogOpen, setCatalogOpen] = useState(!shared);
   const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
   const edit = useMongoEdit(target);
+  const draftGuard: GridDraftGuard = useRef(null);
+  function beforeGridLeave(proceed: () => void) {
+    if (draftGuard.current) draftGuard.current(proceed);
+    else proceed();
+  }
   const editRef = useRef(edit); editRef.current = edit;
   const profiles = list && { ...list, open: (id: string | null) => edit.openProfile(() => list.open(id)) };
   const restored = previousAggregation && sameAggregateSource(target, previousAggregation.owner)
@@ -92,7 +98,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   function showCollection(collection: string) {
     if (hold) return;
     if (view === "collection" && name === collection) { if (matchMedia("(max-width: 980px)").matches) setSide(false); return; }
-    edit.beforeLeave(() => {
+    const show = () => {
       previousTab = { catalogKey, name: collection }; focusTab.current = true;
       if (collection !== name) {
         if (aggregation?.collection !== collection) { setAggregation(null); setLease(null); }
@@ -100,7 +106,8 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
       }
       setName(collection); setView("collection");
       if (matchMedia("(max-width: 980px)").matches) setSide(false);
-    });
+    };
+    edit.beforeLeave(() => { if (collection !== name) beforeGridLeave(show); else show(); });
   }
   const showCatalog = () => edit.beforeLeave(() => {
     previousTab = null;
@@ -185,7 +192,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         if (document === "catalog" || !catalogOpen) shared?.dismiss();
       }
     };
-    if (document === "collection") edit.beforeLeave(close);
+    if (document === "collection") edit.beforeLeave(() => beforeGridLeave(close));
     else close();
   }
   const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setPalette(true), unavailable: "MongoDB uses collections and aggregation instead of SQL." });
@@ -193,8 +200,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider" />
       <span className="workspace-name"><Icon name="workspace" />Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)}
-        onClick={() => setPalette(true)}><Icon name="search" /><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      <div className="header-actions"><CommandButton shortcut={keys.palette} expanded={palette} open={() => setPalette(true)}/>
         <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side}
           aria-controls="mg-side" onClick={toggleSide}><Icon name="side" /></button></div></div>
     </header>
@@ -262,7 +268,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
       {name !== null && <MongoCollection key={"collection-" + name} target={target} name={name}
-        revealInExplorer={revealExplorer ? () => revealExplorer(identity(name)) : undefined} hidden={view !== "collection"} sourceReady={setSourceReady} hold={hold} reopen={reopen} stale={stale} back={showCatalog} edit={edit} aggregate={showAggregation}/>}
+        revealInExplorer={revealExplorer ? () => revealExplorer(identity(name)) : undefined} hidden={view !== "collection"} sourceReady={setSourceReady} hold={hold} reopen={reopen} stale={stale} back={showCatalog} edit={edit} aggregate={showAggregation} draftGuard={draftGuard}/>}
       {aggregation && <MongoAggregation key={"aggregation-" + aggregation.collection} tab={aggregation} visible={view === "aggregation"}
         held={hold || aggregation.owner.sessionId !== target.sessionId} ready={!name || sourceReady || names.includes(aggregation.collection)} stale={stale}
         setSpec={spec => setAggregation({ ...aggregation, spec })} reopen={reopenAggregation} setLease={setLease}/>}
@@ -270,6 +276,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={view === "diagram"} available={!hold}
           catalogKind="collection" focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           revealObject={revealExplorer ? object => revealExplorer(identity(object.name)) : undefined}
+          openData={object => showCollection(object.name)}
           load={page => invoke<LiveDiagram>("mongo_live_diagram", { sessionId: target.sessionId, page })}
           renderInspector={(object, refresh) => object.kind === "collection" && <MongoValidator
             key={object.name} target={target} collection={object.name} refresh={refresh}/>}/></Suspense>

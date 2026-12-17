@@ -191,6 +191,7 @@ async function verifyFirstOpenFromSqlite(browser, origin, watch) {
   try {
     await page.goto(origin);
     const receipt = page.getByRole("region", { name: "SQLite connection receipt" });
+    await receipt.getByText("Connection details", { exact: true }).click();
     await receipt.getByText("/fixture/assistant.sqlite", { exact: true }).waitFor();
     await button("Find a command").click();
     await button("AI integrations", page.getByRole("dialog", { name: "Command palette" })).click();
@@ -207,7 +208,8 @@ async function verifyFirstOpenFromSqlite(browser, origin, watch) {
     assert.equal(await integrations.getAttribute("aria-selected"), "true");
     assert.equal(await page.evaluate(() => window.host.calls.filter(call => call.cmd === "workspace_open").length), 1);
     const explorer = page.getByRole("complementary", { name: "Explorer", exact: true });
-    await explorer.getByRole("button", { name: /^assistant\.sqlite\s*Open$/ }).click();
+    // An open file starts expanded so its tables are one step away.
+    assert.equal(await explorer.getByRole("button", { name: /^assistant\.sqlite\s*Open$/ }).getAttribute("aria-expanded"), "true");
     await button("Connection details", explorer).click();
     await receipt.getByText("Read only", { exact: true }).waitFor();
     await integrations.click();

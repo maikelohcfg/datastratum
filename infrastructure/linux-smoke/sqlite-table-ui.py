@@ -58,10 +58,12 @@ class TableData(local_file.LocalFile):
             self.action(args[0])
         elif op == "pick":
             self.pick("Choose file…", args[0], "open")
+        elif op == "file-details":
+            self.label(args[0], self.file_details())
         elif op == "receipt":
             branch = self.wait(
                 args[0],
-                lambda n: n.get_role_name() == "push button" and (n.get_name() or "").startswith(args[0]),
+                lambda n: n.get_role_name() in ("button", "push button") and (n.get_name() or "").startswith(args[0]),
             )
             if not branch.get_state_set().contains(ui.Atspi.StateType.EXPANDED):
                 branch.do_action(0)
@@ -89,7 +91,7 @@ class TableData(local_file.LocalFile):
                 args[0],
                 lambda n: (
                     n.get_name() == args[0]
-                    and n.get_role_name() == "push button"
+                    and n.get_role_name() in ("button", "push button")
                     and not n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
                 ),
             )
@@ -98,10 +100,10 @@ class TableData(local_file.LocalFile):
                 "row conflict",
                 lambda n: (
                     (n.get_role_name(), n.get_name())
-                    in (("dialog", "Compare conflicting row"), ("push button", "Compare row"))
+                    in (("dialog", "Compare conflicting row"), ("button", "Compare row"), ("push button", "Compare row"))
                 ),
             )
-            if control.get_role_name() == "push button":
+            if control.get_role_name() in ("button", "push button"):
                 self.action("Compare row")
         elif op == "rolledback":
             self.label("The SQLite database is busy or locked. SQLite applied no changes.")
@@ -143,6 +145,7 @@ if __name__ == "__main__":
                         "alert",
                         "dialog",
                         "page tab",
+                        "button",
                         "push button",
                         "table",
                     )

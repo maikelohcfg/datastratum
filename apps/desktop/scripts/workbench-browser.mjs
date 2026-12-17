@@ -134,7 +134,7 @@ async function verifyShell() {
   await find.focus();
   await page.keyboard.press(modifier + "+k");
   await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("no such command");
-  await page.getByText("No matching commands.").waitFor();
+  await page.getByRole("listitem").getByRole("status").filter({ hasText: "No matching commands." }).waitFor();
   await page.keyboard.press("Escape");
   assert.ok(await find.evaluate(element => element === document.activeElement));
   await find.click();

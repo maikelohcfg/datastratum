@@ -223,6 +223,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
       const before=await count("profile_connect");await connect.click();await note(title);assert.equal(await count("profile_connect"),before+1);
       assert.ok(await disconnected());assert.equal(await page.locator(".mysql-shell").count(),0);
       if(recovery==="Identity details"){
+        assert.match(await sheet.locator("#profile-note-message").innerText(), /closed the connection.*Identity details/);
         await openEvidence();assert.deepEqual(await raw(),mode==="unknown"?["8.4.13-fork","An independent distribution","datastratum_fixture"]:[mariaRaw[0],mysqlRaw[1],"datastratum_fixture"]);
       }else if(focus){
         if(mode==="mismatch"||mode.startsWith("database_")){
@@ -362,9 +363,10 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
     assert.ok(await server.isVisible());
     if (storage === "native") {
       const strip=page.getByRole("tablist",{name:"Workspace documents"});
+      const documentActions=page.getByRole("group",{name:"Document actions"});
       const catalog=strip.getByRole("tab",{name:/^Database catalog/});
       const before=(await calls("mysql_catalog_objects")).filter(call=>!call.args.purpose).length;
-      await strip.getByRole("button",{name:"Close database catalog",exact:true}).click();
+      await documentActions.getByRole("button",{name:"Close database catalog",exact:true}).click();
       await catalog.waitFor({state:"detached"});
       await explorer.getByRole("button",{name:"Database catalog",exact:true}).click();
       await catalog.waitFor();
@@ -375,7 +377,7 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
       await receipt.waitFor({state:"hidden"});assert.ok(await actions.evaluate(node=>node===document.activeElement));
       await actions.click();await receipt.click();await receipt.waitFor({state:"hidden"});
       await page.getByRole("heading",{name:"Server connection",exact:true}).waitFor();
-      await strip.getByRole("button",{name:"Close connection details",exact:true}).click();
+      await documentActions.getByRole("button",{name:"Close connection details",exact:true}).click();
       await page.getByRole("heading",{name:"Database catalog",exact:true}).waitFor();
       assert.equal((await calls("workspace_close")).length,0);
       await explorer.getByRole("button",{name:"New SQL for selected database"}).click();

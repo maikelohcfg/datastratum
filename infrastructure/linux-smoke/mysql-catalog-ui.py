@@ -62,7 +62,7 @@ class Catalog(profile.Profile):
                 return False
             seen.clear()
             enabled = lambda node: node.get_state_set().contains(ui.Atspi.StateType.ENABLED)
-            controls = {n.get_name(): n for n in ui.accessible_nodes(group) if n.get_role_name() == "push button"}
+            controls = {n.get_name(): n for n in ui.accessible_nodes(group) if n.get_role_name() in ("button", "push button")}
             if set(controls) != {previous, following}:
                 return False
             seen["named " + group.get_role_name()] = group.get_name()
@@ -75,7 +75,7 @@ class Catalog(profile.Profile):
                     return False
                 nodes = list(ui.accessible_nodes(container))
                 if area == "objects":
-                    found = sum(n.get_role_name() == "push button" and
+                    found = sum(n.get_role_name() in ("button", "push button") and
                                 (n.get_name() or "").startswith(("Inspect table ", "Inspect view ")) for n in nodes)
                 else:
                     table = next((n for n in nodes if n.get_role_name() == "table" and
@@ -96,7 +96,7 @@ class Catalog(profile.Profile):
 
     def page_button(self, label, group_name):
         group = self.wait(group_name, lambda n: named_group(n, group_name) and
-                          any(c.get_name() == label and c.get_role_name() == "push button"
+                          any(c.get_name() == label and c.get_role_name() in ("button", "push button")
                               for c in ui.accessible_nodes(n)))
         self.action(label, group)
 
@@ -139,6 +139,11 @@ class Catalog(profile.Profile):
             raise
 
     def tab(self, label):
+        target = f"{self.name} / {self.database}"
+        if label == "Connection":
+            label = f"{label} {target}"
+        elif label.startswith("Query "):
+            label = f"{label} · {target}"
         tab = self.wait(label + " workspace tab", lambda n: n.get_name() == label and n.get_role_name() == "page tab")
         check(tab.grab_focus(), "The native workspace tab could not receive focus")
         self.keyboard.keys("space")
@@ -155,9 +160,9 @@ class Catalog(profile.Profile):
                 else:
                     self.label(args[0])
             elif op == "open-spaced":
-                ordinary = self.wait("table with one space", lambda n: n.get_role_name() == "push button"
+                ordinary = self.wait("table with one space", lambda n: n.get_role_name() in ("button", "push button")
                                      and n.get_name() == "Inspect table fixture tag")
-                precise = self.wait("table with two spaces at character 8", lambda n: n.get_role_name() == "push button"
+                precise = self.wait("table with two spaces at character 8", lambda n: n.get_role_name() in ("button", "push button")
                                     and n.get_name() in ("Inspect table fixture tag · 2 spaces at character 8",
                                                          "Inspect table fixture  tag · 2 spaces at character 8"))
                 check(ordinary != precise, "The one- and two-space names share a single native control")
@@ -215,6 +220,7 @@ def saved_profile_workflow(surface):
         app.edit_saved_profile(app.name)
         app.label("Device credential attached")
         app.action("Connect")
+        app.select_server_action(app.name, "Connection details")
         app.run()
         check(len(ui.collection_property(ring, "Items")) == 1, "Expected a single application credential after restart")
     finally:

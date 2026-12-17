@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FilterOperator, TableFilter, TableQuery, Value } from "../../../packages/contracts/src/index";
 import { type GridAction } from "./grid-actions";
 import { GridValueInput, gridValueKind, type GridValueKind } from "./grid-edit-controls";
@@ -7,6 +7,7 @@ import { Icon } from "./icons";
 import { TableDialog } from "./table-forms";
 import { postgresInput, textLabel } from "./table-values";
 import "./table-query-forms.css";
+import "./grid-query.css";
 
 export type GridQueryColumn = {
   number: number;
@@ -19,6 +20,7 @@ export type GridQueryColumn = {
   options?: readonly string[];
   contains?: boolean;
   between?: boolean;
+  dateTimeSeparator?: "T" | " ";
 };
 
 type FilterDraft = { column: number; operator: FilterOperator | "between"; text: string; upper?: string; source?: TableFilter[] };
@@ -239,11 +241,22 @@ function GridQueryForm({ intent, columns, keyColumns, query, submit, close, maxF
   const sortKey = useRef(sort.length);
   const rows = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState("");
+  // Return focus to the bound that failed validation and describe it with the message.
+  const lowerInputs = useRef<(HTMLElement | null)[]>([]);
+  const upperInputs = useRef<(HTMLElement | null)[]>([]);
+  const [invalidBound, setInvalidBound] = useState<{ index: number; upper: boolean }>();
+  useLayoutEffect(() => {
+    if (!invalidBound) return;
+    const inputs = invalidBound.upper ? upperInputs : lowerInputs;
+    inputs.current[invalidBound.index]?.focus();
+  }, [invalidBound]);
+  const messageId = useId();
   const other = specific ? original.filter((_, index) => index !== intent.index) : [];
   const count = (items: FilterDraft[]) => items.reduce((total, filter) => total + (filter.operator === "between" ? 2 : 1), 0);
 
   function changeFilter(index: number, patch: Partial<FilterDraft>) {
     setMessage("");
+    setInvalidBound(undefined);
     setFilters(old => old.map((filter, i) => i === index ? { ...filter, ...patch, source: undefined } : filter));
   }
 
@@ -275,12 +288,14 @@ function GridQueryForm({ intent, columns, keyColumns, query, submit, close, maxF
       const value = isNull ? null : parseValue(column, filter.text);
       if (!isNull && value === null) {
         setMessage("Enter a valid " + column.nativeType + " value for " + column.name + ".");
+        setInvalidBound({ index: filters.indexOf(filter), upper: false });
         return;
       }
       if (filter.operator === "between") {
         const upper = parseValue(column, filter.upper ?? "");
         if (upper === null || filter.text === "" || !filter.upper) {
           setMessage("Enter both bounds for " + column.name + ".");
+          setInvalidBound({ index: filters.indexOf(filter), upper: filter.text !== "" });
           return;
         }
         if (rangeIsInverted(columnKind(column), formatValue(value!), formatValue(upper))) {
@@ -326,6 +341,8 @@ function GridQueryForm({ intent, columns, keyColumns, query, submit, close, maxF
       {filters.map((filter, index) => {
         const column = columns.find(item => item.number === filter.column);
         const id = index + 1;
+        const invalidLower = invalidBound?.index === index && !invalidBound.upper;
+        const invalidUpper = invalidBound?.index === index && invalidBound.upper;
         return <div className="grid-query-row grid-query-filter" key={index}>
           <span className="grid-query-step">{index === 0 ? "Where" : "And"}</span>
           <div className="grid-query-field"><span>Column</span>
@@ -345,16 +362,19 @@ function GridQueryForm({ intent, columns, keyColumns, query, submit, close, maxF
               <span>{filter.operator === "between" ? "Lower bound" : "Value"}</span>
               <GridValueInput label={"Filter value " + id} nativeType={column.nativeType}
                 kind={filter.operator === "contains" ? "text" : column.kind} singleLine pickerIcons
-                autoFocus={specific}
+                autoFocus={specific} inputRef={input => { lowerInputs.current[index] = input; }}
+                dateTimeSeparator={column.dateTimeSeparator} invalid={invalidLower} describedBy={invalidLower ? messageId : undefined}
                 options={column.options} value={filter.text} onChange={text => changeFilter(index, { text })}/>
             </label>}
             {filter.operator === "between" && column && <label className="grid-query-field"><span>Upper bound</span>
               <GridValueInput label={"Filter upper bound " + id} nativeType={column.nativeType} kind={column.kind} singleLine pickerIcons
+                inputRef={input => { upperInputs.current[index] = input; }}
+                dateTimeSeparator={column.dateTimeSeparator} invalid={invalidUpper} describedBy={invalidUpper ? messageId : undefined}
                 options={column.options} value={filter.upper ?? ""} onChange={upper => changeFilter(index, { upper })}/>
             </label>}
           </div>
           {!specific && <div className="grid-query-actions"><button type="button" aria-label={"Remove filter " + id}
-            onClick={() => { setFilters(filters.filter((_, i) => i !== index)); setMessage(""); focusColumn(Math.max(0, Math.min(index, filters.length - 2))); }}><Icon name="close"/></button></div>}
+            onClick={() => { setFilters(filters.filter((_, i) => i !== index)); setMessage(""); setInvalidBound(undefined); focusColumn(Math.max(0, Math.min(index, filters.length - 2))); }}><Icon name="close"/></button></div>}
         </div>;
       })}
       {!specific && <button type="button" className="grid-query-add" disabled={!columns.length || count(filters) >= maxFilters}
@@ -389,11 +409,14 @@ function GridQueryForm({ intent, columns, keyColumns, query, submit, close, maxF
           }}><Icon name="close"/></button>
         </div>
       </div>)}
-      <button type="button" className="grid-query-add" disabled={sort.length >= 8 || sort.length >= compatible.length} onClick={() => {
+      <button type="button" className="grid-query-add" data-dialog-autofocus={!sort.length || undefined}
+        disabled={sort.length >= 8 || sort.length >= compatible.length} onClick={() => {
         const first = compatible.find(column => !sort.some(item => item.column === column.number));
-        if (first) setSort([...sort, { column: first.number, descending: false, nullsFirst: false, key: sortKey.current++ }]);
+        if (!first) return;
+        setSort([...sort, { column: first.number, descending: false, nullsFirst: false, key: sortKey.current++ }]);
+        focusColumn(sort.length);
       }}>Add sort column</button>
     </div>}
-    {message && <p role="alert" className="td-form-error">{message}</p>}
+    {message && <p id={messageId} role="alert" className="td-form-error">{message}</p>}
   </TableDialog>;
 }

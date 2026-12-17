@@ -105,7 +105,7 @@ class TableData(catalog.Catalog):
                         )
                         or (
                             n.get_name() == "Resolve conflict"
-                            and n.get_role_name() == "push button"
+                            and n.get_role_name() in ("button", "push button")
                         )
                     ),
                 )

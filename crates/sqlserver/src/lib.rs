@@ -136,9 +136,17 @@ impl From<tiberius::error::Error> for Error {
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SQL Server {:?}", self.kind)?;
+        // Catalog commands return bounded text. Use the error number rather
+        // than exposing a server message that can contain SQL or row values.
+        match (self.kind, self.number) {
+            (Kind::Server, Some(701)) => {
+                f.write_str("SQL Server could not allocate enough memory for the request")?
+            }
+            (Kind::Server, _) => f.write_str("SQL Server reported an error")?,
+            _ => write!(f, "SQL Server {:?}", self.kind)?,
+        }
         if let Some(number) = self.number {
-            write!(f, " (number {number})")?;
+            write!(f, " (number {number}).")?;
         }
         if self.kind == Kind::MoneyProjectionRequired {
             write!(
@@ -539,4 +547,27 @@ async fn observe(client: &mut Tds) -> Result<(Identity, Transaction), Error> {
         return Err(Error::new(Kind::Connection));
     }
     Ok((identity, transaction))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Kind};
+
+    #[test]
+    fn memory_guidance_preserves_the_number_and_never_overrides_uncertainty() {
+        let mut error = Error::new(Kind::Server);
+        error.number = Some(701);
+        assert_eq!(
+            error.to_string(),
+            "SQL Server could not allocate enough memory for the request (number 701)."
+        );
+        error.kind = Kind::OutcomeUnknown;
+        assert!(!error.to_string().contains("memory"));
+        error.kind = Kind::Server;
+        error.number = Some(50000);
+        assert_eq!(
+            error.to_string(),
+            "SQL Server reported an error (number 50000)."
+        );
+    }
 }

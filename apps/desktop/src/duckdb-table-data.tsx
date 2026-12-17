@@ -1,4 +1,4 @@
-import { useDocumentTabId } from "./workspace-documents";
+import { useDocumentTabId, useLocalFileName } from "./workspace-documents";
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTableDirection, TableEditRequest} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
@@ -70,7 +70,8 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   const selectedRows=keys.flatMap((key,i)=>selection.selected.has(key)?[i]:[]);
   const editingColumns=columns.map(c=>({name:c.name,declaredType:c.nativeType,editable:c.updatable,nullable:c.nullable,
     hasDefault:c.hasDefault,insertable:c.insertable}));
-  const portableSnapshot={dataId:page.dataId, objectName:name, columns:editingColumns, batch,
+  const fileName=useLocalFileName(receipt.name);
+  const portableSnapshot={dataId:page.dataId, objectName:name, columns:editingColumns, keyColumns, batch,
     batchReceipt,batchReview:page.batchReview,batchVerification:page.batchVerification};
 
   const send=(command:DuckdbDataCommand)=>duckdbDataCommand(page.sessionId,page.dataId,command)
@@ -246,7 +247,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     :"Editing requires supported stored columns.";
   return <section className="mt-workspace st-workspace duck-data-workspace" role="tabpanel" ref={root}
     hidden={!visible} aria-labelledby={documentTabId("duck-data-tab-"+page.dataId)} id={"duck-data-"+page.dataId}>
-    <div className="sc-target"><Icon name="database"/><strong>{catalogText(receipt.name).text}</strong>
+    <div className="sc-target"><Icon name="database"/><strong>{catalogText(fileName).text}</strong>
       {schema && <><span>/</span><code>{catalogText(schema).text}</code></>}<small>{page.canWrite?"Read and write":"Read only"}</small>
     </div>
     <header className="mt-heading"><div><small>{receipt.kind==="database"?"DuckDB · Table":"Parquet · File"}</small><h1>{catalogText(name).text}</h1></div>
@@ -326,7 +327,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     </TableDialog>}
     {shown && modal==="insert" && <SqliteInsertDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} busy={pending} problem={problem}
       close={()=>{if(!pending)setModal(null);}} save={reviewInsert}/>}
-    {shown && modal==="batch" && <SqliteBatchDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} fileName={receipt.name} busy={pending}
+    {shown && modal==="batch" && <SqliteBatchDialog snapshot={portableSnapshot} engine="DuckDB" schema={schema} fileName={fileName} busy={pending}
       close={()=>{if(!pending)setModal(null);}} apply={()=>{if(page.batchReview && !awaitingReceipt){setSubmitted(page.batchReview.id);void run({kind:"apply",reviewId:page.batchReview.id},result=>{
         if(!["conflict","commit_unknown"].includes(result.batchReceipt?.state ?? ""))setModal(null);
       });}}} verify={()=>{if(batchReceipt)void run({kind:"verify",reviewId:batchReceipt.reviewId});}}

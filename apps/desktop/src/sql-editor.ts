@@ -192,7 +192,12 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
       const eol = crlf ? "\r\n" : "\n";
       if (model.getEOL() !== eol) model.pushEOL(crlf ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
     } else if ((!lf && !crlf) || (containsCrlf !== (model.getEOL() === "\r\n"))) {
-      inform(`Pasted text uses the document’s ${model.getEOL() === "\r\n" ? "CRLF" : "LF"} line endings.`);
+      // Monaco applies this paste after our capture handler. Publish the notice
+      // after the edit clears feedback from the previous draft.
+      const ending = model.getEOL() === "\r\n" ? "CRLF" : "LF";
+      queueMicrotask(() => {
+        if (!disposed) inform(`Pasted text uses the document’s ${ending} line endings.`);
+      });
     }
   }
   const owner = host.ownerDocument;
@@ -226,7 +231,12 @@ export function createEditor(host: HTMLElement, name: string, id: string, initia
     });
   }
   const selection = view.onDidChangeCursorSelection(notifyChange);
-  const content = model.onDidChangeContent(notifyChange);
+  const content = model.onDidChangeContent(() => {
+    // Selection changes leave feedback in place. A real edit retires it.
+    // The format/undo handlers can still report the new version afterwards.
+    inform("");
+    notifyChange();
+  });
   const decorations = view.createDecorationsCollection();
   function dispose() {
     disposed = true;

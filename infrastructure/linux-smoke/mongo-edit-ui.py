@@ -38,7 +38,7 @@ def enabled(node):
 def rendered_text(node, depth=0):
     if depth > 20:
         return ""
-    text = node.get_text(0, 4096) if node.get_text_iface() is not None else ""
+    text = Atspi.Text.get_text(node, 0, 4096) if node.get_text_iface() is not None else ""
     if text and "\ufffc" not in text:
         return text
     children = [rendered_text(node.get_child_at_index(i), depth + 1) for i in range(node.get_child_count())]
@@ -74,10 +74,11 @@ class Editor(saved.Profile):
         self.enter_secret(secret, True, ("MongoDB", PROFILE, "127.0.0.1:27017", saved.DATABASE, saved.AUTH, WRITER, digest))
         self.command("Save profile")
         self.label("Profile saved on this device")
-        self.connect_collection()
+        self.connect_collection(PROFILE)
 
-    def connect_collection(self):
+    def connect_collection(self, name):
         self.command("Connect")
+        self.open_collection_catalog(name)
         self.command("Open activity collection")
         self.command("Select field wide")
 
@@ -139,7 +140,7 @@ class Editor(saved.Profile):
         self.launch()
         self.edit_saved_profile(RENAMED)
         self.label("Device credential attached")
-        self.connect_collection()
+        self.connect_collection(RENAMED)
 
     def edit_cases(self, screenshot):
         pg.progress("Reviewing the exact guarded change before a different writer edits the selected field")
@@ -154,7 +155,7 @@ class Editor(saved.Profile):
         sync("conflict")
         self.command("Reload and edit")
         self.wait("rebase retains the exact proposed digits", lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)
-                  and n.get_text_iface() is not None and n.get_text(0, 80) == PROPOSED)
+                  and n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 80) == PROPOSED)
         self.command("Stage change")
         self.review(COMPETING, PROPOSED, RENAMED)
         sync("rebased-review")
