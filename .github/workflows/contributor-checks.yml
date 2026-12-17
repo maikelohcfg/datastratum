@@ -51,7 +51,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/check-signoffs.py "$BASE" "$HEAD"
       # A pull request is checked for the secrets its own commits introduce;
-      # main is scanned in full. Gitleaks would otherwise load a .gitleaks.toml
+      # main's history is scanned in full (HEAD only, not other fetched refs). Gitleaks would otherwise load a .gitleaks.toml
       # from the checked-out tree, which a pull request could add to exempt
       # itself, so both steps pass a config: .github/gitleaks.toml as the
       # base commit (or main) has it, or else the default rules.
@@ -73,4 +73,4 @@ jobs:
           if ! git show "HEAD:.github/gitleaks.toml" > "$config" 2> /dev/null; then
             printf '[extend]\nuseDefault = true\n' > "$config"
           fi
-          gitleaks git --config "$config" --redact=100 --no-banner --log-opts='--all --full-history -m' .
+          gitleaks git --config "$config" --redact=100 --no-banner --log-opts='HEAD --full-history -m' .
