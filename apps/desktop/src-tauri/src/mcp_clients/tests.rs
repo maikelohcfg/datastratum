@@ -1089,3 +1089,31 @@ fn repeated_discovery_cannot_push_out_disclosures_or_hide_live_summaries() {
     };
     assert!(listed(&std::collections::HashSet::from([g.id.clone()])));
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn the_approval_store_is_excluded_from_backups() {
+    use std::os::unix::ffi::OsStrExt;
+    let directory = tempfile::tempdir().unwrap();
+    Registry::open(directory.path()).unwrap();
+    // Temporary folders are excluded by location anyway, so check the
+    // attribute itself, which Time Machine honours wherever the store is.
+    let store = directory.path().join("external-mcp");
+    let path = std::ffi::CString::new(store.as_os_str().as_bytes()).unwrap();
+    let name = c"com.apple.metadata:com_apple_backup_excludeItem";
+    let mut value = [0u8; 128];
+    // SAFETY: NUL-terminated strings and a buffer of the stated length.
+    let size = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    assert!(size > 0, "the store carries no backup exclusion");
+    let value = &value[..size as usize];
+    assert!(value.starts_with(b"bplist00"));
+    assert!(value.windows(17).any(|part| part == b"com.apple.backupd"));
+}

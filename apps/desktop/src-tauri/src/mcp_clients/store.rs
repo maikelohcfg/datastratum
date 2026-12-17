@@ -152,10 +152,47 @@ const RETENTION: &str = r#"
     END;
 "#;
 
+/// Keep the assistant approval store out of Time Machine backups. Restoring
+/// a backup would otherwise bring back remembered approvals and grants that
+/// the operator revoked after it was taken, and the assistant still holds its
+/// own key. Without the store a restore fails closed: assistants pair again.
+/// This sets what `NSURLIsExcludedFromBackupKey` and `tmutil addexclusion`
+/// set: the exclusion attribute with a binary property list naming backupd.
+/// Other backup tools may ignore it, so the guide asks the operator to review
+/// AI integrations after any restore.
+#[cfg(target_os = "macos")]
+fn exclude_from_backup(directory: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const NAME: &[u8] = b"com.apple.metadata:com_apple_backup_excludeItem\0";
+    const VALUE: &[u8] = b"bplist00\x5f\x10\x11com.apple.backupd\x08\
+        \0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x1c";
+    let path = std::ffi::CString::new(directory.as_os_str().as_bytes())?;
+    // SAFETY: both strings are NUL-terminated and the value length is exact.
+    let result = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            NAME.as_ptr().cast(),
+            VALUE.as_ptr().cast(),
+            VALUE.len(),
+            0,
+            0,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 impl Store {
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory.join("external-mcp");
         let (db, lock) = open_authority_store(&directory, "grants.sqlite")?;
+        // Best effort: a store that cannot be excluded still opens, and the
+        // guide covers restoring from a backup.
+        #[cfg(target_os = "macos")]
+        let _ = exclude_from_backup(&directory);
         db.execute_batch("PRAGMA trusted_schema=OFF;
             CREATE TABLE IF NOT EXISTS registrations(id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, grant_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, client TEXT NOT NULL, outcome TEXT NOT NULL, columns_count INTEGER NOT NULL);").map_err(|_| PRIVATE)?;
