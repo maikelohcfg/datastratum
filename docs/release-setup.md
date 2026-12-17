@@ -1,0 +1,141 @@
+# Release setup
+
+This page lists the one-time GitHub setup for `maikelohcfg/datastratum`, every variable and secret the workflows read, the Microsoft Store submission, and how to add signing later. The release procedure itself is in [RELEASING.md](../RELEASING.md).
+
+Nothing on this page has been exercised on GitHub yet. The workflows were checked with `actionlint` and `zizmor`, and their scripts were run locally with synthetic inputs. The first real run is the first evidence.
+
+## 1. Repository settings
+
+In **Settings**:
+
+1. **General**: keep `main` as the default branch. The release workflow refuses every other branch.
+2. **Actions › General**:
+   - *Actions permissions*: allow actions created by GitHub and these: `EmbarkStudios/cargo-deny-action@*` and `Swatinem/rust-cache@*`. Turn on *Require actions to be pinned to a full-length commit SHA*. Every workflow already pins a SHA, with the version in a comment, and Dependabot proposes updates after a seven-day cooldown.
+   - *Fork pull request workflows from outside collaborators*: *Require approval for first-time contributors*, or for all outside collaborators.
+   - *Workflow permissions*: *Read repository contents and packages permissions*. Leave *Allow GitHub Actions to create and approve pull requests* off. Each job asks for the little it needs: only the draft job can write, and only to create the draft release.
+3. **Code security**:
+   - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
+   - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
+   - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks on every pull request.
+4. **Rules › Rulesets › New branch ruleset** named `main`, enforcement *Active*, target the default branch:
+   - *Restrict deletions* and *Block force pushes*.
+   - *Require a pull request before merging*. Set the required approvals to 0 while you are the only maintainer: GitHub does not let you approve your own pull request. *Require review from Code Owners* starts to matter once [CODEOWNERS](../.github/CODEOWNERS) names a second person.
+   - *Require status checks to pass*: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.
+   - Add yourself to the bypass list only if you accept merging without checks in an emergency.
+5. **Rules › Rulesets › New tag ruleset** named `release tags`, target `v*`: *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass. Publishing a draft creates its tag as you.
+
+## 2. The `release` environment
+
+**Settings › Environments › New environment**, name `release`:
+
+- *Deployment branches and tags*: *Selected branches and tags*, add `main`. Only `main` can then use the environment or its secrets.
+- *Required reviewers*: optional. With yourself as reviewer, every release run waits twice for your approval, once before the four builds and once before the draft is created. Leave *Prevent self-review* off, or you cannot approve your own runs.
+- *Environment secrets*: the signing secrets below, when you have them. Keep them here, not as repository secrets, so only the release jobs on `main` can read them.
+
+## 3. Variables and secrets
+
+All are optional. The release works without any of them: it then builds unsigned packages (macOS ad hoc) and no Store package.
+
+**Repository variables** (*Settings › Secrets and variables › Actions › Variables*):
+
+| Name | Value | Where it comes from |
+| --- | --- | --- |
+| `MSIX_IDENTITY_NAME` | for example `12345Example.DataStratum` | Partner Center › your app › *Product management › Product identity* › `Package/Identity/Name` |
+| `MSIX_PUBLISHER` | `CN=` followed by a GUID | Same page, `Package/Identity/Publisher`. The workflow accepts only `CN=<GUID>`. |
+| `MSIX_PUBLISHER_DISPLAY_NAME` | your publisher name | Same page, `Package/Properties/PublisherDisplayName` |
+| `WINDOWS_TIMESTAMP_URL` | an RFC 3161 timestamp server | Your code-signing certificate's issuer. Defaults to `http://timestamp.digicert.com`. Used only when Windows signing is configured. |
+
+**Environment secrets** of `release`:
+
+| Name | Value | Where it comes from |
+| --- | --- | --- |
+| `APPLE_CERTIFICATE` | base64 of a password-protected `.p12` | A **Developer ID Application** certificate exported from Keychain Access, then `base64 -i certificate.p12 \| pbcopy` |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` export password | Chosen when you export it |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: NAME (TEAMID)` | `security find-identity -v -p codesigning` |
+| `APPLE_ID` | your Apple Account email | For notarization |
+| `APPLE_PASSWORD` | an app-specific password | [account.apple.com](https://account.apple.com) › *Sign-In and Security › App-Specific Passwords* |
+| `APPLE_TEAM_ID` | the ten-character team ID | [developer.apple.com/account](https://developer.apple.com/account) › *Membership details* |
+| `WINDOWS_CERTIFICATE` | base64 of a password-protected `.pfx` | An OV or EV code-signing certificate that can be exported as `.pfx` |
+| `WINDOWS_CERTIFICATE_PASSWORD` | the `.pfx` password | Chosen when you export it |
+
+macOS signs only when the first three Apple secrets all exist, and notarizes only when the last three exist as well. A partial set is ignored, and the build falls back to ad hoc signing. The signing status of each platform appears in the release notes.
+
+No secret reaches pull requests: `checks.yml`, `native.yml` and `contributor-checks.yml` use none, run with a read-only token, and never use `pull_request_target`.
+
+## 4. Attestations
+
+Once the repository is public, every release run records a [build provenance attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds) for each installer, and the notes show how to check one with `gh attestation verify FILE --repo maikelohcfg/datastratum`. Attestations do not depend on the release being published. While the repository is private, the job is skipped: GitHub offers attestations for private repositories only on Enterprise Cloud.
+
+## What users see
+
+| Platform | Without signing secrets | What the person installing does |
+| --- | --- | --- |
+| macOS (Apple silicon and Intel) | The app, the bundled `datastratum` CLI, the `datastratum-mcp` companion and the DuckDB framework are signed ad hoc. They are not notarized. | Open the app once, which macOS refuses with "Apple could not verify…". Then open *System Settings › Privacy & Security*, choose *Open Anyway* for DataStratum and confirm. If an assistant cannot start the companion, or the CLI is blocked in Terminal, check the download's checksum and run `xattr -dr com.apple.quarantine /Applications/DataStratum.app`. |
+| Windows x64 | The NSIS installer and the application are not signed. | SmartScreen shows "Windows protected your PC": choose *More info › Run anyway*. |
+| Linux x64 | DEB and RPM are not signed. | Compare the SHA-256 with `SHA256SUMS`, then install with `apt` or `dnf`. |
+
+Ad hoc signing matters on Apple silicon: the linker signs each executable, but without a signature over the whole bundle a downloaded app is reported as damaged and has no *Open Anyway* button. The release workflow therefore signs the bundle ad hoc and checks the result with [scripts/release/macos_signature.py](../scripts/release/macos_signature.py). The hardened runtime is left off for ad hoc builds: it exists for notarization, and its library validation would refuse the ad hoc DuckDB framework.
+
+## Microsoft Store
+
+> [!WARNING]
+> **Untested.** No MSIX from this workflow has been installed, certified or submitted. Treat the first submission as the test, and install the certified app from the Store on a clean Windows 11 machine before announcing it.
+
+Tauri builds only NSIS and MSI installers. The `msix` job installs the NSIS from the same run into a temporary folder and repackages exactly those files with `makeappx` from the Windows SDK, using [scripts/release/msix.py](../scripts/release/msix.py). The Store signs the package, so it needs no certificate.
+
+### Set up the Store app once
+
+1. In [Partner Center](https://partner.microsoft.com/dashboard/apps-and-games/overview), create a new MSIX or PWA app and reserve the name *DataStratum*.
+2. Open *Product management › Product identity* and copy the three values into the repository variables `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME`.
+
+### Build and submit a package
+
+1. Choose the Store version. The Store needs four numbers of 0 to 65535, a first number of at least 1 and a last number of 0, and every submission must be higher than the last. `0.1.0.0` is not allowed. A rule that keeps working after 1.0 is *major + 1*: `0.1.0` becomes `1.1.0.0`, `0.2.3` becomes `1.2.3.0` and `1.0.0` becomes `2.0.0.0`. Once a version is in the Store you can never go below it.
+2. Run the release workflow with that Store version. When it finishes, download the `microsoft-store-msix` artifact from the run. It holds the `.msix`, its `.sha256` and the generated `AppxManifest.xml`.
+3. In Partner Center, start a submission:
+   - *Packages*: upload the `.msix`.
+   - *Submission options › Restricted capabilities*: explain both capabilities. `runFullTrust`: "DataStratum is a Win32 desktop application (Tauri and WebView2) with a command-line client and a local MCP companion; it needs full trust to run." `unvirtualizedResources`: "The desktop application, its command-line client and its MCP companion share one state directory under %LOCALAPPDATA%\org.datastratum.desktop. File-system virtualization would split that directory between packaged and unpackaged processes."
+   - *Properties*: category *Developer tools*. Under system requirements, state that the Microsoft Edge WebView2 Runtime is required. It is part of Windows 11 and installed on most Windows 10 devices.
+   - *Store listing*, *Age ratings* and *Pricing and availability* as you choose. Say in the description that this is a technical preview.
+4. Submit for certification, then install the certified app on a clean machine and check the items below.
+
+### What the manifest does and what is still open
+
+- **Full trust.** Every entry point is `Windows.FullTrustApplication` and the package declares the restricted capability `runFullTrust`.
+- **Execution aliases.** The CLI and the companion are separate applications without a Start menu entry. Each has an alias, `datastratum.exe` and `datastratum-mcp.exe`, in `%LOCALAPPDATA%\Microsoft\WindowsApps`, which is on `PATH`. Check that both run from a new terminal, and that an MCP client can start the companion with standard input and output attached.
+- **Four-part version.** See step 1 above. A labelled version such as `0.1.0-preview.1` needs an explicit Store version like any other.
+- **Shared state directory.** Packaged apps normally write new files under `%LOCALAPPDATA%` into a private per-package copy that other processes cannot see and that Windows deletes on uninstall. DataStratum's desktop and CLI share `%LOCALAPPDATA%\org.datastratum.desktop`, so the manifest turns this off (`desktop6:FileSystemWriteVirtualization` set to `disabled`, with the restricted capability `unvirtualizedResources`, Windows 10 1903 or later). The state directory then stays where the NSIS build keeps it, also after an uninstall. If the Store refuses that capability, `msix.py --virtualization default` builds without it. The CLI must then be started through its alias so that it sees the same private copy.
+- **The companion's pipe is not affected.** On Windows the companion derives its named pipe from the state directory path and the user's SID only. Named pipes are not virtualized, so it reaches the desktop either way.
+- **Open: assistant configuration after Store updates.** The desktop writes the companion's absolute path (`current_exe()`'s folder) into assistant configurations. In a Store install that is `C:\Program Files\WindowsApps\<package>_<version>_…\datastratum-mcp.exe`, which changes with every update, and it is not certain that other applications may start a file there. The desktop should write the alias path `%LOCALAPPDATA%\Microsoft\WindowsApps\datastratum-mcp.exe` when it runs packaged. This needs a change in `apps/desktop/src-tauri/src/mcp_clients.rs`.
+- **WebView2.** Not declared as a package dependency. Windows 11 includes the Evergreen runtime. On a Windows 10 device without it, the app cannot start, and the Store listing must say so.
+- **Unknown until tried:** whether certification accepts `unvirtualizedResources`, whether the app's own WebView2 data folder works under the package, and whether the Windows credential dialog behaves the same in a packaged process.
+
+To check a manifest locally, generate one and validate it against Microsoft's published schemas (from the [msix-packaging](https://github.com/microsoft/msix-packaging) repository, `resources/AppxPackaging/Manifest/Schema`). That validator cannot check eight non-standard pattern facets or the names of restricted capabilities. `makeappx` in the workflow is the authoritative check.
+
+```sh
+python3 scripts/release/msix.py manifest --store-version 1.1.0.0 --identity-name Example.DataStratum \
+  --publisher CN=00000000-0000-0000-0000-000000000000 --publisher-display-name Example --output AppxManifest.xml
+python3 -m pip install xmlschema   # in a virtual environment
+python3 scripts/release/msix.py validate AppxManifest.xml --schemas PATH/TO/Manifest/Schema
+```
+
+## Adding Apple signing later
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/) as an individual or organization.
+2. In Xcode › *Settings › Accounts › Manage Certificates*, or at [developer.apple.com/account/resources/certificates](https://developer.apple.com/account/resources/certificates/list), create a **Developer ID Application** certificate. Export it with its private key from Keychain Access as a `.p12` with a strong password.
+3. Create an app-specific password for notarization and look up the team ID.
+4. Add the six `APPLE_*` environment secrets to `release` as in the table above. Delete the local `.p12` once it is stored.
+5. Run a release. The macOS builds then sign with the Developer ID and the hardened runtime, Tauri submits the app for notarization and staples the ticket, and `macos_signature.py` expects `signed-notarized`. The notes change to match. The *Open Anyway* step disappears for users.
+6. Qualify the signed build: signing changes the installers. On a Mac, run `spctl --assess --type execute -v` on the app inside the DMG and `xcrun stapler validate` on the app.
+
+## Adding Windows signing later
+
+The workflow can sign with an exportable `.pfx` through the `WINDOWS_CERTIFICATE` secrets. Most new OV and EV certificates live on hardware tokens or in cloud HSMs and cannot be exported. For those, for example Azure Artifact Signing, Tauri needs a custom `signCommand` in `bundle.windows`, which the workflow does not set up yet. Signing does not remove SmartScreen warnings at once: the certificate has to build reputation first. The Store package is signed by Microsoft either way.
+
+## Checking workflow changes locally
+
+```sh
+actionlint                                  # syntax, expressions and shellcheck on run: scripts
+zizmor --offline .github/workflows/         # injection, permissions and pinning audits
+bash scripts/ci/test-release-scripts.sh     # release scripts with synthetic inputs
+```
