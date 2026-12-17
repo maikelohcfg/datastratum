@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+PostgreSQL 18 schema snapshots now record an unvalidated (NOT VALID) NOT NULL constraint as its own key and its column as nullable; earlier DataStratum builds cannot read snapshots that contain such a key.
+
 One paired assistant can now use several saved server connections. In **AI integrations → Choose database access → Multiple databases**, select databases by name, share all current user databases, or explicitly include future ones. Review per-database permissions, search shared databases, and revoke one grant or a whole set. A server SQL login can still reach other databases allowed by its privileges. [Database access guide](docs/ai-integrations.md#choose-database-access)
 
 **Tools → AI integrations** helps you connect Codex, Claude Code, Claude Desktop, Cursor, VS Code or another local MCP client. Verify the connection, choose a database and grant temporary access. The assistant can discover available tools, explain schema and index metadata, and request that you open a table, diagram or unsent SQL draft. Review incoming requests and query results in the workbench. SQLite joins PostgreSQL, MySQL and MariaDB for restricted read-only SQL. Pairing alone shares no database. [Getting started](docs/ai-integrations.md) · [Verification](docs/verification/ai-integrations.md)
