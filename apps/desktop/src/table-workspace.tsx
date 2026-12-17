@@ -21,7 +21,7 @@ import { TableCellEditor, TableDataPager } from "./table-data-controls";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableGrid, type CellIndex } from "./table-grid";
 import { ConflictDialog, ReviewDialog, VerificationDialog } from "./table-review";
-import { identityLabel, postgresInput, tableError, valueLabel } from "./table-values";
+import { identityLabel, postgresInput, safeText, tableError, valueLabel } from "./table-values";
 import "./table-workspace.css";
 
 type Props = {
@@ -420,7 +420,7 @@ function TableDocument({
       </div>
       <div className="td-heading">
         <Icon name="table" />
-        <h2>{table.name}</h2>
+        <h2>{safeText(table.name)}</h2>
         <div
           role="tablist"
           aria-label="Table view"
@@ -724,7 +724,7 @@ function TableDocument({
         <TableDialog
           compact
           title={deleteIds.length === 1 ? "Stage row deletion?" : "Stage " + deleteIds.length + " row deletions?"}
-          subtitle={table.schema + "." + table.name + (deleteRow ? " · " + identityLabel(table, page?.rows.find(item => item.rowId === deleteRow)?.values ?? null)
+          subtitle={safeText(table.schema) + "." + safeText(table.name) + (deleteRow ? " · " + identityLabel(table, page?.rows.find(item => item.rowId === deleteRow)?.values ?? null)
             : !selectedIds.length && row ? " · " + identityLabel(table, row.values) : "")}
           close={close}
           footer={
@@ -747,7 +747,7 @@ function TableDocument({
       )}
       {dataVisible && panel === "discard" && !!changes.length && (
         <TableDialog compact title={changes.length === 1 ? "Discard draft?" : "Discard drafts?"}
-          subtitle={table.schema + "." + table.name} close={close}
+          subtitle={safeText(table.schema) + "." + safeText(table.name)} close={close}
           footer={<>
             <button disabled={working} onClick={close}>Cancel</button>
             <button disabled={working} onClick={async () => {
@@ -834,7 +834,7 @@ function TableDocument({
         <TableDialog
           compact
           title="Choose relationship"
-          subtitle={table.schema + "." + table.name}
+          subtitle={safeText(table.schema) + "." + safeText(table.name)}
           close={close}
           footer={<button onClick={close}>Cancel</button>}
         >

@@ -476,6 +476,14 @@ export async function verifyTableData(browser, origin, watch) {
     await grid.getByText("paid", { exact: true }).waitFor();
     assert.equal((await writes()).length, 2);
     assert.equal(await page.getByRole("region", { name: "Staged changes" }).count(), 0);
+    // Control and bidi characters in a value are shown escaped in the review, as catalog views do.
+    await grid.getByText("paid", { exact: true }).dblclick();
+    await cellValue.fill("pa\u202Eid");
+    await saveCell.click();
+    await productionReview.getByText(/Production ·/).waitFor();
+    await productionReview.getByRole("table", { name: "Values to save" }).getByText('"pa\\u{202E}id"', { exact: true }).waitFor();
+    assert.equal(await productionReview.evaluate(node => /\u202E/.test(node.textContent)), false);
+    await productionReview.getByRole("button", { name: "Back to data" }).click();
   } finally {
     await page.close();
   }

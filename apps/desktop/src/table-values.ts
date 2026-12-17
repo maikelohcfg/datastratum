@@ -5,6 +5,7 @@ import type {
   TableStagedChange,
   Value,
 } from "../../../packages/contracts/src/index";
+import { catalogText } from "./catalog-identifier";
 
 export const initialTableQuery: TableQuery = { filters: [], order: [], limit: 100 };
 export const actionNames = { insert: "Insert", update: "Update", delete: "Delete" };
@@ -43,6 +44,20 @@ export function textLabel(value: string | null, full = false) {
   return full || value.length <= 120 ? value : value.slice(0, 120) + "…";
 }
 
+// Labels in a write review show control and bidi characters escaped, as catalog views do, so a
+// table name, key or value cannot be made to look like another one.
+export const safeText = (value: string) => catalogText(value).text;
+
+export function safeTextLabel(value: string | null, full = false) {
+  return value === null || !value.length ? textLabel(value) : safeText(textLabel(value, full));
+}
+
+export function safeValueLabel(value: Value, full = false) {
+  return value.kind === "null" || value.kind === "bool" || value.kind === "bytes" || value.kind === "native_binary"
+    ? valueLabel(value, full)
+    : safeTextLabel(value.value, full);
+}
+
 export function identityLabel(table: TableDataInfo, values: Value[] | null, fields: TableFieldEdit[] = []) {
   const pieces = table.keyColumns.flatMap(number => {
     const index = table.columns.findIndex(c => c.number === number);
@@ -50,9 +65,9 @@ export function identityLabel(table: TableDataInfo, values: Value[] | null, fiel
     const field = fields.find(f => f.column === number);
     const value = values?.[index];
     return [
-      table.columns[index].name +
+      safeText(table.columns[index].name) +
         " = " +
-        (value ? valueLabel(value) : field ? textLabel(field.value) : "database default"),
+        (value ? safeValueLabel(value) : field ? safeTextLabel(field.value) : "database default"),
     ];
   });
   return pieces.join(", ") || "Row identity unavailable";
@@ -65,10 +80,10 @@ export function changeSummary(table: TableDataInfo, change: TableStagedChange) {
   const index = table.columns.findIndex(c => c.number === field.column);
   const original = change.original?.[index];
   return (
-    (table.columns[index]?.name ?? "Column") +
+    (table.columns[index] ? safeText(table.columns[index].name) : "Column") +
     " · " +
-    (original ? valueLabel(original) + " → " : "") +
-    textLabel(field.value) +
+    (original ? safeValueLabel(original) + " → " : "") +
+    safeTextLabel(field.value) +
     (change.fields.length > 1 ? " · +" + (change.fields.length - 1) + " more" : "")
   );
 }

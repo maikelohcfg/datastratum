@@ -9,7 +9,7 @@ import type {
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { TableDialog } from "./table-forms";
-import { actionNames, identityLabel, postgresInput, textLabel, valueLabel } from "./table-values";
+import { actionNames, identityLabel, postgresInput, safeText, safeTextLabel, safeValueLabel } from "./table-values";
 import { RowChangePreview } from "./row-change-preview";
 
 function TargetFacts({
@@ -36,7 +36,7 @@ function TargetFacts({
       <div>
         <dt>Table</dt>
         <dd>
-          {target.database}.{table.schema}.{table.name}
+          {safeText(target.database)}.{safeText(table.schema)}.{safeText(table.name)}
         </dd>
       </div>
       <div>
@@ -143,8 +143,8 @@ export function ReviewDialog({
                     <tr key={i}>
                       <td>${i + 1}</td>
                       <td>{p.nativeType}</td>
-                      <td>{p.label}</td>
-                      <td className="td-exact">{textLabel(p.value, true)}</td>
+                      <td>{safeText(p.label)}</td>
+                      <td className="td-exact">{safeTextLabel(p.value, true)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -199,7 +199,7 @@ export function ConflictDialog({
   return (
     <TableDialog
       title={versionChanged ? "Resolve changed row" : "Resolve row conflict"}
-      subtitle={table.schema + "." + table.name + " · " + identityLabel(table, pre, change.fields)}
+      subtitle={safeText(table.schema) + "." + safeText(table.name) + " · " + identityLabel(table, pre, change.fields)}
       close={close}
       footer={
         <>
@@ -240,11 +240,11 @@ export function ConflictDialog({
               const field = change.fields.find(f => f.column === c.number);
               return (
                 <tr key={c.number}>
-                  <th>{c.name}</th>
-                  <td>{pre?.[i] ? valueLabel(pre[i], true) : "Unavailable"}</td>
-                  <td>{current?.[i] ? valueLabel(current[i], true) : "Unavailable"}</td>
+                  <th>{safeText(c.name)}</th>
+                  <td>{pre?.[i] ? safeValueLabel(pre[i], true) : "Unavailable"}</td>
+                  <td>{current?.[i] ? safeValueLabel(current[i], true) : "Unavailable"}</td>
                   <td>
-                    {change.action === "delete" ? "Delete row" : field ? textLabel(field.value, true) : "Unchanged"}
+                    {change.action === "delete" ? "Delete row" : field ? safeTextLabel(field.value, true) : "Unchanged"}
                   </td>
                 </tr>
               );
@@ -322,18 +322,18 @@ export function VerificationDialog({
                   <tbody>
                     {fields.map(({ c, i, field }) => (
                       <tr key={c.number}>
-                        <th>{c.name}</th>
-                        <td>{d.original?.[i] ? valueLabel(d.original[i], true) : "No captured row"}</td>
+                        <th>{safeText(c.name)}</th>
+                        <td>{d.original?.[i] ? safeValueLabel(d.original[i], true) : "No captured row"}</td>
                         <td>
                           {d.action === "delete"
                             ? "Delete row"
                             : field
-                              ? textLabel(field.value, true)
+                              ? safeTextLabel(field.value, true)
                               : d.action === "insert"
                                 ? "Database default"
                                 : "Unchanged"}
                         </td>
-                        <td>{o.current?.[i] ? valueLabel(o.current[i], true) : "No visible row"}</td>
+                        <td>{o.current?.[i] ? safeValueLabel(o.current[i], true) : "No visible row"}</td>
                       </tr>
                     ))}
                   </tbody>
