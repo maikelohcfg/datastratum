@@ -1,4 +1,4 @@
-use crate::{Challenge, Client, Endpoint, Notice, Pairing};
+use crate::{Challenge, Client, Endpoint, Link, Notice, Pairing};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for LimitedInput<R> {
     }
 }
 struct Bridge {
-    endpoint: Endpoint,
+    link: Link,
     state: std::sync::Arc<Mutex<State>>,
     calls: tokio::sync::Semaphore,
     label: std::sync::OnceLock<String>,
@@ -214,8 +214,8 @@ fn authorization(access: &Access, error: bool) -> CallToolResponse {
     result.structured_content = Some(body);
     result.into()
 }
-async fn connect(endpoint: &Endpoint, label: String) -> io::Result<(Client, Pairing)> {
-    Challenge::begin(endpoint, label, None)
+async fn connect(link: &Link, label: String) -> io::Result<(Client, Pairing)> {
+    Challenge::begin_with(link, label, None)
         .await?
         .prove(None)
         .await
@@ -231,7 +231,7 @@ impl Bridge {
                 State::Rejected => return Access::Rejected,
                 State::Challenge(_) => return Access::ProofRequired,
                 State::New | State::Closed => return Access::Closed,
-                State::Idle(label) => match connect(&self.endpoint, label.clone()).await {
+                State::Idle(label) => match connect(&self.link, label.clone()).await {
                     Ok((client, pairing)) => *state = linked(client, pairing),
                     // The desktop refused this peer, for example a second
                     // session of a remembered assistant.
@@ -352,7 +352,7 @@ impl ServerHandler for Bridge {
         };
         // A signing client needs a desktop challenge now. Without a running
         // desktop it continues as an ordinary unpaired client.
-        *state = match Challenge::begin(&self.endpoint, label.clone(), Some(offered.key)).await {
+        *state = match Challenge::begin_with(&self.link, label.clone(), Some(offered.key)).await {
             Ok(challenge) => {
                 info.capabilities.experimental = Some(BTreeMap::from([(
                     EXTENSION.into(),
@@ -472,7 +472,7 @@ mod tools;
 pub async fn run(endpoint: Endpoint) -> i32 {
     let state = std::sync::Arc::new(Mutex::new(State::New));
     let bridge = Bridge {
-        endpoint,
+        link: endpoint.into(),
         state: state.clone(),
         calls: tokio::sync::Semaphore::new(1),
         label: std::sync::OnceLock::new(),

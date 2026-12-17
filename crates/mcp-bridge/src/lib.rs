@@ -3,6 +3,7 @@ mod assistant;
 mod client;
 mod crypto;
 mod delivery;
+mod link;
 mod local;
 pub mod server;
 pub mod window;
@@ -17,6 +18,7 @@ use wire::*;
 pub use assistant::*;
 pub use client::{Challenge, Client};
 pub use crypto::strong_key;
+pub use link::Link;
 pub use local::Endpoint;
 
 #[derive(Clone)]
@@ -295,6 +297,12 @@ impl Denial {
 #[async_trait]
 pub trait Broker: Send + Sync + 'static {
     fn opened(&self, peer: &Peer) -> Result<Pairing, Denial>;
+    /// Admit a session of an assistant trusted through the loopback endpoint (ADR 0027)
+    /// as `family`. Only the desktop's in-process link calls this; no message on the
+    /// private socket can. It never creates a pairing request.
+    fn opened_trusted(&self, _peer: &Peer, _family: &str) -> Result<Pairing, Denial> {
+        Err(Denial::new("permission_denied"))
+    }
     fn closed(&self, session: &str);
     /// Keep pending pairings and connected, live grants; reject retired sessions.
     fn check_session(&self, session: &str) -> Result<(), Denial>;
@@ -423,7 +431,7 @@ pub async fn serve(endpoint: Endpoint, broker: Arc<impl Broker>) -> io::Result<(
                 if let Ok(slot) = slots.clone().try_acquire_owned() {
                     let broker = broker.clone();
                     let key = key.clone();
-                    sessions.spawn(async move { let _slot = slot; let _ = handle(socket, broker.as_ref(), &key).await; });
+                    sessions.spawn(async move { let _slot = slot; let _ = handle(socket, broker.as_ref(), &key, None).await; });
                 }
             }
         }
@@ -437,10 +445,12 @@ impl<B: Broker> Drop for Session<'_, B> {
     }
 }
 
-async fn handle(
+/// One authenticated connection. `family` is set only by the desktop's in-process link.
+pub(crate) async fn handle(
     socket: local::ServerSocket,
     broker: &impl Broker,
     host_key: &crypto::Key,
+    family: Option<&str>,
 ) -> io::Result<()> {
     let hello: Hello = timeout(Duration::from_secs(5), recv(&socket)).await??;
     let (offer, peer) = crypto::offer(hello, host_key)?;
@@ -448,7 +458,11 @@ async fn handle(
     let proof: Proof = timeout(Duration::from_secs(90), recv(&socket)).await??;
     crypto::verify_peer(&offer, &peer, proof)?;
     let session = Session(broker, peer.session.clone());
-    let response = match broker.opened(&peer) {
+    let opened = match family {
+        Some(family) => broker.opened_trusted(&peer, family),
+        None => broker.opened(&peer),
+    };
+    let response = match opened {
         Ok(pairing) => Reply::Opened(pairing),
         Err(err) => {
             write(&socket, &Reply::Denied(err.0.into())).await?;
