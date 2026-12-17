@@ -14,6 +14,7 @@ use wire::*;
 
 pub use assistant::*;
 pub use client::{Challenge, Client};
+pub use crypto::strong_key;
 pub use local::Endpoint;
 
 #[derive(Clone)]

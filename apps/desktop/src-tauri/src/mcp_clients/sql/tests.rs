@@ -238,7 +238,7 @@ fn a_failed_durable_budget_write_suspends_sql_and_failed_resume_keeps_it_suspend
         None,
         Some(Registration {
             id: share.clone(),
-            key: "fixture-key".into(),
+            key: format!("{:064x}", 77),
             client: client.clone(),
             paused: false,
             target: target.clone(),
