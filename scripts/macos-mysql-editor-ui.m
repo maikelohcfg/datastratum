@@ -39,10 +39,7 @@ static void exerciseMysqlSql(NSString *shot) {
                 for (NSInteger i=0; i<[action[2] integerValue]; i++) key(125,kCGEventFlagMaskShift);
             }
         } else if ([op isEqualToString:@"tab"]) {
-            id tab = await(action[1], ^id {
-                return lookup(action[1],@"AXRadioButton",NO) ?: lookup(action[1],@"AXTabButton",NO);
-            });
-            press(tab);
+            press(mysqlWorkspaceTab(action[1]));
         } else if ([op isEqualToString:@"text"]) {
             waitName(action[1],nil,NO);
         } else if ([op isEqualToString:@"press"]) {

@@ -4,18 +4,16 @@
 }
 .sql-document { overflow: hidden; }
 .sql-doc-tab { display: inline-flex; flex: none; align-items: stretch; position: relative; }
-.sql-doc-tab .editor-tab { padding-right: 25px; }
-.sql-close-tab { position: absolute; top: 9px; right: 2px; width: 20px; height: 23px; color: var(--muted); }
-.sql-close-tab .icon { width: 12px; height: 12px; }
 .sql-file-icon { font: 600 9px/15px var(--mono); color: var(--emphasis); border: 1px solid var(--tint-line); padding: 0 2px; border-radius: 3px; }
-.sql-close-tab:hover { background: var(--soft); color: var(--action); }
 .sql-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 6px; padding: 6px 16px; }
 .sql-target-line, .sql-actions, .sql-run-group, .sql-button, .sql-meta, .sql-meta > span, .sql-batch-state,
 .sql-grid-footer, .sql-page-actions, .sql-grid-footer button, .sql-grid-footer .readonly, .sql-steps, .sql-steps [role=tablist], .sql-steps button {
   display: flex; align-items: center;
 }
-.sql-target-line { gap: 7px; min-width: 0; overflow: hidden; white-space: nowrap; }
-.sql-target-line > :is(.target-connection, .target-schema, .target-database) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sql-target-line { gap: 6px 8px; min-width: 0; flex-wrap: wrap; }
+.sql-target-prefix { color: var(--sub); white-space: nowrap; }
+.sql-target-names { min-width: 0; color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
+.sql-target-separator { font-weight: 400; color: var(--muted); }
 .sql-target-line .icon, .sql-actions .icon { height: 13px; width: 13px; }
 .sql-actions { margin-left: auto; gap: 5px; flex-wrap: wrap; }
 .sql-format { border-color: transparent; }

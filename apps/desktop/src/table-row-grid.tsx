@@ -31,11 +31,12 @@ type GridProps = RowGridControls & {
   label: (row: number, column: number) => string;
   canEdit?: (point: Position) => boolean;
   inlineEditor?: (row: number, column: number) => ReactNode;
+  editing?: Position;
   selection?: GridRowSelection;
   interactions: GridInteractions;
 };
 export function TableRowGrid({columns, rowKeys, display, rowName, label, position, select, inspect, edit, page,
-  canEdit, inlineEditor, selection, interactions}: GridProps) {
+  canEdit, inlineEditor, editing, selection, interactions}: GridProps) {
   const {order: columnsOrder, query, revision, active, copy, cellActions, rowActions} = interactions;
   const {order} = columnsOrder;
   const rowCount = rowKeys.length;
@@ -183,7 +184,7 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
   }
   function doubleClick(row: number, column: number) {
     const point = { row, column };
-    if (canEdit?.(point)) edit(point); else inspect(point);
+    if (editing || canEdit?.(point)) edit(point); else inspect(point);
   }
   const pageCheckbox = selection && <GridRowCheckbox label="Select current page"
     checked={!!pageKeys.length && selectedCount === pageKeys.length} partial={selectedCount > 0 && selectedCount < pageKeys.length}
@@ -239,7 +240,7 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
               aria-label={label(row, column)} aria-selected={selected} tabIndex={selected ? 0 : -1}
               onFocus={event => { if (event.target === event.currentTarget) select({ row, column }); }}
               onClick={event => {
-                if (event.target instanceof Element && event.target.closest(".mt-inline-editor")) return;
+                if (editing || event.target instanceof Element && event.target.closest(".mt-inline-editor")) return;
                 if (rowKey != null && (event.shiftKey || event.metaKey || event.ctrlKey)) selection?.toggle(rowKey, event.shiftKey);
                 event.currentTarget.focus();
               }}
@@ -261,6 +262,7 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
             {rowKey != null && selection && <GridRowCheckbox label={"Select row " + rowName(row)} checked={selection.keys.has(rowKey)}
               toggle={range => selection.toggle(rowKey, range)}/>}
             <button aria-pressed={position.row === row} onClick={event => {
+              if (editing) return;
               if (rowKey != null && (event.shiftKey || event.metaKey || event.ctrlKey)) selection?.toggle(rowKey, event.shiftKey);
               select({ row, column: position.column });
             }} onKeyDown={event => { if (isMenuKey(event)) menu.open(event, { kind: "row", row }); }}>{rowName(row)}</button>
@@ -273,9 +275,10 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
         return <div key={column} className="grid-compact-item">
           {editor ? <div className="mt-field">{editor}</div> :
             <button className="mt-field" data-field={column} aria-pressed={position.column === column} aria-label={label(position.row, column)}
-              onClick={() => select({ row: position.row, column })} onDoubleClick={() => doubleClick(position.row, column)}
+              onMouseDown={event => { if (editing && event.button === 0) event.preventDefault(); }}
+              onClick={() => { if (!editing) select({ row: position.row, column }); }} onDoubleClick={() => doubleClick(position.row, column)}
               onContextMenu={event => menu.open(event, { kind: "cell", row: position.row, column })}
-              onKeyDown={event => move(event, position.row, column, true)}>
+              onKeyDown={event => { if (!editing) move(event, position.row, column, true); }}>
               <span><bdi>{field.name}</bdi><small>{field.declaration}</small></span><GridColumnState query={query?.query} number={number}/>
               <b>{display(position.row, column, true)}</b>
             </button>}

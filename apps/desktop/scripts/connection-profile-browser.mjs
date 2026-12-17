@@ -77,7 +77,9 @@ export async function verifyProfiles(browser, origin, watch) {
         if (d.profileId && profiles.get(d.profileId)?.revision !== d.revision) throw "This profile changed. Reopen it before continuing.";
         if (command === "profile_select_ca") {
           const requested = structuredClone(args.fields);
-          if (!window.cancelPicker) requested.mongo.ca = { name: "project-ca.pem", sha256: "1234abcd".repeat(8) };
+          if (!window.cancelPicker) requested.mongo.ca = {
+            name: "project-ca.pem", sha256: window.replacementDigest ?? "1234abcd".repeat(8),
+          };
           if (d.fields.mongo.ca?.sha256 !== requested.mongo.ca?.sha256) d.credentialAttached = false;
           d.fields = requested;
           return structuredClone(d);
@@ -148,6 +150,8 @@ export async function verifyProfiles(browser, origin, watch) {
   await create.click();
   await action("PostgreSQL").click();
   await sheet.getByLabel("Profile name").waitFor();
+  assert.ok(await sheet.getByLabel("Profile name").evaluate(input => input === document.activeElement),
+    "a new server profile should be ready for typing");
   assert.equal(await sheet.locator('input[type="password"]').count(), 0);
   assert.equal(await sheet.getByRole("combobox", { name: "Preview state" }).count(), 0);
   await save.click();
@@ -216,6 +220,9 @@ export async function verifyProfiles(browser, origin, watch) {
   await sheet.waitFor({ state: "hidden" });
 
   await page.getByRole("button", { name: "Open profile Staging catalog" }).click();
+  await profile.waitFor();
+  assert.ok(await profile.evaluate(tab => tab === document.activeElement),
+    "a saved server profile should open on the Profile tab");
   await sheet.getByLabel("Profile name").fill("Temporary label");
   await page.keyboard.press("Escape");
   const discard = page.getByRole("dialog", { name: "Discard profile changes?" });

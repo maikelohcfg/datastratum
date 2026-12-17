@@ -35,7 +35,7 @@ class QuerySurface(paired.Surface):
 
         def body(n):
             if n.get_text_iface() is not None:
-                value = n.get_text(0, 8192)
+                value = ui.Atspi.Text.get_text(n, 0, 8192)
                 if value.startswith('{"nodes":[') and value.endswith("}"):
                     return value
 
@@ -54,8 +54,8 @@ class QuerySurface(paired.Surface):
         qualified = original.replace('WHERE "id" >', 'WHERE "id" OPERATOR(pg_catalog.>)')
         accepted = {original, qualified}
         node = self.wait("complete reviewed local SQL", lambda n:
-                         n.get_text_iface() and n.get_text(0, 8192) in accepted)
-        return node.get_text(0, 8192)
+                         n.get_text_iface() and ui.Atspi.Text.get_text(n, 0, 8192) in accepted)
+        return ui.Atspi.Text.get_text(node, 0, 8192)
 
     def exercise(self):
         self.launch()
@@ -70,7 +70,7 @@ class QuerySurface(paired.Surface):
         assert self.editor(1).grab_focus()
         self.keyboard.enter(ctypes.create_string_buffer(prior.encode()))
         self.wait("completed operator draft", lambda n: (n.get_name() or "").startswith("SQL editor query-1.sql")
-                  and n.get_text_iface() and prior in n.get_text(0, 512))
+                  and n.get_text_iface() and prior in ui.Atspi.Text.get_text(n, 0, 512))
         assert self.editor(1).grab_focus()
         assert self.copy_focused_sql() == prior
         receipts = ui.sql_receipts()
@@ -117,7 +117,7 @@ class QuerySurface(paired.Surface):
             self.label("0 of 1 supplied")
             self.wait("empty positional bigint binding", lambda n:
                       (n.get_name() or "").startswith("Value for $1") and n.get_text_iface()
-                      and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE) and n.get_text(0, 512) == "")
+                      and n.get_state_set().contains(ui.Atspi.StateType.EDITABLE) and ui.Atspi.Text.get_text(n, 0, 512) == "")
             self.action("Close Parameters")
             self.select_prior_editor()
             assert self.editor(1).grab_focus() and self.copy_focused_sql() == prior

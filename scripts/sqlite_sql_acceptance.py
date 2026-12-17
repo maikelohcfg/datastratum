@@ -60,7 +60,7 @@ def prepare(root):
 
 
 def cell(column, row, kind, value):
-    return ["cell", f"{column}, row {row}, {kind} · {value}"]
+    return ["cell", f"{column}, row {row}, {value} · {kind}"]
 
 
 def steps(path, version, *, check_caret=False):
@@ -68,7 +68,7 @@ def steps(path, version, *, check_caret=False):
         return ["press", name]
 
     def tab(name):
-        return ["tab", name]
+        return ["tab", f"{name} · {path.name}" if name.startswith("Query ") else name]
 
     def text(name):
         return ["text", name]
@@ -87,7 +87,7 @@ def steps(path, version, *, check_caret=False):
             *([press("Read and write")] if writable else []),
             press("Open database"),
             text("Session open"),
-            text(SQLITE_VERSION),
+            ["file-details", SQLITE_VERSION],
         ]
 
     def tx(state, action):
@@ -98,8 +98,8 @@ def steps(path, version, *, check_caret=False):
 
     return [
         *opened(False),
-        press("Browse objects"),
-        ["named", "Objects 1–5"],
+        press("Browse tables"),
+        text("5 objects"),
         ["named", f"Schema version {version}"],
         press("Inspect table measurements"),
         ["named", "Columns 1–5"],
@@ -120,7 +120,7 @@ def steps(path, version, *, check_caret=False):
         cell("reading", 2, "TEXT", "-0.00000001"),
         cell("payload", 2, "BLOB", "0 bytes"),
         cell("notes", 2, "TEXT", "Empty text"),
-        ["inspect", "reading, row 1, INTEGER · 9007199254740993", "9007199254740993"],
+        ["inspect", "reading, row 1, 9007199254740993 · INTEGER", "9007199254740993"],
         press("Close inspector"),
         ["screenshot"],
         write(1, SCOPES),
@@ -158,7 +158,12 @@ def steps(path, version, *, check_caret=False):
         cell("n", 1, "INTEGER", "1"),
         write(1, PAGE.replace("n<53", "n<1100")),
         press("Run all"),
-        ["named", "Rows 1–50 of 1000 retained · Page 1 of 20"],
+        ["named", "Rows 1–50 of 1100 · Page 1 of 22"],
+        ["max-page-size"],
+        ["named", "Rows 1–1000 of 1100 · Page 1 of 2"],
+        press("Next result page"),
+        ["named", "Rows 1001–1100 of 1100 · Page 2 of 2"],
+        cell("n", 1001, "INTEGER", "1001"),
         write(1, "ATTACH ':memory:' AS extra;"),
         press("Run all"),
         text("SQLITE_AUTH · 23"),
@@ -167,6 +172,7 @@ def steps(path, version, *, check_caret=False):
         text("SQLITE_READONLY · 8"),
         observe("readonly"),
         *close(1),
+        press("Connection details"),
         press("Disconnect"),
         text("Disconnected"),
         observe("closed_read"),
@@ -184,7 +190,7 @@ def steps(path, version, *, check_caret=False):
         press("Run all"),
         cell("balance", 1, "INTEGER", "12"),
         observe("uncommitted"),
-        press("New query tab"),
+        press("New SQL editor"),
         write(2, BALANCE),
         press("Run all"),
         cell("balance", 1, "INTEGER", "10"),
@@ -246,6 +252,7 @@ def steps(path, version, *, check_caret=False):
         cell("balance", 1, "INTEGER", "12"),
         observe("closed_writer"),
         *close(2),
+        press("Connection details"),
         press("Disconnect"),
         text("Disconnected"),
         observe("finished"),

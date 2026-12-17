@@ -77,7 +77,11 @@
 .live-diagram-related li { padding: 5px 0; border-bottom: 1px solid var(--line); }
 .live-diagram-related small { display: block; color: var(--muted); font-size: 10px; }
 .live-diagram-notes { padding: 6px 16px; border-top: 1px solid var(--line); }
-.live-diagram-edit-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.live-diagram-edit-actions, .live-diagram-object-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 10px; }
+.live-diagram-structure { border-block: 1px solid var(--line); margin-bottom: 10px; }
+.live-diagram-structure summary { padding: 7px 2px; cursor: pointer; color: var(--emphasis); font-size: 12px; font-weight: 650; }
+.live-diagram-structure summary:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
+.live-diagram-structure .live-diagram-edit-actions { margin: 2px 0 8px; }
 .live-diagram-card-fields > div[draggable=true] { cursor: grab; }
 .live-diagram-changes { border-top: 1px solid var(--line); padding: 8px 16px; max-height: 160px; overflow: auto; }
 .live-diagram-changes h2 { font-size: 13px; }
@@ -96,8 +100,8 @@
 .live-diagram-modal footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .live-diagram-form-row { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 6px; }
 .live-diagram-form-row label { flex: 1; }
-.live-diagram-button.primary { color: white; background: var(--action); border-color: var(--action); }
-.live-diagram-button.primary:hover:not(:disabled) { color: white; background: var(--emphasis); }
+.live-diagram-button.primary { color: white; background: var(--dark-action-fill, var(--action)); border-color: var(--action); }
+.live-diagram-button.primary:hover:not(:disabled) { color: white; background: var(--dark-blue-fill, var(--emphasis)); }
 .live-diagram-sql { background: var(--side); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; padding: 10px; }
 @container (max-width: 630px) {
   .live-diagram-body { grid-template-columns: minmax(0, 1fr); }

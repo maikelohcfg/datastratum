@@ -1098,7 +1098,11 @@ export type SqliteFileAccess = "read_only" | "read_write";
 
 export type SqliteFileChoice = { selectionId: string, intent: SqliteFileIntent, name: string, path: string, };
 
-export type SqliteFileReceipt = { sessionId: string, selectionId: string, requestId: string, name: string, path: string, access: SqliteFileAccess, sqliteVersion: string, sizeBytes: string, created: boolean, };
+export type SqliteFileReceipt = { sessionId: string, selectionId: string, requestId: string, name: string, path: string, access: SqliteFileAccess, sqliteVersion: string, sizeBytes: string, created: boolean,
+/**
+ * Only set for the host's disposable example, never inferred from a file name.
+ */
+sample: boolean, };
 
 export type SqliteFileError = { kind: SqliteFileErrorKind, message: string, code: number | null, symbol: string | null, };
 

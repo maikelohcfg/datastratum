@@ -12,6 +12,7 @@ static void analyticsAction(NSArray *action, NSString *root, NSString *binary) {
         else if ([name isEqualToString:@"Find a command"]) press(waitName(name, nil, NO));
         else press(mongoControl(name));
     }
+    else if ([op isEqualToString:@"expand"]) expandExplorerBranch(name);
     else if ([op isEqualToString:@"enabled"]) mongoControl(name);
     else if ([op isEqualToString:@"disabled"]) {
         if ([name isEqualToString:@"Run join"]) mongoControl(@"Choose Parquet file");

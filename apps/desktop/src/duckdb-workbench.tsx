@@ -1,7 +1,8 @@
 import { ConnectedHome } from "./workbench-home";
 import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { localObject } from "./explorer-identity";
-import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import { useWindowWork } from "./window-work";
+import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { DiagramObjectRef, DuckdbDataPage, DuckdbSourceError, DuckdbSourceReceipt, WorkbenchContext } from "../../../packages/contracts/src/index";
@@ -43,7 +44,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   const checkGeneration = useRef(0);
   const database = receipt.kind === "database";
   const access = database ? receipt.writable ? "Read and write database" : "Read-only database" : "Read-only source file";
-  const title = catalogText(receipt.name).text;
+  const fileName = shared?.target ?? receipt.name;
+  const title = catalogText(fileName).text;
   const live = confirmed && !retired && !unconfirmed;
   const [chosen,choose]=useState(receipt.tables[0]?.tableId??"");
   const [disconnectReview,setDisconnectReview]=useState(false);
@@ -64,6 +66,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     [receipt.sessionId,workspace]);
   const tableId=database?(receipt.tables.find(t=>t.tableId===chosen)?.tableId??receipt.tables[0]?.tableId??null):null;
   const queries=useDuckdbQueryTabs(receipt,tableId,live&&!closing,!!retired);
+  useWindowWork(queries.docs.some(tab => tab.dirty || tab.busy) || dataAtRisk || dataWorking);
   const panel=queries.panel==="connection" && receiptDismissed ? "none" : queries.panel;
   const canOpen=live&&!receipt.writable&&!checking&&!closing&&!queries.opening&&!queries.closing&&(!database||!!tableId);
   useLayoutEffect(() => {
@@ -236,7 +239,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span><div className="header-actions">
-      <button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={()=>setPalette(true)}><Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      <CommandButton shortcut={keys.palette} expanded={palette} open={() => setPalette(true)}/>
       <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(old => !old)}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="duck-explorer" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <>
       <SideHeading name="Explorer"><button className="icon-button" aria-label="New connection" disabled><Icon name="plus"/></button></SideHeading>
@@ -258,7 +261,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
         onKeyDown={event => { if (event.key === "Delete") { event.preventDefault(); closeDiagram(); } }}><Icon name="schema"/>{database?"Database diagram":"File diagram"}</button>
         <button className="icon-button" data-keep-workspace aria-label={database?"Close database diagram":"Close file diagram"} onClick={closeDiagram}><Icon name="close"/></button></span>}
       {queries.docs.map(doc=><span key={doc.initial.editorId} className="sqlite-query-tab">
-        <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} data-sql-editor={doc.name} aria-controls={"duckdb-query-"+doc.initial.editorId}
+        <button className="editor-tab" role="tab" id={"duckdb-tab-"+doc.initial.editorId} data-sql-editor={doc.name} aria-label={doc.name} aria-controls={"duckdb-query-"+doc.initial.editorId}
           aria-selected={queries.panel===doc.initial.editorId} tabIndex={queries.panel===doc.initial.editorId?0:-1} onClick={()=>visit(doc.initial.editorId)}><Icon name="code"/>{doc.name}</button>
         <button className="icon-button" aria-label={"Close "+doc.name} disabled={!!queries.closing||closing} onClick={()=>queries.askClose(doc)}><Icon name="close"/></button></span>)}
       {dataDocs.map(doc=><span key={doc.dataId} className="sqlite-query-tab">
@@ -312,7 +315,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
           schemaSource={database && receipt.writable ? {engine:"duckdb",sessionId:receipt.sessionId} : undefined}/></Suspense>
       </div>}
       {queries.docs.map(doc=><Suspense key={doc.initial.editorId} fallback={queries.panel===doc.initial.editorId?<p role="status">Opening SQL editor…</p>:null}>
-        <DuckdbSqlWorkspace initial={doc.initial} sourceName={title} available={live&&!closing} checking={checking} retired={!!retired}
+        <DuckdbSqlWorkspace initial={doc.initial} sourceName={fileName} available={live&&!closing} checking={checking} retired={!!retired}
           visible={queries.panel===doc.initial.editorId} closing={closing||queries.closing===doc.initial.editorId} name={doc.name} update={queries.update}
           openReceipt={focusReceipt} check={check}/></Suspense>)}
       {dataDocs.map(doc=>{

@@ -51,7 +51,7 @@ export async function verifyMcpComparison(browser,origin,watch) {
     await p.addInitScript({content:[savedComparison,migrationFixture,mcpEventFixture,grantedPair].map(fn=>"("+fn.toString()+")();").join("")});
     await p.goto(origin);
     const b=name=>p.getByRole("button",{name,exact:true}), h=name=>p.getByRole("heading",{name,exact:true});
-    const check=name=>p.getByRole("checkbox",{name,exact:true}), pick=p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/});
+    const check=name=>p.getByRole("checkbox",{name,exact:true}), pick=p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Codex CLI/});
     const entry=async(label)=>{await pick.click();await b(label).click();};
     await b("AI integrations").click();await entry("Review comparison grant");
     await b("Load more captures").click();await b("Load more captures").click();await p.getByLabel("Target capture").selectOption("restricted");

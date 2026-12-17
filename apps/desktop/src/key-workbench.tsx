@@ -1,13 +1,14 @@
 import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
+import { useWindowWork } from "./window-work";
 import { networkObject } from "./explorer-identity";
-import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { KeyGridQuery, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { Icon, type IconName } from "./icons";
 import { KeyInspector, KeyName, KeyState } from "./key-inspector";
-import { byteCount, escapedKey } from "./key-bytes";
+import { byteCount, escapedKey, sameBytes } from "./key-bytes";
 import { useKeyEdit } from "./key-edit";
 import { EditConfirmation, KeyEditPane, receiptLabels } from "./key-edit-pane";
 import { HashBrowser } from "./hash-browser";
@@ -18,7 +19,7 @@ import { navigateTabs } from "./layout";
 import { connectedKeyIdentity, keyAuthentication } from "./key-profile";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { useGridSelection } from "./grid-edit-controls";
-import { PageCheckbox } from "./nosql-grid-controls";
+import { PageCheckbox, type GridDraftGuard } from "./nosql-grid-controls";
 import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
 import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./key-workbench.css";
@@ -61,6 +62,11 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const authentication = keyAuthentication(owner.keyUsername);
   const editing = useKeyEdit(target,read), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false);
+  const hashDraftGuard: GridDraftGuard = useRef(null);
+  function beforeHashLeave(proceed: () => void) {
+    if (hashDraftGuard.current) hashDraftGuard.current(proceed);
+    else proceed();
+  }
   const [keyDocument,setKeyDocument]=useState(true), [hashDocument,setHashDocument]=useState(false);
   const [diagramOpen, setDiagramOpen] = useState(false), [diagramActive, setDiagramActive] = useState(false);
   const hasHash=hashDocument && !!hash.state, hashActive=hashTab && hasHash && !diagramActive;
@@ -82,6 +88,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const grid = useKeyGrid(owner.sessionId), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
+  useWindowWork(inserting || grid.busy || !!grid.review ||
+    (!!change && change.phase !== "inspected" && change.receipt?.status !== "applied"));
   const editIndex = useRef<{ pageId: string; index: number } | null>(null);
   const gridKeys = page?.keys ?? [];
   const order = gridKeys.map((_, index) => index);
@@ -178,7 +186,11 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }
   const selected=detail && page?.keys[detail.index], evidence=detail?.evidence;
   const browse=!ended && selected && evidence?.keyType.kind === "value" && evidence.keyType.value === "hash" && evidence.hashCaptureId
-    ? () => { setHashDocument(true); setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); } : undefined;
+    ? () => {
+      const show = () => { setHashDocument(true); setHashTab(true); void hash.open(evidence.hashCaptureId!,selected); };
+      if (hash.state?.source && !hash.state.ended && sameBytes(hash.state.source.key, selected)) show();
+      else beforeHashLeave(show);
+    } : undefined;
   function showTab(fields:boolean, focus=false) {
     if (!fields) setKeyDocument(true);
     setDiagramActive(false);
@@ -194,10 +206,12 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     },true);
   }
   function closeHash() {
-    if (!keyDocument && diagramOpen) { setHashDocument(false); setDiagramActive(true); return; }
-    if (!keyDocument) { dismiss?.(); return; }
-    setHashDocument(false);
-    showTab(false,hashActive && (!shared || shared.active));
+    beforeHashLeave(() => {
+      if (!keyDocument && diagramOpen) { setHashDocument(false); setDiagramActive(true); return; }
+      if (!keyDocument) { dismiss?.(); return; }
+      setHashDocument(false);
+      showTab(false,hashActive && (!shared || shared.active));
+    });
   }
   function tabKeys(e:KeyboardEvent<HTMLDivElement>) {
     if (diagramOpen) { navigateTabs(e); return; }
@@ -214,9 +228,9 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     showTab(hasHash && (!keyDocument || hashTab), true);
   }
   const actions = [...(hashActive ? [
-    ...(hash.state?.ended && hash.state.source ? [{label:"Reopen session",run:()=>{void hash.reopen();}}] : []),
+    ...(hash.state?.ended && hash.state.source ? [{label:"Reopen session",run:()=>beforeHashLeave(()=>{void hash.reopen();})}] : []),
     ...(hash.state?.source && !hash.state.ended && !["opening","scan"].includes(hash.state.phase)
-      ? [{label:hash.state.phase === "ready" ? "Start field scan" : "Restart field scan",run:()=>{void hash.scan(false);}}] : []),
+      ? [{label:hash.state.phase === "ready" ? "Start field scan" : "Restart field scan",run:()=>beforeHashLeave(()=>{void hash.scan(false);})}] : []),
   ] : [
     ...(ready || advance ? [{ label: ready ? "Start scan" : "Scan next", run: () => askScan(advance) }] : []),
     ...(restart ? [{ label: "Restart scan", run: () => askScan(false) }] : []),
@@ -255,8 +269,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   return <div ref={localNav.root} className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-haspopup="dialog" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} onClick={() => setCommands(true)}>
-        <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      <div className="header-actions"><CommandButton shortcut={keys.palette} expanded={commands} open={() => setCommands(true)}/>
         <div className="panel-toggles"><button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-pressed={shared?.explorerOpen ?? side} aria-controls="kb-side" onClick={() => shared ? shared.toggleExplorer() : setSide(v => !v)}><Icon name="side"/></button></div></div></header>
     <aside id="kb-side" className="side-panel" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <><SideHeading name="Explorer">
       {profiles && <div className="side-actions"><NewConnection profiles={profiles}/></div>}</SideHeading><h2 className="side-section">Connections</h2>
@@ -324,7 +337,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>
             <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
           {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
-      {hash.state && <HashBrowser hash={hash} active={hashActive} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
+      {hash.state && <HashBrowser hash={hash} active={hashActive} draftGuard={hashDraftGuard} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
       {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby={documentTabId("key-diagram-tab")} hidden={!diagramActive}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace visible={diagramActive} catalogKind="key_group" layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           available={!ended} load={() => invoke<LiveDiagram>("key_live_diagram", { sessionId: owner.sessionId })}/></Suspense>

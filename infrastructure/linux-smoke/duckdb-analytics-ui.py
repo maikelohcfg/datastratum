@@ -47,6 +47,8 @@ class Analytics(sources.Sources):
                 self.key_action(args[0])
             elif op == "option":
                 self.option(*args)
+            elif op == "expand":
+                self.expand_explorer_branch(args[0])
             elif op == "enabled":
                 self.wait(
                     args[0],

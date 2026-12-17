@@ -2,8 +2,7 @@ import {useState} from "react";
 import type {SqliteTableSnapshot, Value} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {sqliteDiagnostic} from "./sqlite-editor-native";
-import {rowIdentity} from "./sqlite-table-grid";
-import {cellText, integerValue, sameCell, storage} from "./sqlite-table-native";
+import {cellText, integerValue, rowIdentity, sameCell, storage} from "./sqlite-table-native";
 import {TableDialog} from "./table-forms";
 import type {Position} from "./table-row-grid";
 

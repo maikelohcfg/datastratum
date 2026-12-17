@@ -60,7 +60,7 @@ class AssistantSurface(transfer.TransferSurface):
         def json_content(n):
             if n.get_text_iface() is None:
                 return None
-            value = n.get_text(0, 65536)
+            value = ui.Atspi.Text.get_text(n, 0, 65536)
             return value if value.startswith('{"') and value.endswith("}") else None
 
         node = self.wait("reviewed JSON request body", json_content)

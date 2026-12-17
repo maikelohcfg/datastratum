@@ -45,7 +45,10 @@ impl Workbench {
         let State::Sqlite(local) = &*state else {
             return Err(closed());
         };
-        if local.receipt.session_id != endpoint.id.session_id || workspace.is_closing() {
+        if local.receipt.sample
+            || local.receipt.session_id != endpoint.id.session_id
+            || workspace.is_closing()
+        {
             return Err(closed());
         }
         let file = local.file.clone();

@@ -30,9 +30,10 @@ def check(condition, message):
 
 
 def profile_tables(db):
-    if db.execute("PRAGMA user_version").fetchone() == (3,):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 3:
         return "connection_profile", "mongo_profile"
-    return "saved_profile", "direct_profile"
+    return ("server_profile" if version >= 6 else "saved_profile"), "direct_profile"
 
 
 def profiles():
@@ -80,7 +81,7 @@ class Profile(pg.Surface):
                           and n.get_state_set().contains(Atspi.StateType.FOCUSED), dialog)
         check(field.set_text_contents(str(path)), "GTK did not accept the selected certificate in its native location control")
         self.wait("exact selected certificate path", lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)
-                  and n.get_text_iface() is not None and n.get_text(0, 512) == str(path), dialog)
+                  and n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 512) == str(path), dialog)
         self.action("Open", dialog)
         def rendered_choice(node):
             if not pg.visible_text(node, path.name):
@@ -110,8 +111,14 @@ class Profile(pg.Surface):
         self.enter_secret(value, device, ("MongoDB", PROFILE, "127.0.0.1:27017", DATABASE, "Authentication database",
                                           AUTH, USER, ca.name, hashlib.sha256(ca.read_bytes()).hexdigest()))
 
+    def open_collection_catalog(self, name):
+        self.expand_explorer_branch(name)
+        self.expand_explorer_branch(DATABASE)
+        self.action("Collection catalog")
+
     def open_document(self):
         self.action("Connect")
+        self.open_collection_catalog(PROFILE)
         self.action("Open activity collection")
         self.wait("Int64 and exact 9007199254740993 in the same field row", browser.has_int64_row)
         self.action("Canonical Extended JSON")

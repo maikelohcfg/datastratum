@@ -1,10 +1,14 @@
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { ProfileSummary } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
+import { DescribedChoice } from "./described-choice";
 import { ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
 import { Icon, type IconName } from "./icons";
 import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
 import "./workbench-navigation.css";
+
+export type LocalFileKind = "sqlite" | "database" | "parquet";
+export type HomeSample = { open: () => void; opening: boolean; disabled?: boolean };
 
 export type HomeConnection = {
   name: string;
@@ -33,10 +37,12 @@ export function ConnectedHome({ connection }: { connection: HomeConnection }) {
   </section>;
 }
 
-export function ProfilesHome({ profiles, create, openWorkspace, connected, busy, failure, open, actions, fallback }: {
+export function ProfilesHome({ profiles, create, openWorkspace, sample, openFile, connected, busy, failure, open, actions, fallback }: {
   profiles: ExplorerProfiles;
   create?: () => void;
   openWorkspace?: () => void;
+  sample?: HomeSample;
+  openFile?: (kind: LocalFileKind) => void;
   connected?: (profile: ProfileSummary) => boolean;
   busy?: (profile: ProfileSummary) => boolean;
   failure?: (profile: ProfileSummary) => string | undefined;
@@ -46,6 +52,9 @@ export function ProfilesHome({ profiles, create, openWorkspace, connected, busy,
 }) {
   const { list, loading, failed } = profiles;
   const saved = list.length > 0;
+  const [files, setFiles] = useState(false);
+  const formats = useId() + "-formats";
+  const sampleBusy = !!sample && (sample.opening || !!sample.disabled);
   return <section className="workbench-home" aria-label="Home">
     <div className="home-inner">
       <span className="home-symbol"><Icon name="workspace"/></span>
@@ -72,6 +81,28 @@ export function ProfilesHome({ profiles, create, openWorkspace, connected, busy,
           {message && <p className="home-profile-error" id={"home-error-" + profile.id} role="status">{message} <button className="text-action" onClick={() => profiles.open(profile.id)}>Edit profile</button></p>}
         </li>;
       })}</ul>}
+      {(sample || openFile) && <>
+        {saved && <h3 className="home-kicker">Open something else</h3>}
+        <div className="home-choices">
+          {sample && <DescribedChoice className="home-choice" disabled={sampleBusy} onClick={sample.open} icon={<Icon name="database"/>}
+            description="Explore customers and orders on this device. Changes reset when you disconnect.">
+            {sample.opening ? "Opening sample…" : "Try a sample database"}
+          </DescribedChoice>}
+          {openFile && <>
+            <DescribedChoice className="home-choice" aria-controls={formats} aria-expanded={files} disabled={sample?.opening}
+              onClick={() => setFiles(value => !value)} icon={<Icon name="folder"/>}
+              description="Choose a SQLite, DuckDB or Parquet file. Start with read-only access.">Open a file</DescribedChoice>
+            <div id={formats} className="home-formats" hidden={!files}>
+              {(["sqlite", "database", "parquet"] as const).map(kind =>
+                <button key={kind} className="sql-button" disabled={sample?.opening} onClick={() => openFile(kind)}>
+                  {{ sqlite: "SQLite", database: "DuckDB", parquet: "Parquet" }[kind]}
+                </button>)}
+            </div>
+          </>}
+        </div>
+        {sample?.disabled && !sample.opening && <p role="status">Disconnect an unused connection to open another one.</p>}
+        {sample?.opening && <p role="status">Opening a temporary database…</p>}
+      </>}
       <div className="home-actions">
         {create && <button className={"sql-button" + (saved ? "" : " sql-primary")} onClick={create}><Icon name="plus"/>{saved ? "Add another connection" : "Create a connection"}</button>}
         {openWorkspace && <button className="sql-button" onClick={openWorkspace}><Icon name="folder"/>Open workspace…</button>}

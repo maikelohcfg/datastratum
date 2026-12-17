@@ -167,11 +167,11 @@ export function CatalogExplorer({ target, visible, selected, inspect, inspectSch
                     title={object.name} onClick={() => inspect(object)}><Icon name="table" /><span>{object.name}</span></button></li>)}
                 </Branch>)}
               {newTable && <li><button className="tree-item" data-tree-node onClick={newTable}><Icon name="table" /><span>New table…</span></button></li>}
-              {pending && <li className="tree-note" role="status">Loading objects…</li>}
+              {pending && <li className="tree-note"><span role="status">Loading objects…</span></li>}
               {failure && <li className="tree-note"><span role="status">Couldn’t load schema objects.
                 {failure.sqlstate && <small className="error-code">SQLSTATE {failure.sqlstate}</small>}</span>{" "}
                 <button className="text-action" onClick={() => setCursor({ ...cursor })}>Try again</button></li>}
-              {page && !groups.size && <li className="tree-note" role="status">{term ? "No matches on this page." : "No visible objects."}</li>}
+              {page && !groups.size && <li className="tree-note"><span role="status">{term ? "No matches on this page." : "No visible objects."}</span></li>}
             </Branch>
             <OtherSchemas target={target} select={inspectSchema} />
             </Branch>

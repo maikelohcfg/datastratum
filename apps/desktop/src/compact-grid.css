@@ -1,0 +1,110 @@
+@media (max-height: 560px) {
+  .mt-workspace > :is(.sc-target, .mt-target), .td-workspace > .td-target {
+    flex: none;
+    min-height: 30px;
+    padding: 3px 8px;
+  }
+
+  .mt-workspace > .mt-heading, .td-workspace > .td-heading {
+    min-height: 34px;
+    padding: 4px 8px;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .mt-workspace .mt-heading h1, .td-workspace .td-heading h2 { font-size: 17px; }
+  .mt-workspace .mt-heading > span { min-width: 0; flex: 0 1 auto; overflow-wrap: anywhere; }
+
+  .mt-workspace > .mt-tools, .td-workspace > .td-toolbar {
+    min-height: 0;
+    max-height: 67px;
+    padding: 3px 8px;
+    gap: 4px;
+    overflow: auto;
+    align-content: flex-start;
+  }
+
+  .td-workspace > .td-toolbar > div { display: contents; }
+  .mt-workspace > .mt-tools .mt-edit { margin-inline-start: 0; }
+  .mt-workspace > .mt-tools button, .td-workspace > .td-toolbar button {
+    flex: none;
+    max-width: 100%;
+    min-height: 27px;
+    padding: 3px 7px;
+    gap: 4px;
+    font-size: 11px;
+    white-space: normal;
+  }
+
+  .mt-workspace > .mt-row-body, .td-workspace > .td-grid-scroll { min-height: 120px; }
+  .td-workspace { overflow: auto; }
+  .mt-workspace .mt-grid-clip { scroll-padding-top: 46px; }
+  .mt-workspace .mt-grid-clip thead th { padding-block: 3px; }
+  .mt-workspace .mt-grid-clip tbody td { height: 33px; padding-block: 4px; }
+  :is(.mt-workspace, .td-workspace) :is(.table-data-pager, .table-grid-toolbar) {
+    min-height: 0;
+    padding: 3px 8px;
+    gap: 3px 8px;
+  }
+
+  :is(.mt-workspace, .td-workspace) :is(.table-data-pager, .table-grid-toolbar) :is(select, input, button) {
+    height: 25px;
+    min-height: 25px;
+    padding-block: 0;
+  }
+
+  .mt-workspace > .mt-pager {
+    min-height: 31px;
+    padding: 3px 8px;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .mt-workspace > .grid-query-chips, .td-workspace > .grid-query-chips,
+  #collection-view > .grid-query-chips, .kb-master > .grid-query-chips { max-height: 56px; }
+
+  .mt-workspace > .mt-stage {
+    max-height: min(112px, 28dvh);
+    overflow: auto;
+  }
+
+  .mt-workspace > .mt-stage { padding: 4px 8px 6px; }
+  .mt-workspace .mt-stage header { flex-wrap: wrap; gap: 4px; }
+  .mt-workspace .mt-stage header { margin-bottom: 4px; }
+  .mt-workspace .mt-stage .mt-draft { padding: 4px 7px; }
+  .mt-workspace .mt-stage .mt-draft .mt-change { display: flex; }
+
+  :is(#collection-view, #kb-work, #hash-work) { overflow: auto; }
+  #collection-view > .mg-browser, :is(#kb-work, #hash-work) > .kb-body { flex: 1 0 170px; }
+  #collection-view > .mg-heading, :is(#kb-work, #hash-work) > .kb-heading {
+    padding: 5px 9px;
+    gap: 6px;
+  }
+
+  #collection-view .mg-heading h1, :is(#kb-work, #hash-work) .kb-heading h1 { font-size: 18px; }
+  #collection-view .mg-title > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+  #collection-view .mg-heading p { margin: 0; }
+  #collection-view .mg-symbol { width: 25px; height: 25px; }
+  :is(#kb-work, #hash-work) .kb-heading-copy { gap: 6px; }
+  :is(#kb-work, #hash-work) .kb-glyph { width: 28px; height: 28px; }
+  :is(#kb-work, #hash-work) .kb-glyph .icon { width: 16px; height: 16px; }
+  #collection-view > :is(.mg-tools, .nosql-grid-tools, .mg-browse-foot),
+  #collection-view .mg-master > :is(header, .mg-list-pager),
+  :is(#kb-work, #hash-work) .kb-master > :is(.kb-pane-heading, .nosql-grid-tools, .kb-captions, .kb-page) {
+    min-height: 0;
+    padding: 3px 8px;
+    gap: 4px;
+  }
+
+  #collection-view > .mg-tools { flex-wrap: wrap; }
+  #collection-view > .mg-tools #refresh { margin-inline-start: 0; }
+  #collection-view .mg-list-scroll .nosql-grid-tools { padding: 2px 8px; gap: 4px; }
+  #collection-view .mg-list-scroll:has(.mongo-data-title) { scroll-padding-top: 28px; }
+  #collection-view .mongo-data-title { min-height: 28px; position: sticky; top: 0; z-index: 1; background: var(--soft); }
+  #collection-view .mongo-data-title .mongo-data-cell { padding-block: 1px; }
+  #collection-view .mg-list-scroll .mg-doc-row, :is(#kb-work, #hash-work) .kb-list-scroll .kb-row {
+    min-height: 35px;
+    padding-block: 4px;
+  }
+  #collection-view .mongo-data-grid .mg-doc-lines { gap: 2px; }
+}

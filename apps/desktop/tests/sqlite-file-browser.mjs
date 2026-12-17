@@ -80,6 +80,13 @@ export async function verifySqliteFiles(browser, origin, watch) {
     assert(await radio("Read and write").isChecked()); assert(await button("Open database").isDisabled());
     await radio("Read only").check(); await set({failure:null,loseOpen:true}); await button("Open database").click();
     await receipt.getByRole("heading",{name:"Session open"}).waitFor(); await receipt.getByText("8,192 bytes").waitFor();
+    await receipt.getByText("File size at open", { exact: true }).waitFor();
+    const location = receipt.getByText("File location", { exact: true });
+    assert.equal(await location.isVisible(), false);
+    await receipt.locator("summary").press("Enter");
+    await location.waitFor();
+    await receipt.getByText("SQLite runtime", { exact: true }).waitFor();
+    await receipt.locator("summary").press("Enter");
     const attempts = await calls("sqlite_file_admit");
     assert(attempts.every(x => Object.keys(x).sort().join() === "access,requestId,selectionId" && /^[\da-f-]{36}$/.test(x.requestId)));
     assert.deepEqual(attempts.map(x => x.access),["read_write","read_only"]);

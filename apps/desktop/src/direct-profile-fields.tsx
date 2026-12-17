@@ -38,7 +38,10 @@ export function DirectTransportPanel({ fields, locked, pick, reset }: {
       <button id="pick-ca" className="btn small" aria-haspopup="dialog" disabled={locked} onClick={pick}>Choose CA file…</button></div>
     {ca && <>
       <details className="ca-details"><summary>Certificate authority details</summary><dl>
-        <dt>SHA-256 of selected contents</dt><dd><code id="ca-fingerprint">{ca.sha256}</code></dd></dl></details>
+        <dt>SHA-256 of selected contents</dt>
+        {/* Replacing a CA while collapsed can leave a cached, empty WebKit text node. */}
+        <dd key={ca.sha256} id="ca-fingerprint" aria-label={ca.sha256}>{ca.sha256}</dd>
+      </dl></details>
       <button className="text-button" disabled={locked} onClick={reset}>{publicRoots ? "Use public certificate authorities" : "Use default trusted roots"}</button></>}
   </>;
 }

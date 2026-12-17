@@ -1,8 +1,9 @@
 import { ConnectedHome } from "./workbench-home";
 import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import type { DiagramObjectRef } from "../../../packages/contracts/src/index";
+import { useWindowWork } from "./window-work";
 import { networkObject } from "./explorer-identity";
-import {shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
+import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -56,6 +57,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const panel = queries.panel==="connection" && receiptDismissed ? catalogOpen ? "catalog" : "none" : queries.panel;
   const selectedQuery=queries.docs.find(d=>d.initial.editorId===panel);
   const tables = useMysqlTableTabs(source,catalog.status,panel,queries.show,catalog.data.listing?.pageId,catalog.data.selected?.name);
+  useWindowWork(queries.unsafe || tables.atRisk);
   const selectedTable = tables.documents.find(d=>d.snapshot.dataId===panel);
   useLayoutEffect(()=>{
     editorRisk.current=queries.unsafe || tables.atRisk;
@@ -136,8 +138,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
-      <div className="header-actions"><button id="open-commands" className="command-button" aria-label="Find a command" aria-keyshortcuts={shortcutAria(keys.palette)} aria-haspopup="dialog" onClick={() => setPalette(true)}>
-        <Icon name="search"/><span>Find a command</span>{keys.palette && <kbd>{shortcutText(keys.palette)}</kbd>}</button>
+      <div className="header-actions"><CommandButton shortcut={keys.palette} expanded={palette} open={() => setPalette(true)}/>
         <button className="icon-button" aria-label="Toggle side panel" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="mysql-side" aria-pressed={shared?.explorerOpen ?? side} onClick={() => shared ? shared.toggleExplorer() : setSide(value => !value)}><Icon name="side"/></button></div>
     </header>
     <aside id="mysql-side" className="side-panel" aria-label="Workspace navigation" hidden={!side}>{localNav.panel || <>
@@ -230,10 +231,10 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
         <MysqlSqlWorkspace initial={doc.initial} initialSql={doc.initialSql} target={target} environment={environment} family={engine} status={catalog.status} visible={panel===doc.initial.editorId}
           closing={queries.closing===doc.initial.editorId} name={doc.name} update={queries.update} newQuery={newQuery} openProfile={open} checkCurrent={checkCurrent}/></Suspense>)}
     </main>
-    {selectedTable ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"Table Data session · "+selectedTable.snapshot.dataId+" · Profile revision "+target.connectionRevision}>
+    {selectedTable ? <footer className="status-bar mysql-editor-footer" aria-label={"Table Data session · "+selectedTable.snapshot.dataId+" · Profile revision "+target.connectionRevision}>
       <span className="status-field"><Icon name="plug"/><strong>{!active?"Disconnected":["outcome_unknown","archived"].includes(selectedTable.snapshot.receipt?.state??"")?"Data session closed":"Connected"}</strong></span>
       <span>{target.engine}</span><span className="mc-revision mysql-editor-owner">Data {selectedTable.snapshot.dataId} · Revision {target.connectionRevision}</span></footer> :
-      selectedQuery ? <footer className="status-bar mysql-editor-footer" role="group" aria-label={"SQL session · "+selectedQuery.name+" · "+selectedQuery.initial.editorId+" · Profile revision "+target.connectionRevision+" · "+(active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable")}>
+      selectedQuery ? <footer className="status-bar mysql-editor-footer" aria-label={"SQL session · "+selectedQuery.name+" · "+selectedQuery.initial.editorId+" · Profile revision "+target.connectionRevision+" · "+(active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable")}>
       <span className="status-field"><Icon name="plug"/><strong>{!active?"Disconnected":selectedQuery.snapshot.available?"Connected":"Editor disconnected"}</strong></span><span>{target.engine}</span>
       <span className="mysql-editor-owner">{selectedQuery.name} · {selectedQuery.initial.editorId} · Profile revision {target.connectionRevision}</span>
       <strong className="mysql-editor-tx">{active?mysqlSessionStatus(selectedQuery.snapshot):"Session unavailable"}</strong></footer> :

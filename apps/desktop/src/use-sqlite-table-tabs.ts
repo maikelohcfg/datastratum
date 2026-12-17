@@ -53,7 +53,10 @@ export function useSqliteTableTabs(file:FileReceipt, available:boolean, retired:
     gate.current=true;setBusy(true);setError("");setReview(null);setRetry(null);
     function remove() {
       setDocs(list=>list.filter(d=>d.snapshot.dataId!==doc.snapshot.dataId));
-      if(current.current.panel===doc.snapshot.dataId)current.current.show("catalog");
+      if(current.current.panel===doc.snapshot.dataId) {
+        const other = current.current.docs.filter(tab => tab.snapshot.dataId !== doc.snapshot.dataId).at(-1);
+        current.current.show(other?.snapshot.dataId ?? "catalog");
+      }
     }
     try {if(!retired) await sqliteTable.close({sessionId:file.sessionId,dataId:doc.snapshot.dataId});if(mounted.current)remove();}
     catch(cause) {

@@ -1,9 +1,8 @@
 .mysql-shell .mysql-receipt-foot #mysql-new-query { margin-left:0; }
 .mysql-query-tab,.mysql-new-tab,.mysql-query-notice { display:flex; align-items:center; }
 .mysql-query-tab { position:relative; flex:none; }
-.mysql-shell .mysql-query-tab .editor-tab { height:100%; padding-right:25px; }
-.mysql-query-tab > .icon-button { position:absolute; right:2px; width:19px; height:23px; }
-.mysql-query-tab > .icon-button .icon,.mysql-new-tab .icon { width:13px; height:13px; }
+.mysql-shell .mysql-query-tab .editor-tab { height:100%; }
+.mysql-new-tab .icon { width:13px; height:13px; }
 .mysql-new-tab { flex:none; align-self:center; justify-content:center; margin:0 4px; width:29px; height:26px; border:1px solid var(--line); border-radius:4px; color:var(--emphasis); background:var(--dark-paper, white); }
 .mysql-new-tab:enabled:hover { background:var(--tint); }
 .mysql-query-notice { flex:none; gap:8px; flex-wrap:wrap; padding:7px 14px; color:var(--sub); font-size:12px; background:var(--soft); border-bottom:1px solid var(--line); }

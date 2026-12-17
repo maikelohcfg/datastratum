@@ -8,6 +8,7 @@ import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./nati
 import type { HeldDesigner } from "./use-designer-documents";
 import {usePortableWorkspace} from "./use-portable-workspace";
 import {ScheduleClose} from "./schedule-close";
+import { WindowCloseReview } from "./window-close-review";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { mysqlFamily } from "./mysql-profile";
@@ -20,6 +21,7 @@ import type { FileReceipt } from "./sqlite-file-native";
 import { ConnectionShell, type PaneProps } from "./connection-shell";
 import { useExplorerAction, WorkspacePresentation } from "./workspace-documents";
 import { WorkbenchOpening } from "./brand";
+import AiRequestNotices from "./ai-request-notices";
 import "./workbench.css";
 
 const ConnectionSheet=lazy(()=>import("./connection-sheet").then(m=>({default:m.ConnectionSheet})));
@@ -37,7 +39,7 @@ type Pane = Partial<PaneProps>;
 function Desktop({ workspace, initial, report, request = null, profiles, prepareClose, connectionUpdate, finishRequest }: Pane) {
   const workbench = useWorkbenchContext(workspace ?? null, initial);
   useEffect(() => { if (connectionUpdate) workbench.accept(connectionUpdate); }, [connectionUpdate, workbench.accept]);
-  useEffect(() => { report?.(workbench.context); }, [report, workbench.context]);
+  useEffect(() => { report?.(workbench.context, workbench.checkCurrent); }, [report, workbench.context, workbench.checkCurrent]);
   const shared = useContext(WorkspacePresentation);
   const [analyticsLobby,setAnalyticsLobby]=useState(false);
   const [analyticsDocumentOpen,setAnalyticsDocumentOpen]=useState(true);
@@ -167,7 +169,10 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishReques
   const key = currentKey ?? lastConfirmedKey.current ?? context.state;
   const explorerProfiles = sharedProfiles ?? { ...profiles, open: (id: string | null) => setSheet({ id }) };
   const requested = request?.serial;
-  useEffect(() => { if (request) setSheet({ id: request.profile }); }, [requested]);
+  useEffect(() => {
+    if (request) setSheet({ id: request.profile, sqlite: request.file === "sqlite",
+      duckdb: request.file === "sqlite" ? undefined : request.file });
+  }, [requested]);
   const mongo = context.state === "connected" && context.target.engine === "MongoDB" ? context.target : null;
   const keys = context.state === "connected" && keyFamily(context.target.engine) ? context.target : null;
   const connectedMysql = context.state === "connected" && (context.target.mysqlIdentity || mysqlFamily(context.target.engine)) ? context.target : null;
@@ -185,7 +190,12 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishReques
   const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} initialMessage={request?.message} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => {
     setSheet(null);
     if (request) finishRequest?.(request.serial);
-  }} accept={accept} disconnect={disconnect}
+  }} accept={next => {
+    accept(next);
+    // A new source belongs in Explorer. Never steal focus from an open document.
+    if (shared && !shared.tabHost?.querySelector('[role="tab"][aria-selected="true"]')
+      && (next.state === "sqlite" || next.state === "duckdb" || next.state === "connected")) shared.activate();
+  }} disconnect={disconnect}
     reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>;
   return <>
     {duck ? <Suspense fallback={<div className="empty-workspace" role="status">Opening local source…</div>}>
@@ -227,4 +237,4 @@ function LaunchSurface(){
 initializeAppearance();
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<><LaunchSurface/><ScheduleClose/></>);
+createRoot(container).render(<><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/></>);

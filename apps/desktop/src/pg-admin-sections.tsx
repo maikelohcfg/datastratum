@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import type { AdminData, AdminError, AdminScope, AdminSession } from "../../../packages/contracts/src/index";
 import { catalogText, displayPgIdentifier } from "./catalog-identifier";
 import { scopeId } from "./pg-admin-native";
@@ -35,9 +35,9 @@ function field(row: AdminSession, value: string | null) {
   if (!row.readable) return "Restricted";
   return value === null ? "None reported" : safe(value);
 }
-function Inspector({row,reset,role}: {row?:AdminSession; reset:boolean; role:string}) {
+function Inspector({row,reset,role,heading}: {row?:AdminSession; reset:boolean; role:string; heading:Ref<HTMLHeadingElement>}) {
   return <aside className="adm-detail" aria-label="Session details">
-    {row ? <><p className="adm-caption">Session details</p><h3 id="adm-inspected" tabIndex={-1}>PID {row.pid}</h3>
+    {row ? <><p className="adm-caption">Session details</p><h3 ref={heading} tabIndex={-1}>PID {row.pid}</h3>
       <Facts items={[["Backend PID",row.pid],["Login role",safe(row.login)],["State",field(row,row.state)],["Wait type",field(row,row.waitType)],
         ["Wait event",field(row,row.waitEvent)],["Backend started",row.readable && row.startedAt ? instant(row.startedAt) : field(row,null)]]}/>
       <p>{!row.readable ? "PostgreSQL exposes the PID and login role for this backend. Its state, waits and start time are restricted for " + safe(role) + "." :
@@ -52,6 +52,11 @@ export function Sessions({data,id}: {data:AdminData; id:string}) {
   const [selection,select] = useState<{pid:number;start:string|null;id:string}|null>(null);
   const [removed,setRemoved] = useState(false);
   const search = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Move focus as part of inspection. A refresh must leave it where the user moved it.
+  useLayoutEffect(() => {
+    if (selection) heading.current?.focus();
+  }, [selection]);
   const match = data.sessions.find(row=>row.pid === selection?.pid);
   const selected = match && (id === selection?.id || (match.readable && !!match.startedAt && match.startedAt === selection?.start)) ? match : undefined;
   useEffect(() => {
@@ -73,7 +78,7 @@ export function Sessions({data,id}: {data:AdminData; id:string}) {
     {data.sessionsLimited && <div className="adm-note adm-warn"><strong>Observation limit reached</strong><p>{data.sessions.length} rows fit in this observation. Search and filters apply within this sample.</p></div>}
     <table className="adm-table adm-roster"><thead><tr>{["PID","Login role","State","Wait event"].map(n=><th key={n} scope="col">{n}</th>)}</tr></thead><tbody>
       {page.map(r=><tr key={r.pid} aria-current={selected?.pid === r.pid}><td><button aria-label={"Inspect PID " + r.pid}
-        onClick={()=>{select({pid:r.pid,start:r.startedAt,id});setRemoved(false);requestAnimationFrame(()=>document.getElementById("adm-inspected")?.focus());}}>{r.pid}</button>
+        onClick={()=>{select({pid:r.pid,start:r.startedAt,id});setRemoved(false);}}>{r.pid}</button>
         {r.isSelf && <small>This observation</small>}</td><td><code>{safe(r.login)}</code></td>
         <td><span className={"adm-badge " + (!r.readable ? "adm-restricted" : r.state === "active" ? "adm-positive" : r.state === "idle" ? "adm-idle" : "")}>
           {r.readable && r.state ? safe(r.state[0].toUpperCase()+r.state.slice(1)) : field(r,null)}</span></td>
@@ -83,7 +88,7 @@ export function Sessions({data,id}: {data:AdminData; id:string}) {
       <span aria-live="polite">{rows.length ? (first+1) + "–" + (first+page.length) + " of " + rows.length : "0 rows"}</span>
       <button disabled={first+pageSize >= rows.length} onClick={()=>move(first+pageSize)}>Next</button></nav>
     <div className="adm-note"><strong>Statistics visibility</strong><p>PostgreSQL reports activity according to the effective role. Other logins may expose only their PID and role.</p></div>
-    </div><Inspector row={selected} reset={removed || (!!selection && !selected)} role={data.server.role}/></div>;
+    </div><Inspector row={selected} reset={removed || (!!selection && !selected)} role={data.server.role} heading={heading}/></div>;
 }
 const scopeName = (s:AdminScope) => (s.kind === "table" ? "Table · " + displayPgIdentifier(s.schema!) + "." : s.kind === "database" ? "Database · " : "Schema · ") + displayPgIdentifier(s.name);
 function privilegeDescription(s:AdminScope, name:string, granted:boolean, columnGrant:boolean) {

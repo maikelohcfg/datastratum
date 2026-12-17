@@ -32,7 +32,7 @@ export function QueryExportButton({request,disabled,label,runLabel,onAccepted,on
       if(mounted.current)setIssue(nativeMessage(error,"The query export scope could not be confirmed."));
     } finally {if(mounted.current)setOpening(false);}
   }
-  const name=label ?? (typeof request!=="function" && request.kind==="retained" ? "Export…" : "Run and export…");
+  const name=label ?? (typeof request!=="function" && request.kind==="retained" ? "Export loaded rows…" : "Run and export…");
   return <>
     <button className="sql-button query-export-trigger" disabled={disabled || opening || !!job && activePhase(job.phase)} onClick={()=>void open()}>
       <Icon name="export"/>{name}
@@ -49,15 +49,15 @@ export function useResultExport(visible:boolean,onAccepted:(job:ExportJob,source
   const [job,setJob]=useState<ExportJob|null>(null);
   useEffect(()=>{if(!visible)review(null);},[visible]);
   return {review,active:!!job&&activePhase(job.phase),view:<>
-    {visible && request && <QueryExportDialog request={request} close={()=>review(null)} accepted={value=>{
+    {visible && request && <QueryExportDialog request={request} again close={()=>review(null)} accepted={value=>{
       onAccepted(value,request.source);setJob(value);review(null);
     }}/>}
     {job && <QueryExportProgress initial={job} onSettled={value=>{setJob(value);onSettled(value);}}/>}
   </>};
 }
 
-export function QueryExportDialog({request,runLabel,close,accepted}: {
-  request:QueryExportRequest; runLabel?:string; close:()=>void; accepted:(job:ExportJob)=>void;
+export function QueryExportDialog({request,runLabel,again=false,close,accepted}: {
+  request:QueryExportRequest; runLabel?:string; again?:boolean; close:()=>void; accepted:(job:ExportJob)=>void;
 }) {
   const workspace=useContext(WorkspaceKey);
   const [options,setOptions]=useState<QueryExportOptions|null>(null);
@@ -145,21 +145,23 @@ export function QueryExportDialog({request,runLabel,close,accepted}: {
     } finally {gate.current=false;if(mounted.current)setOperation(null);}
   }
   const closeDialog=()=>{if(!operation)close();};
-  const title=run ? "Run and export" : "Export query result";
+  const title=run ? again ? "Run again and export" : "Run and export" : "Export loaded rows";
   return <TableDialog title={title} subtitle={[options?.database,options?.role].filter(Boolean).join(" · ")}
     className="export-dialog query-export-dialog" close={closeDialog} footer={<>
       <button onClick={closeDialog} disabled={!!operation}>Back</button>
       {uncertain ? <button onClick={()=>void check()} disabled={!!operation}>Check export status</button> :
         <button className="primary" onClick={()=>void submit()} disabled={!file || !supported || !!operation || !!scopeError}>
-          {operation==="submit" ? "Starting…" : run ? runLabel ?? "Run and export" : "Start export"}
+          {operation==="submit" ? "Starting…" : run ? runLabel ?? title : "Start export"}
         </button>}
     </>}>
     {run && <>
-      <p>This will execute the reviewed SQL once on this editor’s current session and export its first result set. SQL effects and transaction state follow the editor’s normal rules.</p>
+      <p>{again
+        ? "This runs the reviewed SQL again and exports its first result set. Data may have changed since the original run. Any writes in the SQL will execute again."
+        : "This runs the reviewed SQL on this editor’s session and exports its first result set. Any writes in the SQL will execute."}</p>
       {options?.reviewSql && <pre aria-label="SQL to execute">{options.reviewSql}</pre>}
     </>}
     {!run && <fieldset disabled={!!operation || uncertain || !options}>
-      <legend>Rows from the original run</legend>
+      <legend>Rows kept from the original run</legend>
       <label><input type="radio" name="query-export-scope" checked={scope==="entire"} disabled={!!options?.entireUnavailable} onChange={()=>{resetDestination();setScope("entire");}}/>
         Entire result{options?.rows ? ` · ${rowCount(options.rows)}` : ""}</label>
       {options?.entireUnavailable && <p>{options.entireUnavailable}</p>}

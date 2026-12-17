@@ -42,16 +42,15 @@ class HashBrowser(saved.Profile):
         self.launch()
         self.edit_saved_profile(self.name)
         self.label("Device credential attached")
-        self.action("Connect")
-        self.label("Ready to scan")
-        self.label(self.identity)
-        saved.check(not saved.receipts(), "Connect implicitly inspected database contents")
+        self.connect_browser()
+        self.profile_id, self.lease = saved.check_discovery()
         self.press("Start scan")
         self.select(data.field_label(data.KEY))
         self.shown("type-reply", "TYPE → hash")
         scan = [r for r in saved.receipts() if r[5] == "key_scan"]
         saved.check(len(scan) == 1, "Expected a single explicit key scan")
-        self.profile_id, self.lease = scan[0][2], scan[0][4]
+        saved.check((scan[0][2], scan[0][4]) == (self.profile_id, self.lease),
+                    "Scan did not use the discovered database session")
         saved.observe("inspected")
 
     def option_list(self):
@@ -93,7 +92,7 @@ class HashBrowser(saved.Profile):
     def exact(self, root, value):
         return self.wait(
             value,
-            lambda n: n.get_name() == value or n.get_text_iface() and n.get_text(0, 4096).strip() == value,
+            lambda n: n.get_name() == value or n.get_text_iface() and ui.Atspi.Text.get_text(n, 0, 4096).strip() == value,
             root,
         )
 
@@ -121,7 +120,17 @@ class HashBrowser(saved.Profile):
         self.action("Close", dialog)
 
     def visible_tab(self, name):
-        self.action(name, self.region("Open documents"))
+        title = name if name == "Keys" else name + " · " + data.escaped(data.KEY)
+        label = f"{title} · {self.name} / 1"
+
+        def matches(node):
+            return node.get_role_name() == "page tab" and node.get_name() == label
+
+        tab = self.wait(label + " workspace tab", matches)
+        saved.check(tab.grab_focus(), "Could not focus the saved database tab")
+        self.keyboard.keys("space")
+        self.wait(label + " selected", lambda node: matches(node)
+                  and node.get_state_set().contains(ui.Atspi.StateType.SELECTED))
 
     def first_scan(self):
         self.press("Browse fields")

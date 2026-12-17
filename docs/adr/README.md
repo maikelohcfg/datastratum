@@ -19,5 +19,6 @@ An architecture decision record (ADR) explains a decision about shared contracts
 | ADR-023 | Saved server profiles and database-scoped work in a shared Explorer. [Server profiles and Explorer](0023-server-explorer.md) |
 | ADR-024 | Local assistant setup, scoped database sharing, session discovery and human review of navigation and draft requests. [AI integrations](0024-ai-integrations.md) |
 | ADR-025 | Operator-selected duration, verified reconnection, explicit administrator consent and restricted SELECT for elevated accounts. [Assistant grant lifetime](0025-assistant-grant-lifetime.md) |
+| ADR-026 | A temporary sample uses the standard SQLite workbench with native ownership and cleanup. [Sample shop](0026-sample-shop.md) |
 
 The [implementation plan](../implementation-plan.md) assigns the other decisions to the milestones that exercise them.

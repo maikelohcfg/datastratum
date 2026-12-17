@@ -12,7 +12,8 @@ import { readTablePageSize, rememberTablePageSize, useGridColumnOrder } from "./
 import { Icon } from "./icons";
 import { formatGridValue, gridProblem, matchesGridBinding, normalizeGridValue, parseGridValue, sqlServerGrid } from "./sqlserver-grid-native";
 import { nativeError } from "./sqlserver-native";
-import { useOnScreen } from "./native";
+import { useOnScreen, type Target } from "./native";
+import { useWindowWork } from "./window-work";
 import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableColumnChooser } from "./table-column-chooser";
 import { TableRowGrid, type Position } from "./table-row-grid";
@@ -30,10 +31,10 @@ function countMatchesPage(count: string, page: SqlServerGridPage) {
   return page.hasNext ? total > end : page.limited ? total >= end : total === end;
 }
 
-export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery, revealInExplorer, transport, environment, standalone }: {
+export default function SqlServerGridWorkspace({ opened, visible, side, closeRequested, keep, remove, newQuery, revealInExplorer, transport, environment, standalone, connection }: {
   opened: SqlServerGridOpened; visible: boolean; side: boolean; closeRequested: boolean;
   keep: () => void; remove: () => void; newQuery: () => void; revealInExplorer?: () => void;
-  transport: string; environment?: string; standalone:boolean;
+  transport: string; environment?: string; standalone:boolean; connection?: Pick<Target, "connectionName" | "environment">;
 }) {
   const documentTabId = useDocumentTabId();
   const { identity, columnOptions, columnLimit } = opened, sessionId = opened.table.tabId;
@@ -72,6 +73,11 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
     : selected.selected.size ? selected.selected.has(candidate.rowId) : candidate.rowId === row?.rowId);
   const target = text(table.schema) + "." + text(table.name);
   const risk = !!changes.length || !!inline || !!uncertain || receipt?.state === "commit_unknown" || panel === "insert" || panel === "edit" || panel === "review";
+  useWindowWork(risk || busy);
+  // Name the server and environment so a grid is never mistaken for another target.
+  const serverLabel = connection && <>
+    <span className="target-tag" data-environment={connection.environment.toLowerCase()}>{connection.environment}</span>{" "}
+    <bdi>{text(connection.connectionName)}</bdi> / </>;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   async function request<T>(operation: () => Promise<T>, success: (result: T) => void, failed?: (error: unknown) => void) {
@@ -339,7 +345,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   }, [visible, closeRequested, risk, busy]);
 
   const gridQuery = useGridQuery({
-    columns: table.columns.map((field, index) => ({ ...field, name: text(field.name), kind: fieldKind(field),
+    columns: table.columns.map((field, index) => ({ ...field, name: text(field.name), kind: fieldKind(field), dateTimeSeparator: "T" as const,
       contains: ["char", "varchar", "nchar", "nvarchar"].includes(valueTypes[index]), between: field.comparable })),
     keyColumns: table.keyColumns, query, active: shown && !closeRequested,
     disabled: locked || !!changes.length || !!inline,
@@ -359,7 +365,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <div className="tds-nav"><span className="tree-item active"><Icon name={table.kind === "view" ? "view" : "table"}/>{target}</span></div>
     </aside>
     <section ref={root} className="tds-pane mt-workspace tds-grid-workspace" role="tabpanel" aria-labelledby={documentTabId("tds-tab-" + sessionId)}>
-      <header className="mt-heading"><div><small>Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : transport}</span></header>
+      <header className="mt-heading"><div><small>{serverLabel}<bdi>{text(identity.database)}</bdi> · Table Data</small><h1>{target}</h1></div><span><Icon name="shield"/>{retired ? "Session unavailable" : transport}</span></header>
       <div className="mt-tools">
         <button className="sql-button" disabled={locked || !!changes.length || !!inline} onClick={() => void turn("refresh")}><Icon name="refresh"/>Refresh rows</button>
         {columnOptions?.length>table.columns.length && <button className="sql-button" disabled={locked || !!changes.length || !!inline}
@@ -394,7 +400,11 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
         declaration: field.nativeType + (field.identity ? " · identity" : field.generated && field.nativeType !== "rowversion" ? " · generated" : "") }))}
         rowKeys={page.rows.map(item => item.rowId)} position={position} select={select}
         rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String(page.rowStart + r + 1)}
-        label={(r, c) => `${table.columns[c].name} · ${valueLabel(page.rows[r].values[c])}`}
+        label={(r, c) => {
+          const item = page.rows[r], change = staged.get(item.rowId), field = change?.fields.find(f => f.column === table.columns[c].number);
+          return `${table.columns[c].name} · ${valueLabel(item.values[c])}` +
+            (change?.action === "delete" ? ", staged for deletion" : field ? ", staged " + textLabel(field.value) : "");
+        }}
         display={(r, c) => {
           const item = page.rows[r], change = staged.get(item.rowId), value = item.values[c], field = change?.fields.find(f => f.column === table.columns[c].number);
           const before = <bdi className={value.kind === "null" ? "mt-null" : undefined}>{valueLabel(value)}</bdi>;

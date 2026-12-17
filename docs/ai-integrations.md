@@ -43,7 +43,7 @@ Use **Multiple databases** for a server. Choose how the set should behave when t
 | **All current user databases** | The full list of eligible user databases shown at review. | Stay private. |
 | **All current and future user databases** | Current user databases plus a separate confirmation for future access. | Newly visible user databases can receive the default permissions while the set is active, including databases the login only recently gained permission to see. |
 
-Choose **Default access** and change individual databases as needed. For example, give the assistant schema access to `orders_dev` and read-only analysis on `orders_staging`. Review the environment, login, exceptions and permitted operations. Each set has one access duration. Confirm with the grant button naming the reviewed role when SQL is included, then **Add another connection** to share from a different server.
+Choose **Default access** and change individual databases as needed. For example, give the assistant schema access to `orders` and read-only analysis on `orders_staging`. Review the environment, login, exceptions and permitted operations. Each set has one access duration. Confirm with the grant button naming the reviewed role when SQL is included, then **Add another connection** to share from a different server.
 
 Both **All** choices exclude system databases, including PostgreSQL templates and SQL Server replication distributors. To share one explicitly, choose **Selected → Show system databases**. Metadata permissions in a set cover all eligible objects in each member, including objects that become visible later.
 

@@ -11,6 +11,7 @@ import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
 import { hasNext, useMongoRead } from "./mongo-read";
 import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid } from "./mongo-grid";
+import type { GridDraftGuard } from "./nosql-grid-controls";
 import type { Target } from "./native";
 
 const symbols = {
@@ -47,12 +48,13 @@ export function ErrorState({ fault, catalog, retry, back }: {
   </MongoState>;
 }
 
-function Documents({ page, docs, number, before, busy, next, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField }: {
+function Documents({ page, docs, number, before, busy, next, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField, draftGuard, appliedUpdate }: {
   page: MongoDesktopPage; docs: MongoDocumentSummary[]; number: number; before: number; busy: boolean; next: () => void; onStale: () => void;
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
   stage: (change: MongoGridChange) => Promise<boolean>; sort: MongoGridSort | null;
   findIdentity: (identity: string) => void; visible: boolean; writable: boolean;
   filterField: (field: string, valueEjson?: string) => void; setSort: (next: MongoGridSort | null) => void; appliedField?: string;
+  draftGuard: GridDraftGuard; appliedUpdate?: { index: number; reviewId: string };
 }) {
   const [selected, setSelected] = useState(0), [detail, setDetail] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -107,6 +109,7 @@ function Documents({ page, docs, number, before, busy, next, onStale, edit, targ
         {docs.every(doc => Array.isArray(doc.cells)) ? <MongoGridRows docs={docs} before={before} busy={busy}
           visible={visible} writable={writable} pageId={page.pageId} layoutSource={connectedGridSource(target, collection)}
           rowButton={rowButton} inspect={row => open(row, true)} stage={stage} findIdentity={findIdentity}
+          draftGuard={draftGuard} appliedUpdate={appliedUpdate}
           filterField={filterField} sort={sort} setSort={setSort} appliedField={appliedField}/> : docs.map(rowButton)}
       </div></div>
       <footer className="mg-list-pager"><div aria-live="polite"><strong>Page {number}</strong>
@@ -125,9 +128,10 @@ const terminalNotice = {
   unrepresentable: "The next document has a BSON field structure that cannot be represented faithfully in JSON. This page is available to inspect. The cursor has ended.",
 };
 
-export function MongoCollection({ target, name, hold, reopen, stale, back, edit, aggregate, hidden, sourceReady, revealInExplorer }: {
+export function MongoCollection({ target, name, hold, reopen, stale, back, edit, aggregate, hidden, sourceReady, draftGuard, revealInExplorer }: {
   target: Target; name: string; hold: boolean; reopen: () => void; stale: () => void; back: () => void;
   edit: MongoEditing; aggregate: () => void; hidden: boolean; sourceReady: (ready: boolean) => void; revealInExplorer?: () => void;
+  draftGuard: GridDraftGuard;
 }) {
   const documentTabId = useDocumentTabId();
   const { page, number, before, busy, error, next, open, reset } = useMongoRead(target.sessionId, "collection");
@@ -137,6 +141,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const [sort, setSort] = useState<MongoGridSort | null>(null);
   const [comparison, setComparison] = useState<MongoGridComparison | null>(null);
   const [inserting, setInserting] = useState(false);
+  const [reviewedUpdate, setReviewedUpdate] = useState<{ pageId: string; index: number } | null>(null);
   const grid = useMongoGrid(target.sessionId);
   const [readOnly, setReadOnly] = useState(true);
   useEffect(() => { if (hidden) setFiltering(null); }, [hidden]);
@@ -162,24 +167,35 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const summary = applied ? applied.field + (comparison?.kind === "contains" ? " contains " : comparison?.kind === "between" ? " between " : " = ")
     + applied.valueEjson + (comparison?.kind === "between" ? " and " + comparison.upperEjson : "") : "All documents";
   const ready = !!data && !busy && !hold && !edit.busy && !grid.busy && !grid.review;
+  function beforeGridLeave(proceed: () => void) {
+    if (draftGuard.current) draftGuard.current(proceed);
+    else proceed();
+  }
+  const beforeRead = (proceed: () => void) => edit.beforeLeave(() => beforeGridLeave(proceed));
   function changeSort(next: MongoGridSort | null) {
     if (!ready) return;
-    edit.beforeLeave(() => { setSort(next); void open(limit, name, applied, { sort: next, comparison }); });
+    beforeRead(() => { setSort(next); void open(limit, name, applied, { sort: next, comparison }); });
   }
   function filterField(field: string, valueEjson?: string) {
     if (ready) edit.beforeLeave(() => setFiltering({ kind: "filter", field, valueEjson }));
   }
-  const refresh = () => { void open(limit, name, applied, { sort, comparison }); };
-  const clear = () => { setApplied(null); setComparison(null); void open(limit, name, null, { sort, comparison: null }); };
+  const refresh = () => beforeGridLeave(() => { void open(limit, name, applied, { sort, comparison }); });
+  const clear = () => beforeGridLeave(() => { setApplied(null); setComparison(null); void open(limit, name, null, { sort, comparison: null }); });
   const resetQuery = () => { setApplied(null); setComparison(null); setSort(null); void open(limit, name); };
-  const stage = (change: MongoGridChange) => page ? grid.stage({ generation: page.generation, pageId: page.pageId, change }) : Promise.resolve(false);
-  const fresh = (id?: string) => {
+  async function stage(change: MongoGridChange) {
+    if (!page || !await grid.stage({ generation: page.generation, pageId: page.pageId, change })) return false;
+    setReviewedUpdate(change.kind === "update" ? { pageId: page.pageId, index: change.index } : null);
+    return true;
+  }
+  const appliedUpdate = reviewedUpdate && reviewedUpdate.pageId === page?.pageId && grid.receipt?.results[0]?.status === "applied"
+    ? { index: reviewedUpdate.index, reviewId: grid.receipt.reviewId } : undefined;
+  const fresh = (id?: string) => beforeGridLeave(() => {
     if (hold) { reopen(); return; }
     const filter = id ? { field: "_id", valueEjson: JSON.stringify({ $oid: id }) } : applied;
     const nextComparison = id ? { kind: "identity" as const } : comparison;
     setApplied(filter); setComparison(nextComparison); void open(limit, name, filter, { sort, comparison: nextComparison });
-  };
-  const findIdentity = (identity: string) => edit.beforeLeave(() => {
+  });
+  const findIdentity = (identity: string) => beforeRead(() => {
     const filter = { field: "_id", valueEjson: identity }, next = { kind: "identity" as const };
     setApplied(filter); setComparison(next); void open(limit, name, filter, { sort, comparison: next });
   });
@@ -223,9 +239,10 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       <button id="mg-reopen" className="mg-button mg-primary" onClick={reopen}><MongoIcon name="collection" />Reopen collection</button></MongoState>
       : error ? <ErrorState fault={error} retry={refresh} back={back} />
       : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file" />
-      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} number={number} before={before} busy={busy || edit.busy || grid.busy || !!grid.review} next={() => edit.beforeLeave(() => void next())}
+      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} number={number} before={before} busy={busy || edit.busy || grid.busy || !!grid.review} next={() => beforeRead(() => void next())}
           onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort}
-          findIdentity={findIdentity} visible={!hidden} writable={!restricted} filterField={filterField} setSort={changeSort} appliedField={applied?.field}/>
+          findIdentity={findIdentity} visible={!hidden} writable={!restricted} filterField={filterField} setSort={changeSort} appliedField={applied?.field}
+          draftGuard={draftGuard} appliedUpdate={appliedUpdate}/>
       : stopped ? <MongoState icon="warning" title="Read stopped before the first document" body={end === "document_too_large"
         ? "The next document exceeds the read limit. No part of that document was returned."
         : "The BSON field structure cannot be represented faithfully in JSON. The cursor has ended."} />
@@ -235,11 +252,13 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     <footer className="mg-browse-foot"><span role="status" title="Up to 1 MiB of encoded document data per page and 256 KiB per raw BSON document.">
       <MongoIcon name="cursor" />{edit.state.receipt?.status === "unknown" ? "Original write outcome unknown" : status}</span><label htmlFor="page-size">Documents per page</label>
       <select id="page-size" value={limit} disabled={!ready} onChange={event => {
-        const size = Number(event.target.value); edit.beforeLeave(() => { setLimit(size); void open(size, name, applied, { sort, comparison }); });
+        const size = Number(event.target.value); beforeRead(() => { setLimit(size); void open(size, name, applied, { sort, comparison }); });
       }}>{[10, 25, 50, 100].map(n => <option key={n}>{n}</option>)}</select>
     </footer>
     {filtering && <MongoFilter database={target.database} collection={name} applied={applied} identity={filtering.kind === "identity"}
       preferredField={filtering.field} preferredValue={filtering.valueEjson} comparison={comparison} dismiss={() => setFiltering(null)} submit={async (value, nextComparison) => {
+        const guard = draftGuard.current;
+        if (guard && !await new Promise<boolean>(resolve => guard(() => resolve(true), () => resolve(false)))) return false;
         const result = await open(limit, name, value, { sort, comparison: nextComparison });
         if (result?.error?.kind === "invalid_filter") {
           void open(limit, name, applied, { sort, comparison });

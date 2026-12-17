@@ -9,6 +9,11 @@ repository.workspace = true
 publish.workspace = true
 description = "Platform-independent execution and wire contracts for DataStratum"
 
+# Exercise the checked-in contract in the default workspace test suite.
+[[example]]
+name = "bindings"
+test = true
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
