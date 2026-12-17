@@ -118,6 +118,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await page.addInitScript({content:`(${fileHost.toString()})();(${editorHost.toString()})();`});
     await page.goto(origin);await button("New connection").click();await button("SQLite").click();await button("Choose file…").click();await button("Open database").click();
     await button("New query").click();await editor(1).waitFor();assert.equal((await calls("run")).length,0);
+    await page.getByRole("group",{name:"Run on fixture.sqlite3 / main · Read only",exact:true}).waitFor();
     await paste(1,"SELECT r. FROM orders AS R");await editor(1).press("Home");
     for(let i=0;i<9;i++)await editor(1).press("ArrowRight");
     await editor(1).press("Control+Space");await page.locator(".suggest-widget.visible .monaco-list-row").filter({hasText:"order_number"}).waitFor();
@@ -131,12 +132,12 @@ export async function verifySqliteSql(browser,origin,watch) {
     await paste(1,source);await run();await tab("Statement 3 · Failed").waitFor();await text("SQLITE_ERROR · 1").waitFor();await tab("Statement 4 · Not run").waitFor();
     assert.equal((await calls("run")).length,1);assert.equal((await calls("run"))[0].sql,source);
     await tab("Statement 1 · Completed").click();await grid.waitFor();
-    await grid.getByRole("gridcell",{name:"reading, row 1, INTEGER · 9007199254740993"}).click();await button("Inspect value").click();
+    await grid.getByRole("gridcell",{name:"reading, row 1, 9007199254740993 · INTEGER"}).click();await button("Inspect value").click();
     await dialog("Inspect value").getByText("9007199254740993",{exact:true}).waitFor();await page.keyboard.press("Escape");
-    await grid.getByRole("gridcell",{name:"bytes, row 1, BLOB · 0 bytes"}).waitFor();await grid.getByRole("gridcell",{name:"empty, row 1, TEXT · Empty text"}).waitFor();
-    await grid.getByRole("gridcell",{name:"absent, row 1, NULL · NULL"}).waitFor();await grid.getByRole("gridcell",{name:"raw, row 1, TEXT · 0xFF"}).dblclick();
+    await grid.getByRole("gridcell",{name:"bytes, row 1, 0 bytes · BLOB"}).waitFor();await grid.getByRole("gridcell",{name:"empty, row 1, Empty text · TEXT"}).waitFor();
+    await grid.getByRole("gridcell",{name:"absent, row 1, NULL · NULL"}).waitFor();await grid.getByRole("gridcell",{name:"raw, row 1, 0xFF · TEXT"}).dblclick();
     await dialog("Inspect value").getByText(/invalid UTF-8 TEXT/).waitFor();await button("Close inspector").click();await button("Next result page").click();
-    await grid.getByRole("gridcell",{name:"reading, row 2, TEXT · -0.00000001"}).waitFor();
+    await grid.getByRole("gridcell",{name:"reading, row 2, -0.00000001 · TEXT"}).waitFor();
     await editor(1).focus();await editor(1).press(process.platform==="darwin"?"Meta+ArrowUp":"Control+Home");await editor(1).press("Home");
     await editor(1).press("ArrowDown");await editor(1).press("ArrowDown");await run("Run statement");
     const triggerRun=(await calls("run")).at(-1);assert(triggerRun.start>source.indexOf(trigger) && triggerRun.end<source.indexOf(trigger)+trigger.length);
@@ -150,7 +151,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await paste(1,"UPDATE orders SET id=7;");await run();await text("SQLITE_READONLY · 8").waitFor();
     await paste(1,"ATTACH 'extra.db' AS extra;");await run();await text("SQLITE_AUTH · 23").waitFor();
     await tx("Idle","Begin transaction");await button("Transaction · Open").waitFor();
-    await tab("Connection").click();await button("Browse objects").click();await button("New query").click();await editor(2).waitFor();
+    await tab("Connection").click();await button("Browse tables").click();await button("New query").click();await editor(2).waitFor();
     await button("Transaction · Idle").waitFor();await tab("Query 1").click();
     const beforePreview=(await calls("run")).length;
     await button("Run all").and(page.locator(":enabled")).waitFor();await set({hold:"run-preview"});await button("Run all").click();
@@ -163,16 +164,16 @@ export async function verifySqliteSql(browser,origin,watch) {
     await set({slow:false,limited:true,busy:false});await paste(1,select);await run();
     await text("Query completed. Showing the first 2 rows.").waitFor();
     assert.equal(await page.locator(".sql-warning:visible").count(),0);
-    await paste(1,"SELECT 42;");await button("Run and export all rows…").click();
-    await dialog("Run and export").getByText(select,{exact:true}).waitFor();
-    await dialog("Run and export").getByRole("button",{name:"Back"}).click();
+    await paste(1,"SELECT 42;");await button("Run again and export all rows…").click();
+    await dialog("Run again and export").getByText(select,{exact:true}).waitFor();
+    await dialog("Run again and export").getByRole("button",{name:"Back"}).click();
     for(const [width,height] of [[360,640],[390,650],[568,350],[690,580],[800,600],[1024,768],[1440,900]]) {
       await page.setViewportSize({width,height});const panel=page.getByRole("tabpanel",{name:"Query 1",exact:true});
       assert(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));assert(await button("Run all").isVisible());
     }
     await set({retentionWarning:"Some RETURNING values could not be retained (SQLite code 7)."});await run();
     await page.locator(".sql-warning").getByText("Some RETURNING values could not be retained (SQLite code 7).",{exact:true}).waitFor();
-    assert.equal(await button("Run and export all rows…").count(),0);
+    assert.equal(await button("Run again and export all rows…").count(),0);
     await tx("Idle","Begin transaction");await set({unknown:true});await tx("Open","Commit transaction");
     await button("Open fresh query").waitFor();assert(await button("Run all").isDisabled());await button("Open fresh query").click();await editor(3).waitFor();
     assert(await button("Run all").isDisabled());await button("Close Query 3").click();await tab("Query 2").waitFor();

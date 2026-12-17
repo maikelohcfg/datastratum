@@ -62,6 +62,18 @@ export function useWorkbenchShortcuts(actions:Partial<Record<Command,()=>void>>)
   },[bindings,onScreen]);
   return bindings;
 }
+export function CommandButton({ shortcut, expanded, open }: {
+  shortcut: string; expanded: boolean; open: () => void;
+}) {
+  return <span className="command-button">
+    <button type="button" id="open-commands" aria-haspopup="dialog" aria-expanded={expanded}
+      aria-label={commands.palette} aria-keyshortcuts={shortcutAria(shortcut)} onClick={open}>
+      <Icon name="search"/><span>{commands.palette}</span>
+    </button>
+    {shortcut && <kbd>{shortcutText(shortcut)}</kbd>}
+  </span>;
+}
+
 export function ShortcutPreferences(){
   const bindings=useShortcutBindings(),[draft,setDraft]=useState<Bindings|null>(null);
   const [record,setRecord]=useState<Command|null>(null),[notice,setNotice]=useState("");

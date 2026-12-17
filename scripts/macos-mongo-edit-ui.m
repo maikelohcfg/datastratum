@@ -67,6 +67,7 @@ static void exerciseMongoEdit(NSString *shot) {
     press(mongoControl(@"Save profile"));
     waitName(@"Profile saved on this device", nil, NO);
     press(mongoControl(@"Connect"));
+    openSavedMongoCatalog(env[@"DS_MONGO_DATABASE"]);
     mongoOpen(@"activity");
     mongoDocument(1, 1);
     step(@"Selecting fields in the real BSON inspector and checking the immutable ObjectId");

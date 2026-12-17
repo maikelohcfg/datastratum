@@ -61,5 +61,6 @@ jobs:
           package-manager-cache: false
       - run: npm install --global pnpm@9.15.0
       - run: pnpm install --frozen-lockfile
+      - run: node --test scripts/linux-package.test.mjs
       - run: pnpm audit --audit-level high
       - run: pnpm licenses list --prod --json | node scripts/check-frontend-licenses.mjs

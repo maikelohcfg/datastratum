@@ -3,6 +3,7 @@ import { invoke, WorkspaceKey } from "./native";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ProfileCheck, ProfileDraft, ProfileEngine, ProfileFields, ProfileSummary, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { DescribedChoice } from "./described-choice";
 
 const scopedProfileApi = (workspace?: string | null) => ({
   open: (profileId: string | null, engine?: ProfileEngine) => invoke<ProfileDraft>("profile_open", { profileId, engine }, { workspace }),
@@ -98,12 +99,13 @@ export function SavedProfiles({ profiles, activeId }: { profiles: ExplorerProfil
     <h2 className="side-section">Saved profiles</h2>
     {profiles.failed && <div className="tree-note" role="status">Couldn’t load saved profiles.{" "}
       <button className="text-action" disabled={profiles.loading} onClick={() => void profiles.reload()}>Reload profiles</button></div>}
-    {profiles.list.map(profile => <button className="saved-profile" key={profile.id}
-      aria-label={`Open profile ${profile.fields.name}`} title={`Open profile ${profile.fields.name}`} onClick={() => profiles.open(profile.id)}>
-      <span className="server-icon"><Icon name={profile.fields.key ? "stack" : profile.fields.mongo ? "collection" : "database"} /></span>
-      <span className="server-name"><strong>{profile.fields.name}</strong><small>{profileEngine(profile.fields) !== "postgresql" ? engineLabels[profileEngine(profile.fields)] + " · " : ""}{environmentLabels[profile.fields.environment]}
-        {profile.id === activeId ? " · Connected" : ""}</small></span><Icon name="edit" />
-    </button>)}
+    {profiles.list.map(({ fields, id }) => <DescribedChoice className="saved-profile" key={id}
+      aria-label={`Open profile ${fields.name}`} title={`Open profile ${fields.name}`} onClick={() => profiles.open(id)}
+      icon={<span className="server-icon"><Icon name={fields.key ? "stack" : fields.mongo ? "collection" : "database"} /></span>}
+      trailingIcon={<Icon name="edit" />} textClassName="server-name"
+      description={[engineLabels[profileEngine(fields)], environmentLabels[fields.environment], id === activeId ? "Connected" : ""].filter(Boolean).join(" · ")}>
+      {fields.name}
+    </DescribedChoice>)}
     {profiles.after && <button className="text-action more-profiles" disabled={profiles.loading} onClick={profiles.more}>Load more profiles</button>}
   </section>;
 }

@@ -8,6 +8,9 @@ static void tableStep(NSArray *action, NSString *root) {
     else if ([op isEqualToString:@"pick"]) {
         raiseWorkbench();
         chooseFixture(@"Choose file…",name,@"open",root);
+    } else if ([op isEqualToString:@"file-details"]) {
+        sqliteFileDetails();
+        waitName(name,nil,NO);
     } else if ([op isEqualToString:@"receipt"]) {
         if (!lookup(@"Connection details",@"AXButton",NO)) {
             NSString *file = [name stringByAppendingString:@" Open"];

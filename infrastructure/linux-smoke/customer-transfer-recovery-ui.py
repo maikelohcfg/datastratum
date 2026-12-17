@@ -120,7 +120,7 @@ class RecoverySurface(base.TransferSurface):
         button = self.wait(
             "saved Reporting customer transfer receipt",
             lambda n: (
-                n.get_role_name() == "push button"
+                n.get_role_name() in ("button", "push button")
                 and "Reporting" in n.get_name()
                 and "datastratum_fixture.customers" in n.get_name()
             ),

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
 
 const original = "9007199254740993", proposed = "9007199254740995";
 const objectId = "000000000000000000000001";
 
-export function editingHost({ original, objectId, saved }) {
+export function editingHost({ original, objectId, saved, grid }) {
   const data = window.edits = { outcome: "applied", observation: "staged", readOnly: false, sent: [], calls: [], connected: true, current: original, sibling: "12.500" };
   let sequence = 0;
   const target = { connectionId: "profile-edit", connectionRevision: 4, environmentLaunched: !saved, sessionId: "collection-1",
     connectionName: "Commerce", environment: "Development", database: "store", schema: "", host: "localhost", port: 27017, engine: "MongoDB", transaction: "Idle" };
   const readPages = new Map(), captures = new Map(), reviews = new Map(), receipts = new Map();
+  const gridReviews = new Map();
   const refusals = new Map();
   const profile = { name: target.connectionName, environment: "development", host: target.host, port: target.port, database: target.database,
     username: "fixture_editor", ssh: null, mongo: { authDatabase: null, ca: null }, storage: "session" };
@@ -39,8 +41,13 @@ export function editingHost({ original, objectId, saved }) {
       const pageId = token("page-");
       const docs = [objectId, "000000000000000000000002"].filter(id => !args.filter || JSON.parse(args.filter.valueEjson).$oid === id);
       readPages.set(pageId, { collection: args.collection, docs, original: data.current, sibling: data.sibling });
+      const summaries = docs.map(id => ({ id, preview: "Fixture document", ...(grid ? { cells: [
+        { field: "wide", nativeType: "Int64", display: data.current, editableEjson: JSON.stringify({ $numberLong: data.current }) },
+        { field: "amount", nativeType: "Decimal128", display: data.sibling, editableEjson: JSON.stringify({ $numberDecimal: data.sibling }) },
+        { field: "enabled", nativeType: "Boolean", display: "true", editableEjson: "true" },
+      ] } : {}) }));
       return { sessionId: target.sessionId, generation: args.generation, pageId, data: args.slot === "catalog"
-        ? { kind: "catalog", collections: ["activity", "other"], hasMore: false } : { kind: "documents", end: "exhausted", documents: docs.map(id => ({ id, preview: "Fixture document" })) } };
+        ? { kind: "catalog", collections: ["activity", "other"], hasMore: false } : { kind: "documents", end: "exhausted", documents: summaries } };
     }
     const page = readPages.get(args.pageId);
     if (command === "mongo_inspect") {
@@ -54,6 +61,24 @@ export function editingHost({ original, objectId, saved }) {
       if (data.delayCapture && args.field === "wide") await new Promise(resolve => { data.releaseCapture = resolve; });
       return result;
     }
+    if (command === "mongo_grid_stage" && grid) {
+      const change = args.change;
+      if (!page || args.sessionId !== target.sessionId || change.kind !== "update") throw Error("Invalid grid review request");
+      const review = { reviewId: token("grid-review-"), target: structuredClone(target), collection: page.collection, items: [{
+        kind: "update", identity: page.docs[change.index], differences: change.fields.map(field => ({ field: field.field,
+          original: field.field === "wide" ? JSON.stringify({ $numberLong: page.original }) : JSON.stringify({ $numberDecimal: page.sibling }),
+          proposed: field.valueEjson,
+        })),
+      }] };
+      gridReviews.set(review.reviewId, review);
+      return review;
+    }
+    if (command === "mongo_grid_apply" && grid) {
+      const review = gridReviews.get(args.reviewId);
+      if (!review || args.sessionId !== target.sessionId) throw Error("Invalid grid apply request");
+      return { reviewId: review.reviewId, results: [{ identity: review.items[0].identity, status: "applied", code: null }] };
+    }
+    if (command === "mongo_grid_discard" && grid) { gridReviews.delete(args.reviewId); return; }
     if (command === "mongo_edit_stage") {
       const c = captures.get(args.captureId);
       if (!c || args.sessionId !== c.sessionId) throw { kind: "stale", message: "The capture changed." };
@@ -257,5 +282,79 @@ export async function verifyMongoEditing(browser, origin, watch) {
     await button("Select field wide").click(); await page.getByText("The current account is read only for this collection.").waitFor();
     assert.ok(await button("Edit field…").isDisabled()); assert.equal(await count(), 0); await page.close();
   }
-  console.log("MongoDB editing passed · exact Int64, staged navigation, conflicts, authorization, stale sessions and independent verification");
+  await verifyMongoGridDrafts(browser, origin, watch);
+  console.log("MongoDB editing passed · exact Int64, grid draft recovery, staged navigation, conflicts, authorization, stale sessions and independent verification");
+}
+
+async function verifyMongoGridDrafts(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  try {
+    await page.addInitScript(editingHost, { original, objectId, grid: true });
+    await page.goto(origin);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const calls = command => page.evaluate(key => window.edits.calls.filter(call => call.command === key).map(call => call.args), command);
+    await button("Open activity collection").click();
+    await page.getByText("Field editing", { exact: true }).waitFor();
+    await page.setViewportSize({ width: 760, height: 500 });
+    await assertVisibleRows(page.locator(".mg-list-scroll:visible"), { rows: ".mongo-data-grid .nosql-record-row:not(.mongo-data-title)",
+      header: ".mongo-data-title", minimum: 2 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const wide = page.getByRole("textbox", { name: "wide Int64", exact: true });
+    const wideCell = row => button("Document " + row + " wide " + original);
+    const amountCell = button("Document 1 amount 12.500");
+    const discard = page.getByRole("dialog", { name: "Discard grid edits?" });
+    await wideCell(1).press("F2");
+    await wide.fill("9223372036854775808");
+    await amountCell.dblclick();
+    assert.equal(await wide.inputValue(), "9223372036854775808");
+    assert.equal(await page.getByRole("textbox", { name: "amount Decimal128" }).count(), 0);
+    await wide.press("Tab");
+    await page.getByText("Enter a valid Int64 integer.", { exact: true }).waitFor();
+    assert.equal(await wide.getAttribute("aria-invalid"), "true");
+    assert.ok(await button("Stage").evaluate(element => element === document.activeElement));
+    await wide.press("Shift+Tab");
+    assert.ok(await wide.evaluate(element => element !== document.activeElement));
+    await button("Cancel edit").press("Enter");
+    await wide.waitFor({ state: "hidden" });
+    assert.ok(await wideCell(1).evaluate(element => element === document.activeElement));
+    assert.equal(await button("Save Document 1").count(), 0);
+
+    await wideCell(1).press("F2");
+    await wide.fill(proposed);
+    await page.getByRole("tab", { name: "Collections", exact: true }).click();
+    await wide.waitFor({ state: "hidden" });
+    await page.getByRole("tab", { name: "activity", exact: true }).click();
+    assert.equal(await wide.inputValue(), proposed);
+    const before = (await calls("mongo_open")).length;
+    await page.locator(".mg-tools #refresh").click();
+    await discard.getByRole("button", { name: "Keep editing" }).press("Enter");
+    assert.equal((await calls("mongo_open")).length, before);
+    assert.equal(await wide.inputValue(), proposed);
+    await wide.press("Tab");
+    const amount = page.getByRole("textbox", { name: "amount Decimal128" });
+    assert.equal(await amount.inputValue(), "12.500");
+    await amount.press("Escape");
+    assert.ok(await amountCell.evaluate(element => element === document.activeElement));
+    await wideCell(2).press("F2");
+    await wide.fill("9007199254741001");
+    await button("Stage").click();
+    await button("Save Document 1").click();
+    const review = page.getByRole("dialog", { name: "Review document change" });
+    await review.waitFor();
+    assert.deepEqual((await calls("mongo_grid_stage")).at(-1).change, { kind: "update", index: 0,
+      fields: [{ field: "wide", valueEjson: '{"$numberLong":"9007199254740995"}' }] });
+    assert.equal((await calls("mongo_grid_apply")).length, 0);
+    await review.getByRole("button", { name: "Apply change" }).click();
+    await button("Close and refresh").click();
+    await discard.getByRole("button", { name: "Keep editing" }).click();
+    assert.equal(await button("Save Document 1").count(), 0);
+    assert.ok(await button("Save Document 2").isEnabled());
+    assert.equal((await calls("mongo_grid_apply")).length, 1);
+
+    await button("other collection").click();
+    await discard.getByRole("button", { name: "Discard and continue" }).click();
+    await page.getByRole("heading", { name: "other", exact: true }).waitFor();
+    assert.equal(await button("Save Document 2").count(), 0);
+  } finally { await page.close(); }
 }

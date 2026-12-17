@@ -1,3 +1,4 @@
+import { SqlExecutionTarget } from "./sql-execution-target";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "monaco-editor/languages/definitions/mysql/register.js";
 import {SqlActionDialog} from "./sql-action-dialog";
@@ -199,16 +200,16 @@ export default function MysqlSqlWorkspace({initial,initialSql = "",target,enviro
     confirmedLabel ?? (!exact && settled?.mode===mode && settled.context===context ? settled.label :
       !hasText ? "Unsent draft" : busy ? "Submitted SQL" : selected ? "Selection" : "Current statement");
   return <section role="tabpanel" className="sql-document mysql-query" id={"mysql-query-"+id} aria-labelledby={tabId} hidden={!visible}>
-    <section className="target-bar sql-toolbar" aria-label="Execution target"><div className="sql-target-line">
-      <span className={available && !lost?"target-tag":"target-tag inactive"}><span className="connection-dot"/>{environment}</span><Icon name="database"/>
-      <strong className="target-connection"><bdi>{target.connectionName}</bdi></strong><span className="mysql-target-slash">/</span><code><bdi>{target.database}</bdi></code></div>
+    <section className="target-bar sql-toolbar" aria-label="Execution target">
+      <SqlExecutionTarget name={target.connectionName} database={target.database} environment={environment}
+        available={available && !lost} detail={target.host + ":" + target.port}/>
       <div className="sql-actions">
         <button className="sql-button sql-format" disabled={!formatOK} onClick={()=>void format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{formatting?"Formatting…":"Format SQL"}</button>
         <button className="sql-button" aria-haspopup="dialog" aria-label={"Transaction · "+mysqlTransaction[snapshot.transaction]} disabled={locked}
           onClick={()=>setMenu("tx")}><Icon name="transaction"/><span><span className="sql-transaction-prefix">Transaction · </span>{mysqlTransaction[snapshot.transaction]}</span>⌄</button>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available || closing || run.working || !snapshot.batch?.active || snapshot.batch.cancelRequested || run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
-        <button className="sql-button sql-run-all" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
+        <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>
         <div className="sql-run-group"><button className="sql-button sql-primary" aria-label={selected?"Run selection":"Run statement"} disabled={!canRun(context)}
           aria-keyshortcuts="Control+Enter Meta+Enter" onClick={()=>execute(context)}><Icon name="run"/>{selected?"Run selection":"Run statement"}<small aria-hidden="true">{/Mac/.test(navigator.platform)?"⌘":"Ctrl"} ↵</small></button>
           <button className="sql-more" aria-label="Run options" aria-haspopup="dialog" disabled={!formatOK} onClick={()=>setMenu("run")}>⌄</button></div>

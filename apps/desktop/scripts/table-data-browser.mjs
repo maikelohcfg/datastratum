@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "../tests/compact-grid-browser.mjs";
 
 // The real packaged WebKit test checks the PostgreSQL path. This bridge also
 // gives the renderer deterministic access to response loss and conflict states.
@@ -203,6 +204,21 @@ export async function verifyTableData(browser, origin, watch) {
     const grid = page.getByRole("grid", { name: "Table data" });
     await grid.getByText("9007199254740993", { exact: true }).waitFor();
     await grid.getByText("68.8100", { exact: true }).waitFor();
+    await page.setViewportSize({ width: 760, height: 500 });
+    await assertVisibleRows(grid, { rows: ".td-grid-row", header: ".td-grid-head" });
+    assert.equal(await page.getByRole("region", { name: "Staged changes" }).count(), 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await grid.getByText("68.8100", { exact: true }).click();
+    await page.keyboard.press("F2");
+    const amount = page.getByRole("textbox", {name:"Value for total", exact:true});
+    await amount.fill("oops");
+    await page.getByRole("tab", {name:"Structure",exact:true}).click();
+    await page.getByRole("tab", {name:"Data",exact:true}).click();
+    assert.equal(await amount.inputValue(),"oops");
+    await amount.press("Escape");
+    await amount.waitFor({state:"hidden"});
+    assert.equal(await page.evaluate(() => window.tableCalls.filter(call => call.command === "table_stage").length),0);
+
     const column = name => grid.getByRole("columnheader").filter({
       has: page.getByRole("button", { name: "Column actions for " + name, exact: true }),
     });
@@ -313,6 +329,10 @@ export async function verifyTableData(browser, origin, watch) {
     async function apply() {
       await page.getByRole("button", { name: "Review changes", exact: true }).click();
       const review = page.getByRole("dialog", { name: "Review staged changes" });
+      const values = review.getByRole("table", { name: "Values to save" });
+      await values.getByText("status", { exact: true }).waitFor();
+      await values.getByText("paid", { exact: true }).waitFor();
+      await review.getByText("SQL and parameters", { exact: true }).click();
       await review.getByText(/^UPDATE ONLY/).waitFor();
       await review.getByText("original xmin", { exact: true }).waitFor();
       await review.getByRole("button", { name: "Apply 1 change" }).click();

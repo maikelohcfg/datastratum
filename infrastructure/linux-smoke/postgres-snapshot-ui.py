@@ -100,7 +100,7 @@ class SnapshotSurface(ui.Surface):
         def matches(node):
             label = node.get_name() or ""
             state = node.get_state_set()
-            return (node.get_role_name() == "push button"
+            return (node.get_role_name() in ("button", "push button")
                     and (label == name or label.startswith(name + " "))
                     and state.contains(ui.Atspi.StateType.ENABLED)
                     and state.contains(ui.Atspi.StateType.EXPANDABLE))
@@ -145,7 +145,7 @@ class SnapshotSurface(ui.Surface):
                     continue
                 for index in range(node.get_child_count()):
                     child = node.get_child_at_index(index)
-                    if child is not None and child.get_role_name() == "push button" and child.get_name() == name:
+                    if child is not None and child.get_role_name() in ("button", "push button") and child.get_name() == name:
                         items.append(node)
                         break
             except ui.GLib.Error:
@@ -164,7 +164,7 @@ class SnapshotSurface(ui.Surface):
     def press_schema_action(self, schema, name):
         root = self.open_schema_tree(schema) or self.explorer()
         button = self.unique_item(name, lambda n:
-                                  n.get_role_name() == "push button" and n.get_name() == name
+                                  n.get_role_name() in ("button", "push button") and n.get_name() == name
                                   and n.get_state_set().contains(ui.Atspi.StateType.ENABLED), root)
         self.action(name, button)
 
@@ -200,6 +200,7 @@ class SnapshotSurface(ui.Surface):
                 n.get_name() == name
                 and n.get_role_name()
                 in (
+                    "button",
                     "push button",
                     "toggle button",
                     "radio button",
@@ -272,9 +273,11 @@ class SnapshotSurface(ui.Surface):
                 self.key_action(args[0])
             elif op == "press":
                 self.press(args[0])
+            elif op == "expand":
+                self.expand_explorer_branch(args[0])
             elif op == "disabled":
                 self.wait("disabled " + args[0], lambda node:
-                          node.get_name() == args[0] and node.get_role_name() == "push button"
+                          node.get_name() == args[0] and node.get_role_name() in ("button", "push button")
                           and not node.get_state_set().contains(ui.Atspi.StateType.ENABLED))
             elif op == "schema-overview":
                 self.open_schema_overview(args[0])

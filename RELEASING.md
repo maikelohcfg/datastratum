@@ -4,6 +4,16 @@ DataStratum 0.1.0 is a technical preview. Its installers are **not code-signed a
 
 Every installer contains the desktop application, the `datastratum` CLI, the `datastratum-mcp` companion and the DuckDB runtime, together with these licence files: `LICENSE`, `NOTICE`, `THIRD-PARTY-RUST.txt`, `DuckDB-NOTICES.txt`, `third-party-licenses.md`, `monaco-third-party-notices.txt` and `sql-format-worker-licenses.txt`.
 
+## Before making the source public
+
+Source publication and installer distribution are separate decisions. For a source preview, use this checklist before changing visibility.
+
+- Review all reachable history, branches, pull requests, commit identities, design files, screenshots, logs and artifacts for personal information, customer data and confidential material. Redact new examples at the source. Get the owner's decision on past material before deleting archives or rewriting history.
+- Verify the right to distribute contributions, sample assets, binaries and vendored code. Resolve missing contributor sign-offs with their authors. Keep confidential records out of the published history.
+- Test a private route for [security reports](SECURITY.md) and a separate confidential [conduct contact](CODE_OF_CONDUCT.md). Confirm someone monitors both.
+- Protect the default branch and version tags. Confirm that required [repository](.github/workflows/checks.yml), [contributor](.github/workflows/contributor-checks.yml) and [native](.github/workflows/native.yml) checks can run. Check dependency alerts, permissions for forks and retention of build outputs in the repository settings.
+- Start from a clean checkout. Verify the [setup](README.md#run-the-desktop-from-source), [sample walkthrough](docs/getting-started.md) and [known limitations](README.md#known-limitations). Keep preview status and platform evidence current.
+
 ## 1. Prepare the revision
 
 1. Merge everything for the release into `main` and confirm the checks in [checks.yml](.github/workflows/checks.yml) and [native.yml](.github/workflows/native.yml) passed on that commit. Use the run receipts, not memory. A configured job counts as platform evidence only once it has run successfully.
@@ -22,7 +32,26 @@ Every installer contains the desktop application, the `datastratum` CLI, the `da
    cargo deny check advisories licenses sources
    ```
 
-   Vulnerabilities fail for every crate. Unmaintained and unsound advisories fail for direct dependencies. Each exception in [deny.toml](deny.toml) states why it cannot reach the shipped binaries and what removes it. Before each release, also read the transitive advisories with `unmaintained = "all"` and `unsound = "all"` set temporarily. On 2 December 2026 they were: `proc-macro-error` (RUSTSEC-2024-0370) and the `glib` 0.18 iterator unsoundness (RUSTSEC-2024-0429) through Tauri's GTK 0.18 stack on Linux; `zvariant`, `zvariant_derive` and `zbus_names` (RUSTSEC-2026-0370 to 0372) through zbus; and `unsafe-libyaml` (RUSTSEC-2024-0449) through the deprecated `serde_yaml` used by `datastratum-workspace`. `pin-project-lite` 0.2.18 and `sha2` 0.11.2 in `Cargo.lock` are yanked; `cargo update -p pin-project-lite -p sha2@0.11.2` moves them to 0.2.19 and 0.11.3.
+   Vulnerability checks cover the dependency graph. Unmaintained and unsound advisories fail for direct dependencies. Review the exceptions and their removal conditions in [deny.toml](deny.toml). Run `pnpm audit --audit-level high` and check bundled copies of dependencies. Monaco 0.58.0 includes its own sanitizer. The [Vite build](apps/desktop/vite.config.ts) routes this import to the audited package. Revisit both the import and the package override when upgrading Monaco.
+
+   Before each release, also review indirect dependencies. Use a temporary copy of `deny.toml` with `unmaintained = "all"` and `unsound = "all"`. With cargo-deny 0.22.3, run `cargo deny --config /path/to/copy.toml check advisories`. On 11 December 2026 this stricter review flagged six indirect dependencies. Track the upstream migrations and recheck the exact candidate.
+
+   - Tauri's Linux GTK dependencies include `proc-macro-error` (RUSTSEC-2024-0370) and the `glib` 0.18 iterator issue (RUSTSEC-2024-0429).
+   - The zbus dependencies include `zvariant`, `zbus_names` and `zvariant_derive` (RUSTSEC-2026-0370 through 0372).
+   - The workspace YAML reader uses `serde_yaml`, which depends on `unsafe-libyaml` (RUSTSEC-2024-0449).
+
+### Check the Linux runtime
+
+Use `pnpm tauri build` with the [installer options](README.md#build-the-technical-preview-locally). On 64-bit GNU/Linux targets the launcher links the desktop, then runs GNU `readelf` on the desktop, the CLI, the MCP companion and the bundled DuckDB library. The largest required glibc symbol version determines the DEB dependency on `libc6` and the versioned RPM library requirement. The desktop and both companion tools must run on the intended system.
+
+Check the generated requirements before distributing either package. From the repository root on a system with the corresponding package tools, run
+
+```sh
+dpkg-deb --field target/release/bundle/deb/*.deb Depends
+rpm --query --package --requires target/release/bundle/rpm/*.rpm
+```
+
+For example, a build that imports `GLIBC_2.39` from `libc.so.6` must require `libc6 (>= 2.39)` on Debian and `libc.so.6(GLIBC_2.39)(64bit)` on Fedora. Debian 12 ships glibc 2.36. To support it, build in the pinned Debian 12 environment and test the resulting installer there. Check every target distribution with a clean install and launch. The version check alone cannot establish compatibility with WebKitGTK, graphics drivers or other runtime libraries.
 
 ## 2. Build a local candidate on an Apple Silicon Mac
 
@@ -62,6 +91,8 @@ The Windows CI job installs the NSIS silently and runs [scripts/release/windows_
 
 ## 4. Tag and publish the draft
 
+Every installer build job references the GitHub environment `release-signing`, including unsigned builds. Before tagging, configure required maintainer review and allowed deployment tags for this environment. Verify repository rules restrict creation, movement and deletion of version tags. A workflow file cannot configure those protections. Before approving a run, check the tag, revision and workflow against the reviewed code.
+
 The [release workflow](.github/workflows/release.yml) runs when a maintainer pushes a tag that names the application version, such as `v0.1.0` or `v0.1.0-preview.1`:
 
 ```sh
@@ -85,7 +116,7 @@ The left column summarizes evidence recorded for the earlier candidate `73d7f38`
 | Apple Silicon DMG on macOS 27.2 arm64, including the scenario fixtures listed in the qualification guide | The Intel DMG on Intel hardware (Rosetta 2 only) |
 | DEB and RPM installed and launched in clean Debian 12, Ubuntu 24.04 and Fedora 44 x64 userspaces under emulation | Native x64 Linux hardware and the reference-hardware performance targets |
 | NSIS contents and architecture by extraction; install, launch and credential dialog in the Windows CI job when it has passed | The Windows 11 POC-10 walkthrough on a clean machine |
-| SQL Server driver codecs and batches locally | Live SQL Server 2022/2025 over verified TLS on supported x64 |
+| SQL Server driver codecs and batches locally | Verification of the actual installer with SQL Server 2022 and 2025 on supported x64. Later [development fixtures](docs/verification/workbench-data-workflows.md) cover 2022 CU20 on Linux. |
 | Manual upgrade of the Debian package | Automatic updates: there is no update channel |
 
 ## 6. Release-note warning
@@ -94,13 +125,13 @@ Reuse this text for every unsigned release. The release workflow inserts it auto
 
 > **Unsigned technical preview.** Installers marked unsigned are not code-signed, and the macOS application is not notarized by Apple unless the table says so. macOS Gatekeeper and Windows SmartScreen will warn that the publisher cannot be verified. Install only if you accept that risk. Before opening a download, compare its SHA-256 with `SHA256SUMS` from this release, and build from source if you need a verified chain from the code to the binary. This preview has no automatic updates.
 
-On macOS, an unsigned app downloaded from the internet is blocked on first launch. Users open it from System Settings › Privacy & Security › Open Anyway, or remove the quarantine attribute after checking the checksum. On Windows, SmartScreen shows "Windows protected your PC"; users choose More info › Run anyway.
+If the operating system blocks an installer, keep those protections in place. A matching checksum checks the bytes against the manifest. It does not establish the publisher's identity. Use a trusted source build for evaluation or wait for a signed release.
 
 ## 7. Signing and notarization later
 
 ADR-017 requires a maintainer-controlled signing identity for public distribution and notarization for the macOS public channel. The release workflow already has optional steps that run only when their secrets exist; without them it builds unsigned packages.
 
-| Platform | What the maintainer must obtain | Repository secrets the workflow reads |
+| Platform | What the maintainer must obtain | Secrets and variables in the release-signing environment |
 | --- | --- | --- |
 | macOS | An Apple Developer Program membership, a **Developer ID Application** certificate exported as a password-protected `.p12`, and notarization credentials (an Apple ID with an app-specific password, and the team ID) | `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`; for notarization also `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Tauri signs, enables the hardened runtime, submits to notarization and staples the ticket. |
 | Windows | An OV or EV code-signing certificate from a trusted CA. EV and most new OV certificates live on hardware tokens or cloud HSMs, which need a custom `signCommand` (for example Azure Trusted Signing) instead of the `.pfx` path below | `WINDOWS_CERTIFICATE` (base64 `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`; optional variable `WINDOWS_TIMESTAMP_URL` |

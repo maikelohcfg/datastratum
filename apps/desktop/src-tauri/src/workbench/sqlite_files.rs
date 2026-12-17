@@ -1,3 +1,5 @@
+mod sample;
+
 use super::{State, Workbench};
 use crate::{MongoBrowser, export_picker, profiles::Profiles};
 use datastratum_core::{
@@ -108,6 +110,7 @@ pub(super) struct LocalSession {
     pub(super) explorer_catalog: Option<super::sqlite_catalog::Listed>,
     pub(super) editors: super::sqlite_editors::Editors,
     pub(super) tables: super::sqlite_tables::Tables,
+    sample: Option<sample::Storage>,
 }
 
 impl LocalSession {
@@ -126,19 +129,23 @@ impl LocalSession {
     pub(super) async fn close(self) -> Result<(), SqliteFileError> {
         self.tables.retire();
         let (editors, tables) = tokio::join!(self.editors.close_all(), self.tables.close_all());
+        let tabs = editors.and(tables);
+        let clean_sample = tabs.is_ok();
         let closed = tokio::task::spawn_blocking(move || {
             let session = Arc::try_unwrap(self.file)
                 .map_err(|_| unavailable())?
                 .into_inner()
                 .map_err(|_| unavailable())?;
-            session.close().map_err(from_driver)
+            session.close().map_err(from_driver)?;
+            if clean_sample && let Some(sample) = self.sample {
+                sample.clean()?;
+            }
+            Ok::<_, SqliteFileError>(())
         })
         .await
         .map_err(|_| unavailable())?;
         closed?;
-        editors
-            .and(tables)
-            .map_err(|message| error(Kind::Unavailable, &message))
+        tabs.map_err(|message| error(Kind::Unavailable, &message))
     }
 }
 
@@ -168,6 +175,16 @@ pub(super) async fn context(state: &mut State) -> Option<WorkbenchContext> {
 }
 
 impl Workbench {
+    #[cfg(test)]
+    pub(crate) async fn sqlite_sample_test_path(&self) -> PathBuf {
+        let state = self.state.lock().await;
+        let State::Sqlite(sample) = &*state else {
+            panic!("no sample session");
+        };
+        assert!(sample.receipt.sample);
+        sample.file.lock().unwrap().path().to_owned()
+    }
+
     // Only the platform chooser and native tests supply a filesystem path.
     pub(crate) async fn capture_sqlite_file(
         &self,
@@ -232,7 +249,7 @@ impl Workbench {
             _ => None,
         } && receipt.request_id == request_id
         {
-            if receipt.selection_id != selection_id || receipt.access != access {
+            if receipt.sample || receipt.selection_id != selection_id || receipt.access != access {
                 return Err(stale());
             }
             return context(&mut state).await.ok_or_else(stale);
@@ -299,6 +316,7 @@ impl Workbench {
             sqlite_version: file.version().to_owned(),
             size_bytes: file.size_at_open().to_string(),
             created,
+            sample: false,
         });
         *state = State::Sqlite(Box::new(LocalSession {
             receipt: receipt.clone(),
@@ -307,9 +325,100 @@ impl Workbench {
             explorer_catalog: None,
             editors: Default::default(),
             tables: Default::default(),
+            sample: None,
         }));
         Ok(WorkbenchContext::Sqlite { receipt })
     }
+}
+
+#[tauri::command]
+pub(crate) async fn sqlite_sample_open(
+    workbench: crate::workspaces::Scoped<Workbench>,
+    profiles: tauri::State<'_, Profiles>,
+    mongo: crate::workspaces::Scoped<MongoBrowser>,
+    request_id: String,
+) -> Result<WorkbenchContext, SqliteFileError> {
+    let request = Uuid::parse_str(&request_id).map_err(|_| stale())?;
+    let request_id = request.to_string();
+    let _action = workbench.profile_action(&profiles.actions).await;
+    let _route = mongo.route.lock().await;
+    if workbench.workspace().is_closing() || workbench.workspace().is_database_target() {
+        return Err(stale());
+    }
+    if mongo.has_active(None).await || workbench.keys.has_active(None).await {
+        return Err(busy());
+    }
+    let mut state = workbench.state.clone().lock_owned().await;
+    match &*state {
+        State::Sqlite(current)
+            if current.receipt.sample && current.receipt.request_id == request_id =>
+        {
+            return context(&mut state).await.ok_or_else(stale);
+        }
+        State::Disconnected
+        | State::ProfileClosed { .. }
+        | State::DuckdbClosed(..)
+        | State::SqliteClosed(..)
+        | State::Failed(_) => {}
+        _ => return Err(busy()),
+    }
+    let mut openings = workbench.sqlite_sample_opens.lock().await;
+    if openings.contains(&request) {
+        return Err(stale());
+    }
+    if openings.len() >= 65_536 {
+        return Err(error(
+            Kind::Unavailable,
+            "Open a fresh workspace to try another sample database.",
+        ));
+    }
+    workbench.file_choices.lock().await.release_pins();
+    workbench.duck_choices.lock().await.reset();
+    let private = profiles.directory();
+    let (file, storage) = tokio::task::spawn_blocking(move || sample::open(&private))
+        .await
+        .map_err(|_| unavailable())??;
+    let receipt = Box::new(SqliteFileReceipt {
+        session_id: Uuid::new_v4().to_string(),
+        selection_id: Uuid::new_v4().to_string(),
+        request_id,
+        name: "Sample shop".into(),
+        path: String::new(),
+        access: Access::ReadWrite,
+        sqlite_version: file.version().to_owned(),
+        size_bytes: file.size_at_open().to_string(),
+        created: true,
+        sample: true,
+    });
+    let mut session = LocalSession {
+        receipt: receipt.clone(),
+        file: Arc::new(Mutex::new(file)),
+        catalog: None,
+        explorer_catalog: None,
+        editors: Default::default(),
+        tables: Default::default(),
+        sample: Some(storage),
+    };
+    if workbench.workspace().is_closing() {
+        let _ = session.close().await;
+        return Err(stale());
+    }
+    mongo.selected_other().await;
+    workbench.keys.selected_other().await;
+    if workbench.workspace().is_closing() {
+        let _ = session.close().await;
+        return Err(stale());
+    }
+    if let Some(storage) = &mut session.sample {
+        storage.admitted();
+    }
+    openings.insert(request);
+    *state = State::Sqlite(Box::new(session));
+    drop(state);
+    if workbench.workspace().is_closing() {
+        return Err(stale());
+    }
+    Ok(WorkbenchContext::Sqlite { receipt })
 }
 
 #[tauri::command]

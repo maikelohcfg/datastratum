@@ -50,25 +50,30 @@ function RelationshipDetails({ edge, openTable, edit, drop, reason }: {
   </>;
 }
 
-function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, partial, reveal, openData }: {
+function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, partial, reveal, openData, structure }: {
   object: DiagramObject; relationships: DiagramRelationship[]; focus?: () => void; selectEdge: (edge: DiagramRelationship) => void;
   editColumn?: (column: string) => void;
-  partial: boolean; reveal?: () => void; openData?: () => void;
+  partial: boolean; reveal?: () => void; openData?: () => void; structure?: ReactNode;
 }) {
+  const [editingStructure, setEditingStructure] = useState(false);
   const id = objectId(object);
   const edges = relationships.filter(edge => incident(edge, id));
   return <>
     <p className="live-diagram-label">{kindLabels[object.kind]}</p>
     <h2>{qualified(object)}</h2>
-    {(object.kind === "table" || reveal || openData) && <div className="live-diagram-edit-actions">
+    {(object.kind === "table" || reveal || openData) && <div className="live-diagram-object-actions">
+      {openData && <button type="button" className="live-diagram-button primary" onClick={openData}>{object.kind === "collection" ? "Open documents" : "Open rows"}</button>}
       {object.kind === "table" && <button className="live-diagram-button" disabled={!focus} onClick={focus}><Icon name="schema"/>Show related tables</button>}
       {reveal && <button className="live-diagram-button" onClick={reveal}>Reveal in Explorer</button>}
-      {openData && <button className="live-diagram-button" onClick={openData}>Open Table Data</button>}
     </div>}
+    {structure && <details className="live-diagram-structure disclosure" onToggle={event => setEditingStructure(event.currentTarget.open)}>
+      <summary>Edit structure</summary>
+      <div className="live-diagram-edit-actions">{structure}</div>
+    </details>}
     {object.details.length > 0 && <dl className="live-diagram-facts">{object.details.map((item, index) => <div key={index}><dt>{item.label}</dt><dd>{safe(item.value)}</dd></div>)}</dl>}
     {object.columns.length > 0 && <table className="live-diagram-details"><caption>{object.kind === "table" ? "Columns" : object.kind === "collection" ? "Observed and declared fields" : "Fields"}</caption>
       <thead><tr><th scope="col">Name</th><th scope="col">Native type</th>{object.kind === "table" && <th scope="col">Key / null</th>}</tr></thead>
-      <tbody>{object.columns.map(column => <tr key={column.name}><td>{editColumn ? <button className="text-action" aria-label={`Rename column ${safe(column.name)}`} onClick={() => editColumn(column.name)}><code>{safe(column.name)}</code></button> : <code>{safe(column.name)}</code>}</td><td><code>{column.nativeType || "—"}</code></td>
+      <tbody>{object.columns.map(column => <tr key={column.name}><td>{editingStructure && editColumn ? <button className="text-action" aria-label={`Rename column ${safe(column.name)}`} onClick={() => editColumn(column.name)}><code>{safe(column.name)}</code></button> : <code>{safe(column.name)}</code>}</td><td><code>{column.nativeType || "—"}</code></td>
         {object.kind === "table" && <td>{column.primaryKeyPosition === null ? "" : `PK ${column.primaryKeyPosition}`}{column.primaryKeyPosition !== null && column.nullable !== null && " · "}{column.nullable === null ? "" : column.nullable ? "NULL" : "NOT NULL"}</td>}</tr>)}</tbody>
     </table>}
     {object.kind === "table" && <><h3>Foreign keys</h3>{edges.length ? <ul className="live-diagram-related">{edges.map(edge => <li key={edgeId(edge)}>
@@ -78,7 +83,7 @@ function ObjectDetails({ object, relationships, focus, selectEdge, editColumn, p
   </>;
 }
 
-type Related = { anchor: DiagramObjectRef; data: LiveDiagram; limited: boolean };
+type Related = { anchor: DiagramObjectRef; returnTo: DiagramObjectRef; data: LiveDiagram; limited: boolean };
 type Center = { id: string; request: number };
 
 function pinnedDiagram(browse: LiveDiagram | null, pin: LiveDiagram | null) {
@@ -214,7 +219,8 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
       }
       const objects = data.objects.slice(0, canvasLimit);
       const displayed = new Set(objects.map(objectId));
-      return { anchor, limited, data: { ...data, objects, relationships: data.relationships.filter(key => incident(key, anchorId) && displayed.has(objectId(key.source))) } };
+      return { anchor, returnTo: related?.returnTo ?? anchor, limited,
+        data: { ...data, objects, relationships: data.relationships.filter(key => incident(key, anchorId) && displayed.has(objectId(key.source))) } };
     }, result => {
       setRelated(result);
       selectObject(anchor);
@@ -262,17 +268,16 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
     return related.data.relationships.filter(key => !key.target || !ids.has(objectId(key.target))).length;
   }, [related]);
 
-  function fitDatabase() {
-    cancelRead();
-    setView("diagram");
+  function fitVisible() {
     setCenter(null);
+    setFit(value => value + 1);
+  }
+
+  function returnToCatalog() {
+    if (!related) return;
+    cancelRead();
     setRelated(null);
-    setEdge(null);
-    if (!browse || priorBatch) {
-      void readBrowse({ ...firstPage, includeSystemTables: systemTables });
-    } else {
-      setFit(value => value + 1);
-    }
+    centerObject(related.returnTo);
   }
 
   return <section className="live-diagram" aria-label={heading}>
@@ -284,14 +289,15 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
     {problem && <p className="live-diagram-notice" role="alert">{problem}</p>}
     {layout.unavailable && <p className="live-diagram-notice" role="status">Layout moves are kept in this diagram because local storage is unavailable.</p>}
     {(live || serverSearch) && <div className="live-diagram-toolbar">
-      <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
-        search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>
+      {kind !== "file" && <DiagramFind noun={noun} query={query} setQuery={setQuery} available={available && visible}
+        search={serverSearch ? load : undefined} local={catalog?.objects ?? []} includeSystemTables={systemTables} choose={openObject}/>}
       <div className="live-diagram-views" role="group" aria-label="Diagram view">
         <button className="live-diagram-button" aria-pressed={view === "diagram"} onClick={() => setView("diagram")}>Diagram</button>
         <button className="live-diagram-button" aria-pressed={view === "catalog"} onClick={() => setView("catalog")}>Catalog list</button>
         {kind === "table" && <button className="live-diagram-button" aria-pressed={view === "relationships"} onClick={() => setView("relationships")}>Relationships</button>}
       </div>
-      <button className="live-diagram-button" disabled={!live} onClick={fitDatabase}>{kind === "table" ? "Fit database" : "Fit diagram view"}</button>
+      <button className="live-diagram-button" disabled={!objects.length || view !== "diagram"} onClick={fitVisible}>{kind === "file" ? "Fit file diagram" : `Fit visible ${noun}`}</button>
+      {related && <button className="live-diagram-button" onClick={returnToCatalog}><Icon name="arrowLeft"/>Back to catalog diagram</button>}
       {engine === "postgres" && <label className="live-diagram-system"><input type="checkbox" checked={systemTables} disabled={loading || !available}
         onChange={event => void readBrowse({ ...firstPage, includeSystemTables: event.target.checked })}/>Include system tables</label>}
       {!related && next && <button className="live-diagram-button" disabled={loading || !available}
@@ -327,17 +333,18 @@ export default function LiveDiagramWorkspace({ load, visible, serverSearch = fal
             edit={schema.open && edgeSource && edgeTarget && controls.edit ? () => schema.open?.({ kind: "replace_foreign_key", table: edgeSource, existing: edge }) : undefined}
             drop={schema.open && edgeSource && controls.drop ? () => schema.open?.({ kind: "drop_foreign_key", table: edgeSource, existing: edge }) : undefined}
             reason={controls.reason ?? (controls.edit && !edgeTarget ? "Show related tables from the referencing table to load the target before editing." : undefined)}/> : selected ?
-            <>{selected.kind === "table" && schema.open && <div className="live-diagram-edit-actions">
-                <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "rename_table", table: selected })}>Rename table</button>
-                <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_column", table: selected })}>Add column</button>
-                {schema.foreignKeys && <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_foreign_key", table: selected })}>Add foreign key</button>}
-              </div>}
-              <ObjectDetails object={selected} relationships={edges} selectEdge={selectEdge}
+            <>
+              <ObjectDetails key={objectId(selected)} object={selected} relationships={edges} selectEdge={selectEdge}
                 partial={related ? related.limited || objectId(related.anchor) !== objectId(selected) : isSubset}
                 focus={available && !loading ? () => showRelated(selected) : undefined}
                 reveal={revealObject && (selected.kind === "table" || selected.kind === "collection") ? () => revealObject({ schema: selected.schema, name: selected.name }) : undefined}
-                openData={openData && selected.kind === "table" ? () => openData({ schema: selected.schema, name: selected.name }) : undefined}
-                editColumn={schema.open && selected.kind === "table" ? column => schema.open?.({ kind: "rename_column", table: selected, column }) : undefined}/>
+                openData={available && openData && (selected.kind === "table" || selected.kind === "collection") ? () => openData({ schema: selected.schema, name: selected.name }) : undefined}
+                editColumn={schema.open && selected.kind === "table" ? column => schema.open?.({ kind: "rename_column", table: selected, column }) : undefined}
+                structure={selected.kind === "table" && schema.open && <>
+                  <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "rename_table", table: selected })}>Rename table</button>
+                  <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_column", table: selected })}>Add column</button>
+                  {schema.foreignKeys && <button className="live-diagram-button" onClick={() => schema.open?.({ kind: "add_foreign_key", table: selected })}>Add foreign key</button>}
+                </>}/>
               {renderInspector?.(selected, () => openObject(selected, false, true))}</>
             : <><h2>Inspector</h2><p>{kind === "table" ? "Select a table or foreign key to inspect its details." : `Select ${kind === "collection" ? "a collection" : kind === "key_group" ? "a key group" : "a file"} to inspect its details.`}</p></>}
         </aside>

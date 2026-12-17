@@ -46,6 +46,9 @@ jobs:
   build:
     name: Build on ${{ matrix.os }}
     needs: gates
+    # Configure required review and tag restrictions before adding credentials.
+    # This workflow only creates a draft. See RELEASING.md.
+    environment: release-signing
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:

@@ -47,7 +47,7 @@ def exact_value(element, expected):
         text = node.get_text_iface()
         # WebKitGTK adds a line break for the CSS grid-cell block and U+FFFC
         # for its optional embedded "Follow relationship" button.
-        if text is not None and text.get_text(0, 1024) in (expected, expected + "\n", expected + "\n\ufffc"):
+        if text is not None and Atspi.Text.get_text(node, 0, 1024) in (expected, expected + "\n", expected + "\n\ufffc"):
             return True
     return False
 
@@ -58,7 +58,7 @@ def describe_node(node):
     text = node.get_text_iface()
     attrs = node.get_attributes() or {}
     description = {"role": node.get_role_name(), "name": (node.get_name() or "")[:110],
-                   "text": text.get_text(0, 110) if text is not None else "",
+                   "text": Atspi.Text.get_text(node, 0, 110) if text is not None else "",
                    "attributes": {k: v for k, v in attrs.items()
                                   if k in ("id", "class", "rowindex", "colindex", "row-index", "col-index")}}
     if "TableCell" in node.get_interfaces():
@@ -208,17 +208,17 @@ class ScaleSurface(Surface):
         self.action("Choose destination…", setup)
         chooser = self.wait("native CSV destination picker", lambda n: n.get_name() == "Export table" and native_dialog(n))
         field = self.wait("suggested orders.csv", lambda n: n.get_state_set().contains(Atspi.StateType.EDITABLE)
-                          and n.get_text_iface() is not None and n.get_text(0, 512) == DESTINATION.name, chooser)
+                          and n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 512) == DESTINATION.name, chooser)
         if not field.grab_focus():
             raise RuntimeError("Could not focus the native CSV filename")
         self.keyboard.select_all()
         self.keyboard.enter(ctypes.create_string_buffer(os.fsencode(DESTINATION)))
         self.wait("entered CSV destination", lambda n: n.get_text_iface() is not None
-                  and n.get_state_set().contains(Atspi.StateType.EDITABLE) and n.get_text(0, 1024) == str(DESTINATION), chooser)
+                  and n.get_state_set().contains(Atspi.StateType.EDITABLE) and Atspi.Text.get_text(n, 0, 1024) == str(DESTINATION), chooser)
         self.action("Save", chooser)
         if replacing:
             replace = self.wait("GTK replacement confirmation", lambda n: n.get_name() == "Replace"
-                                and n.get_role_name() == "push button"
+                                and n.get_role_name() in ("button", "push button")
                                 and n.get_state_set().contains(Atspi.StateType.ENABLED)
                                 and any(native_dialog(p) for p in self.ancestors(n)))
             if not replace.grab_focus():
@@ -263,7 +263,7 @@ class ScaleSurface(Surface):
                 return False
             for node in accessible_nodes(definition):
                 text = node.get_text_iface()
-                for label in (node.get_name(), text.get_text(0, 64) if text is not None else None):
+                for label in (node.get_name(), Atspi.Text.get_text(node, 0, 64) if text is not None else None):
                     rendered = (label or "").strip()
                     digits = rendered.replace(",", "")
                     if digits.isascii() and digits.isdecimal() and rendered in (digits, f"{int(digits):,}"):

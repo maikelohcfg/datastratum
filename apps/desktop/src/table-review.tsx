@@ -9,7 +9,8 @@ import type {
 } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 import { TableDialog } from "./table-forms";
-import { actionNames, changeSummary, identityLabel, postgresInput, textLabel, valueLabel } from "./table-values";
+import { actionNames, identityLabel, postgresInput, textLabel, valueLabel } from "./table-values";
+import { RowChangePreview } from "./row-change-preview";
 
 function TargetFacts({
   target,
@@ -120,33 +121,36 @@ export function ReviewDialog({
       </div>
       {stmt && (
         <div role="tabpanel" aria-label={"Operation " + (index + 1)}>
-          <h3>{change ? changeSummary(table, change) : "Native operation"}</h3>
-          <pre tabIndex={0} className="td-code" aria-label="Parameterized PostgreSQL">
-            {stmt.sql}
-          </pre>
-          <h3>Bound parameters</h3>
-          <div className="td-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Parameter</th>
-                  <th>Type</th>
-                  <th>Purpose</th>
-                  <th>Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stmt.parameters.map((p, i) => (
-                  <tr key={i}>
-                    <td>${i + 1}</td>
-                    <td>{p.nativeType}</td>
-                    <td>{p.label}</td>
-                    <td className="td-exact">{textLabel(p.value, true)}</td>
+          {change && <RowChangePreview columns={table.columns} change={change} />}
+          <details className="td-statement disclosure">
+            <summary>SQL and parameters</summary>
+            <pre tabIndex={0} className="td-code" aria-label="Parameterized PostgreSQL">
+              {stmt.sql}
+            </pre>
+            <h3>Bound parameters</h3>
+            <div className="td-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Parameter</th>
+                    <th>Type</th>
+                    <th>Purpose</th>
+                    <th>Value</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {stmt.parameters.map((p, i) => (
+                    <tr key={i}>
+                      <td>${i + 1}</td>
+                      <td>{p.nativeType}</td>
+                      <td>{p.label}</td>
+                      <td className="td-exact">{textLabel(p.value, true)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
           <p className="td-help">
             Omitted insert fields use their database defaults where available. Triggers can change other fields.
           </p>
@@ -299,7 +303,7 @@ export function VerificationDialog({
           .map((c, i) => ({ c, i, field: d?.fields.find(f => f.column === c.number) }))
           .filter(({ c, field }) => !!field || table.keyColumns.includes(c.number));
         return (
-          <details className="td-observation" key={o.changeId + "-" + o.keyDescription + "-" + n} open={n === 0}>
+          <details className="td-observation disclosure" key={o.changeId + "-" + o.keyDescription + "-" + n} open={n === 0}>
             <summary>
               {o.keyDescription} ·{" "}
               {!o.checked ? "Could not verify" : o.current ? "Row currently visible" : "Row missing or not visible"}

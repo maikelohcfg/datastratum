@@ -120,11 +120,12 @@ export function ResultGrid({ page, first, select, selected, inspect, turn, mysql
         const active = row === selected[0] && col === selected[1];
         const display = sqlValueText(value, false, mysql || sqlite && value.kind !== "text");
         return <td role="gridcell" key={col} data-row={row} data-col={col} aria-colindex={col+2} tabIndex={active ? 0 : -1} aria-selected={active}
-          aria-label={mysql || sqlite || duckdb ? page.columns[col].name + ", row " + String(first + BigInt(row)) + ", " + (sqlite ? sqliteClass(value)+" · " : duckdb ? page.columns[col].nativeType+" · " : "") + display : undefined}
+          aria-label={mysql || sqlite || duckdb ? page.columns[col].name + ", row " + String(first + BigInt(row)) + ", " +
+            (duckdb ? page.columns[col].nativeType+" · " : "") + display + (sqlite ? " · " + sqliteClass(value) : "") : undefined}
           className={numeric(value) ? "sql-numeric" : ""} onFocus={() => select([row, col])} onClick={() => select([row, col])}
           onDoubleClick={inspect} onKeyDown={event => key(event, row, col)}>
           <span className={value.kind === "null" ? "sql-null" : value.kind === "omitted" ? "sql-omitted" : (("value" in value && value.value === "") || ((value.kind === "bytes" || value.kind === "native_binary") && !value.value.length)) ? "sql-empty" : undefined}>
-            {display}</span>{sqlite && <small className="sqlite-storage-class">{sqliteClass(value)}</small>}</td>;
+            {display}</span>{sqlite && <>{" "}<small className="sqlite-storage-class">{sqliteClass(value)}</small></>}</td>;
       })}{after>0 && <td className="sql-spacer" aria-hidden="true"/>}</tr>;})}{virtual && spacer((rows.length-toRow)*rowHeight)}</tbody>
   </table></div>;
 }

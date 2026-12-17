@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import { openMysqlCatalogSession } from "./mysql-catalog-browser.mjs";
 
 // Native-shaped fixtures for UI decisions. Native packet, comparison and transaction behavior
@@ -286,6 +287,11 @@ async function gridBatch(browser,origin,watch,family) {
     await page.evaluate(tableHost);
     await page.evaluate(()=>window.mysqlData.rich=true);
     await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    await cell("exact_value",1).waitFor();
+    await page.setViewportSize({width:760,height:500});
+    await assertVisibleRows(page.locator(".mt-grid-clip:visible"),{minimum:2});
+    assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
+    await page.setViewportSize({width:1440,height:900});
     const count=op=>page.evaluate(op=>window.mysqlData.calls.filter(call=>call.op===op).length,op);
     const size=page.getByRole("combobox",{name:"Rows per page",exact:true});
     assert.equal(await size.inputValue(),"100");
@@ -305,6 +311,15 @@ async function gridBatch(browser,origin,watch,family) {
     await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="id, row 1, 1");
     await cell("local_time",1).press("F2");
     const timestamp=page.getByRole("textbox",{name:"Value for local_time",exact:true});
+    const timePicker=page.getByLabel("Value for local_time time picker",{exact:true}).filter({visible:true});
+    await timestamp.fill("2026-01-18");
+    await timePicker.fill("12:14");
+    assert.equal(await timestamp.inputValue(),"2026-01-18 12:14:00");
+    await timestamp.fill("2024-11-03 01:30:00.123456");
+    await timePicker.fill("12:14");
+    assert.equal(await timestamp.inputValue(),"2024-11-03 12:14:00.123456");
+    await page.getByLabel("Value for local_time date picker",{exact:true}).filter({visible:true}).fill("2026-01-18");
+    assert.equal(await timestamp.inputValue(),"2026-01-18 12:14:00.123456");
     await timestamp.fill("2026-12-05 01:02:03.123456");
     await timestamp.press("Enter");
     await timestamp.press("Tab");

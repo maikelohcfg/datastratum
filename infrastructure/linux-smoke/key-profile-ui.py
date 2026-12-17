@@ -43,6 +43,15 @@ def receipts():
         return db.execute("SELECT id,actor,connection_id,revision,session_id,action,state FROM operation ORDER BY rowid").fetchall()
 
 
+def check_discovery():
+    # Expanding the server lists logical databases. Only Start scan may read keys.
+    rows = receipts()
+    check(len(rows) == 1 and rows[0][1] == "desktop" and rows[0][3] == 1
+          and rows[0][5:] == ("metadata", "completed"),
+          "Expected only database discovery before the explicit key scan")
+    return rows[0][2], rows[0][4]
+
+
 class Profile(keys.Keys):
     launch = saved.Profile.launch
     chooser = saved.Profile.chooser
@@ -105,7 +114,7 @@ class Profile(keys.Keys):
         self.label("Revision 1 is saved on this device.")
         with ui.state_database("profiles.sqlite") as db:
             rows = db.execute("SELECT p.id,p.revision,p.engine,p.db_name,p.storage,p.native_ref,d.ca_sha256,d.ca_pem,"
-                              "d.ca_name,d.auth_database FROM saved_profile p JOIN direct_profile d ON p.id=d.profile_id").fetchall()
+                              "d.ca_name,d.auth_database FROM server_profile p JOIN direct_profile d ON p.id=d.profile_id").fetchall()
         check(len(rows) == 1 and rows[0][1:5] == (1, self.engine, "1", "native") and
               (rows[0][5] or "").startswith("native:") and rows[0][6:] == (digest, pem, good.name, None),
               "Save did not bind exactly the selected logical database, device credential and native CA bytes")
@@ -115,16 +124,22 @@ class Profile(keys.Keys):
         self.stop()
         return rows[0][0]
 
+    def connect_browser(self):
+        self.action("Connect")
+        self.expand_explorer_branch(self.name)
+        self.expand_explorer_branch("Database 1")
+        self.press("Browse keys")
+        self.label("Ready to scan")
+        self.label(self.identity)
+
     def reopen(self, profile_id):
         self.launch()
         self.edit_saved_profile(self.name)
         self.label("Profile revision 1")
         self.label("Device credential attached")
-        self.action("Connect")
-        self.label("Ready to scan")
-        self.label(self.identity)
+        self.connect_browser()
         self.key_list([])
-        check(not receipts(), "Connect started a key operation without an explicit user action")
+        check(check_discovery()[0] == profile_id, "Database discovery used the wrong saved connection")
         observe("connected")
         self.press("Start scan")
         self.key_list(["db-one-only, 11 bytes"])
@@ -143,8 +158,8 @@ class Profile(keys.Keys):
         self.disconnected()
         observe("disconnected")
         rows = receipts()
-        check(len(rows) == 2 and len({r[0] for r in rows}) == 2 and len({r[4] for r in rows}) == 1 and
-              [r[5] for r in rows] == ["key_scan", "key_inspect"] and
+        check(len({r[0] for r in rows}) == 3 and len({r[4] for r in rows}) == 1 and
+              [r[5] for r in rows] == ["metadata", "key_scan", "key_inspect"] and
               all(r[1:4] == ("desktop", profile_id, 1) and r[6] == "completed" for r in rows),
               "The explicit scan and inspection did not bind to one lease on the saved revision")
         for row in rows:
@@ -175,7 +190,7 @@ def main():
                     markers = (b"db-one-only", b"hidden", b"127.0.0.1", app.user.encode(), app.name.encode(),
                                b"BEGIN CERTIFICATE", b"ds:fixture:", b"selected-fixture.pem")
                     check(all(m not in contents for m in markers), "Key, profile, certificate or endpoint data reached the private activity journal")
-        ui.progress("Restored device credential and captured CA after restart; verified two redacted, revision-bound receipts")
+        ui.progress("Restored device credential and captured CA after restart. Verified discovery, scan and inspection receipts")
     finally:
         secret[:] = bytes(len(secret))
         app.stop()

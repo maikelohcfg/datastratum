@@ -48,7 +48,7 @@ def recipe(path):
         return ["press", name]
 
     def cell(column, row, storage, value):
-        return ["cell", f"{column}, row {row}, {storage} · {value}"]
+        return ["cell", f"{column}, row {row}, {value} · {storage}"]
 
     def connect(writable):
         return [
@@ -57,8 +57,8 @@ def recipe(path):
             ["pick", str(path)],
             *([press("Read and write")] if writable else []),
             press("Open database"),
-            ["text", SQLITE_VERSION],
-            press("Browse objects"),
+            ["file-details", SQLITE_VERSION],
+            press("Browse tables"),
             press("Inspect table device_events"),
             press("Browse data"),
         ]

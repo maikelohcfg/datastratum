@@ -11,7 +11,8 @@ jobs:
   package:
     name: Package and launch on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Linux also runs Chromium, the desktop host suite and the live database checks.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 105 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,7 +48,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
-            librsvg2-dev openssh-client openssl postgresql-client-16 xvfb xauth dbus-x11 libarchive-tools
+            librsvg2-dev openssh-client openssl postgresql-client-16 xvfb xauth dbus-x11 libarchive-tools \
+            python3-gi python3-xlib gir1.2-atspi-2.0 gir1.2-gtk-3.0 at-spi2-core libglib2.0-bin gsettings-desktop-schemas
       - name: Install locked frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Record platform, toolchain and WebView versions
@@ -61,19 +63,32 @@ jobs:
         run: |
           pnpm --filter @datastratum/desktop exec playwright-core install --with-deps chromium --only-shell
           pnpm desktop:test
-      - name: Launch the Debian payload and test native PostgreSQL profiles over TLS and SSH
+      - name: Run the standard Linux desktop host tests
         if: runner.os == 'Linux'
-        env:
+        env: &linux-test-profile
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
+        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop
+      - name: Test first use and a 20-table transfer in the Debian package
+        if: runner.os == 'Linux'
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
         run: |
           executable="$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
           dpkg-deb --extract target/release/bundle/deb/*.deb "$RUNNER_TEMP/datastratum-deb"
           xvfb-run -a pnpm desktop:smoke "$executable"
+          xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sample-shop-ui.py "$executable" --check-close
+          xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sqlite-transfer-ui.py "$executable"
+      - name: Test native PostgreSQL profiles over TLS and SSH
+        if: runner.os == 'Linux'
+        env: *linux-test-profile
+        run: |
+          executable="$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
           xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --ssh-backup --desktop "$executable"
           xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
       - name: Verify PostgreSQL Data tab ownership on disposable local fixtures
         if: runner.os == 'Linux'
+        env: *linux-test-profile
         run: |
           python3 scripts/fixtures/manage.py init
           python3 scripts/fixtures/manage.py up --profile core

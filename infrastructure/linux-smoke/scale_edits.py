@@ -21,7 +21,7 @@ def stage_refund(surface, order_id, original):
     surface.keyboard.keys("v")  # Select Value in the closed HTML select.
     surface.wait(f"original status {original}", lambda node: (node.get_name() or "").startswith("status value")
                  and node.get_state_set().contains(Atspi.StateType.EDITABLE)
-                 and node.get_text(0, 64) == original, form)
+                 and Atspi.Text.get_text(node, 0, 64) == original, form)
     surface.field("status value", None, "refunded")
     surface.action("Stage update", form)
     surface.wait(f"staged order {order_id}", lambda node: node.get_name() == f"Edit staged update id = {order_id}")
@@ -46,7 +46,7 @@ def comparison_row(table, index, values):
     for column, value in enumerate(values):
         cell = table.get_accessible_at(index, column)
         if cell is None or not any(node.get_name() == value or
-                                   (node.get_text_iface() and node.get_text(0, 128) in (value, value + "\n"))
+                                   (node.get_text_iface() and Atspi.Text.get_text(node, 0, 128) in (value, value + "\n"))
                                    for node in accessible_nodes(cell)):
             return False
     return True

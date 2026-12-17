@@ -20,6 +20,7 @@ You need:
 - Node 24.21.0 and pnpm 9.15.0.
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
 - Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
+- For Linux installers, GNU `readelf` from `binutils`. The [packaging checks](RELEASING.md#check-the-linux-runtime) use it to read the minimum glibc version from the linked files.
 
 From the repository root:
 
@@ -29,7 +30,7 @@ pnpm desktop:build
 pnpm tauri dev
 ```
 
-The desktop starts disconnected. The [desktop guide](apps/desktop/README.md) explains each workflow, and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
+Try the [sample shop](docs/getting-started.md) first. This gives you a real SQLite table, an editor and a four-table diagram without starting a server. Include the sample steps when reporting a bug that reproduces there. The [desktop guide](apps/desktop/README.md) explains the workflows and the [CLI guide](apps/cli/README.md) covers the `datastratum` command.
 
 ## Where things live
 
@@ -37,20 +38,23 @@ The desktop starts disconnected. The [desktop guide](apps/desktop/README.md) exp
 |---|---|
 | `apps/desktop/src` | React/TypeScript workbench and Monaco editor integration |
 | `apps/desktop/src-tauri` | Tauri host: commands, native dialogs, credential prompts, session state, scheduling |
+| `apps/desktop/tests`, `apps/desktop/scripts` | Workbench scenarios and Chromium test runner |
+| `infrastructure/linux-smoke`, `scripts/release` | Native UI checks and package qualification |
 | `apps/cli` | The headless `datastratum` command, a second consumer of the shared crates |
 | `crates/core` | Platform-independent wire contracts shared by every consumer; the source of the generated TypeScript |
 | `crates/application` | Shared application services: editor sessions, table browsing, comparison |
 | `crates/postgres`, `mysql`, `sqlite`, `sqlserver`, `mongodb`, `keyvalue`, `duckdb` | One crate per engine family |
 | `crates/results`, `profiles`, `credentials`, `activity`, `workspace`, `export`, `export-jobs`, `import` | Bounded result pages, saved profiles, credential storage, redacted history, portable workspaces and data exchange |
-| `crates/mcp-bridge`, `plugin-host`, `ai-provider` | External MCP companion, formatter plugin host, local AI provider |
+| `crates/mcp-bridge`, `plugin-host`, `ai-provider` | External MCP companion, formatter plugin host, optional AI providers |
 | `packages/contracts` | TypeScript contracts generated from Rust; do not edit by hand |
 | `fixtures`, `scripts/fixtures`, `compose.yaml` | Disposable database fixtures |
+| [`scripts`](scripts/README.md) | Choose a check, find its prerequisites and see which commands can change data |
 | `docs/adr` | Architecture decision records |
 | `docs/verification` | What has been exercised, on which platform and engine version |
 | `docs/design` | Design concepts and reviews for workbench surfaces |
 | `examples/markdown-export` | A separately built formatter plugin |
 
-The [architecture overview](docs/architecture.md) explains how these fit together.
+The [architecture overview](docs/architecture.md) explains how these fit together. The [verification guide](docs/verification/README.md) maps workflows to checks and lists the versions and platforms exercised.
 
 ## Engineering rules
 
@@ -68,10 +72,13 @@ These rules hold across the codebase. Reviews check them.
 
 ## Run the checks
 
-Continuous integration runs the following on every push and pull request (see `.github/workflows/checks.yml`). Run the ones your change affects before opening a pull request.
+The [repository checks](.github/workflows/checks.yml) include the commands below. Run the ones your change affects before opening a pull request.
+
+For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the repository root. It checks local inline links, images and Markdown headings without contacting external sites. Review the rendered page as well, especially when moving screenshots or renaming sections.
 
 ```sh
 cargo fmt --all --check
+node --test scripts/linux-package.test.mjs
 cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --exclude datastratum-desktop
 cargo run --locked -p datastratum-core --example bindings -- --check
@@ -79,9 +86,11 @@ cargo run --locked -p datastratum-sqlserver --example bindings -- --check
 pnpm desktop:build
 ```
 
-If you change a Rust type that is exported to TypeScript, run the two bindings commands without `--check` to regenerate `packages/contracts`, and commit the result with your change.
+The default workspace test suite checks both generated TypeScript contracts. The two `bindings` commands above run just those checks. To regenerate `packages/contracts` after changing an exported Rust type, run each command without `--check` and commit the resulting files.
 
-`pnpm desktop:build` type-checks and builds the React frontend. To exercise the workbench in a browser against a test bridge, run `pnpm desktop:test --list` to see the test groups, then `pnpm desktop:test <group> ...` for the flows you touched, or `pnpm desktop:test` for all of them. Set `CHROME_BIN` to use a local Chromium. The desktop host crate, `datastratum-desktop`, is excluded from the workspace commands above; if you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The native workflow builds and tests it on each operating system.
+`pnpm desktop:build` type-checks and builds the React frontend. To exercise the workbench in a browser against a test bridge, run `pnpm desktop:test --list` to see the test groups, then `pnpm desktop:test <group> ...` for the flows you touched, or `pnpm desktop:test` for all of them. Set `CHROME_BIN` to use a local Chromium.
+
+The workspace commands above exclude the desktop host. If you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The [native workflow](.github/workflows/native.yml) includes the default host suite on Linux and separate packaging and startup checks by platform. For workbench changes, try the [sample shop walkthrough](docs/getting-started.md) and follow the [desktop verification guide](docs/verification/desktop-usability.md) to check the native window, keyboard navigation and write boundaries.
 
 CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. If you add, remove or update a Rust dependency, run `python3 scripts/release/licenses.py` (it needs `cargo-about` 0.9.3) and commit the regenerated `licenses/THIRD-PARTY-RUST.txt`; CI fails while it is stale. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows.
 
@@ -105,6 +114,10 @@ python3 scripts/fixtures/manage.py exec --target development --role owner -- car
 Fixture tests are marked `#[ignore]` so that `cargo test` stays offline; the `--ignored` flag runs them. The [fixture guide](fixtures/README.md) lists ports, roles, seed sizes, SSH and teardown. Use synthetic data only.
 
 ## Sign your commits (DCO)
+
+Check your Git author identity before committing. Both author metadata and sign-off trailers are part of public history. If you prefer to keep your personal email private, configure a [GitHub-provided no-reply address](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) before making the commit. Use a name and address that identify you as the contributor.
+
+Pull requests check each commit introduced since the base revision for a Git-recognized sign-off with a name and email address. To run the same check locally, use `python3 scripts/ci/check-signoffs.py origin/main HEAD`. The contributor workflow also scans fetched history with redacted Gitleaks output. With Gitleaks 8.30.1 on your PATH, run `bash scripts/ci/test-contributor-checks.sh` to exercise both checks against disposable commits.
 
 DataStratum uses the [Developer Certificate of Origin 1.1](https://developercertificate.org/) instead of a contributor license agreement. By signing off a commit you certify that you wrote it, or otherwise have the right to submit it under the project's Apache-2.0 license. Add the sign-off with:
 

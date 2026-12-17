@@ -36,6 +36,7 @@ function tableHost(){
     if(a.version!=null && a.version!==s.version)throw "Obsolete version.";
     if(op==="close"){files.delete(a.dataId);return;}
     if(op==="status"){
+      if(f.replaceCapture){f.replaceCapture=false;s.rows=rows(db,s.page).reverse();s.version++;}
       if(f.stale){s.rows=[];s.readError={kind:"changed",message:"Schema changed. Return to the catalog.",code:17,symbol:"SQLITE_SCHEMA"};}
       return copy(s);
     }
@@ -131,7 +132,7 @@ export async function verifySqliteTable(browser,origin,watch){
   async function start(write){
     await b("New connection").click();await b("SQLite").click();await b("Choose file…").click();
     if(write)await page.getByRole("radio",{name:"Read and write"}).check();
-    await b("Open database").click();await b("Browse objects").click();
+    await b("Open database").click();await b("Browse tables").click();
   }
   async function open(name="table orders"){await b("Inspect "+name).click();await b("Browse data").click();await cell("warehouse").waitFor();}
   async function stage(integer){

@@ -1,6 +1,10 @@
 # <img src="src/brand/datastratum-icon.svg" alt="" width="40" height="40" /> Native desktop workbench
 
-The desktop opens the approved Cobalt workbench inside the operating system’s WebView. Rust manages saved profiles, credential references and each open connection’s database sessions. The default launch starts disconnected. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md) · [DataStratum brand](../../docs/design/brand.md)
+Start with **Try a sample database → View orders** on Home. The [first steps guide](../../docs/getting-started.md) walks through filtering, editing, exploring relationships and resetting the sample. It uses a temporary SQLite file on this device.
+
+For a file of your own, choose **Open a file** on Home. For a database server, choose **Create a connection**. Explorer keeps open databases in the same window. **Find a command** and the desktop menus open saved schema snapshots, local analytics, export plugins and AI integrations.
+
+The desktop runs in the system WebView. Rust manages profiles, credential references and database sessions. [Approved Cobalt concept](../../docs/design/workbench-shell-v2/review.md) · [DataStratum brand](../../docs/design/brand.md)
 
 ## Build locally
 
@@ -52,9 +56,13 @@ Explorer shows the saved servers in one tree. Connect a server and expand it to 
 
 On PostgreSQL, a connection opened with `--connect-env` browses the schema selected at launch. Connect through a saved profile to discover and capture other schemas from the same workbench.
 
-Opening a query or data view creates a document for that server and database. Selecting a different node in Explorer chooses the target for new work. Look at the document's target before running SQL or applying a change. Its session, transaction and pending edits stay attached to that target while you browse elsewhere. Choose **Open in New Window** when you want another workbench.
+If two files share a name, check the displayed path before you edit or run a query. Opening a query or data view creates a document for that server and database. Selecting a different node in Explorer chooses the target for new work. Look at the document's target before running SQL or applying a change. Its session, transaction and pending edits stay attached to that target while you browse elsewhere. Choose **Open in New Window** when you want another workbench.
 
-Disconnecting a server ends its database sessions. A PostgreSQL close is confirmed when the server acknowledges the end of the session. If a connection drops with a statement in flight, inspect its outcome before retrying. The desktop shares its PostgreSQL editor and background job limits across open connections. [Session lifecycle](../../docs/adr/0022-sessions-and-transactions.md) · [Server profiles](../../docs/adr/0023-server-explorer.md)
+A failed lookup in Explorer checks the affected session. If it is still open, **Retry** repeats the lookup and returns focus to the search or branch. If the server connection has closed, look under **Database sessions** for databases that still have their own sessions. Check the server and environment below each database name. Open the saved profile and choose **Connect** to restore the server tree. To release an individual session instead, use the disconnect button beside that database and review which documents will close.
+
+Choosing **Disconnect** on a server ends its database sessions. A PostgreSQL close is confirmed when the server acknowledges the end of the session. If a connection drops with a statement in flight, inspect its outcome before retrying. The desktop shares its PostgreSQL editor and background job limits across open connections. [Session lifecycle](../../docs/adr/0022-sessions-and-transactions.md) · [Server profiles](../../docs/adr/0023-server-explorer.md)
+
+When you close a window, DataStratum checks for unfinished work across its open connections. **Keep editing** or **Escape** returns to the draft. **Discard and close** abandons unsaved work. Quitting the whole app can affect other windows too. Running scheduled jobs have a separate prompt. Open transactions may roll back on disconnect. If you lose the connection while saving, check the database before trying again. This prompt cannot protect against a crash.
 
 ### Choose encryption and authentication
 
@@ -66,7 +74,7 @@ Connect to a saved server once, then open any database your account can access f
 
 ## Use the SQL workspace
 
-Connect to PostgreSQL 16 and choose **New SQL** in the tab strip. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.
+For PostgreSQL, expand the database in Explorer and choose **New SQL editor**. Check the **Run on** label beside the query actions. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.
 
 | Action | Behavior | Keyboard |
 |---|---|---|
@@ -74,7 +82,7 @@ Connect to PostgreSQL 16 and choose **New SQL** in the tab strip. Every new SQL 
 | Run selection | Execute one or more complete highlighted statements in source order. A partial statement is identified in the editor. | ⌘/Ctrl+Enter with a selection |
 | Run all | Execute the entire active tab, including when text is selected. | ⌘/Ctrl+Shift+Enter |
 | Estimate | Get PostgreSQL's estimated plan for the current statement or one complete selection. | Tab to **Estimate**, then Enter |
-| Format SQL | Reformat the selection, or the whole draft with an empty selection. One Undo restores the paste. | Shift+Alt/Option+F |
+| Format SQL | Reformat the selection, or the whole draft with an empty selection. One Undo restores the previous text. | Shift+Alt/Option+F |
 
 To run only the statement at the cursor while text is selected, open the Run menu and choose **Run current statement**, or press ⌘/Ctrl+Alt+Enter.
 
@@ -88,9 +96,9 @@ Revision 2 supports PostgreSQL 16 sessions using UTF-8 and standard-conforming s
 
 Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server. Choose up to 1,000 rows per page and enter a page number to jump through a large result. Wide rows can reduce the number shown per page. DataStratum keeps captured rows in bounded native storage and spills larger captures to private temporary files.
 
-Choose **Export…** for the selected result set. **Entire result** writes every row from the original run, even if the source data has changed. **Current page** writes the exact page you are viewing. If a capture limit was reached, DataStratum marks the result as partial and lists the export scopes still available. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
+Choose **Export loaded rows…** for the selected result set. **Entire result** writes every row from the original run, even if the source data has changed. **Current page** writes the exact page you are viewing. If a capture limit was reached, DataStratum marks the result as partial and lists the export scopes still available. Pick CSV, Spreadsheet CSV or JSON and choose the destination before starting.
 
-**Run and export…** is a separate execution. Review the current statement or one complete selected statement, choose a destination, and confirm to run it on the editor's session and stream its first result set to the file. SQL Server uses one T-SQL batch. Standard transaction and permission rules apply. A file error and a database outcome appear in their respective receipts.
+**Run and export…** starts a separate execution. When the captured result is incomplete, **Run again and export all rows…** also starts a separate execution. The rows could have changed since the previous run. Only rerun SQL whose effects you understand. Review the current statement or one complete selected statement, choose a destination, and confirm to run it on the editor's session and stream its first result set to the file. SQL Server uses one T-SQL batch. Standard transaction and permission rules apply. A file error and a database outcome appear in their respective receipts.
 
 CSV keeps duplicate headings in order. JSON needs unique headings and preserves exact numeric values as strings. The query result formats remain bounded by native protocol and writer limits. Parquet requires a lossless declared column schema and remains available for qualifying table exports.
 
@@ -167,11 +175,11 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 
 ## Explore the live database diagram
 
-Choose **Database diagram** under the connected database in Explorer or on the SQL Server workbench rail. **Find tables** searches the accessible catalog as you type, including tables outside the current canvas. Choose a match to center it, highlight it and open its inspector. The finder displays a notice when results reach its limit. Switch between **Diagram** and **Catalog list** to browse the displayed objects. PostgreSQL shows user tables by default and offers **Include system tables**.
+Choose **Database diagram** under the connected database in Explorer or on the SQL Server workbench rail. Where full catalog search is available, **Find any table** searches accessible names as you type, including tables outside the current canvas. Choose a match to center it, highlight it and open its inspector. The finder displays a notice when results reach its limit. Switch between **Diagram** and **Catalog list** to browse the displayed objects. PostgreSQL shows user tables by default and offers **Include system tables**.
 
-Drag a card by its header or focus the move button and use the arrow keys. DataStratum saves placements on this device for each saved profile, database and engine, and for opened SQLite and DuckDB database files. **Reset layout** restores automatic placement. Select a connector to see its ordered foreign-key column pairs. **Show related tables** loads visible tables that reference the selected table or that it references, including tables beyond the current canvas. **Fit database** returns to the overview.
+Drag a card by its header or focus the move button and use the arrow keys. DataStratum saves placements on this device for each saved profile, database and engine, and for opened SQLite and DuckDB database files. **Reset layout** restores automatic placement. Select a connector to see its ordered foreign-key column pairs. **Show related tables** loads visible tables that reference the selected table or that it references, including tables beyond the current canvas. **Fit visible tables** adjusts the zoom for the tables already on the diagram. **Back to catalog diagram** returns from the related tables to the previous view. **Load more tables** adds to the diagram until the display limit. **Next tables** moves to another set.
 
-For a writable relational source, use the inspector to rename a table or add a column. Double-click a column name to rename it. Where **Add foreign key** is available, drag a source column to a referenced column or open the form and set the column pairs in order. Choose **Stage change**, then **Review SQL** and **Apply change**. The review shows the database, the native statements and whether applying them commits implicitly, as on MySQL and MariaDB. SQLite may rebuild an eligible table to add a foreign key. DuckDB offers table and column changes on files opened **Read and write**. If the acknowledgement is lost, use **Verify outcome** to inspect the database before another attempt.
+For a writable relational source, expand **Edit structure** in the inspector to rename a table or add a column. Double-click a column name to rename it. Where **Add foreign key** is available, drag a source column to a referenced column or open the form and set the column pairs in order. Choose **Stage change**, then **Review SQL** and **Apply change**. The review shows the database, the native statements and whether applying them commits implicitly, as on MySQL and MariaDB. SQLite may rebuild an eligible table to add a foreign key. DuckDB offers table and column changes on files opened **Read and write**. If the acknowledgement is lost, use **Verify outcome** to inspect the database before another attempt.
 
 | Source | What the diagram shows |
 | --- | --- |
@@ -356,11 +364,13 @@ A server must accept `HSCAN … NOVALUES` for field discovery. The account needs
 
 ## Run SQL on MySQL or MariaDB
 
-1. Connect a saved profile and choose **New query** on its receipt, in its catalog, or in the tab strip. Each query tab opens a fresh connection to the saved database. Its footer identifies the editor session, profile revision, autocommit and transaction state.
+1. Choose **New SQL editor** under the database in Explorer, or **New query** in the connection details or catalog. Each query tab opens a fresh session. Check the server and database beside **Run on**. The footer identifies the editor session, profile revision, autocommit and transaction state.
 2. **Run statement** executes the statement at the caret. Highlight complete statements to use **Run selection**. **Run all** sends this tab’s statements in order and stops on an error or a cancellation request. Use ⌘/Ctrl+Enter for the current scope and ⌘/Ctrl+Shift+Enter for the whole tab.
 3. **Format SQL** formats the complete selection or the whole draft. The native dialect check validates the replacement before the editor applies it. Undo restores the previous text and selection. The editor understands client-side delimiter lines and checks quoting against the observed session SQL mode.
 4. In **Results** or **Messages**, select a statement to inspect its outcome. Results can contain multiple result sets and bounded pages. **Inspect value** shows the exact selected value, including large unsigned integers, high-precision decimals, hex bytes and fractional temporal values. Database NULL, empty text and empty binary have separate representations.
 5. The transaction menu acts on the selected tab’s session. **Cancel** requests interruption and waits for the server’s response. If a commit acknowledgement is lost, open a fresh query tab and read the affected row before deciding whether any further action is necessary. [Approved design](../../docs/design/mysql-mariadb-sql-v1/review.md) · [Verification](../../docs/verification/mysql-mariadb-sql.md)
+
+If a query fails or is cancelled before returning a row, **Messages** opens with the outcome and any database error code. For example, error 1242 means a subquery returned multiple rows where SQL expected one value. When the server sends some rows before an error, you can inspect those rows in **Results**. Check the warning before treating them as complete.
 
 ## Browse and edit MySQL or MariaDB Table Data
 
@@ -592,7 +602,13 @@ Search the source catalog and check up to 64 objects. Changing the search keeps 
 
 Choose **Transfer data…** again to return to an open transfer with its selections, mappings and review. If you choose a different source or switch between a transfer and a migration, the workbench asks before replacing configured work. Switching opens the setup. Starting a database write still requires its own review and approval.
 
-Choose a write mode for the selection and override it for individual tables where needed.
+For long lists, choose **Go to write mode** after selecting tables. **Find first incomplete mapping** takes you to the first visible table that still needs a destination. When the plan is ready, press **Tab** from **Default write mode** to reveal **Go to review**. Press **Enter** to move focus to **Review transfer**. Activate it to request a review. Once the review is ready, **Go to review summary** takes you back to the destination and counts.
+
+**Review transfer** stays at the bottom of the window as you scroll. It checks the plan without writing. Check the destination, environment, table count, write modes and any exclusions in the summary. Resolve any issues and choose **Update review** after changing a mapping. **Approve transfer…** opens a final check. Only **Start copy** starts the transfer.
+
+Changing the source replaces the table list and resets the write mode to **Append**. The app asks before replacing an unfinished plan or closing its tab. Clearing and restoring the same connection keeps your choices. Closing a tab during a transfer hides its progress. Check **Recent receipts** before retrying. Use **Stop after this write** to request a stop.
+
+Choose a write mode for the selection and override it for individual tables where needed. A skipped table stays excluded when you change or clear the destination. Check the destination and write mode on each included table. If a destination or schema changes, resolve any mapping warnings and review again before transferring. A sample database is temporary and isn't available as a transfer endpoint.
 
 | Write mode | When the key is new | When the key exists |
 |---|---|---|
@@ -615,7 +631,9 @@ Parquet can supply rows. MongoDB matches documents by `_id`. Updating a match se
 
 For a schema migration, choose **Migrate schema and data…** from the database. Review the destination namespace, dependencies, native schema operations, and conversion limits. A keyspace migration requires an empty logical destination.
 
-**Stop after this write** finishes the active write. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown. [Engine verification](../../docs/verification/workbench-data-workflows.md)
+After you start a copy, check the source, destination and row counts at the top of the receipt. **Show issue in…** takes you to the first affected object when the receipt identifies one. In a narrow window, the **Rows** column groups the four counts for each object.
+
+**Stop after this write** asks the desktop to stop at a safe boundary. **Stop requested** means the desktop received your request. The active write may still finish. Wait for the final outcome before retrying. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown. [Engine verification](../../docs/verification/workbench-data-workflows.md)
 
 When a relational transfer stops at one table before any writes to that table, open its receipt and choose **Repair mapping…** where available. Keep or change its mapping, or explicitly skip the table. Review the repaired transfer and its destination, then approve it. The other table mappings and write modes carry forward. The original receipt remains available in **Recent receipts**. A table with an uncertain write needs verification before it can be considered for further work.
 
@@ -728,7 +746,7 @@ Open a portable workspace and choose **Jobs and schedules** beside the workspace
 
 ### Export a query page with a local formatter
 
-Build or obtain a `.dsplugin` for your operating system and CPU. Open **Export formatters**, select the package and inspect its publisher, permissions and executable fingerprint. Trust it only if you are willing to run its native code under your local account. From a completed PostgreSQL query result, select the formatter, review the retained page and choose an unused output path. The formatter receives the selected page. The bundled SQL table exporter also supports CSV, JSON and Parquet for larger jobs. [Formatter SDK and independent Go example](../../docs/plugin-development/README.md)
+Build or obtain a `.dsplugin` for your operating system and CPU. Open **Tools → Export plugins**, select the package and inspect its publisher, permissions and executable fingerprint. Trust it only if you are willing to run its native code under your local account. From a completed PostgreSQL query result, select the formatter, review the retained page and choose an unused output path. The formatter receives the selected page. The bundled SQL table exporter also supports CSV, JSON and Parquet for larger jobs. [Formatter SDK and independent Go example](../../docs/plugin-development/README.md)
 
 ### Open the SQL Server workbench
 

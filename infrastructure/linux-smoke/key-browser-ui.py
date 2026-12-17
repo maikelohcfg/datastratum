@@ -59,7 +59,7 @@ class Keys(ui.Surface):
             if dom(node, identifier):
                 return ui.text_runs(node).strip() == expected
             text = node.get_text_iface()
-            part = text.get_text(0, 8192).strip() if text is not None else ""
+            part = ui.Atspi.Text.get_text(node, 0, 8192).strip() if text is not None else ""
             if identifier in ("cursor-label", "page-count") and expected in ((node.get_name() or "") + " " + part):
                 return True
             if identifier == "key-size" and "selected key" in part.casefold():
@@ -71,7 +71,7 @@ class Keys(ui.Surface):
             self.wait("enabled Next on a real server continuation", lambda n: n.get_name() == "Scan next"
                       and n.get_state_set().contains(ui.Atspi.StateType.ENABLED), scope)
             self.wait("announced current scan continuation", lambda n: expected in (n.get_name() or "") or
-                      (n.get_text_iface() is not None and expected in n.get_text(0, 1024)))
+                      (n.get_text_iface() is not None and expected in ui.Atspi.Text.get_text(n, 0, 1024)))
             return
         try:
             self.wait("the exact native value in " + identifier, matches, scope)
@@ -80,7 +80,7 @@ class Keys(ui.Surface):
                 for node in ui.accessible_nodes(scope):
                     role = node.get_role_name()
                     text = node.get_text_iface()
-                    value = (text.get_text(0, 90) if text else "") or node.get_name() or ""
+                    value = (ui.Atspi.Text.get_text(node, 0, 90) if text else "") or node.get_name() or ""
                     if value and role in ("heading", "paragraph", "section", "status bar", "label", "text", "static", "code"):
                         print(f"Inspector {role}: {value[:90]}", flush=True)
             raise
@@ -110,6 +110,7 @@ class Keys(ui.Surface):
         self.process = subprocess.Popen([self.binary, "--connect-env", "--engine", engine], stdin=subprocess.DEVNULL)
         self.application = self.wait("the packaged key browser window", lambda n: n.get_role_name() == "application"
                                      and n.get_process_id() == self.process.pid)
+        self.press("Browse keys")
         for op, *args in json.loads((BRIDGE / "steps.json").read_text()):
             if op == "press":
                 self.press(args[0])

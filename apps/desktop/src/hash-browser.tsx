@@ -1,13 +1,13 @@
 import { useDocumentTabId } from "./workspace-documents";
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { KeyGridQuery, KeyHashSource } from "../../../packages/contracts/src/index";
-import { base64, escapedKey, hex, replacementBytes } from "./key-bytes";
+import { base64, escapedKey, hex, replacementBytes, sameBytes } from "./key-bytes";
 import { ByteViews, KeyName, KeyState } from "./key-inspector";
 import { Icon, type IconName } from "./icons";
 import { keyAuthentication } from "./key-profile";
 import type { HashRead, HashView } from "./hash-read";
-import { gridEditKey, useGridSelection } from "./grid-edit-controls";
-import { PageCheckbox } from "./nosql-grid-controls";
+import { gridEditKey, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
+import { PageCheckbox, useGridDraftGuard, type GridDraftGuard } from "./nosql-grid-controls";
 import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
 import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./hash-browser.css";
@@ -105,7 +105,7 @@ function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
       {context.map(c=><span key={c}>{c}</span>)}</div>{display}
     {!s.ended && !detail.reading && <p className="kb-observation"><Icon name="info"/>Field names and values are read separately.</p>}</>;
 }
-export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active:boolean;revealInExplorer?:()=>void}) {
+export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:HashRead;active:boolean;draftGuard:GridDraftGuard;revealInExplorer?:()=>void}) {
   const documentTabId = useDocumentTabId();
   const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
   const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
@@ -116,10 +116,17 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
   const grid = useKeyGrid(s.entry.target.sessionId), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
-  const [editing, setEditing] = useState<{ index: number; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string; initial: string; original: number[] } | null>(null);
   const [drafts, setDrafts] = useState<Record<number, number[]>>({});
   const [inputError, setInputError] = useState("");
+  const errorId = useId(), editInput = useRef<HTMLInputElement>(null);
   const nextEdit = useRef<number | null>(null);
+  const savingDrafts = useRef(false);
+  const hasDrafts = Object.keys(drafts).length > 0;
+  const unfinished = !!editing && editing.text !== editing.initial;
+  const { beforeLeave, confirmation } = useGridDraftGuard(unfinished || hasDrafts, () => {
+    setEditing(null); setDrafts({}); setInputError("");
+  }, draftGuard);
   const fields = p?.fields ?? [], order = fields.map((_, i) => i);
   if (sorted) order.sort((a, b) => compareKeyBytes(fields[a], fields[b]));
   const ids = [...new Set(order.map(i => keyIdentity(fields[i])))];
@@ -139,17 +146,20 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
       if (!document.querySelector("dialog[open]") && ["","kb-browse-fields","hash-restart","hash-next","hash-read-again"].includes(document.activeElement?.id ?? "")) focusRow(0);
     }
   },[s.phase,p,active]);
-  useLayoutEffect(() => { selection.clear(); setDrafts({}); setEditing(null); nextEdit.current = null; }, [p?.pageId]);
+  useLayoutEffect(() => { selection.clear(); setDrafts({}); setEditing(null); setInputError(""); nextEdit.current = null; }, [p?.pageId]);
   useLayoutEffect(() => {
-    const i = nextEdit.current, value = s.detail?.receipt?.value;
-    if (i !== null && i === s.detail?.index && value?.kind === "bytes") {
-      nextEdit.current = null;
-      setEditing({ index: i, text: hex(drafts[i] ?? value.bytes) });
-    }
+    const i = nextEdit.current, detail = s.detail;
+    if (i === null || i !== detail?.index || detail.reading) return;
+    nextEdit.current = null;
+    const value = detail.receipt?.value;
+    if (!s.ended && value?.kind === "bytes") beginEdit(i, value.bytes);
+    else setInputError("This field has no editable byte value. Read another field or try again.");
   }, [s.detail]);
   useLayoutEffect(() => {
     if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === s.entry.target.sessionId && !s.ended) hash.mutationEnded(grid.receipt.code);
-  }, [grid.receipt]);
+    if (grid.receipt?.status === "applied" && savingDrafts.current) setDrafts({});
+    if (grid.receipt || !grid.review) savingDrafts.current = false;
+  }, [grid.receipt, grid.review]);
   useLayoutEffect(()=>{
     if (!active) return;
     if (detailFocus.current && face && s.detail) { detailFocus.current=false; scroll.current?.scrollTo(0,0); h.current?.focus({preventScroll:true}); }
@@ -158,6 +168,9 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
   function back(){ returnFocus.current=true; setFace(false); if(!face){returnFocus.current=false;focusRow(focused);} }
   function choose(index:number) {
     if(locked || pending || !p?.fields[index]) return;
+    if (unfinished) { editInput.current?.focus(); return; }
+    setEditing(null);
+    nextEdit.current = null;
     detailFocus.current=true; setFocused(index); setFace(true); void hash.inspect(index);
   }
   function move(event:KeyboardEvent<HTMLDivElement>) {
@@ -167,23 +180,63 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
       : event.key === "ArrowUp" ? Math.max(0,at-1) : null;
     if(i!==null) {event.preventDefault();setFocused(order[i]);focusRow(order[i]);}
   }
-  function scan(next:boolean, query?:KeyGridQuery) { masterFocus.current=true;detailFocus.current=false;setFace(false);setFocused(0);void hash.scan(next,undefined,query); }
+  function scan(next:boolean, query?:KeyGridQuery) {
+    beforeLeave(() => { masterFocus.current=true;detailFocus.current=false;setFace(false);setFocused(0);void hash.scan(next,undefined,query); });
+  }
   function editField(i: number) {
     if (gridDisabled) return;
-    setFace(false);
-    setInputError("");
-    const current = s.detail?.index === i ? s.detail.receipt?.value : undefined;
-    if (current?.kind === "bytes") setEditing({ index: i, text: hex(drafts[i] ?? current.bytes) });
-    else { nextEdit.current = i; void hash.inspect(i); }
+    if (unfinished || editing?.index === i) { editInput.current?.focus(); return; }
+    setEditing(null);
+    openEditor(i);
   }
-  function stage(fields: {index:number; value:number[] | null}[]) {
-    if (!p || !s.source || !fields.length) return;
+  function beginEdit(index: number, original: number[]) {
+    const text = hex(drafts[index] ?? original);
+    setEditing({ index, text, initial: text, original });
+  }
+  function openEditor(i: number) {
+    setFace(false);
+    setFocused(i);
+    setInputError("");
+    const detail = s.detail?.index === i ? s.detail : undefined;
+    const current = detail?.receipt?.value;
+    if (current?.kind === "bytes") {
+      nextEdit.current = null;
+      beginEdit(i, current.bytes);
+    } else {
+      nextEdit.current = i;
+      if (!detail?.reading) void hash.inspect(i);
+    }
+  }
+  function closeEditor(i: number) {
+    setEditing(null);
+    setInputError("");
+    focusRow(i);
+  }
+  function accept(direction?: GridEditDirection) {
+    if (!editing || gridDisabled) return false;
+    const { index, text, original } = editing;
+    const result = replacementBytes(text, "Hex", !text);
+    if (!result.bytes) { setInputError(result.problem); return false; }
+    const edits = { ...drafts };
+    if (sameBytes(result.bytes, original)) delete edits[index];
+    else edits[index] = result.bytes;
+    setDrafts(edits);
+    closeEditor(index);
+    if (direction) {
+      const next = order[order.indexOf(index) + (direction === "backward" ? -1 : 1)];
+      if (next != null) { focusRow(next); openEditor(next); }
+    }
+    return true;
+  }
+  function stage(fields: {index:number; value:number[] | null}[], fromDrafts = false) {
+    if (!p || !s.source || !fields.length || gridDisabled) return;
+    savingDrafts.current = fromDrafts;
     void grid.stage({ change: { kind: "edit_hash", hashId: s.source.hashId, pageId: p.pageId, fields } });
   }
   function deleteFields(indices: number[]) {
     stage(indices.map(index => ({index, value: null})));
   }
-  function reopen() { if (!s.reopening) { masterFocus.current=true; void hash.reopen(); } }
+  function reopen() { if (!s.reopening) beforeLeave(() => { masterFocus.current=true; void hash.reopen(); }); }
   const initial=s.phase === "ready";
   const announcement=s.detail?.receipt?.value.kind === "bytes" ? byteCount(s.detail.receipt.value.bytes.length)+" returned."
     : s.detail?.error ? s.detail.error.message : info.status+". "+info.count;
@@ -197,16 +250,16 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
       <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
         <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
           <Icon name={s.ended ? "plug" : "refresh"}/>{s.ended ? "Reopen session" : "Restart scan"}</button></header>
-      <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled} sorted={sorted} query={s.query}
+      <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled || !!editing} sorted={sorted} query={s.query}
         toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
         remove={() => deleteFields(ids.filter(id => selection.selected.has(id)).map(id => fields.findIndex(field => keyIdentity(field) === id)))}
         filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
         clear={s.query?.pattern != null || s.query?.exact != null ? () => scan(false, emptyKeyQuery) : undefined}
         insert={() => setInserting(true)}/>
-      {Object.keys(drafts).length > 0 && <div className="nosql-grid-tools"><button className="kb-button" disabled={gridDisabled || !!editing}
-        onClick={() => stage(Object.entries(drafts).map(([index,value]) => ({index:Number(index),value})))}>Save hash fields</button>
-        <button className="kb-button" disabled={gridDisabled} onClick={() => setDrafts({})}>Discard field edits</button></div>}
-      {(inputError || grid.error && !grid.review && !inserting) && <p className="nosql-mutation-status" role="alert">{inputError || grid.error}</p>}
+      {hasDrafts && <div className="nosql-grid-tools"><button className="kb-button" disabled={gridDisabled || !!editing}
+        onClick={() => stage(Object.entries(drafts).map(([index,value]) => ({index:Number(index),value})), true)}>Save hash fields</button>
+        <button className="kb-button" disabled={!!editing || grid.busy} onClick={() => setDrafts({})}>Discard field edits</button></div>}
+      {(inputError || grid.error && !grid.review && !inserting) && <p id={errorId} className="nosql-mutation-status" role="alert">{inputError || grid.error}</p>}
       {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Field <small>· escaped bytes</small></span><span>Bytes</span></div>}
       <div className="kb-list-scroll"><div ref={options} id="hash-field-list" role="listbox" aria-label="Returned fields" aria-describedby="hash-keys-help" onKeyDown={move}>
         {p && order.map(i => {
@@ -224,17 +277,14 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
             </button>
             <GridMore label={"Actions for hash field " + label} disabled={gridDisabled || !!editing}
               open={event => rowActions.open(event, i)}/>
-            {editing?.index === i && <input aria-label={"Hex bytes for " + label} value={editing.text} autoFocus maxLength={12288}
-              onChange={event => setEditing({index:i,text:event.target.value})} onKeyDown={event => gridEditKey(event, {
-                cancel: () => setEditing(null),
-                accept: direction => {
-                  const result = replacementBytes(editing.text, "Hex", !editing.text);
-                  if (!result.bytes) { setInputError(result.problem); return; }
-                  setDrafts({...drafts,[i]:result.bytes}); setEditing(null); setInputError("");
-                  const next = order[order.indexOf(i) + (direction === "backward" ? -1 : 1)];
-                  if (next != null) editField(next);
-                }
-              })}/>}
+            {editing?.index === i && <div className="nosql-cell-editor hash-cell-editor"
+              onKeyDown={event => gridEditKey(event, { cancel: () => closeEditor(i), accept })}>
+              <input ref={editInput} aria-label={"Hex bytes for " + label} aria-invalid={!!inputError || undefined}
+                aria-describedby={inputError ? errorId : undefined} value={editing.text} autoFocus maxLength={12288}
+                spellCheck={false} readOnly={gridDisabled} onChange={event => { setInputError(""); setEditing({ ...editing, text: event.target.value }); }}/>
+              <div><button type="button" className="kb-button" disabled={gridDisabled} onClick={() => accept()}>Stage</button>
+                <button type="button" className="kb-button" onClick={() => closeEditor(i)}>Cancel edit</button></div>
+            </div>}
             {drafts[i] && editing?.index !== i && <small>Staged</small>}
           </div>;
         })}</div>
@@ -267,5 +317,6 @@ export function HashBrowser({hash,active,revealInExplorer}:{hash:HashRead;active
       ];
     }, () => "Hash field actions")}
     {active && <KeyMutationReview grid={grid} refresh={() => scan(false)} reopen={s.ended ? reopen : undefined}/>}
+    {confirmation}
   </section>;
 }

@@ -34,7 +34,7 @@ def exercise(executable, fixture, capture):
         assert calls(fixture, "scan") == count + launch
         with sqlite3.connect((state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True) as db:
             row, = db.execute("SELECT s.id,s.revision,s.engine,s.db_name,s.storage,s.native_ref,"
-                              "d.ca_sha256,d.ca_pem FROM saved_profile s JOIN direct_profile d ON s.id=d.profile_id").fetchall()
+                              "d.ca_sha256,d.ca_pem FROM server_profile s JOIN direct_profile d ON s.id=d.profile_id").fetchall()
             assert row[1:] == (1, fixture.engine, "1", "session", None, digest, pem)
         with sqlite3.connect((state / "activity.sqlite").as_uri() + "?mode=ro", uri=True) as db:
             reads = db.execute("SELECT connection_id,revision,session_id,action,state FROM operation ORDER BY rowid").fetchall()

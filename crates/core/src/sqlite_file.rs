@@ -60,4 +60,7 @@ pub struct SqliteFileReceipt {
     pub sqlite_version: String,
     pub size_bytes: String,
     pub created: bool,
+    /// Only set for the host's disposable example, never inferred from a file name.
+    #[serde(default)]
+    pub sample: bool,
 }

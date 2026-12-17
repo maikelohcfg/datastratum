@@ -108,7 +108,7 @@ def exercise(fixture, package, screenshot):
     identity = "server-reported" if role == "reader" else "configured only after native INFO denial"
     print(f"Verified {fixture.engine} {fixture.version} ({identity}): wrong trust, WRONGPASS, denied SELECT, "
           "out-of-range ERR, Test, Save, normal restart, stored trust and credential, DB 1 scan, exact bytes, "
-          "two revision-bound receipts and Disconnect.", flush=True)
+          "revision-bound discovery, scan and inspection receipts and Disconnect.", flush=True)
 
 
 if __name__ == "__main__":

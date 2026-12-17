@@ -60,6 +60,9 @@ impl Workbench {
                 Some(connection.source.profiles.clone()),
             ),
             State::Sqlite(file) => {
+                if file.receipt.sample {
+                    return None;
+                }
                 return Some(local(
                     &file.receipt.session_id,
                     &file.receipt.name,

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertVisibleRows } from "./compact-grid-browser.mjs";
 
 export function sourceHost() {
   window.isTauri = true;
@@ -260,9 +261,22 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     const receipt=page.getByRole("region",{name:"DuckDB connection receipt"});
     await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
     const cell=page.getByRole("gridcell",{name:"exact_integer, row 1, BIGINT · 9007199254740993",exact:true});
+    await cell.waitFor();
+    await page.setViewportSize({width:760,height:500});
+    await assertVisibleRows(page.locator(".mt-grid-clip:visible"));
+    assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
+    await page.setViewportSize({width:1440,height:900});
     await cell.press("F2");
     const edit=page.getByRole("textbox",{name:"Value for exact_integer",exact:true});
     await edit.fill("9223372036854775806");
+    await page.getByRole("tab",{name:"Connection",exact:true}).click();
+    const dataTab=page.getByRole("tab",{name:/^Table Data · /});
+    await dataTab.click();
+    assert.equal(await edit.inputValue(),"9223372036854775806");
+    assert.ok(await button("Refresh rows").isDisabled());
+    await page.getByRole("button",{name:/^Close Table Data · /}).click();
+    await page.getByRole("dialog",{name:"Close Table Data?"}).getByRole("button",{name:"Keep editing"}).click();
+    assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,0);
     await edit.press("Enter");
     await edit.press("Tab");
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="stage").length,0);
