@@ -73,7 +73,7 @@ jobs:
     if: needs.scope.outputs.package == 'true'
     runs-on: ${{ matrix.os }}
     # Linux also runs Chromium, the desktop host suite and the live database checks.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 105 || 60 }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 150 || 120 }}
     strategy:
       fail-fast: false
       matrix:
