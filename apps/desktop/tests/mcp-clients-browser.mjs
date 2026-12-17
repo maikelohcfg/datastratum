@@ -31,6 +31,7 @@ function bridge() {
       return;
     }
     if (cmd === "mcp_preferences_list") return [];
+    if (cmd === "mcp_assistants_state") return { endpoint: { status: "off", port: null, url: null, message: null, warning: null }, logins: [], trusts: [], ended: [], storeError: null };
     if (cmd === "mcp_setup_preview") {
       f.setupCalls.push({cmd,...a});
       const id = "review-"+f.setupCalls.length;
