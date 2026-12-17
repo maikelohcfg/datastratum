@@ -160,6 +160,7 @@ const RETENTION: &str = r#"
 /// set: the exclusion attribute with a binary property list naming backupd.
 /// Other backup tools may ignore it, so the guide asks the operator to review
 /// AI integrations after any restore.
+pub(super) const BACKUP_NOT_EXCLUDED: &str = "Assistant approvals could not be excluded from Time Machine backups. Review AI integrations after restoring a backup.";
 #[cfg(target_os = "macos")]
 fn exclude_from_backup(directory: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
@@ -189,10 +190,12 @@ impl Store {
     pub fn open(directory: &Path) -> Result<Self> {
         let directory = directory.join("external-mcp");
         let (db, lock) = open_authority_store(&directory, "grants.sqlite")?;
-        // Best effort: a store that cannot be excluded still opens, and the
-        // guide covers restoring from a backup.
+        // A store that cannot be excluded still opens, and says so in
+        // activity; the guide covers restoring from a backup.
         #[cfg(target_os = "macos")]
-        let _ = exclude_from_backup(&directory);
+        let excluded = exclude_from_backup(&directory).is_ok();
+        #[cfg(not(target_os = "macos"))]
+        let excluded = true;
         db.execute_batch("PRAGMA trusted_schema=OFF;
             CREATE TABLE IF NOT EXISTS registrations(id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, grant_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, client TEXT NOT NULL, outcome TEXT NOT NULL, columns_count INTEGER NOT NULL);").map_err(|_| PRIVATE)?;
@@ -261,11 +264,15 @@ impl Store {
             ))
             .map_err(|_| PRIVATE)?;
         }
-        Ok(Self {
+        let store = Self {
             db,
             _owner: lock,
             key_directory: directory.join("recovery-key"),
-        })
+        };
+        if !excluded {
+            store.event("desktop", BACKUP_NOT_EXCLUDED, 0)?;
+        }
+        Ok(store)
     }
     /// Recorded totals for every grant, newest activity first, and how many
     /// journal rows retention removed. A summary outlives the rows it counts.
