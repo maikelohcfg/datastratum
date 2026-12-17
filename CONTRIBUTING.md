@@ -10,7 +10,7 @@ By taking part you agree to follow the [code of conduct](CODE_OF_CONDUCT.md). Re
 - **Larger changes** (a new workflow, a new engine, a change to a shared contract) should start with an issue that describes the use case, the engines affected and the expected behavior, so the approach can be agreed before you invest in it.
 - Pick one workflow or defect per pull request. Name the engine and version, the fixture you used and the result you expect.
 
-Read the [architecture overview](docs/architecture.md) before changing shared behavior. The [foundation](docs/foundation.md) is the product and engineering specification, and the [implementation plan](docs/implementation-plan.md) defines milestone scope. If you are extending a database engine, read the [driver development guide](docs/driver-development.md).
+Read the [architecture overview](docs/architecture.md) before changing shared behavior, and the [roadmap](ROADMAP.md) to see what is planned and what is out of scope. If you are extending a database engine, read the [driver development guide](docs/driver-development.md).
 
 ## Set up a checkout
 
@@ -65,6 +65,10 @@ These rules hold across the codebase. Reviews check them.
 - **Report uncertain outcomes honestly.** If a write may or may not have committed, say so, and verify with a fresh read before anything retries it. Never retry a mutating operation automatically.
 - **Keep the operator in control.** Decisions about credentials, trust, database changes and disclosures to AI providers or external clients belong to the person running DataStratum, through an explicit review in the desktop.
 - **Keep secrets and data out of version control.** No credentials, database outputs, generated fixture state or real customer data in commits, issues or screenshots.
+- **Treat inputs as untrusted.** Validate in Rust even when the interface already did. Workspace files, plugin output and database content are data, never instructions. Escape identifiers for the target dialect and use parameters for application-generated values. Never run an imported job, script or plugin until the operator trusts it.
+- **Verify identity by default.** Check TLS certificates and SSH host keys. Keep secrets and sensitive values out of logs and diagnostics.
+- **Keep AI access narrow.** Classifying SQL text is not a security boundary. Prefer restricted logins and native read-only sessions. An AI write needs an operator approval bound to the client, the target, the exact statement and values, and an expiry; it is used once and the requester cannot approve it.
+- **Avoid premature abstraction.** No local HTTP servers, custom protocols, custom cryptography or universal SQL layers. Extract a shared abstraction once two real uses need it.
 - **Follow the existing workbench design.** New surfaces should match the [design guidelines](docs/design-guidelines.md); ask in the issue if a change needs a new pattern.
 
 ## Run the checks
@@ -127,13 +131,15 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
 - Regenerated contracts if a Rust contract changed.
 - Known limitations stated plainly. A partial feature with honest limits is better than an overstated one.
 
+A change is finished when it does what it claims against a real database where applicable, handles expected failures, reports errors accurately, releases its resources, has tests and documentation, and states its limits. Do not leave buttons that do nothing or placeholder results; mark unfinished features as unavailable.
+
 Keep commits focused, with a subject that is one imperative sentence, as in the existing history. The [pull request template](.github/pull_request_template.md) has a checklist.
 
 Changes to execution, credential handling, authorization or data integrity get a review from someone other than the author before they are merged.
 
 ## Record architecture decisions
 
-Changes to shared contracts, authorization, data semantics, process boundaries or platform support should be recorded in an architecture decision record (ADR) in [`docs/adr`](docs/adr/README.md). An ADR states the context, the decision, the alternatives considered and their trade-offs, and how the decision was verified. Follow the format of the existing records, take the next unused identifier from section 24.1 of the [foundation](docs/foundation.md#241-required-adrs) or the next number after the highest existing one, and add a row to the index in `docs/adr/README.md`. Propose the ADR in the same pull request as the change, or in an earlier one for a decision that several changes depend on.
+Changes to shared contracts, authorization, data semantics, process boundaries or platform support should be recorded in an architecture decision record (ADR) in [`docs/adr`](docs/adr/README.md). An ADR states the context, the decision, the alternatives considered and their trade-offs, and how the decision was verified. Follow the format of the existing records, take the next number after the highest existing one, and add a row to the index in `docs/adr/README.md`. Propose the ADR in the same pull request as the change, or in an earlier one for a decision that several changes depend on.
 
 ## Governance
 

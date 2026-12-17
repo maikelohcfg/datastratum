@@ -1,10 +1,10 @@
 # Architecture decisions
 
-An architecture decision record (ADR) explains a decision about shared contracts, authorization, data semantics, process boundaries or platform support: its context, the alternatives and trade-offs, and how it was verified. A provisional decision needs recorded evidence before it becomes a public SDK commitment. The identifiers follow [§24.1 of the foundation](../foundation.md#241-required-adrs); several related identifiers can share one record. To propose a new decision, follow the format of the existing records, add a row below, and submit it with the change it describes. [How to contribute](../../CONTRIBUTING.md#record-architecture-decisions)
+An architecture decision record (ADR) explains a decision about shared contracts, authorization, data semantics, process boundaries or platform support: its context, the alternatives and trade-offs, and how it was verified. A provisional decision needs recorded evidence before it becomes a public SDK commitment. Several related identifiers can share one record. ADR-001 to ADR-020 were reserved together at the start of the project; later records are numbered in order. To propose a new decision, follow the format of the existing records, add a row below, and submit it with the change it describes. [How to contribute](../../CONTRIBUTING.md#record-architecture-decisions)
 
 | Decision | Status and evidence |
 |---|---|
-| ADR-001, ADR-002, ADR-003 | Local-first architecture, Tauri/React/Rust and shared-core dependency direction are adopted for M0. [Desktop architecture](0001-local-desktop.md) |
+| ADR-001, ADR-002, ADR-003 | Local-first architecture, Tauri/React/Rust and shared-core dependency direction are adopted. [Desktop architecture](0001-local-desktop.md) |
 | ADR-004, ADR-005, ADR-006, ADR-007 | Implemented initial contracts for three native data shapes, bounded result storage and PostgreSQL execution. Additional drivers and native IPC measurements will inform the SDK surface. [Native results and execution](0004-native-results.md) |
 | ADR-008 | Implemented native password entry, OS and session-only storage, revision-bound profiles and verified PostgreSQL TLS with optional pinned SSH forwarding. [Credentials and transport](0008-credentials-and-transport.md) |
 | ADR-009, ADR-013, ADR-014 | Portable file format, device-local trust and mappings, scheduled occurrences and out-of-process formatter protocol. [Workspaces, jobs and plugins](0009-workspaces-jobs-plugins.md) |
@@ -19,5 +19,3 @@ An architecture decision record (ADR) explains a decision about shared contracts
 | ADR-023 | Saved server profiles and database-scoped work in a shared Explorer. [Server profiles and Explorer](0023-server-explorer.md) |
 | ADR-024 | Local assistant setup, scoped database sharing, session discovery and human review of navigation and draft requests. [AI integrations](0024-ai-integrations.md) |
 | ADR-025 | Operator-selected duration, verified reconnection, explicit administrator consent and restricted SELECT for elevated accounts. [Assistant grant lifetime](0025-assistant-grant-lifetime.md) |
-
-The [implementation plan](../implementation-plan.md) assigns the other decisions to the milestones that exercise them.

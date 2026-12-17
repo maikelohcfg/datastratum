@@ -21,7 +21,7 @@ DataStratum is an Apache-2.0, local-first desktop database workbench for Postgre
 - **Jobs run only while the desktop is open.** The CLI can run a saved job once on request.
 - **Performance targets are open.** Measured idle memory exceeded the 150 MB target, and the Intel macOS and Linux installers exceeded the 50 MB size target. Accessibility has not yet been checked with a screen reader.
 
-The [development status](docs/development-handoff.md) records what has been verified and what remains before a release.
+The [roadmap](ROADMAP.md) lists what works, what comes next and what is out of scope.
 
 ## Build the technical preview locally
 
@@ -139,11 +139,8 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 
 ## Project references
 
-- [Product and architecture foundation](docs/foundation.md)
-- [Engineering directive](docs/engineering-directive.md)
+- [Roadmap](ROADMAP.md)
 - [Architecture overview](docs/architecture.md) and [driver development guide](docs/driver-development.md)
-- [Implementation plan, milestones and how the proof of concept was organised](docs/implementation-plan.md)
-- [Development status, implemented features and remaining release work](docs/development-handoff.md)
 - [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
 - [Portable scheduled job example](examples/workspaces/ecommerce-jobs/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)

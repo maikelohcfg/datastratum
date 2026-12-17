@@ -1,6 +1,6 @@
 # Driver development
 
-This guide explains how database engines are implemented in DataStratum today, and how to extend an existing engine or add a new one. It describes the code as it is in the technical preview. Section 3 of the [foundation](foundation.md#3-database-driver-sdk-and-data-contracts) describes a future capability-based driver SDK; that SDK does not exist yet, and the [architecture overview](architecture.md) explains how the code differs from it.
+This guide explains how database engines are implemented in DataStratum today, and how to extend an existing engine or add a new one. It describes the code as it is in the technical preview. A shared, capability-based driver SDK is planned but does not exist yet; the [architecture overview](architecture.md#structure-notes) explains how engines are organized instead.
 
 ## How engines are structured today
 

@@ -61,4 +61,4 @@ datastratum sqlserver columns --object 12345
 datastratum sqlserver query --file report.sql
 ```
 
-A query runs the file's T-SQL batches on one connection and reports ordered result sets and transaction state. Finish any transaction within that invocation. An open transaction is rolled back when the CLI disconnects. Check native SQL Server qualification in the [implementation plan](../../docs/implementation-plan.md#milestone-work-packages).
+A query runs the file's T-SQL batches on one connection and reports ordered result sets and transaction state. Finish any transaction within that invocation. An open transaction is rolled back when the CLI disconnects. SQL Server qualification status is in the [engine compatibility matrix](../../docs/verification/engine-compatibility.md).
