@@ -179,19 +179,29 @@ impl Shared {
             match result {
                 Ok(()) => {
                     s.unsaved_removals.remove(family);
+                    s.revocation_failures.remove(family);
                     if s.families.get(family).is_none_or(|f| f.record.revoked) {
                         s.families.remove(family);
                     }
                 }
                 Err(e) => {
                     s.unsaved_removals.insert(family.into());
-                    events.push(Event::StoreFailed {
-                        family: family.into(),
-                    });
-                    if matches!(e, WriteError::Failed { marked: false }) {
-                        events.push(Event::RevocationNotDurable {
+                    // Once a revoked marker is stored the revocation survives a restart,
+                    // even if later attempts fail. Report each state once, not on every
+                    // retry; the family view shows it until a write succeeds.
+                    let marked = matches!(e, WriteError::Failed { marked: true });
+                    let first = !s.revocation_failures.contains_key(family);
+                    let durable = s.revocation_failures.entry(family.into()).or_insert(false);
+                    *durable |= marked;
+                    if first {
+                        events.push(Event::StoreFailed {
                             family: family.into(),
                         });
+                        if !*durable {
+                            events.push(Event::RevocationNotDurable {
+                                family: family.into(),
+                            });
+                        }
                     }
                 }
             }

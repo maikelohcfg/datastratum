@@ -165,7 +165,13 @@ pub struct FamilyView {
     pub created: u64,
     pub expires: Option<u64>,
     pub sessions: usize,
+    /// Revoked in memory; its tokens and sessions no longer work.
     pub disabled: bool,
+    /// The revocation is not yet removed from the store and is being retried.
+    pub removal_pending: bool,
+    /// Nothing about the revocation could be stored: restarting now would restore the
+    /// family. Stays set until a write succeeds.
+    pub restart_restores: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionView {
@@ -241,6 +247,9 @@ pub(crate) struct State {
     pub unsaved_removals: HashSet<String>,
     /// Families whose durable revocation is being written.
     pub revoking: HashSet<String>,
+    /// Revocations whose last write failed, and whether a revoked marker was ever stored
+    /// (if not, a restart would restore the family).
+    pub revocation_failures: HashMap<String, bool>,
     pub stopped: bool,
 }
 
@@ -427,6 +436,8 @@ impl Shared {
                     .filter(|x| x.info.family == f.record.id)
                     .count(),
                 disabled: f.record.revoked,
+                removal_pending: s.unsaved_removals.contains(&f.record.id),
+                restart_restores: s.revocation_failures.get(&f.record.id) == Some(&false),
             })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));

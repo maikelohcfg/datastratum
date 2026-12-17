@@ -1384,3 +1384,43 @@ async fn nothing_ends_as_idle_while_a_request_runs() {
     f.sweep().await;
     assert!(f.endpoint.families().is_empty());
 }
+
+#[tokio::test]
+async fn an_unsaved_revocation_stays_disabled_and_visible_until_a_write_succeeds() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    f.store.fail_writes(true);
+    assert!(f.endpoint.revoke_family(&family).await.is_err());
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.disabled && view.removal_pending && view.restart_restores);
+    // Retries keep failing: still disabled, still visible, reported once.
+    f.sweep().await;
+    f.sweep().await;
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.disabled && view.restart_restores);
+    assert_eq!(
+        f.refresh(&t.client, &t.refresh).await.json()["error"],
+        "invalid_grant"
+    );
+    assert_eq!(f.initialize(&t.access).await.status, 401);
+    let warnings = f
+        .broker
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, Event::RevocationNotDurable { .. }))
+        .count();
+    assert_eq!(warnings, 1);
+    // Only the removal fails now: the marker is stored, so a restart no longer restores.
+    f.store.fail_writes(false);
+    f.store.fail_removals(true);
+    f.sweep().await;
+    let view = f.endpoint.families()[0].clone();
+    assert!(view.removal_pending && !view.restart_restores);
+    f.store.fail_removals(false);
+    f.sweep().await;
+    assert!(f.endpoint.families().is_empty());
+    assert!(f.store.records().is_empty());
+}
