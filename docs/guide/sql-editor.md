@@ -23,7 +23,7 @@ For PostgreSQL, expand the database in Explorer and choose **New SQL editor**. C
 
 To run only the statement at the cursor while text is selected, open the Run menu and choose **Run current statement**, or press ⌘/Ctrl+Alt+Enter.
 
-Choose a numbered statement under **Results** to inspect its typed rows and page through stored data. **Inspect value** shows the complete selected value. **Messages** shows the command tag, affected rows or SQLSTATE when available. The database grants for the connected account apply to every submitted command.
+Choose a numbered statement under **Results** to inspect its typed rows and page through stored data. **Inspect value** shows the complete selected value. **Messages** shows the command tag, affected rows or SQLSTATE when available. The database grants for the connected account apply to every submitted command. A statement runs when you run it, with no review, also on a connection marked **Production**; only cell edits and staged table changes are reviewed there.
 
 **Transaction** provides Begin, Commit and Roll back for this editor. Under PostgreSQL autocommit, earlier statements may have committed when a later command fails. The workbench stops sending subsequent statements after failure or cancellation. If an acknowledgement is lost, use a fresh editor to check the database outcome before considering another execution.
 

@@ -1,6 +1,6 @@
 # Built-in assistant
 
-The assistant is optional. Each request to a model is shown for review before it is sent.
+The assistant is optional. Each request DataStratum sends to a model is shown for review before it is sent. With the Codex app server, you review what DataStratum sends to Codex; Codex adds its own instructions before contacting its provider, so that part is not shown.
 
 ## Configure AI providers
 
