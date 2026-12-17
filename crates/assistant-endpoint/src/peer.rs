@@ -1,0 +1,131 @@
+//! Verify that the client end of a loopback connection belongs to the current OS user.
+use std::{io, net::SocketAddr, sync::Arc};
+
+/// Answers whether the process holding `peer` (connected to `local`) runs as this OS user.
+/// An error or `false` rejects the connection.
+pub trait PeerCheck: Send + Sync + 'static {
+    fn owned_by_current_user(&self, peer: SocketAddr, local: SocketAddr) -> io::Result<bool>;
+}
+
+/// The platform has no verified native check, so the endpoint must stay off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unavailable(pub &'static str);
+
+pub(crate) fn native() -> Result<Arc<dyn PeerCheck>, Unavailable> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        Ok(Arc::new(Native))
+    }
+    #[cfg(windows)]
+    {
+        Err(Unavailable(
+            "Assistant sign-in is not available on Windows yet. Use pairing with a code instead.",
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        Err(Unavailable(
+            "Assistant sign-in is not available on this platform. Use pairing with a code instead.",
+        ))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct Native;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn loopback_ports(peer: SocketAddr, local: SocketAddr) -> Option<(u16, u16)> {
+    match (peer, local) {
+        (SocketAddr::V4(p), SocketAddr::V4(l)) if p.ip().is_loopback() && l.ip().is_loopback() => {
+            (*p.ip() == std::net::Ipv4Addr::LOCALHOST && *l.ip() == std::net::Ipv4Addr::LOCALHOST)
+                .then_some((p.port(), l.port()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn ds_assistant_peer_owned(uid: u32, peer_port: u16, server_port: u16) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+impl PeerCheck for Native {
+    fn owned_by_current_user(&self, peer: SocketAddr, local: SocketAddr) -> io::Result<bool> {
+        let Some((peer_port, server_port)) = loopback_ports(peer, local) else {
+            return Ok(false);
+        };
+        let uid = unsafe { libc::geteuid() };
+        match unsafe { ds_assistant_peer_owned(uid, peer_port, server_port) } {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(io::Error::other("peer_lookup_failed")),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PeerCheck for Native {
+    fn owned_by_current_user(&self, peer: SocketAddr, local: SocketAddr) -> io::Result<bool> {
+        let Some((peer_port, server_port)) = loopback_ports(peer, local) else {
+            return Ok(false);
+        };
+        let uid = unsafe { libc::geteuid() };
+        // The client end appears with its own address as the local column. IPv4-mapped
+        // IPv6 clients appear in tcp6.
+        for (file, local_hex, remote_hex) in [
+            (
+                "/proc/net/tcp",
+                format!("0100007F:{peer_port:04X}"),
+                format!("0100007F:{server_port:04X}"),
+            ),
+            (
+                "/proc/net/tcp6",
+                format!("0000000000000000FFFF00000100007F:{peer_port:04X}"),
+                format!("0000000000000000FFFF00000100007F:{server_port:04X}"),
+            ),
+        ] {
+            let table = match std::fs::read_to_string(file) {
+                Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            if let Some(owner) = linux_owner(&table, &local_hex, &remote_hex) {
+                return Ok(owner == uid);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// Returns the UID column of the established socket with these hex endpoints.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn linux_owner(table: &str, local: &str, remote: &str) -> Option<u32> {
+    table.lines().skip(1).find_map(|line| {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        // sl local remote st tx:rx tr:when retrnsmt uid ...
+        (cols.len() > 7
+            && cols[1].eq_ignore_ascii_case(local)
+            && cols[2].eq_ignore_ascii_case(remote)
+            && cols[3] == "01")
+            .then(|| cols[7].parse().ok())
+            .flatten()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_owner;
+    const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:C350 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1001        0 1 1\n   1: 0100007F:C351 0100007F:1F90 06 00000000:00000000 00:00000000 00000000  1000        0 2 1\n";
+    #[test]
+    fn reads_owner_of_established_client_socket() {
+        assert_eq!(
+            linux_owner(TABLE, "0100007F:C350", "0100007F:1F90"),
+            Some(1001)
+        );
+        // TIME_WAIT is not a live client.
+        assert_eq!(linux_owner(TABLE, "0100007F:C351", "0100007F:1F90"), None);
+        // The server end has the reversed orientation and never matches.
+        assert_eq!(linux_owner(TABLE, "0100007F:1F90", "0100007F:C350"), None);
+    }
+}
