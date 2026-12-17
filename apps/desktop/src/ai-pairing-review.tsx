@@ -5,6 +5,9 @@ import { clock, groupKey, outcomeMessage, type PairingOutcomeKind, type PairingR
 
 const text = (value: string) => catalogText(value).text;
 const mismatch = /^The code did not match\. ([0-9]+) attempts? remains?\.$/;
+// The host pauses all pairing after too many incorrect codes; its message says when to retry.
+const paused = /^Pairing is paused after [0-9]+ incorrect codes in [0-9]+ minutes\. /;
+const hostText = (reason: unknown) => typeof reason === "string" && paused.test(reason) ? reason : null;
 
 // Count down locally from the last value the host reported for this key.
 function useCountdown(key: string, seconds: number | null) {
@@ -118,8 +121,10 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
     try {
       await mcpNative.review(id);
       setAsking(({ [id]: _, ...rest }) => rest);
-    } catch {
+    } catch (reason) {
       setAsking(s => ({ ...s, [id]: "failed" }));
+      const pause = hostText(reason);
+      if (pause) setProblem(pause);
     } finally {
       refresh();
       requestAnimationFrame(() => input.current?.focus());
@@ -143,7 +148,7 @@ export function PairingReview({ initial, requests, outcomes, close, refresh }: {
       if (!next.pending.some(p => p.id === request.id)) own.current.set(request.id, kind === "confirm" ? "confirmed" : "rejected");
       else if (kind === "confirm") setProblem("The code did not match. Check the assistant’s DataStratum window.");
     } catch (reason) {
-      const wrong = typeof reason === "string" ? mismatch.exec(reason) : null;
+      const wrong = typeof reason === "string" && (mismatch.test(reason) || paused.test(reason));
       setProblem(wrong ? reason as string
         : kind === "confirm" ? "The code was not confirmed. Check this request and try again." : "The rejection was not confirmed. Check this request and try again.");
     } finally {

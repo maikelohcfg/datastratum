@@ -53,6 +53,8 @@ function pairingFixture() {
       f.calls.push({ cmd, requestId: a.requestId, ...(cmd === "mcp_clients_confirm" && { code: /^\d{6}$/.test(a.code) }) });
       const p = f.pending.find(item => item.id === a.requestId);
       if (!p) throw "Request ended";
+      // As the host: after 10 incorrect codes in 10 minutes, review and confirm refuse; requests stay.
+      if (f.pairingPaused && (cmd === "mcp_clients_review" || cmd === "mcp_clients_confirm")) throw "Pairing is paused after 10 incorrect codes in 10 minutes. Try again once the oldest is 10 minutes old.";
       if (cmd === "mcp_clients_review") {
         if (f.reviewFails) throw "The companion is unavailable.";
         // As the host: three wrong codes per request in total, at most five
@@ -487,6 +489,14 @@ export async function verifyAssistantRequestReview(browser, origin, watch) {
     assert.equal(await review(p).getByRole("group", { name: "1 request from Codex" }).getByRole("radio").count(), 1);
     await review(p).getByRole("button", { name: "Close", exact: true }).click();
     assert.equal(await p.evaluate(() => window.pairFixture.pending.length), 1);
+
+    // While the host pauses pairing, its message is shown and the request stays.
+    await fixture(p, () => { const f = window.pairFixture; f.pairingPaused = true; f.request("pz", "Zed"); f.poll(); });
+    await notice(p, "Zed").getByRole("button", { name: "Review request" }).click();
+    await review(p).getByRole("alert").getByText("Pairing is paused after 10 incorrect codes in 10 minutes. Try again once the oldest is 10 minutes old.", { exact: true }).waitFor();
+    assert.equal(await p.evaluate(() => window.pairFixture.pending.some(r => r.id === "pz")), true);
+    await fixture(p, () => { const f = window.pairFixture; f.pairingPaused = false; f.end("pz", false, "rejected"); f.poll(); });
+    await review(p).waitFor({ state: "hidden" });
 
     // A request that has shown all its codes ends when asked for another.
     await fixture(p, () => { const f = window.pairFixture; f.request("c5", "Cursor", { codes: 5 }); f.poll(); });
