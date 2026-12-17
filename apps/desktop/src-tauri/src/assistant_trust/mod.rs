@@ -1,5 +1,6 @@
 //! Durable trust records of assistants signed in through the loopback endpoint
 //! (ADR 0027): the family store and its revocation journal.
+mod backup;
 mod commands;
 mod host;
 #[cfg(test)]

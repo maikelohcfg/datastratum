@@ -253,28 +253,40 @@ impl AssistantTrust {
     /// endpoint if the operator left it on.
     pub async fn launch(&self) {
         let mut inner = self.inner.lock().await;
-        if !self.directory().exists() {
-            return;
-        }
-        match read_settings(&self.directory()) {
-            Ok(settings) => inner.settings = settings,
+        let directory = self.directory();
+        let found = blocking(move || {
+            if directory.exists() {
+                read_settings(&directory).map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .unwrap_or_else(|| Err(FAILED.into()));
+        match found {
+            Ok(None) => return,
+            Ok(Some(settings)) => inner.settings = settings,
             Err(message) => {
                 inner.status = Status::Failed;
                 inner.message = Some(message);
                 return;
             }
         }
-        self.open_store(&mut inner);
+        self.open_store(&mut inner).await;
         if inner.settings.is_some_and(|s| s.enabled) {
             self.start(&mut inner, false).await;
         }
     }
 
-    fn open_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
+    async fn open_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
         if let Some(store) = &inner.store {
             return Some(store.clone());
         }
-        match TrustStore::open(&self.private) {
+        let private = self.private.clone();
+        match blocking(move || TrustStore::open(&private))
+            .await
+            .unwrap_or_else(|| Err(FAILED.into()))
+        {
             Ok(store) => {
                 let store = Arc::new(store);
                 inner.store = Some(store.clone());
@@ -297,7 +309,7 @@ impl AssistantTrust {
             inner.message = Some(reason.into());
             return;
         }
-        let Some(store) = self.open_store(inner) else {
+        let Some(store) = self.open_store(inner).await else {
             inner.status = Status::Failed;
             inner.message = Some(STORE_UNREADABLE.into());
             return;
@@ -473,10 +485,11 @@ impl AssistantTrust {
                     family_view(&f, mine)
                 })
                 .collect()
-        } else if let Some(store) = self.listing_store(&mut inner) {
+        } else if let Some(store) = self.listing_store(&mut inner).await {
             self.retry_unsaved(&mut inner).await;
             let wall = u64::from(now());
-            match store.load() {
+            let loaded = blocking(move || store.load()).await;
+            match loaded.unwrap_or_else(|| Err(std::io::Error::other(FAILED))) {
                 Ok(records) => records
                     .iter()
                     .filter(|r| !r.revoked && r.expires.is_none_or(|e| e > wall))
@@ -509,11 +522,14 @@ impl AssistantTrust {
     }
 
     /// The store, only if the endpoint was ever enabled. Listing creates nothing.
-    fn listing_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
-        if inner.store.is_none() && !self.directory().exists() {
-            return None;
+    async fn listing_store(&self, inner: &mut Inner) -> Option<Arc<TrustStore>> {
+        if inner.store.is_none() {
+            let directory = self.directory();
+            if !blocking(move || directory.exists()).await.unwrap_or(false) {
+                return None;
+            }
         }
-        self.open_store(inner)
+        self.open_store(inner).await
     }
 
     pub async fn approve(
@@ -554,7 +570,7 @@ impl AssistantTrust {
                 .await
                 .map_err(|_| NOT_DURABLE.to_owned());
         }
-        let Some(store) = self.listing_store(&mut inner) else {
+        let Some(store) = self.listing_store(&mut inner).await else {
             return Ok(());
         };
         let result = revoke_blocking(store, id).await;
@@ -596,6 +612,12 @@ impl AssistantTrust {
             .as_ref()
             .is_some_and(|running| running.revoke_session(id))
     }
+}
+
+/// Run store and file work on a blocking thread, never on the async runtime or the
+/// app's setup path. None if the work panicked.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tauri::async_runtime::spawn_blocking(work).await.ok()
 }
 
 async fn revoke_blocking(store: Arc<TrustStore>, id: &str) -> Result<(), String> {

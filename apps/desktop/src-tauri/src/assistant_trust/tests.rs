@@ -204,3 +204,45 @@ fn files_are_private() {
     let mode = std::fs::metadata(&base).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0);
 }
+
+#[test]
+fn a_mark_alone_makes_the_revocation_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    two_families(dir.path());
+    {
+        let store = open(dir.path());
+        store.mark_revoked(A).unwrap();
+        // The row is untouched, but no live save of the family is accepted any more.
+        assert!(!store.row(A).unwrap().revoked);
+        assert!(store.save(&record(A)).is_err());
+    }
+    let store = open(dir.path());
+    assert_eq!(ids(&store), [B]);
+}
+
+#[test]
+fn the_database_syncs_fully() {
+    let dir = tempfile::tempdir().unwrap();
+    // The pragma is per connection: check the store's own.
+    assert!(open(dir.path()).full_sync());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn trust_is_excluded_from_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = open(dir.path());
+    // The temporary directory is excluded by the system anyway, so check the sticky
+    // exclusion that kCFURLIsExcludedFromBackupKey stores with the directory itself.
+    let out = std::process::Command::new("/usr/bin/xattr")
+        .arg("-p")
+        .arg("com.apple.metadata:com_apple_backup_excludeItem")
+        .arg(dir.path().join("assistant-trust"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

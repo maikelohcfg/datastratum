@@ -34,8 +34,14 @@ impl TrustStore {
     pub fn open(private: &Path) -> Result<Self, String> {
         let directory = private.join("assistant-trust");
         let (db, owner) = open_authority_store(&directory, "trust.sqlite")?;
+        // A restore from a backup would undo revocations made after it (ADR 0027). Trust
+        // that cannot be excluded is not kept at all.
+        super::backup::exclude(&directory).map_err(|_| UNAVAILABLE)?;
+        // fullfsync: on macOS a plain fsync leaves writes in the drive's cache, so a
+        // rotation saved before a power loss could vanish and force a new sign-in.
         db.execute_batch(
             "PRAGMA trusted_schema=OFF;
+             PRAGMA fullfsync=ON;
              CREATE TABLE IF NOT EXISTS families(id TEXT PRIMARY KEY, record TEXT NOT NULL);",
         )
         .map_err(|_| UNAVAILABLE)?;
@@ -94,6 +100,14 @@ impl TrustStore {
             self.journal.clear(&id)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn full_sync(&self) -> bool {
+        self.db()
+            .query_row("PRAGMA fullfsync", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            == 1
     }
 
     #[cfg(test)]
@@ -159,6 +173,11 @@ impl Store for TrustStore {
             return Err(io::Error::other("The family is being revoked."));
         }
         self.upsert(record)
+    }
+
+    /// The journal entry alone. It never waits for a database write.
+    fn mark_revoked(&self, family: &str) -> io::Result<()> {
+        self.journal.add(family)
     }
 
     fn remove(&self, family: &str) -> io::Result<()> {

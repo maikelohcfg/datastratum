@@ -174,15 +174,26 @@ The crate `crates/assistant-endpoint` implements the listener, authorization ser
 Nothing is issued or rotated before its store write succeeds, and no revocation is reported durable before it is written. Writes run outside the state lock:
 
 - Each family has a write slot that serializes its saves and removals, including the revoked marker. A late save can therefore never land after the revocation that follows it.
-- A refresh takes the family's slot before it decides, so concurrent refreshes of one family run one at a time. It prepares the new record under the state lock, releases the lock, writes, then takes the lock again and commits only if the family is still live and unchanged. Otherwise the prepared tokens are discarded and the request fails with `invalid_grant`. A sign-in writes the new family before it reaches memory.
+- A refresh takes the family's slot before it decides and keeps it until its commit in memory, so concurrent refreshes of one family run one at a time and each decides against the committed record. It prepares the new record under the state lock, releases the lock, writes, then takes the lock again and commits only if the family is still live and unchanged. Otherwise the prepared tokens are discarded and the request fails with `invalid_grant`. A sign-in writes the new family before it reaches memory.
 - Each write runs on a blocking thread with a 2-second bound. A write that fails or exceeds the bound returns 503 `temporarily_unavailable` and issues nothing. A write that completes after its bound keeps the slot until a second write makes the store match memory again: the committed record of a live family, or the removal of a revoked or never-committed one.
-- Revocation ends the family in memory at once. Its durable write, the revoked marker and then the removal, goes through the slot. The operator's revoke waits for it and reports whether it is durable. A failed one is retried every second, and the family stays listed as disabled until it succeeds.
+- Revocation ends the family in memory at once. It then becomes durable in two steps:
+  - First a mark that waits for no slot: `Store::mark_revoked`, which in the desktop is the journal entry alone.
+  - Then the revoked marker and the removal, through the slot. Waiting for the slot is bounded by the same 2 seconds, so a hung save can delay neither the revocation nor the operator.
+  
+  The operator's revoke reports whether the revocation is durable: the mark, the marker or the removal has been stored. A failed or unfinished removal is retried every second, and the family stays listed as disabled until it succeeds.
+- Starting the endpoint loads the store on a blocking thread. The desktop opens and reads the store on blocking threads, starts the endpoint from a task after setup, and treats any store or start error as "assistant sign-in unavailable". Such an error never stops the app.
 - The desktop store (`apps/desktop/src-tauri/src/assistant_trust/`) keeps families in a private SQLite database and revocations in a separate journal file beside it.
-  - Saving the revoked marker first writes the family ID to the journal (through a private temporary file, `fsync` and rename), then marks the row. The journal entry alone makes the revocation durable.
+  - The mark, and the revoked marker, write the family ID to the journal (through a private temporary file, `fsync`, which is `F_FULLFSYNC` on macOS, rename and a directory sync). The marker then also marks the row. The journal entry alone makes the revocation durable.
+  - The database connection runs with `PRAGMA fullfsync=ON`, so a saved rotation survives power loss on macOS too.
   - Removal deletes the row, then clears the entry. A live record is never saved for a family with a pending entry.
   - At startup, every pending entry is applied before any family is loaded. A crash after the entry, after the marker or after the delete therefore ends revoked, and applying an entry twice does nothing.
   - An unreadable journal or record fails closed: no trust starts, and the start error tells the operator.
-- While the app runs and nothing can be written, the family stays disabled in memory and the write is retried every second. The family view reports `removal_pending`, and `restart_restores` until a revoked marker or the removal has been stored. The `RevocationNotDurable` warning is raised once and stays visible through `restart_restores` until a write succeeds.
+  - **Backups.** A copy of the store taken before a revocation would bring the revoked trust back when restored. A whole-account restore would also bring back the client's matching tokens, so access really returns. Deleting the journal while it holds an entry whose row is still live does the same. Therefore:
+    - On macOS the store directory is excluded from backups through `kCFURLIsExcludedFromBackupKey`. The exclusion is stored with the directory. If it cannot be set, the store does not open and no trust starts. A restore then loses trust, and the assistant signs in again.
+    - Linux and Windows have no system-wide exclusion. There, backup tools must leave `assistant-trust/` out.
+    - The operator is told: "Restoring DataStratum's data from a backup can restore an assistant's trust that you revoked after the backup was taken. Review Trusted assistants after a restore."
+    - Deleting files inside the private state directory is outside this protection, like any other change to it by the same OS user.
+- While the app runs and nothing can be written, the family stays disabled in memory and the write is retried every second. The family view reports `removal_pending`. It reports `restart_restores` from the revocation decision until a mark, a revoked marker or the removal has been stored, including while the revocation waits behind a slow save. The `RevocationNotDurable` warning is raised once and stays visible through `restart_restores` until a write succeeds.
 
 ## Verification for stage 2
 
