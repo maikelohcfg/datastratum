@@ -243,6 +243,10 @@ def main():
         check("simultaneous refreshes in two processes both succeed",
               out["p1"][0] is not None and out["p2"][0] is not None,
               err_text(out["p1"][1]) + " | " + err_text(out["p2"][1]))
+        outcomes = [re.search(r'outcome: "(\w+)"', e["detail"]).group(1) for e in f.events
+                    if e.get("event") == "audit" and "TokenRefresh" in e["detail"]]
+        print(f"refresh outcomes: { {o: outcomes.count(o) for o in sorted(set(outcomes))} }")
+        check("no refresh was treated as reuse", "reuse" not in outcomes and "unknown" not in outcomes)
         # Revoke one session.
         cur, _ = p1.call(a1)
         check("revoke one session", f.cmd(cmd="revoke_session", id=cur["session"]) is True)

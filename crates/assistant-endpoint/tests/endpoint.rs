@@ -1018,3 +1018,40 @@ async fn dropping_the_endpoint_ends_sessions() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(TcpStream::connect(addr).await.is_err());
 }
+
+#[tokio::test]
+async fn a_burst_of_rotations_replays_the_latest_successor() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    // Three conversations refresh one after another, each with the token it read.
+    let r1 = f.refresh(&t.client, &t.refresh).await.json();
+    let r2 = f
+        .refresh(&t.client, r1["refresh_token"].as_str().unwrap())
+        .await
+        .json();
+    let r3 = f
+        .refresh(&t.client, r2["refresh_token"].as_str().unwrap())
+        .await;
+    // A process still holding the original token, three rotations old, catches up.
+    let stale = f.refresh(&t.client, &t.refresh).await;
+    assert_eq!(stale.status, 200);
+    assert_eq!(stale.text(), r3.text());
+    let events = f.broker.events.lock().unwrap().clone();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TokenRefresh {
+            outcome: "replayed",
+            ..
+        }
+    )));
+    assert!(!format!("{events:?}").contains(&t.refresh));
+    // Outside the window an old token is reuse.
+    f.clock.advance(Duration::from_secs(31));
+    assert_eq!(
+        f.refresh(&t.client, r1["refresh_token"].as_str().unwrap())
+            .await
+            .json()["error"],
+        "invalid_grant"
+    );
+    assert!(f.endpoint.families().is_empty());
+}

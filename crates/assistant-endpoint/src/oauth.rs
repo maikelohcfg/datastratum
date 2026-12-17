@@ -15,6 +15,8 @@ use hyper::{
 use serde_json::{Value, json};
 
 const SCOPE: &str = "mcp";
+/// Superseded refresh tokens remembered per family for replay and reuse detection.
+const SUPERSEDED: usize = 8;
 
 pub(crate) fn resource_metadata(shared: &Shared) -> Response<Body> {
     json(
@@ -426,7 +428,7 @@ fn exchange(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             created: wall,
             expires: (c.trust == Trust::Day).then(|| wall + day.as_secs()),
             refresh: text::digest(&refresh),
-            previous_refresh: None,
+            superseded: Vec::new(),
             rotated: None,
             access: vec![AccessRecord {
                 digest: text::digest(&access),
@@ -489,6 +491,11 @@ fn refresh(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
     let result = {
         let mut s = shared.lock();
         let Some(id) = s.refresh.get(&digest).cloned() else {
+            drop(s);
+            shared.broker.notify(Event::TokenRefresh {
+                family: None,
+                outcome: "unknown",
+            });
             return grant_error("invalid_grant");
         };
         let f = s.families.get(&id).expect("indexed family");
@@ -502,13 +509,32 @@ fn refresh(shared: &Shared, f: &[(String, String)]) -> Response<Body> {
             return grant_error("invalid_grant");
         }
         if f.record.refresh == digest {
-            rotate(shared, &mut s, &id, wall, now, &mut after)
+            let r = rotate(shared, &mut s, &id, wall, now, &mut after);
+            if r.is_ok() {
+                after.events.push(Event::TokenRefresh {
+                    family: Some(id.clone()),
+                    outcome: "rotated",
+                });
+            }
+            r
         } else {
-            // A superseded token. Within the window, a concurrent refresh from another
-            // process of the same client receives the identical successor.
+            // A superseded token. A client refreshes once per conversation, so several
+            // conversations and processes can rotate in a burst and present a token a few
+            // rotations old. Within the window after the latest rotation, every recent
+            // token receives the latest successor unchanged.
             match &f.successor {
-                Some((body, at)) if now < *at + shared.limits.refresh_grace => Ok(body.clone()),
+                Some((body, at)) if now < *at + shared.limits.refresh_grace => {
+                    after.events.push(Event::TokenRefresh {
+                        family: Some(id.clone()),
+                        outcome: "replayed",
+                    });
+                    Ok(body.clone())
+                }
                 _ => {
+                    after.events.push(Event::TokenRefresh {
+                        family: Some(id.clone()),
+                        outcome: "reuse",
+                    });
                     let _ = shared.end_family(&mut s, &id, "refresh_reuse", &mut after);
                     Err(grant_error("invalid_grant"))
                 }
@@ -534,7 +560,10 @@ fn rotate(
     let f = s.families.get_mut(id).expect("indexed family");
     let before = f.record.clone();
     let mut next = before.clone();
-    next.previous_refresh = Some(before.refresh.clone());
+    next.superseded.push(before.refresh.clone());
+    if next.superseded.len() > SUPERSEDED {
+        next.superseded.drain(..next.superseded.len() - SUPERSEDED);
+    }
     next.refresh = text::digest(&refresh);
     next.rotated = Some(wall);
     // Keep the newest unexpired previous access token so a second process holding it
@@ -561,7 +590,7 @@ fn rotate(
     s.access.retain(|_, v| v != id);
     s.refresh.retain(|_, v| v != id);
     index(s, &next);
-    if let Some(p) = &next.previous_refresh {
+    for p in &next.superseded {
         s.refresh.insert(p.clone(), id.into());
     }
     Ok(body)

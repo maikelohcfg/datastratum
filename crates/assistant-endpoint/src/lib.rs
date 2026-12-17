@@ -143,6 +143,11 @@ pub enum Event {
         family: String,
         reason: &'static str,
     },
+    /// `rotated`, `replayed`, `reuse` or `unknown`. No token or digest is included.
+    TokenRefresh {
+        family: Option<String>,
+        outcome: &'static str,
+    },
     SessionOpened {
         session: String,
         family: String,

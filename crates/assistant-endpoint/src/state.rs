@@ -59,7 +59,9 @@ pub struct FamilyRecord {
     pub created: u64,
     pub expires: Option<u64>,
     pub refresh: String,
-    pub previous_refresh: Option<String>,
+    /// Digests of the most recent superseded refresh tokens, newest last. Presenting one
+    /// outside the replay window is reuse and revokes the family.
+    pub superseded: Vec<String>,
     pub rotated: Option<u64>,
     pub access: Vec<AccessRecord>,
     pub revoked: bool,
@@ -269,7 +271,7 @@ impl Shared {
                 s.access.insert(a.digest.clone(), r.id.clone());
             }
             s.refresh.insert(r.refresh.clone(), r.id.clone());
-            if let Some(p) = &r.previous_refresh {
+            for p in &r.superseded {
                 s.refresh.insert(p.clone(), r.id.clone());
             }
             s.families.insert(
