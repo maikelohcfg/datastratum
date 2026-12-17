@@ -97,7 +97,7 @@ async function verifySharedMcpQuery(browser,origin,watch){
     await explorer.getByRole("button",{name:"type_cases",exact:true}).click();
     await b("Find a command").click();
     await p.getByRole("dialog",{name:"Command palette"}).getByRole("button",{name:"AI integrations",exact:true}).click();
-    await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review query plan").click();
     await p.getByRole("checkbox",{name:/status · text/}).check();
     await p.getByLabel("Start after id").fill("9007199254740992");
@@ -139,7 +139,7 @@ export async function verifyMcpQuery(browser,origin,watch){
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,queryBridge].map(fn=>"("+fn.toString()+")();").join("")});
     await p.goto(origin);await b("New SQL editor").click();await write(p,previous);await b("type_cases").click();await b("AI integrations").click();
-    await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review query plan").click();await h("Review the generated query").waitFor();await cb(/status · text/).check();
     await after.fill("9223372036854775808");await b("Preview estimate locally").click();await p.getByRole("alert").getByText(/signed 64-bit/).waitFor();
     await after.fill("9007199254740992");await mode("limit");await b("Preview estimate locally").click();await p.getByRole("alert").getByText(/4 KiB/).waitFor();

@@ -10,7 +10,7 @@ function bridge() {
     command:"/installed/DataStratum/bin/datastratum-mcp",args:["serve","--transport","stdio"]}}},null,2)};
   const f = window.mcpFixture = { view, target, calls:[], scopes:[], unavailable:false, loseReply:false, connected:true, contextRequests:4, verificationAmbiguous:false, setupCalls:[], canApply:true, invalidPreview:false,
     add(id,label,independent=false) {view.pending.push({id,label,keyFingerprint:"b".repeat(58)+id.padEnd(6,"0"),clientKeyFingerprint:independent?"a".repeat(64):null,
-      attemptsLeft:3,remainingSeconds:90});}
+      attemptsLeft:0,remainingSeconds:300,phase:"waiting",codeRemainingSeconds:null,group:label,sequence:view.pending.length,dismissed:false});}
   };
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {async invoke(cmd,a={}) {
@@ -19,7 +19,7 @@ function bridge() {
     if (cmd === "schema_objects") return {context:target,schema:"public",objects:["orders","archived"].map(name=>({kind:"BASE TABLE",name})),nextAfter:null};
     if (cmd === "mcp_inbox") {
       f.lastContextSent=f.contextRequests;
-      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,
+      return { paired:view.clients.filter(c=>c.connected).length,pending:view.pending.length,pairing:structuredClone(view.pending),pairingEnded:structuredClone(f.ended ?? []),
         clients:view.clients.map(c=>({clientId:c.id,paused:c.id==="agentA" && !!f.paused,queryCount:c.id==="agentA"?3:0,
           access:c.id==="agentA" && c.connected ? f.access ?? [] : [],contextRequests:c.id==="agentA"?f.contextRequests:0,
           verificationKey:f.verificationAmbiguous?null:c.keyFingerprint,catalog:null,sql:c.id==="agentA" && c.connected ? f.sql ?? [] : [],pendingSql:0,requests:[]})) };
@@ -36,7 +36,7 @@ function bridge() {
       const id = "review-"+f.setupCalls.length;
       f.setupReview = {
         id,assistant:f.invalidPreview?"other":a.assistant,remove:a.remove,
-        path:f.canApply?"/isolated/assistant/config":"/fixture/private-setup-path/config.json",
+        path:f.canApply?f.previewPath ?? "/isolated/assistant/config":"/fixture/private-setup-path/config.json",
         configuration:f.canApply?"datastratum = fixture":"unrelated_fixture_token = sample_secret",
         canApply:f.canApply,
         notice:f.canApply?"Only the DataStratum entry will change.":"A different entry already uses the name datastratum. Review it in your assistant’s settings.",
@@ -58,6 +58,14 @@ function bridge() {
     if (op === "state") {if (f.unavailable) throw Error("Disconnected"); return structuredClone(view);}
     // Keep one-time input out of test calls and snapshot activity.
     f.calls.push({op,...Object.fromEntries(Object.entries(a).filter(([k])=>k!=="code"))});
+    if (op === "review" || op === "reject" || op === "dismiss") {
+      const p = view.pending.find(p=>p.id===a.requestId);
+      if (!p) throw Error("Request ended");
+      if (op === "review") Object.assign(p,{phase:"codeShown",attemptsLeft:3,codeRemainingSeconds:90});
+      if (op === "dismiss") p.dismissed=true;
+      if (op === "reject") view.pending=view.pending.filter(item=>item!==p);
+      return structuredClone(view);
+    }
     if (op === "confirm" || op === "decline") {
       const p = view.pending.find(p=>p.id===a.requestId);
       if (!p && op === "decline") {
@@ -99,9 +107,13 @@ export async function verifyMcpClients(browser, origin, watch) {
     const b=(name)=>p.getByRole("button",{name,exact:true});
     const h=name=>p.getByRole("heading",{name,exact:true});
     const cb=name=>p.getByRole("checkbox",{name,exact:true});
-    const roster=p.getByRole("navigation",{name:"Client registrations"});
+    const roster=p.getByRole("region", { name: "Assistants", exact: true });
     const entry=b("AI integrations");
     const all=()=>b("← All assistants").click();
+    const home=async()=>{if(await b("← All assistants").count())await all();};
+    const dialog=p.getByRole("dialog",{name:/^Review request from/});
+    const code=dialog.getByLabel("Six-digit code");
+    const inbox=p.getByRole("region",{name:"Approvals inbox"});
     const chooseSetup=async()=>{await b("Connect assistant").click();await h("Choose assistant").waitFor();};
     const setupCalls=()=>p.evaluate(()=>window.mcpFixture.setupCalls);
     await entry.focus(); await p.keyboard.press("Enter"); await h("AI integrations").waitFor();
@@ -134,6 +146,16 @@ export async function verifyMcpClients(browser, origin, watch) {
     await action("Install configuration").waitFor();
     await b("Cursor").click();
     assert.equal(await action("Install configuration").count(),0,"switching assistants invalidates the visible install preview");
+    // The preview says that applying reformats the file beyond the entry.
+    await p.evaluate(()=>{window.mcpFixture.previewPath="/isolated/assistant/mcp.json";});
+    await action("Preview install").click();
+    await install.getByText("Applying rewrites this file: its top level and server list are re-indented and use LF line endings. Other entries keep their content.").waitFor();
+    await p.evaluate(()=>{window.mcpFixture.previewPath="/isolated/assistant/config.toml";});
+    await action("Preview removal").click();
+    await install.getByText("A comment written directly above the datastratum section may be removed with it.").waitFor();
+    await install.getByText("It is saved with permissions for your user only; other permissions, access lists and extended attributes on it are not kept.").waitFor();
+    await action("Cancel").click();
+    await p.evaluate(()=>{delete window.mcpFixture.previewPath;});
     await action("Preview install").click();
     await action("Install configuration").click();
     await install.getByRole("status").getByText("The local DataStratum entry was installed. Restart your assistant to load it.").waitFor();
@@ -144,8 +166,8 @@ export async function verifyMcpClients(browser, origin, watch) {
     await action("Remove configuration").click();
     await install.getByRole("status").getByText("The local DataStratum entry was removed. Existing client access can be revoked separately.").waitFor();
     assert.deepEqual((await setupCalls()).filter(c=>c.cmd==="mcp_setup_apply"),[
-      {cmd:"mcp_setup_apply",reviewId:"review-4",consent:true},
-      {cmd:"mcp_setup_apply",reviewId:"review-7",consent:true},
+      {cmd:"mcp_setup_apply",reviewId:"review-6",consent:true},
+      {cmd:"mcp_setup_apply",reviewId:"review-9",consent:true},
     ]);
     const recoveryNotice=entry=>`A concurrent configuration change could not be reconciled. Compare the configuration and the recovery entry ${entry} in the same directory before retrying. Keep the recovery entry until the intended settings are restored.`;
     const safeRecovery=recoveryNotice(".datastratum-aabbccdd-1234-4000-8000-aabbccddeeff.tmp");
@@ -177,19 +199,25 @@ export async function verifyMcpClients(browser, origin, watch) {
     await b("Copy configuration").waitFor();
     await b("Other MCP client").click(); await b("Copy configuration").waitFor();
     await p.evaluate(()=>{window.mcpFixture.add("agentA","External <img>",true);window.mcpFixture.add("agentB","Client B");});
-    await roster.getByRole("button",{name:/Client B/}).click();
+    // Pairing happens in the review; the reconnect choice belongs to the later grant.
+    const requests=p.getByRole("list",{name:"Pairing requests"});
+    await requests.getByRole("button",{name:/Client B/}).click();
     const remember=cb("Allow reconnect with the verified client key until grant expiry");
-    assert(await remember.isDisabled());
-    await p.getByLabel("One-time code").fill("024680");
-    await roster.getByRole("button",{name:/External <img>/}).click();
-    assert.equal(await p.getByLabel("One-time code").inputValue(),"");
-    assert.equal(await p.locator(".mcp-scroll img").count(),0);
-    await p.getByLabel("One-time code").fill("000000"); await b("Confirm pairing").click();
-    await p.getByText(/2 attempts remain/).first().waitFor();
-    await remember.check(); await p.getByLabel("One-time code").fill("024680");await p.keyboard.press("Enter"); await h("Paired").waitFor();
+    assert.equal(await remember.count(),0);
+    await code.fill("024680");
+    await dialog.getByRole("button",{name:"Close",exact:true}).click(); await dialog.waitFor({state:"hidden"});
+    await requests.getByRole("button",{name:/External <img>/}).click();
+    assert.equal(await code.inputValue(),"");
+    assert.equal(await p.locator(".mcp-scroll img, dialog img").count(),0);
+    await code.fill("000000"); await dialog.getByRole("button",{name:"Confirm pairing"}).click();
+    await dialog.getByText(/2 attempts remain/).waitFor();
+    await code.fill("024680");await p.keyboard.press("Enter"); await dialog.waitFor({state:"hidden"});
+    await p.getByRole("region",{name:"Assistant requests"}).getByText("External <img> is paired. It has no database access until you grant it in AI integrations.").waitFor();
+    assert.deepEqual(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="review").map(c=>c.requestId)),["agentB","agentA"]);
+    await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h("Paired").waitFor();
     await assistantStatus.getByText("1 paired assistant", {exact:true}).waitFor();
     await assistantStatus.getByText("1 awaiting review", {exact:true}).waitFor();
-    await b("Review metadata grant").click(); await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"});
+    await b("Review metadata grant").click(); await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"}); await remember.check();
     const allow=cb("Allow this client to receive the selected metadata.");
     await cb("id").check(); await allow.check(); await cb("customer_id").check(); assert(!(await allow.isChecked()));
     await cb("placed_at").check(); assert(await cb("total").isDisabled());
@@ -198,7 +226,7 @@ export async function verifyMcpClients(browser, origin, watch) {
     assert(await remember.isChecked()); await allow.check(); await remember.uncheck(); assert(!(await allow.isChecked()));
     await remember.check(); await allow.check(); await p.getByLabel("PostgreSQL table").selectOption({label:"public.archived"});
     await cb("id").waitFor(); assert(!(await allow.isChecked()));assert(!(await cb("id").isChecked()));
-    await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"}); await cb("id").check(); await cb("placed_at").check(); await allow.check();
+    await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"}); await remember.check(); await cb("id").check(); await cb("placed_at").check(); await allow.check();
     await p.getByLabel("Grant expires after").selectOption("60"); await allow.check();
     for(const [width,height] of [[1440,900],[1240,780],[1024,720],[820,680],[760,500],[390,740],[360,640]]) {
       await p.setViewportSize({width,height});
@@ -275,18 +303,21 @@ export async function verifyMcpClients(browser, origin, watch) {
     await b("Revoke client access…").click();await b("Revoke access").click();await h("Client access revoked").waitFor();
     await p.getByText("Local activity · 2 events").click();await p.getByText("registration revoked",{exact:true}).waitFor();
     assert(!(await p.locator(".mcp-audit").innerText()).includes("024680"));
-    await all(); await roster.getByRole("button",{name:/Client B/}).click();
-    await p.evaluate(()=>{window.mcpFixture.view.pending=[];}); await h("Pairing request ended").waitFor();
+    await all(); await inbox.getByRole("button",{name:"Review request"}).click(); await dialog.waitFor();
+    await p.evaluate(()=>{const m=window.mcpFixture;m.ended=m.view.pending.map(r=>({requestId:r.id,outcome:"disconnected",clientId:null}));m.view.pending=[];});
+    await dialog.waitFor({state:"hidden"});
+    await p.getByRole("region",{name:"Assistant requests"}).getByText("Client B disconnected before pairing finished.").waitFor();
     for(const [status,title] of [["expired","Grant expired"],["stale","Connection or object changed"],["disconnected","Bridge disconnected"]]) {
       await p.evaluate(s=>{window.mcpFixture.view.clients[0].status=s;},status);
-      await all(); await roster.getByRole("button",{name:/External <img>/}).click(); await h(title).waitFor();
+      await home(); await roster.getByRole("button",{name:/External <img>/}).click(); await h(title).waitFor();
     }
     await p.evaluate(()=>{window.mcpFixture.unavailable=true;});await h("Client status unavailable").waitFor();
     await p.evaluate(()=>{window.mcpFixture.unavailable=false;});await b("Refresh clients").click();await h("Bridge disconnected").waitFor();
     await p.setViewportSize({width:1440,height:900});
-    await all(); await p.evaluate(()=>window.mcpFixture.add("agentC","Standard"));
-    await roster.getByRole("button",{name:/Standard/}).click();await p.getByLabel("One-time code").fill("024680");
-    await b("Confirm pairing").click();await b("Review metadata grant").click();await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"});
+    await home(); await p.evaluate(()=>window.mcpFixture.add("agentC","Standard"));
+    await inbox.getByRole("button",{name:"Review request"}).click();await code.fill("024680");
+    await dialog.getByRole("button",{name:"Confirm pairing"}).click();await dialog.waitFor({state:"hidden"});
+    await roster.getByRole("button",{name:/Standard/}).click();await b("Review metadata grant").click();await p.getByLabel("PostgreSQL table").selectOption({label:"public.orders"});
     await cb("id").check();assert.equal(await remember.count(),0);await b("Decline").click();await h("Bridge disconnected").waitFor();
     assert.equal(await p.evaluate(()=>window.mcpFixture.calls.filter(c=>c.op==="grant").length),1);
     await b("Close AI integrations").click();

@@ -55,7 +55,7 @@ export async function verifyMcpCatalog(browser,origin,watch){
   }
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture,catalogFixture].map(f=>"("+f.toString()+")();").join("")});
-    await p.goto(origin);await b("AI integrations").click();await p.getByRole("navigation",{name:"Client registrations"}).getByRole("button",{name:/Codex CLI/}).click();
+    await p.goto(origin);await b("AI integrations").click();await p.getByRole("region", { name: "Assistants", exact: true }).getByRole("button",{name:/Codex CLI/}).click();
     await b("Review catalog access").click();await h("Relationship endpoints").waitFor();assert(await b("Find foreign keys").isDisabled());
     await label("Referencing table").fill("invoices");await label("Referenced table").fill("absent");await b("Find foreign keys").click();
     await p.getByText("The metadata role found no visible foreign key in this direction.").waitFor();
