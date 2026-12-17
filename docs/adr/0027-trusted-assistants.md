@@ -1,6 +1,6 @@
 # ADR-027 · Trusted assistants
 
-Proposed December 16, 2026. Stage 2 is blocked until the architect and an independent security reviewer accept this record. This decision amends [ADR-011](0011-external-mcp-pairing.md), [ADR-024](0024-ai-integrations.md) and [ADR-025](0025-assistant-grant-lifetime.md) for standard MCP clients that support authorization over Streamable HTTP.
+Accepted by the architect December 16, 2026, with the amendments below. Merging still requires an independent security review. This decision amends [ADR-011](0011-external-mcp-pairing.md), [ADR-024](0024-ai-integrations.md) and [ADR-025](0025-assistant-grant-lifetime.md) for standard MCP clients that support authorization over Streamable HTTP.
 
 ## Context
 
@@ -14,7 +14,7 @@ The maintainer approved trusted assistants on one condition: this part merges on
 2. A client registers itself with Dynamic Client Registration and obtains tokens with the authorization code flow, PKCE S256 and the `resource` parameter. The client stores the credential. DataStratum stores only SHA-256 hashes of tokens.
 3. The operator approves every authorization inside DataStratum and chooses one of: **this session only**, **remember for 24 hours**, **remember until revoked**. The approval is bound to the token family it issues. It is never bound to a client name, path, process ID or the shared companion identity.
 4. Trust only identifies the assistant. It grants no database access. Database shares keep their own review, limits and durations (ADR-024, ADR-025).
-5. Every accepted TCP connection must come from a process running as the desktop's OS user. On a platform without verified evidence for that check, the endpoint stays unavailable.
+5. Every accepted TCP connection must come from a process running as the desktop's OS user. The check fails closed. Only a platform with native evidence for it may enable the endpoint. Windows stays unavailable for now.
 6. The STDIO companion and six-digit pairing remain for clients without HTTP authorization support, for example Claude Desktop. Option B below is not adopted.
 
 ## Evidence from the prototypes
@@ -81,11 +81,11 @@ Option A is adopted. Option B would make a configuration file the trust anchor. 
 - The endpoint is off by default. Enabling it is an explicit operator action in DataStratum settings. Disabling it closes the listener, ends every HTTP session and cancels in-flight work. Stored trust stays revocable while the endpoint is off.
 - On first enable, DataStratum picks a random port in the dynamic range and keeps it for the installation. The resource URL is `http://127.0.0.1:<port>/mcp`. Changing the port invalidates every token, because their audience includes the port.
 - Bind only `127.0.0.1`. Never `0.0.0.0`, `::` or a name. If the port is in use at startup, keep the endpoint unavailable and tell the operator that another program holds the assistant port.
-- Setup offers **all projects** (the client's user configuration) or **only the current trusted project** (its project configuration), with the preview and confirmation rules of ADR-024. The entry contains only the URL. The preview says that a project file names this installation's port and should not be committed. Setup never runs the client's login command. It shows it.
+- Setup offers **all projects** (the client's user configuration) or **only the current trusted project** (its project configuration), with the preview and confirmation rules of ADR-024. The entry contains only the URL. The preview says that a project file names this installation's port and should not be committed. Setup writes the entry itself after confirmation. It never runs `codex mcp add --url`, which starts a login at once, and never runs the login command. DataStratum and its tests never open a browser. The app only shows the login command, for example `codex mcp login datastratum`, for the operator to run.
 
 ### Every connection and request
 
-- Before reading a request, look up the owner of the peer socket and close the connection unless it runs as the desktop's OS user. Linux: socket diagnostics or `/proc/net/tcp` UID. macOS: enumerate the current user's processes with `libproc` for a socket with the matching address pair; a process of another user cannot be inspected without privilege, so no match means reject. Windows: `GetExtendedTcpTable` owning PID, then its token's user SID. Cache the result per connection. A lookup failure rejects.
+- Before reading a request, look up the owner of the peer socket and close the connection unless it runs as the desktop's OS user. Linux: socket diagnostics or `/proc/net/tcp` UID. macOS: enumerate the current user's processes with `libproc` for a socket with the matching address pair; a process of another user cannot be inspected without privilege, so no match means reject. Cache the result per connection. A lookup failure rejects. Windows (`GetExtendedTcpTable` owning PID, then its token's user SID) is not implemented; the endpoint reports there that assistant sign-in is not available on Windows yet.
 - `Host` must equal `127.0.0.1:<port>`, otherwise 421. Any `Origin` header is rejected with 403. Send no CORS headers. `OPTIONS` returns 405.
 - Limits: 8 KiB of request headers, 256 KiB request body, 512 KiB response body, 32 connections, 5 seconds to receive headers, 60 seconds idle keep-alive.
 - Tokens are accepted only in the `Authorization` header and the token endpoint body. Never in a query string. Never log a token, code, verifier, `state`, session ID or query string. Responses carry `Cache-Control: no-store`.
@@ -94,17 +94,19 @@ Option A is adopted. Option B would make a configuration file the trust anchor. 
 
 - Publish protected resource metadata at both well-known paths and authorization server metadata (RFC 8414) with `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]` and a `registration_endpoint`. Do not advertise Client ID Metadata Documents. Fetching a client's metadata from its vendor would disclose this installation and authenticates nothing for a loopback redirect.
 - DCR accepts only public native clients with one to four `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…` redirect URIs. Issue a random client ID. The `client_name` is an unverified label everywhere it appears. Keep at most 64 registrations that have no trust. Discard them after 10 minutes unused.
-- `GET /authorize` requires a registered client ID, an exactly matching redirect URI, `response_type=code`, an S256 challenge and `resource` equal to the resource URL. It never redirects to an unregistered URI. It answers with a static page: no script, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and `X-Frame-Options: DENY`. The page shows a short verification code and refreshes itself without script until the operator decides. At most four authorization requests wait at a time, for five minutes each.
-- The operator's review in DataStratum shows the same code, the unverified name, the redirect port, and the three trust choices with Deny as the default. Only matching the code and choosing a trust level approves. Approval returns a 302 to the redirect URI with a one-use code bound to the client, redirect URI, challenge and resource, valid for 60 seconds, plus `state` and `iss`.
+- `GET /authorize` requires a registered client ID, an exactly matching redirect URI, `response_type=code`, an S256 challenge and `resource` equal to the resource URL. It never redirects to an unregistered URI. It answers with a static page: no script, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and `X-Frame-Options: DENY`. The page shows a six-digit verification code and refreshes itself without script until the operator decides. The code exists only in native memory and on that page. It is never sent to the DataStratum renderer. At most four authorization requests wait at a time, for five minutes each.
+- The operator's review in DataStratum lists the pending request with its unverified name and redirect port, and the three trust choices with Deny as the default. The operator **types** the code from the browser page. A visual match is not enough: a rogue login racing a real one would look the same. Only the typed code of that request and a trust choice approve it. A wrong code consumes one of three attempts. After the third, only that request is cancelled; other pending requests are unaffected. Approval returns a 302 to the redirect URI with a one-use code bound to the client, redirect URI, challenge and resource, valid for 60 seconds, plus `state` and `iss`.
 - Tokens are 256-bit random values. Store their SHA-256 hashes in the private registration store with the family ID, client ID, resource, trust level and deadlines. Access tokens last 15 minutes. Every refresh rotates the refresh token. Reusing a superseded refresh token revokes the family, except an identical request within 30 seconds of the rotation, which receives the same successor pair. That pair is kept only in memory for those 30 seconds. A refresh never extends a trust deadline.
 
 ### Trust levels
 
 | Choice | Ends when |
 |---|---|
-| This session only | The first MCP session opened with the family ends (DELETE, idle timeout, endpoint disabled or desktop exit), or revocation. A later conversation needs a new login. |
+| This session only | The one session opened with the family ends (DELETE, endpoint disabled or desktop exit), or revocation. A later conversation needs a new login. |
 | Remember for 24 hours | 24 hours after approval, measured by both elapsed and wall time, or revocation. |
 | Remember until revoked | Revocation, or the endpoint's port change. |
+
+Only a `POST /mcp` that carries a live access token of the family and whose body is a JSON-RPC `initialize` request opens the session of a session-only family. Unauthenticated probes, `GET`, `DELETE`, discovery, token requests and other methods never consume it. A second `initialize` for a consumed family receives 403. Session-only families are kept only in memory and never survive a restart.
 
 The trust record is bound to the token family, not to a client label, client ID, process or path. A new login from the same client creates a separate family that needs its own approval.
 
@@ -114,7 +116,7 @@ The trust record is bound to the token family, not to a client label, client ID,
 - A session ID is valid only with a live token of the same family. Otherwise answer 404. The session ID is not an authenticator; the bearer token is checked on every request.
 - The endpoint returns each response in the body of the POST that carried its request, as `application/json`. It opens no server-to-client stream (`GET /mcp` returns 405) and sends no server-initiated requests. A result can only reach the connection that presented the session ID and a valid token of its family.
 - For trusted families, the `opened` rule in `apps/desktop/src-tauri/src/mcp_clients.rs` that allows one session per remembered assistant is replaced by these per-session brokers. Several sessions of one assistant may run at once. The rule stays for the STDIO signing-key path.
-- A database approval belongs to the session where the operator granted it. Making an approval available to every session of the assistant is a separate, explicit choice on that approval. Remembered approvals return to a new session only through the ADR-025 restore checks.
+- A database approval belongs to the session where the operator granted it. This is the default. Making an approval available to every session of the assistant is a separate, explicit choice on that approval. It ships only when it is complete and reviewed; until then DataStratum does not offer it. Remembered approvals return to a new session only through the ADR-025 restore checks.
 
 ### Revocation, expiry and restart
 
@@ -133,7 +135,7 @@ The trust record is bound to the token family, not to a client label, client ID,
 | Another OS user squats the port while DataStratum is closed | Stolen tokens fail the peer-owner check. Startup refuses a taken port and warns. | The squatter sees tool requests and the client's tokens and can return false tool results to the assistant. Demonstrated. On shared multi-user machines, keep the endpoint off and use STDIO pairing. |
 | Web page sends requests to the port | Origin and Host checks, no CORS, no cookies, bearer tokens only, random client IDs, no script on the authorization page. | A page can navigate a browser to `/authorize` with a guessed client ID; it fails. |
 | DNS rebinding | Exact Host match. | None identified. |
-| Consent phishing by a rogue local client | The review shows the browser's verification code and marks the name unverified. Bounded pending requests. Deny is the default. | An operator who approves an unknown request trusts that client. |
+| Consent phishing by a rogue local client | The operator types the code shown in the browser; a rogue request never displays that code. Three attempts per request, bounded pending requests, Deny by default, unverified name. | An operator who approves an unknown request trusts that client. |
 | Authorization code interception | PKCE S256, exact redirect match, 60-second one-use code, `resource` binding. | None identified. |
 | Token replay against another resource | Audience is the exact resource URL. No other tokens accepted. No token passthrough. | None identified. |
 | Refresh token theft | Rotation and reuse detection revoke the family. | A thief who uses the old token within 30 seconds of a legitimate rotation receives the same pair as the client; detection follows on the next divergence. |
