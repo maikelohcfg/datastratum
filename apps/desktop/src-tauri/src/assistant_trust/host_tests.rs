@@ -152,6 +152,63 @@ async fn an_unsaved_revocation_while_off_blocks_the_endpoint_until_saved() {
     assert!(host.state().await.trusts.is_empty());
 }
 
+/// One unreadable record cannot block revoking another while the endpoint is off.
+#[tokio::test]
+async fn revocation_while_off_reads_nothing_first() {
+    const B: &str = "fedcba9876543210fedcba9876543210";
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    host.set_enabled(true).await;
+    host.set_enabled(false).await;
+    host.shutdown().await;
+    drop(host);
+    {
+        let store = TrustStore::open(dir.path()).unwrap();
+        store.save(&record(A)).unwrap();
+        store.save(&record(B)).unwrap();
+    }
+    let path = dir.path().join("assistant-trust").join("trust.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE families SET record='{}' WHERE id=?1", [B])
+        .unwrap();
+    let host = launched(dir.path()).await;
+    host.revoke_trust(A).await.unwrap();
+    host.shutdown().await;
+    drop(host);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let left: Vec<String> = db
+        .prepare("SELECT id FROM families")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(left, [B]);
+}
+
+/// Turning the endpoint off when the setting cannot be saved warns, and the next read
+/// saves it, so the endpoint does not come back at the next launch.
+#[tokio::test]
+async fn an_unsaved_switch_off_warns_until_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    assert_eq!(host.set_enabled(true).await.status, Status::On);
+    let blocker = dir.path().join("assistant-trust").join("endpoint.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let off = host.set_enabled(false).await;
+    assert_eq!(off.status, Status::Off);
+    assert!(off.warning.unwrap().contains("could not save"));
+    assert!(host.state().await.endpoint.warning.is_some());
+    std::fs::remove_dir(&blocker).unwrap();
+    assert!(host.state().await.endpoint.warning.is_none());
+    host.shutdown().await;
+    drop(host);
+    let host = launched(dir.path()).await;
+    assert_eq!(host.state().await.endpoint.status, Status::Off);
+    host.shutdown().await;
+}
+
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWXOEjXk";
 const CHALLENGE: &str = "ixTXRNjcs2t268cvWnWX5VszIOQVHn11amyq8l3uFfA";
 const REDIRECT: &str = "http://127.0.0.1:45555/callback/x";
@@ -485,4 +542,15 @@ async fn a_trusted_session_reaches_the_broker_with_no_grant() {
     .await;
     assert_eq!(status, 401);
     host.shutdown().await;
+}
+
+/// An assistant's name in the sign-in approval refuses every character a paired
+/// assistant's label refuses (one list, extended by the endpoint).
+#[test]
+fn assistant_names_refuse_what_paired_labels_refuse() {
+    for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+        if datastratum_mcp_bridge::deceptive(c) {
+            assert!(datastratum_assistant_endpoint::deceptive(c), "{c:?}");
+        }
+    }
 }

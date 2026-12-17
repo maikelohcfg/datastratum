@@ -37,6 +37,7 @@ const FIRST_PORTS: usize = 8;
 const FAILED: &str = "Assistant sign-in could not start. Pairing with a code still works.";
 const IMPOSTOR: &str = "An assistant set up for this port may be talking to another program. Stop assistants that use DataStratum.";
 const NOT_DURABLE: &str = "Revoked for now, but DataStratum could not save the revocation. Keep DataStratum open until it is removed, or it may return after a restart.";
+const OFF_NOT_SAVED: &str = "Assistant sign-in is off, but DataStratum could not save that. It will turn on again when DataStratum next starts unless it can be saved. Turn it off again to retry.";
 const STORE_UNREADABLE: &str = "DataStratum could not read the saved assistant sign-ins, so none is trusted. Pairing with a code still works.";
 /// Refusal while the desktop has not connected trusted sessions to its database broker.
 const NOT_CONNECTED: &str = "broker_unavailable";
@@ -219,6 +220,9 @@ struct Inner {
     /// Revoked trust whose revocation could not be saved. Retried at every read while
     /// the endpoint is off; the endpoint does not start until each is saved.
     unsaved: BTreeSet<String>,
+    /// The operator turned the endpoint off but the setting could not be saved, so it
+    /// would start again at the next launch. Retried at every read while off.
+    off_unsaved: bool,
 }
 
 pub(crate) struct AssistantTrust {
@@ -251,6 +255,12 @@ fn read_settings(directory: &Path) -> Result<Option<Settings>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(FAILED.into()),
     }
+}
+/// Save the switch and port on a blocking thread, never on the async runtime.
+async fn save_settings(directory: PathBuf, settings: Settings) -> std::io::Result<()> {
+    blocking(move || write_settings(&directory, settings))
+        .await
+        .unwrap_or_else(|| Err(std::io::Error::other(FAILED)))
 }
 fn write_settings(directory: &Path, settings: Settings) -> std::io::Result<()> {
     private_dir(directory)?;
@@ -290,6 +300,7 @@ impl AssistantTrust {
                 message: None,
                 warning: None,
                 unsaved: BTreeSet::new(),
+                off_unsaved: false,
             }),
             outcomes: Arc::default(),
         }
@@ -401,7 +412,7 @@ impl AssistantTrust {
                     };
                     // The port is kept only once it is saved.
                     if inner.settings != Some(settings)
-                        && write_settings(&self.directory(), settings).is_err()
+                        && save_settings(self.directory(), settings).await.is_err()
                     {
                         running.stop().await;
                         inner.status = Status::Failed;
@@ -458,7 +469,7 @@ impl AssistantTrust {
                     && !s.enabled
                 {
                     let on = Settings { enabled: true, ..s };
-                    if write_settings(&self.directory(), on).is_err() {
+                    if save_settings(self.directory(), on).await.is_err() {
                         inner.status = Status::Failed;
                         inner.message = Some(FAILED.into());
                         return Self::endpoint_view(&inner);
@@ -486,14 +497,14 @@ impl AssistantTrust {
                     enabled: false,
                     ..s
                 };
-                // Failing to save only means the endpoint starts again at the next launch.
-                if write_settings(&self.directory(), off).is_ok() {
+                inner.off_unsaved = save_settings(self.directory(), off).await.is_err();
+                if !inner.off_unsaved {
                     inner.settings = Some(off);
                 }
             }
             inner.status = Status::Off;
             inner.message = None;
-            inner.warning = None;
+            inner.warning = inner.off_unsaved.then(|| OFF_NOT_SAVED.into());
         }
         Self::endpoint_view(&inner)
     }
@@ -510,6 +521,20 @@ impl AssistantTrust {
 
     pub async fn state(&self) -> McpAssistantsState {
         let mut inner = self.inner.lock().await;
+        if inner.off_unsaved
+            && inner.endpoint.is_none()
+            && let Some(s) = inner.settings
+        {
+            let off = Settings {
+                enabled: false,
+                ..s
+            };
+            if save_settings(self.directory(), off).await.is_ok() {
+                inner.off_unsaved = false;
+                inner.settings = Some(off);
+                inner.warning = None;
+            }
+        }
         let mut logins = Vec::new();
         let trusts = if let Some(running) = &inner.endpoint {
             logins = running
@@ -683,20 +708,16 @@ async fn revoke_blocking(store: Arc<TrustStore>, id: &str) -> Result<(), String>
         .unwrap_or_else(|_| Err(NOT_DURABLE.into()))
 }
 
-/// Revoke a stored family while the endpoint is off, in the endpoint's order: the
-/// journal entry with the revoked marker, then the removal. A failed removal is applied
-/// at the next start from the journal.
+/// Revoke a stored family while the endpoint is off. The journal entry alone makes
+/// the revocation durable and reads nothing first, so an unreadable record cannot
+/// block it. Then the removal; a failed one is applied from the journal at the next
+/// read or start.
 fn revoke_stored(store: &TrustStore, id: &str) -> Result<(), String> {
-    let records = store.load().map_err(|_| STORE_UNREADABLE.to_owned())?;
-    let Some(record) = records.into_iter().find(|r| r.id == id) else {
+    if id.len() != 32 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        // No stored family has such an ID.
         return Ok(());
-    };
-    store
-        .save(&FamilyRecord {
-            revoked: true,
-            ..record
-        })
-        .map_err(|_| NOT_DURABLE.to_owned())?;
+    }
+    store.mark_revoked(id).map_err(|_| NOT_DURABLE.to_owned())?;
     let _ = store.remove(id);
     Ok(())
 }

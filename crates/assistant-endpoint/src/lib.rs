@@ -18,6 +18,7 @@ pub use state::{
     AccessRecord, ApproveError, Clock, FamilyRecord, FamilyView, MemoryStore, PendingLogin,
     SessionView, Store, SystemClock, Trust,
 };
+pub use text::deceptive;
 
 use async_trait::async_trait;
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};

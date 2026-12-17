@@ -17,7 +17,7 @@ use wire::*;
 
 pub use assistant::*;
 pub use client::{Challenge, Client};
-pub use crypto::strong_key;
+pub use crypto::{deceptive, strong_key};
 pub use link::Link;
 pub use local::Endpoint;
 

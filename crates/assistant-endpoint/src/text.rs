@@ -170,16 +170,55 @@ pub(crate) fn loopback_redirect(uri: &str) -> Option<u16> {
     (path.is_empty() || path.starts_with('/')).then_some(port)
 }
 
-/// A bounded, printable label supplied by a client.
+/// Characters that let one name imitate another in the operator's view: the bridge's
+/// list for STDIO labels (`datastratum_mcp_bridge::deceptive`, kept equal or narrower
+/// by a desktop test), plus tag characters and variation selectors.
+pub fn deceptive(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// A bounded, printable label supplied by a client, with nothing that could make it
+/// look like another name.
 pub(crate) fn label(s: &str) -> Option<String> {
     let t = s.trim();
-    (!t.is_empty() && t.chars().count() <= 128 && !t.chars().any(char::is_control))
-        .then(|| t.to_owned())
+    (!t.is_empty()
+        && t.chars().count() <= 128
+        && !t.chars().any(|c| c.is_control() || deceptive(c)))
+    .then(|| t.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn labels_refuse_controls_and_lookalike_characters() {
+        assert_eq!(label("  Codex ").as_deref(), Some("Codex"));
+        for bad in [
+            "Co\u{202E}dex",
+            "Co\u{200B}dex",
+            "\u{FEFF}Codex",
+            "Codex\u{E0041}",
+            "Codex\u{FE0F}",
+            "Codex\u{E0100}",
+            "Co\u{0007}dex",
+            "",
+        ] {
+            assert!(label(bad).is_none(), "{bad:?}");
+        }
+    }
     #[test]
     fn base64url_and_pkce() {
         assert_eq!(base64url(b"f"), "Zg");
