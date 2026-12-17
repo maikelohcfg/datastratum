@@ -1,51 +1,120 @@
 name: Release draft
 
-# A maintainer pushes a version tag such as v0.1.0 or v0.1.0-preview.1. The
-# workflow builds every installer, writes checksums and SPDX inventories, and
-# creates a draft prerelease. It never publishes: a maintainer reviews the
-# draft and publishes it by hand. See RELEASING.md.
+# A maintainer starts this by hand: Actions › Release draft › Run workflow, on
+# the default branch, with the version already committed there. It builds every
+# installer from one commit, writes checksums and SPDX inventories, and creates
+# one draft release on that commit. It never publishes and never pushes a tag:
+# GitHub creates the tag when a maintainer publishes the draft. If any platform
+# fails, no release is created. See RELEASING.md and docs/release-setup.md.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version committed on the default branch, for example 0.1.0 (labelled versions are refused for now)
+        required: true
+        type: string
+      store_version:
+        description: Optional Microsoft Store package version, for example 1.1.0.0. Leave empty to skip the MSIX.
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
+# One release at a time. A second run waits instead of racing for the same tag.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  gates:
-    name: Check the tag and the licence bundle
+  prepare:
+    name: Check the request
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      msix: ${{ steps.store.outputs.msix }}
+      store_version: ${{ steps.store.outputs.store_version }}
     steps:
+      - name: Refuse any branch but the default branch
+        env:
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Start the release from $DEFAULT_BRANCH, not $REF."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Match the tag to the application version
+      # The inputs reach scripts only through the environment and are checked
+      # against a strict pattern before anything else uses them.
+      - name: Match the version to every version file
         id: version
         env:
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ inputs.version }}
+        # Labelled versions are refused until the packagers are tried with one.
+        run: python3 scripts/release/version.py check "$VERSION" --unlabelled --github-output "$GITHUB_OUTPUT"
+      - name: Refuse a tag or release that already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          version=$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["version"])')
-          case "$TAG" in
-            "v$version" | "v$version"-*) ;;
-            *) echo "::error::Tag $TAG does not name application version $version"; exit 1 ;;
-          esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # Read the lists first, so that an API failure stops the run instead
+          # of looking like "no such tag".
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then
+            echo "::error::Tag $TAG already exists."
+            exit 1
+          fi
+          # Drafts are listed only to tokens that can write; the draft job checks again.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$releases"; then
+            echo "::error::A release for $TAG already exists."
+            exit 1
+          fi
+      - name: Decide whether to build a Store package
+        id: store
+        env:
+          STORE_VERSION: ${{ inputs.store_version }}
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          if [ -z "$STORE_VERSION" ]; then
+            echo "::notice::No Store version was given, so no MSIX is built."
+            echo "msix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/release/msix.py store-version "$STORE_VERSION"
+          if [ -z "$IDENTITY_NAME" ] || [ -z "$PUBLISHER" ] || [ -z "$PUBLISHER_DISPLAY_NAME" ]; then
+            echo "::notice::MSIX_IDENTITY_NAME, MSIX_PUBLISHER or MSIX_PUBLISHER_DISPLAY_NAME is not set, so no MSIX is built."
+            echo "msix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Fail now, before any build, if the identity values are malformed.
+          python3 scripts/release/msix.py manifest --store-version "$STORE_VERSION" --identity-name "$IDENTITY_NAME" \
+            --publisher "$PUBLISHER" --publisher-display-name "$PUBLISHER_DISPLAY_NAME" --output "$RUNNER_TEMP/AppxManifest.xml"
+          {
+            echo "msix=true"
+            echo "store_version=$STORE_VERSION"
+          } >> "$GITHUB_OUTPUT"
       - name: Check the Rust licence bundle is current
         run: |
           cargo install --locked cargo-about@0.9.3 --features cli
           python3 scripts/release/licenses.py --check
 
   build:
-    name: Build on ${{ matrix.os }}
-    needs: gates
+    name: Build ${{ matrix.platform }}
+    needs: prepare
+    # Signing secrets, when configured, are environment secrets of "release",
+    # which only the default branch can use.
+    environment: release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -54,19 +123,24 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: ubuntu-24.04
-            bundles: deb,rpm
-          - os: macos-15
+          - platform: macos-arm64
+            os: macos-15
             bundles: app,dmg
-          - os: macos-15-intel
+          - platform: macos-x64
+            os: macos-15-intel
             bundles: app,dmg
-          - os: windows-2025
+          - platform: windows-x64
+            os: windows-2025
             bundles: nsis
+          - platform: linux-x64
+            os: ubuntu-24.04
+            bundles: deb,rpm
     steps:
+      # No caches in this workflow: a release must not reuse state another run wrote.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
           package-manager-cache: false
@@ -87,7 +161,7 @@ jobs:
           pnpm tauri info
 
       # Signing is optional. Each secret reaches only the step that uses it, and
-      # a step that finds no secret leaves the package unsigned.
+      # a platform without its secrets builds unsigned (macOS: ad hoc).
       - name: Prepare Windows code signing when configured
         id: windows-signing
         if: runner.os == 'Windows'
@@ -98,7 +172,6 @@ jobs:
           WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
         run: |
           if (-not $env:WINDOWS_CERTIFICATE -or -not $env:WINDOWS_CERTIFICATE_PASSWORD) {
-            "status=unsigned" >> $env:GITHUB_OUTPUT
             exit 0
           }
           $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
@@ -111,14 +184,13 @@ jobs:
           @{ bundle = @{ windows = @{ certificateThumbprint = $certificate.Thumbprint; digestAlgorithm = 'sha256'; timestampUrl = $timestamp } } } |
             ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 $config
           "config=$config" >> $env:GITHUB_OUTPUT
-          "status=signed" >> $env:GITHUB_OUTPUT
 
       - name: Build the installers
         shell: bash
         env:
           BUNDLES: ${{ matrix.bundles }}
           WINDOWS_SIGNING_CONFIG: ${{ steps.windows-signing.outputs.config }}
-          # Tauri signs and notarizes the macOS app when these are present.
+          # Tauri imports the certificate, signs and notarizes when these are present.
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
@@ -129,24 +201,72 @@ jobs:
           # Tauri treats a variable that is set but empty as configured, so
           # unset every incomplete group before building.
           status=unsigned
-          if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
-            status=signed
-            if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
-              status="signed and notarized"
+          extra=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -n "$APPLE_CERTIFICATE" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_SIGNING_IDENTITY" ]; then
+              status=signed
+              if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+                status=signed-notarized
+              else
+                unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              fi
             else
-              unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+              # Apple silicon refuses to open a downloaded app whose bundle is
+              # not signed at all ("damaged"). Sign the app, its companions and
+              # the DuckDB framework ad hoc. The hardened runtime is for
+              # notarization only and would make library validation reject an
+              # ad hoc framework, so leave it off here.
+              printf '%s' '{"bundle":{"macOS":{"signingIdentity":"-","hardenedRuntime":false}}}' > "$RUNNER_TEMP/macos-ad-hoc.json"
+              extra=(--config "$RUNNER_TEMP/macos-ad-hoc.json")
+              status=ad-hoc
             fi
           else
             unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
-          extra=()
           if [ -n "$WINDOWS_SIGNING_CONFIG" ]; then
             extra=(--config "$WINDOWS_SIGNING_CONFIG")
             status=signed
           fi
           pnpm tauri build --ci --bundles "$BUNDLES" "${extra[@]}" -- --locked
+          printf '%s\n' "$status" > "$RUNNER_TEMP/signing-status"
+
+      - name: Verify the macOS signature
+        if: runner.os == 'macOS'
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
           mkdir -p target/release-candidate
-          printf '%s\n' "$status" > "target/release-candidate/$RUNNER_OS-$RUNNER_ARCH.signing"
+          dmgs=(target/release/bundle/dmg/*.dmg)
+          python3 scripts/release/macos_signature.py "${dmgs[0]}" --expect "$(cat "$RUNNER_TEMP/signing-status")" \
+            --platform "$PLATFORM" --record "target/release-candidate/$PLATFORM.signing.json"
+      - name: Verify the Windows signature
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $status = (Get-Content (Join-Path $env:RUNNER_TEMP 'signing-status')).Trim()
+          if ($status -ne 'signed') { exit 0 }
+          # Check the installer and every executable it installs, including the
+          # CLI and the companion, on a throwaway install in the runner.
+          $installer = Get-Item target/release/bundle/nsis/*.exe
+          $destination = Join-Path $env:RUNNER_TEMP 'datastratum-signature-check'
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          $installed = 'datastratum-desktop.exe', 'datastratum.exe', 'datastratum-mcp.exe' | ForEach-Object { Get-Item (Join-Path $destination $_) }
+          foreach ($file in @($installer) + $installed) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name) is not validly signed: $($signature.StatusMessage)" }
+            "$($file.Name): $($signature.SignerCertificate.Subject)"
+          }
+      - name: Record the signing status
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p target/release-candidate
+          python3 -c 'import json, sys; print(json.dumps({"platform": sys.argv[1], "status": sys.argv[2]}))' \
+            "$PLATFORM" "$(cat "$RUNNER_TEMP/signing-status")" > "target/release-candidate/$PLATFORM.signing.json"
 
       - name: Check licence notices, write checksums and SPDX inventories
         shell: bash
@@ -170,7 +290,7 @@ jobs:
       - name: Retain the installers and their evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.os }}
+          name: release-${{ matrix.platform }}
           path: |
             target/release-candidate/*.deb
             target/release-candidate/*.rpm
@@ -178,75 +298,202 @@ jobs:
             target/release-candidate/*.exe
             target/release-candidate/*.sha256
             target/release-candidate/*.spdx.json
-            target/release-candidate/*.signing
+            target/release-candidate/*.signing.json
           if-no-files-found: error
           retention-days: 30
 
-  draft:
-    name: Create the draft prerelease
-    needs: [gates, build]
+  assemble:
+    name: Check every installer and write SHA256SUMS
+    needs: [prepare, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      actions: read   # download this run's artifacts
-      contents: write # create the draft release
+      contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Download this run's installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+      - name: Verify the installers and collect the release files
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh run download "$RUN_ID" --dir dist --pattern 'release-*'
-      - name: Verify every installer and write SHA256SUMS
-        run: |
-          mkdir release
-          # Each runner's files are in dist/<artifact>/. Refuse a name clash
-          # rather than let one runner's file replace another's.
-          while read -r file; do
-            test ! -e "release/${file##*/}" || { echo "::error::Duplicate file ${file##*/}"; exit 1; }
-            mv "$file" release/
-          done < <(find dist -type f)
-          cd release
-          shopt -s nullglob
-          sums=(*.sha256)
-          test "${#sums[@]}" -ge 5
-          sha256sum -c "${sums[@]}"
-          cat "${sums[@]}" | sort -k 2 > SHA256SUMS
-          for inventory in *.spdx.json; do jq -e '.spdxVersion == "SPDX-2.3"' "$inventory" > /dev/null; done
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 scripts/release/assemble.py collect --dist dist --output release --version "$VERSION"
+      - name: Retain the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: draft-release
+          path: |
+            release
+            release.signing.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Build provenance for every installer. GitHub offers attestations for public
+  # repositories (and private ones only on Enterprise Cloud), so a private
+  # repository skips this and the notes leave out the verify command.
+  attest:
+    name: Attest build provenance
+    needs: assemble
+    if: ${{ !github.event.repository.private }}
+    # In the environment, so only the default branch can attest as this repository.
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # sign the attestation with a short-lived Sigstore certificate
+      attestations: write # store the attestation with the repository
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft-release
+          path: draft
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: draft/release/SHA256SUMS
+
+  draft:
+    name: Create the draft release
+    needs: [prepare, assemble, attest]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && (needs.attest.result == 'success' || needs.attest.result == 'skipped') }}
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the draft release; nothing here publishes it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: draft-release
+          path: draft
       - name: Write the release notes
         env:
-          VERSION: ${{ needs.gates.outputs.version }}
-          SOURCE_REVISION: ${{ github.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ATTESTED: ${{ needs.attest.result == 'success' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          cd release
-          {
-            echo "DataStratum $VERSION is a technical preview for evaluation. It is not a stable release."
-            echo
-            echo "Built from \`$SOURCE_REVISION\` by the [release workflow](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
-            echo
-            echo "| Runner | Signing |"
-            echo "| --- | --- |"
-            for marker in *.signing; do echo "| ${marker%.signing} | $(cat "$marker") |"; done
-            echo
-            # Linux packages are never signed, so every preview carries the warning.
-            echo "> [!WARNING]"
-            echo "> **Unsigned technical preview.** Installers marked unsigned above are not code-signed, and the macOS application is not notarized by Apple unless the table says so. macOS Gatekeeper and Windows SmartScreen will warn that the publisher cannot be verified. Install only if you accept that risk. Before opening a download, compare its SHA-256 with \`SHA256SUMS\` from this release, and build from source if you need a verified chain from the code to the binary. This preview has no automatic updates. See [RELEASING.md](https://github.com/$GITHUB_REPOSITORY/blob/$SOURCE_REVISION/RELEASING.md) for what this build has and has not been verified on."
-            echo
-            echo "Each installer has a \`.sha256\` file and an SPDX 2.3 build inventory (\`.spdx.json\`). Licence texts for bundled third-party software are installed next to the application (\`THIRD-PARTY-RUST.txt\`, \`DuckDB-NOTICES.txt\`, \`third-party-licenses.md\`)."
-            echo
-            echo '```'
-            cat SHA256SUMS
-            echo '```'
-          } > ../notes.md
-          rm -f *.signing
-      - name: Create the draft prerelease
+          attested=()
+          if [ "$ATTESTED" = true ]; then attested=(--attested); fi
+          python3 scripts/release/assemble.py notes --release draft/release --version "$VERSION" --commit "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY" --run-url "$RUN_URL" "${attested[@]}" --output notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Create the draft release on the built commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.gates.outputs.version }}
-        # --draft keeps the release private to maintainers. Nothing in this
-        # workflow publishes it.
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          gh release create "$TAG" --draft --prerelease --verify-tag \
-            --title "DataStratum $VERSION technical preview" --notes-file notes.md release/*
+          # This token can see drafts, so repeat the check the prepare job made.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "$TAG" <<< "$releases" || grep -Fxq "refs/tags/$TAG" <<< "$tags"; then
+            echo "::error::A tag or release for $TAG already exists."
+            exit 1
+          fi
+          title="DataStratum $VERSION"
+          flags=(--draft --target "$GITHUB_SHA")
+          if [ "$PRERELEASE" = true ]; then
+            title="$title technical preview"
+            flags+=(--prerelease)
+          fi
+          # Remove a draft this run created but could not complete, so that an
+          # incomplete draft is never left to publish.
+          # gh refuses --slurp together with --jq, so the listing is read whole
+          # and filtered by assemble.py, which the release script tests cover.
+          discard() {
+            echo "::error::$1"
+            listing=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases") || exit 1
+            ids=$(python3 scripts/release/assemble.py drafts --tag "$TAG" <<< "$listing") || exit 1
+            for id in $ids; do
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || echo "::error::Could not delete draft $id."
+            done
+            exit 1
+          }
+          gh release create "$TAG" "${flags[@]}" --title "$title" --notes-file notes.md draft/release/* ||
+            discard "Creating the draft failed."
+          listing=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases") ||
+            discard "Listing the releases to check the draft failed."
+          python3 scripts/release/assemble.py uploaded --release draft/release --tag "$TAG" <<< "$listing" ||
+            discard "The draft's files differ from the verified release files."
+
+  # Untested. Repackages the Windows build as an MSIX for Microsoft Store
+  # submission. An unsigned MSIX cannot be installed directly and the Store
+  # signs it, so it is a workflow artifact, not a release asset. It does not
+  # block the draft.
+  msix:
+    name: Package for the Microsoft Store (untested)
+    needs: [prepare, build]
+    if: needs.prepare.outputs.msix == 'true'
+    environment: release
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Download the Windows installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-x64
+          path: windows
+      - name: Install the exact files the NSIS installer ships
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem windows -Filter *.exe)
+          if ($installer.Count -ne 1) { throw "Expected one installer, found $($installer.Count)" }
+          $expected = (Get-Content "$($installer[0].FullName).sha256").Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 $installer[0].FullName).Hash.ToLowerInvariant()
+          if ($expected -ne $actual) { throw "Installer checksum mismatch" }
+          $destination = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
+          $install = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          Get-ChildItem $destination | Format-Table Name, Length
+      - name: Generate the Store logos from the brand icon
+        shell: pwsh
+        run: pnpm tauri icon (Resolve-Path apps/desktop/src/brand/datastratum-icon.svg) --output (Join-Path $env:RUNNER_TEMP 'store-icons')
+      - name: Package the MSIX with makeappx
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          STORE_VERSION: ${{ needs.prepare.outputs.store_version }}
+          IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          New-Item -ItemType Directory store | Out-Null
+          python scripts/release/msix.py pack `
+            --installed (Join-Path $env:RUNNER_TEMP 'datastratum-nsis') `
+            --assets (Join-Path $env:RUNNER_TEMP 'store-icons') `
+            --version $env:VERSION --store-version $env:STORE_VERSION `
+            --identity-name $env:IDENTITY_NAME --publisher $env:PUBLISHER `
+            --publisher-display-name $env:PUBLISHER_DISPLAY_NAME `
+            --output "store/DataStratum_$($env:STORE_VERSION)_x64.msix"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain the Store package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microsoft-store-msix
+          path: store/
+          if-no-files-found: error
+          retention-days: 30
