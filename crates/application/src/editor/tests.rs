@@ -594,8 +594,8 @@ async fn closing_a_busy_editor_stops_the_batch_and_does_not_reuse_the_session() 
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
     let mut fixture = Fixture::new();
-    // A one-row RETURNING result spills to an unavailable directory after
-    // ReadyForQuery, so delivery fails after PostgreSQL confirms autocommit.
+    // A one-row RETURNING result spills to an unavailable directory, so its
+    // preview is lost although PostgreSQL confirms the autocommit.
     fixture.results = EditorResults(Arc::new(AsyncMutex::new(ResultStore::new(
         &fixture.directory.path().join("missing"),
         Limits {
@@ -610,14 +610,9 @@ async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
     let batch = completed.batch.unwrap();
     assert_eq!(batch.statements[2].state, EditorState::Completed);
     assert_eq!(batch.statements[2].affected_rows.as_deref(), Some("1"));
-    assert_eq!(batch.statements[2].retained_rows, None);
-    assert!(
-        batch.statements[2]
-            .message
-            .as_ref()
-            .unwrap()
-            .contains("final result page")
-    );
+    // The editor says that it kept none of the rows, and the batch goes on.
+    assert_eq!(batch.statements[2].retained_rows.as_deref(), Some("0"));
+    assert!(batch.statements[2].message.is_none());
     assert_eq!(
         (batch.statements[2].pages, batch.statements[2].rows.as_str()),
         (0, "1")
@@ -627,7 +622,7 @@ async fn delivery_loss_preserves_committed_effect_and_prior_page_information() {
         editor.page(id, 1, 0).await.unwrap().page.rows[0],
         [Value::Int64("7".into())]
     );
-    assert_eq!(batch.statements[3].state, EditorState::NotRun);
+    assert_eq!(batch.statements[3].state, EditorState::Completed);
     let (verify, _) = run(&editor, "SELECT n FROM ds_editor_spill;").await;
     assert_eq!(
         editor.page(verify, 0, 0).await.unwrap().page.rows[0],

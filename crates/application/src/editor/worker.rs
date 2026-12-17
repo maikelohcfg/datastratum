@@ -587,7 +587,7 @@ async fn receive_event(
             if preview.load(Ordering::Relaxed)
                 && let Err(error) = receive(shared, index, id, context, Event::Page(page)).await
             {
-                // A preview quota ends retention. The driver still waits for the
+                // A preview quota or storage error ends retention. The driver still waits for the
                 // server's terminal result within the existing execution deadline.
                 if export.is_none()
                     && !matches!(error, EditorError::RetentionQuota | EditorError::Storage)
