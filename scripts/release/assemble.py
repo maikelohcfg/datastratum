@@ -215,8 +215,12 @@ def drafts(tag, listing):
     pages = json.loads(listing)
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise AssemblyError("Unexpected releases listing")
-    return [r["id"] for page in pages for r in page
-            if isinstance(r, dict) and r.get("draft") and r.get("tag_name") == tag]
+    ids = [r.get("id") for page in pages for r in page
+           if isinstance(r, dict) and r.get("draft") and r.get("tag_name") == tag]
+    # The ids go into an API path, so only plain positive integers pass.
+    if not all(type(draft_id) is int and draft_id > 0 for draft_id in ids):
+        raise AssemblyError(f"Unexpected draft id in the releases listing: {ids!r}")
+    return ids
 
 
 def uploaded(release, tag, listing):

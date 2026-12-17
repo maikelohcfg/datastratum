@@ -157,6 +157,10 @@ test "$(listing twice | assemble drafts --tag v1.2.3 | tr '\n' ' ')" = '41 42 ' 
 test -z "$(listing | assemble drafts --tag v1.2.2)" || fail "a published release is not a draft"
 printf '{"id": 1}' > "$sandbox/listing.json"
 refuse assemble drafts --tag v1.2.3 < "$sandbox/listing.json"
+for bad_id in '"41"' '"41/../../x"' '41.5' 'true' '0' '-1' 'null'; do
+  printf '[[{"id": %s, "draft": true, "tag_name": "v1.2.3"}]]' "$bad_id" > "$sandbox/listing.json"
+  refuse assemble drafts --tag v1.2.3 < "$sandbox/listing.json"
+done
 # gh refuses --slurp together with --jq or --template before sending anything,
 # so no workflow may combine them.
 "$python" - "$root"/.github/workflows/*.yml <<'PY' || fail "a workflow combines gh --slurp with --jq or --template"
