@@ -212,7 +212,7 @@ export default function ExternalClientsWorkspace(props:Props) {
   const assistants = view ? assistantsFrom(view, props.inbox) : [];
   const forgetting_assistant = assistants.find(a=>a.key===forgetAssistant);
   function pauseAssistant(a:Assistant, paused:boolean) {
-    const ids = a.summaries.map(s=>s.clientId);
+    const ids = a.pauseTargets;
     void run(async()=>{
       for (const clientId of ids) await invoke<void>("mcp_client_pause",{clientId,paused});
       return mcpNative.state();

@@ -16,7 +16,7 @@ function pairingFixture() {
     sequence: 0,
     load() { if (sharing) Object.assign(f, JSON.parse(localStorage.getItem(shared) ?? "{}")); },
     save() { if (sharing) localStorage.setItem(shared, JSON.stringify({ pending: f.pending, ended: f.ended, clients: f.clients, activity: f.activity, calls: f.calls, sequence: f.sequence })); },
-    pending: [], ended: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
+    pending: [], ended: [], persistent: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
     request(id, label, extra = {}) {
       const existing = f.pending.find(p => p.id === id);
       if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
@@ -34,7 +34,7 @@ function pairingFixture() {
     },
     poll() { window.dispatchEvent(new Event("focus")); },
   };
-  const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: [], activity: f.activity, changeReceipts: [] });
+  const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: f.persistent.map(item => ({ ...item, paused: !!f.paused[item.clientId] })), activity: f.activity, changeReceipts: [] });
   const summary = c => ({ clientId: c.id, clientLabel: c.label, paused: !!f.paused[c.id], queryCount: 0, sessionAllowances: [], verificationKey: c.keyFingerprint,
     contextRequests: 0, catalog: null, access: f.access[c.id] ?? [], sets: [], sql: f.sql[c.id] ?? [], pendingSql: 0, requests: [] });
   f.load();
@@ -457,7 +457,7 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
       f.clients.push(
         { id: "codex-old", label: "Codex", keyFingerprint: "d".repeat(58) + "old001", clientKeyFingerprint: verified, connected: false, status: "disconnected", grant: null },
         { id: "codex-now", label: "Codex", keyFingerprint: "d".repeat(58) + "now002", clientKeyFingerprint: verified, connected: true, status: "paired", grant: null },
-        { id: "claude", label: "Claude Code", keyFingerprint: "e".repeat(58) + "cla003", clientKeyFingerprint: null, connected: false, status: "disconnected", grant: null },
+        { id: "claude", label: "Claude Code", keyFingerprint: "e".repeat(58) + "cla003", clientKeyFingerprint: "b".repeat(64), connected: false, status: "disconnected", grant: null },
       );
       f.access["codex-now"] = [{ id: "grant-sales", clientId: "codex-now", sqlGrantId: "sql-sales", expiresAt, operations: ["list_objects", "execute_read_query"],
         scope: { connectionName: "Warehouse", database: "sales", engine: "postgresql", environment: "development", role: "reader" },
@@ -465,7 +465,13 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
       f.sql["codex-now"] = [{ id: "sql-sales", clientId: "codex-now", expiresAt, status: "active", automaticRelease: false }];
       // Activity lines as the host writes them, with id prefixes only.
       const at = new Date(Date.now() - 120000).toISOString();
-      f.activity.push(at + " · Client codex-no · Pairing confirmed",
+      // Claude Code keeps access remembered until revoked while it is offline.
+      f.persistent.push({ id: "remember-claude", clientId: "claude", connectionName: "Warehouse", database: "sales", engine: "postgresql",
+        environment: "development", active: false, paused: false, databases: [], future: false });
+      f.activity.push("Retention removed 12 earlier activity row(s) and 3 SQL journal row(s), older than 30 days or beyond 4 MiB. Grant summaries keep their totals.",
+        "Summary · Grant grant-sa · Client codex-no · 4 disclosure(s) · 1200 row(s) · 52428 bytes · first 2026-12-01T09:00:00.000Z · last 2026-12-16T18:30:00.000Z",
+        "Summary · Grant 0ldgrant · Client gone0000 · 1 disclosure(s) · 1 row(s) · 64 bytes · first 2026-11-20T09:00:00.000Z · last 2026-11-20T09:05:00.000Z",
+        at + " · Client codex-no · Pairing confirmed",
         at + " · Client codex-no · Reviewed catalog discovery approved · Grant grant-sa · Profile warehous r1 · 3 column(s)",
         "registration revoked");
       f.request("p1", "Cursor");
@@ -484,15 +490,29 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await fact("Result sharing", "Held for your review");
     const claude = page.getByRole("article", { name: "Claude Code" });
     await claude.getByText("Offline · No active sessions").waitFor();
-    assert.equal(await claude.getByRole("button", { name: "Pause access" }).count(), 0, "an offline assistant has nothing to pause");
+    // Remembered access can be paused while the assistant is offline.
+    await claude.getByRole("button", { name: "Pause access" }).click();
+    await claude.getByRole("button", { name: "Resume access" }).waitFor();
+    await claude.getByText("Paused", { exact: true }).waitFor();
+    await claude.getByRole("button", { name: "Resume access" }).click();
+    await claude.getByRole("button", { name: "Pause access" }).waitFor();
+    assert.deepEqual((await calls(p, "mcp_client_pause")).map(c => [c.clientId, c.paused]), [["claude", true], ["claude", false]]);
+    await p.evaluate(() => { window.pairFixture.calls = []; });
     await page.getByRole("region", { name: "Approvals inbox" }).getByText("Cursor").waitFor();
     // Recent activity names the assistant, the database and the time.
-    const events = page.locator(".ai-events > li");
+    const events = page.locator("ol.ai-events > li");
     assert.equal(await events.count(), 3);
     assert.equal(await events.nth(0).innerText(), "registration revoked", "a line in another form is shown as it is");
     assert.match(await events.nth(1).innerText(), /^Reviewed catalog discovery approved\s+.*\d{1,2}:\d{2}.*\nCodex · Warehouse \/ sales · 3 columns$/);
     assert.match(await events.nth(2).innerText(), /^Pairing confirmed\s+.*\d{1,2}:\d{2}.*\nCodex$/);
     assert(await events.nth(2).locator("time[datetime]").count() === 1);
+    // Totals and retention read without internal names.
+    const totals = page.getByRole("list", { name: "What each assistant received" }).getByRole("listitem");
+    assert.equal(await totals.count(), 2);
+    assert.match(await totals.nth(0).innerText(), /^Codex\s+Dec 1 to Dec 16\nWarehouse \/ sales · Shared 4 times · 1,200 rows · 51\.2 KB$/);
+    assert.match(await totals.nth(1).innerText(), /^An assistant that is no longer listed\s+Nov 20\nAccess that has ended · Shared 1 time · 1 row · 64 bytes$/);
+    await page.getByText("History older than 30 days, or beyond 4 MiB, was removed: 12 events and 3 SQL result records. The totals above still include them.", { exact: true }).waitFor();
+    assert.equal(await page.locator(".ai-integrations").getByText(/Retention removed|Summary ·|disclosure\(s\)|journal/).count(), 0);
 
     const sessions = codex.getByRole("list", { name: "Sessions" });
     assert(await sessions.isHidden());
@@ -524,6 +544,8 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await forget.getByRole("button", { name: "Forget assistant" }).click();
     await page.getByRole("status").getByText("Codex was forgotten. Its sessions and grants ended. It must ask and pair again to connect.").waitFor();
     assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-now" }]);
+    await codex.getByText("Offline · No active sessions").waitFor();
+    assert.equal(await codex.getByRole("button", { name: "Pause access" }).count(), 0, "with no session and nothing remembered there is nothing to pause");
     await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
 
     await page.getByRole("button", { name: "Claude Code · Manage permissions" }).click();
@@ -544,6 +566,6 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1 && document.documentElement.scrollHeight <= window.innerHeight + 1));
     const content = await p.locator(".mcp-scroll").boundingBox();
     assert(content.y + content.height <= box.y + 1, "the notice must not cover AI integrations");
-    console.log("Assistant dashboard passed · assistants first, no trust until it exists, sessions, grants, pause, forget and 760 by 500.");
+    console.log("Assistant dashboard passed · assistants first, no trust until it exists, sessions, grants, pause online and remembered offline, activity totals, forget and 760 by 500.");
   } finally { await p.close(); }
 }

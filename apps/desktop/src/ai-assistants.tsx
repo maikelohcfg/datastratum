@@ -20,6 +20,9 @@ export type Assistant = {
   primary: McpClient;
   verified: boolean;
   paused: boolean;
+  // Clients that Pause applies to: each live session, and each remembered
+  // assistant, which the host can pause while it is disconnected.
+  pauseTargets: string[];
   grants: McpAccessGrant[];
   persistent: McpPersistentAccess[];
   databases: string[];
@@ -58,14 +61,18 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
       permissions.add("Table metadata");
       databases.add(text(client.grant.connectionName) + " / " + text(client.grant.database));
     }
+    const remembered = (state.persistent ?? []).filter(item => ids.has(item.clientId));
+    const pauseState = new Map(summaries.map(s => [s.clientId, s.paused]));
+    for (const item of remembered) if (!pauseState.has(item.clientId)) pauseState.set(item.clientId, item.paused);
     const times = summaries.map(s => (s as { lastActivityAt?: unknown }).lastActivityAt)
       .filter((t): t is string => typeof t === "string" && Number.isFinite(Date.parse(t))).sort();
     return {
       key, registrations, sessions, summaries, grants, label: registrations[registrations.length - 1].label,
       primary: sessions[sessions.length - 1] ?? registrations[registrations.length - 1],
       verified: registrations.some(c => !!c.clientKeyFingerprint),
-      paused: !!summaries.length && summaries.every(s => s.paused),
-      persistent: (state.persistent ?? []).filter(item => ids.has(item.clientId)),
+      paused: pauseState.size > 0 && [...pauseState.values()].every(Boolean),
+      pauseTargets: [...pauseState.keys()],
+      persistent: remembered,
       databases: [...databases], permissions: [...permissions],
       sharing: !sharing.size ? "No SQL results" : sharing.size > 1 ? "Depends on the database"
         : sharing.has(true) ? "Sent automatically within limits" : "Held for your review",
@@ -105,7 +112,7 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
     <div className="ai-buttons">
       <button type="button" className="mcp-primary" disabled={busy} aria-label={`${a.label} · Manage permissions`} onClick={() => manage(a.primary.id)}>Manage permissions</button>
       <button type="button" disabled={busy} aria-expanded={showSessions} aria-controls={list} onClick={() => setShowSessions(v => !v)}>View sessions</button>
-      {a.summaries.length > 0 && <button type="button" disabled={busy} onClick={() => pause(a, !a.paused)}>{a.paused ? "Resume access" : "Pause access"}</button>}
+      {a.pauseTargets.length > 0 && <button type="button" disabled={busy} onClick={() => pause(a, !a.paused)}>{a.paused ? "Resume access" : "Pause access"}</button>}
       {forgettable(a) && <button type="button" disabled={busy} onClick={() => forget(a)}>Forget assistant…</button>}
     </div>
     <ul className="ai-assistant-sessions" id={list} hidden={!showSessions} aria-label="Sessions">
@@ -119,34 +126,62 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget }: {
 
 // The host records each event as one line:
 // "<UTC time> · Client <id prefix> · <what happened>[ · Grant <id prefix> · …]".
-// Name the assistant and the database it concerns, and show when. A line in
-// another form is shown as it is.
+// Before them it may report what retention removed and a total for each
+// grant. Name the assistant and the database, show when, and say the rest in
+// plain words. A line in another form is shown as it is.
 const eventLine = /^(\S+) · Client (\S+) · (.+?)(?: · (.*))?$/;
+const retentionLine = /^Retention removed (\d+) earlier activity row\(s\) and (\d+) SQL journal row\(s\), older than (\d+) days or beyond (.+?)\./;
+const totalLine = /^Summary · Grant (\S+) · Client (\S+) · (\d+) disclosure\(s\) · (\d+) row\(s\) · (\d+) bytes · first (\S+) · last (\S+)$/;
 type ActivityEntry = { what: string; who?: string; where?: string; details: string[]; at?: string; raw?: string };
+type ActivityTotal = { who: string; where: string; shares: number; rows: number; bytes: number; first?: string; last?: string };
+type Retention = { events: number; sql: number; days: number; limit: string };
 
-export function activityEntries(state: McpClientsState, inbox?: McpInbox): ActivityEntry[] {
+const count = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+function size(bytes: number) {
+  if (bytes < 1024) return count(bytes, "byte", "bytes");
+  const [value, unit] = bytes < 1024 * 1024 ? [bytes / 1024, "KB"] : [bytes / 1024 / 1024, "MB"];
+  return `${value.toLocaleString([], { maximumFractionDigits: 1 })} ${unit}`;
+}
+const validTime = (t: string) => Number.isFinite(Date.parse(t)) ? t : undefined;
+
+export function activityFrom(state: McpClientsState, inbox?: McpInbox) {
   const labels = new Map<string, string>();
   for (const c of state.clients) labels.set(c.id, c.label);
   for (const s of inbox?.clients ?? []) labels.set(s.clientId, s.clientLabel);
   const grants = (inbox?.clients ?? []).flatMap(s => s.access);
   const unique = <T,>(items: T[]) => items.length === 1 ? items[0] : undefined;
-  return state.activity.map(line => {
+  const who = (client: string) => {
+    const label = unique([...labels].filter(([id]) => id.startsWith(client)).map(([, label]) => label));
+    return label ? text(label) : "An assistant that is no longer listed";
+  };
+  const where = (grantId: string) => {
+    const grant = unique(grants.filter(g => g.id.startsWith(grantId)));
+    return grant ? text(grant.scope.connectionName) + " / " + text(grant.scope.database) : undefined;
+  };
+  let retention: Retention | undefined;
+  const totals: ActivityTotal[] = [], entries: ActivityEntry[] = [];
+  for (const line of state.activity) {
+    const kept = retentionLine.exec(line);
+    if (kept) { retention = { events: +kept[1], sql: +kept[2], days: +kept[3], limit: kept[4] }; continue; }
+    const total = totalLine.exec(line);
+    if (total) {
+      totals.push({ who: who(total[2]), where: where(total[1]) ?? "Access that has ended", shares: +total[3], rows: +total[4], bytes: +total[5],
+        first: validTime(total[6]), last: validTime(total[7]) });
+      continue;
+    }
     const m = eventLine.exec(line);
-    if (!m) return { what: text(line), details: [], raw: line };
+    if (!m) { entries.push({ what: text(line), details: [], raw: line }); continue; }
     const [, time, client, what, rest = ""] = m;
-    const who = unique([...labels].filter(([id]) => id.startsWith(client)).map(([, label]) => label));
     const parts = rest ? rest.split(" · ") : [];
     const grantId = parts.find(p => p.startsWith("Grant "))?.slice(6);
-    const grant = grantId ? unique(grants.filter(g => g.id.startsWith(grantId))) : undefined;
-    const details = parts.filter(p => /^\d+ (column\(s\)|row\(s\)|bytes)$/.test(p))
-      .map(p => p.replace("column(s)", Number.parseInt(p) === 1 ? "column" : "columns").replace("row(s)", Number.parseInt(p) === 1 ? "row" : "rows"));
-    return {
-      what: text(what), details,
-      who: who ? text(who) : "Client " + text(client),
-      where: grant ? text(grant.scope.connectionName) + " / " + text(grant.scope.database) : undefined,
-      at: Number.isFinite(Date.parse(time)) ? time : undefined,
-    };
-  });
+    const details = parts.flatMap(p => {
+      const n = /^(\d+) (column\(s\)|row\(s\)|bytes)$/.exec(p);
+      if (!n) return [];
+      return [n[2] === "bytes" ? size(+n[1]) : n[2] === "row(s)" ? count(+n[1], "row", "rows") : count(+n[1], "column", "columns")];
+    });
+    entries.push({ what: text(what), details, who: who(client), where: grantId ? where(grantId) : undefined, at: validTime(time) });
+  }
+  return { retention, totals, entries };
 }
 
 function when(at: string) {
@@ -154,10 +189,15 @@ function when(at: string) {
   return today ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
     : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
+function span(first?: string, last?: string) {
+  const day = (t: string) => new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+  if (!first || !last) return first ? "Since " + day(first) : last ? "Until " + day(last) : "";
+  return day(first) === day(last) ? day(last) : `${day(first)} to ${day(last)}`;
+}
 
 export function RecentActivity({ state, inbox }: { state: McpClientsState; inbox?: McpInbox }) {
   const [all, setAll] = useState(false);
-  const entries = activityEntries(state, inbox);
+  const { retention, totals, entries } = activityFrom(state, inbox);
   const shown = (all ? entries : entries.slice(-5)).reverse();
   return <section className="mcp-card"><header><h2>Recent activity</h2></header><div className="mcp-section">
     {entries.length ? <ol className="ai-events">{shown.map((e, i) => <li key={i}>
@@ -167,6 +207,16 @@ export function RecentActivity({ state, inbox }: { state: McpClientsState; inbox
       </>}
     </li>)}</ol> : <p>No activity recorded yet.</p>}
     {entries.length > 5 && <button type="button" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show latest five" : "Show all activity (" + entries.length + ")"}</button>}
+    {totals.length > 0 && <>
+      <h3 className="ai-events-title">What each assistant received</h3>
+      <ul className="ai-events" aria-label="What each assistant received">{totals.map((t, i) => <li key={i}>
+        <span className="ai-event-head"><strong><bdi>{t.who}</bdi></strong><span>{span(t.first, t.last)}</span></span>
+        <small><bdi>{t.where}</bdi> · Shared {count(t.shares, "time", "times")} · {count(t.rows, "row", "rows")} · {size(t.bytes)}</small>
+      </li>)}</ul>
+    </>}
+    {retention && <p className="ai-events-note">History older than {retention.days} days, or beyond {retention.limit}, was removed:{" "}
+      {count(retention.events, "event", "events")} and {count(retention.sql, "SQL result record", "SQL result records")}.
+      {totals.length > 0 ? " The totals above still include them." : ""}</p>}
   </div></section>;
 }
 
