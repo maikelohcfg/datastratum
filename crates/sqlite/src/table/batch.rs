@@ -89,7 +89,10 @@ impl Change {
     }
 
     fn matches_result(&self, row: &[Value]) -> bool {
-        self.fields.iter().all(|(i, value)| row[*i] == *value)
+        let columns = &self.owner.shape.columns;
+        self.fields
+            .iter()
+            .all(|(i, value)| row[*i] == applied(&columns[*i], value))
             && self.original.as_ref().is_none_or(|before| {
                 before.iter().zip(row).enumerate().all(|(i, (old, new))| {
                     old == new || self.fields.iter().any(|(field, _)| i == *field)
@@ -122,6 +125,59 @@ fn affinity(ty: &str) -> &'static str {
     }
 }
 
+/// The value SQLite stores for `value` after the column's affinity. NUMERIC and
+/// INTEGER affinity keep a REAL that is exactly a 64-bit integer as INTEGER.
+fn applied(column: &Column, value: &Value) -> Value {
+    let ty = column.declared_type.to_ascii_uppercase();
+    let integer_affinity = ty.contains("INT")
+        || !(ty.is_empty()
+            || ["CHAR", "CLOB", "TEXT", "BLOB", "REAL", "FLOA", "DOUB"]
+                .iter()
+                .any(|name| ty.contains(name)));
+    if let Value::Float(text) = value
+        && integer_affinity
+        && let Ok(n) = text.parse::<f64>()
+        && n.fract() == 0.0
+        && n > -9_223_372_036_854_775_808.0
+        && n < 9_223_372_036_854_775_808.0
+    {
+        return Value::Int64((n as i64).to_string());
+    }
+    value.clone()
+}
+
+/// Sign, significant digits and decimal point position of a decimal literal.
+fn decimal(text: &str) -> Option<(bool, String, i64)> {
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(at) => (&text[..at], text[at + 1..].parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    let point = i64::try_from(whole.len()).ok()?
+        - i64::try_from(digits.len() - significant.len()).ok()?
+        + exponent;
+    let significant = significant.trim_end_matches('0');
+    Some(if significant.is_empty() {
+        (false, String::new(), 0)
+    } else {
+        (negative, significant.into(), point)
+    })
+}
+
 fn input(column: &Column, original: Option<&Value>, raw: Option<&str>) -> Result<Value> {
     let Some(raw) = raw else {
         return column
@@ -132,8 +188,11 @@ fn input(column: &Column, original: Option<&Value>, raw: Option<&str>) -> Result
     if raw.len() > 8192 {
         return Err(Failure::Limit.into());
     }
+    let declared = affinity(&column.declared_type);
     let storage = match original {
-        Some(Value::Int64(_)) if affinity(&column.declared_type) == "BOOLEAN" => "BOOLEAN",
+        Some(Value::Int64(_)) if declared == "BOOLEAN" => "BOOLEAN",
+        Some(Value::Int64(_)) if declared == "NUMERIC" => "NUMERIC",
+        Some(Value::Float(_)) if matches!(declared, "INTEGER" | "NUMERIC") => "NUMERIC",
         Some(Value::Int64(_)) => "INTEGER",
         Some(Value::Float(_)) => "REAL",
         Some(Value::Text(_)) => "TEXT",
@@ -143,14 +202,25 @@ fn input(column: &Column, original: Option<&Value>, raw: Option<&str>) -> Result
     };
     let invalid = || Error::from(Failure::Invalid);
     let real = || {
-        raw.parse::<f64>()
+        let n = raw
+            .parse::<f64>()
             .ok()
             .filter(|n| n.is_finite())
-            .map(|n| Value::Float(n.to_string()))
-            .ok_or_else(invalid)
+            .ok_or_else(|| Error::invalid_value("Enter a number for this column."))?;
+        let text = n.to_string();
+        if decimal(raw) != decimal(&text) {
+            return Err(Error::invalid_value(
+                "SQLite REAL cannot store this number exactly. Enter fewer significant digits.",
+            ));
+        }
+        Ok(Value::Float(text))
     };
     Ok(match storage {
-        "INTEGER" => Value::Int64(raw.parse::<i64>().map_err(|_| invalid())?.to_string()),
+        "INTEGER" => Value::Int64(
+            raw.parse::<i64>()
+                .map_err(|_| Error::invalid_value("Enter a whole number for this INTEGER value."))?
+                .to_string(),
+        ),
         "BOOLEAN" => Value::Int64(match raw {
             "true" | "1" => "1".into(),
             "false" | "0" => "0".into(),
@@ -228,7 +298,10 @@ impl Page {
                 original.as_ref().map(|row| &row[index]),
                 field.value.as_deref(),
             )?;
-            if original.as_ref().is_none_or(|row| row[index] != value) {
+            if original
+                .as_ref()
+                .is_none_or(|row| row[index] != applied(column, &value))
+            {
                 parsed.push((index, value));
             }
         }

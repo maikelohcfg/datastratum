@@ -671,6 +671,9 @@ impl Write {
             {
                 return Err(Kind::Invalid.into());
             }
+            if !offsets_stated(&statement.columns, row) {
+                return Err(Kind::Invalid.into());
+            }
             for value in row {
                 size += 16
                     + match value {
@@ -828,13 +831,114 @@ fn equal(left: &Value, right: &Value) -> bool {
             };
             canonical(a) == canonical(b)
         }
+        (Value::Temporal(a), Value::Temporal(b)) => temporal(a) == temporal(b),
         _ => false,
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+/// Where the clock starts, for finding an offset after it.
+fn clock(text: &str) -> Option<usize> {
+    text.find(':')
+}
+
+/// One spelling for a temporal value: `T` between date and time, no trailing
+/// fraction zeros, `Z` for a zero UTC offset and no trailing zero offset parts.
+fn temporal(text: &str) -> String {
+    let mut text = match text.split_once(' ') {
+        Some((day, time)) if time.starts_with(|c: char| c.is_ascii_digit()) => {
+            format!("{day}T{time}")
+        }
+        _ => text.to_owned(),
+    };
+    if let Some(start) = clock(&text)
+        && let Some(at) = text[start..].find(['+', '-', 'Z']).map(|i| start + i)
+    {
+        let parts = text[at + 1..].split(':').collect::<Vec<_>>();
+        let zero = |part: &str| !part.is_empty() && part.bytes().all(|b| b == b'0');
+        if text[at..].starts_with('Z') || parts.iter().all(|part| zero(part)) {
+            text.replace_range(at.., "Z");
+        } else {
+            let kept = parts.len()
+                - parts
+                    .iter()
+                    .skip(1)
+                    .rev()
+                    .take_while(|part| zero(part))
+                    .count();
+            let offset = format!("{}{}", &text[at..=at], parts[..kept].join(":"));
+            text.replace_range(at.., &offset);
+        }
+    }
+    if let Some(dot) = text.find('.') {
+        let end = text[dot + 1..]
+            .find(|c: char| !c.is_ascii_digit())
+            .map_or(text.len(), |i| dot + 1 + i);
+        let kept = text[dot + 1..end].trim_end_matches('0').len();
+        let cut = if kept == 0 { dot } else { dot + 1 + kept };
+        text.replace_range(cut..end, "");
+    }
+    text
+}
+
+/// A TIMESTAMPTZ written from text without an offset would take the host's
+/// time zone. Transfers only write instants that state their offset.
+fn states_offset(text: &str) -> bool {
+    matches!(text, "infinity" | "-infinity")
+        || clock(text).is_some_and(|start| text[start..].contains(['+', '-', 'Z']))
+}
+
+fn offsets_stated(columns: &[super::Column], row: &[Value]) -> bool {
+    columns.iter().zip(row).all(|(column, value)| match value {
+        Value::Temporal(text) if column.native_type == "TIMESTAMP WITH TIME ZONE" => {
+            states_offset(text)
+        }
+        _ => true,
+    })
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    /// On macOS the DuckDB writer changes the process working directory to
+    /// open its file and requires a private file, directory and WAL. The app
+    /// runs it in its own process with a private umask, so a writer test runs
+    /// alone in a child process the same way. A test that sets the host time
+    /// zone also runs in a child process. Returns whether the caller should run
+    /// the test body.
+    fn writer_process(test: &str, database: &std::path::Path, zone: Option<&str>) -> bool {
+        if cfg!(not(target_os = "macos")) && zone.is_none() {
+            return true;
+        }
+        use std::{fs, os::unix::fs::PermissionsExt};
+        fs::set_permissions(database, fs::Permissions::from_mode(0o600)).unwrap();
+        let directory = database.parent().unwrap();
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+        if std::env::var_os("DS_DUCK_WRITER_TEST").is_some() {
+            // As in the app's writer process, the adjacent WAL is created private.
+            unsafe { libc::umask(0o077) };
+            return true;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                &format!("movement::tests::{test}"),
+                "--test-threads=1",
+            ])
+            .env("DS_DUCK_WRITER_TEST", "1");
+        if let Some(zone) = zone {
+            child.env("TZ", zone);
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
 
     #[test]
     fn duckdb_transfer_reports_native_cell_and_encoded_row_limits() {
@@ -890,6 +994,13 @@ mod tests {
         engine.execute("CREATE TABLE binary_codes(code VARCHAR, id UUID, note VARCHAR, PRIMARY KEY(code,id));
                         CREATE TABLE collated_codes(code VARCHAR COLLATE NOCASE PRIMARY KEY);").unwrap();
         drop(engine);
+        if !writer_process(
+            "duckdb_movement_accepts_binary_text_with_uuid_and_rejects_declared_key_collation",
+            &database,
+            None,
+        ) {
+            return;
+        }
         let selected = Selection::capture(
             &database,
             &fixture.path().join("private"),
@@ -950,6 +1061,13 @@ mod tests {
         engine.execute("CREATE TABLE sample(id BIGINT PRIMARY KEY, amount DECIMAL(24,6), note VARCHAR, payload BLOB);
                         CREATE INDEX sample_note ON sample(note);").unwrap();
         drop(engine);
+        if !writer_process(
+            "duckdb_movement_copies_parquet_into_a_pinned_table_and_verifies_from_a_fresh_handle",
+            &database,
+            None,
+        ) {
+            return;
+        }
         let engine = Engine::open(None).unwrap();
         engine.execute("LOAD parquet").unwrap();
         engine
@@ -1052,5 +1170,228 @@ mod tests {
             readback.movement_schema(&migrated).unwrap().indexes[0].name,
             "copied_note"
         );
+    }
+
+    #[test]
+    fn duckdb_movement_reads_timestamptz_in_utc_whatever_the_host_zone() {
+        let fixture = tempfile::tempdir().unwrap();
+        let database = fixture.path().join("instants.duckdb");
+        let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+        engine
+            .execute(
+                "CREATE TABLE instants(id BIGINT PRIMARY KEY, instant TIMESTAMPTZ);
+                 INSERT INTO instants VALUES (1, '1850-01-01 12:00:00.25Z'),
+                   (2, '2024-07-01 12:00:00-05:00'), (3, 'infinity');",
+            )
+            .unwrap();
+        drop(engine);
+        // A historical offset of this zone is not a whole number of minutes.
+        if !writer_process(
+            "duckdb_movement_reads_timestamptz_in_utc_whatever_the_host_zone",
+            &database,
+            Some("America/Cancun"),
+        ) {
+            return;
+        }
+        let zone = Engine::open(None)
+            .unwrap()
+            .strings("SELECT current_setting('TimeZone')::VARCHAR", 1, 1, 128)
+            .unwrap()
+            .0;
+        assert_eq!(zone, [[Some("America/Cancun".to_owned())]]);
+        let source = Selection::capture(
+            &database,
+            &fixture.path().join("private"),
+            SourceKind::Database,
+        )
+        .unwrap()
+        .open()
+        .unwrap();
+        let relation = source
+            .movement_inspect(&DiagramObjectRef::new("main", "instants"))
+            .unwrap()
+            .unwrap();
+        let mut read = Vec::new();
+        source
+            .movement_stream(&relation, |row| {
+                read.push(row[1].clone());
+                Ok(())
+            })
+            .unwrap();
+        let temporal = |text: &str| Value::Temporal(text.into());
+        assert_eq!(
+            read,
+            [
+                temporal("1850-01-01 12:00:00.25Z"),
+                temporal("2024-07-01 17:00:00Z"),
+                temporal("infinity"),
+            ]
+        );
+        let observed = source
+            .movement_observe(
+                &relation,
+                &["id".into(), "instant".into()],
+                &[vec![Value::Int64("1".into())]],
+            )
+            .unwrap();
+        assert_eq!(
+            observed,
+            [Some(vec![Value::Int64("1".into()), read[0].clone()])]
+        );
+    }
+
+    #[test]
+    fn temporal_text_compares_by_value() {
+        for (left, right) in [
+            ("2024-01-01T12:00:00.000000", "2024-01-01 12:00:00"),
+            ("2024-01-01T12:00:00.250000Z", "2024-01-01 12:00:00.25+00"),
+            ("2024-01-01T12:00:00+00:00", "2024-01-01 12:00:00Z"),
+            ("12:00:00.000000", "12:00:00"),
+            ("12:00:00+02:00", "12:00:00+02"),
+            ("12:00:00+05:30", "12:00:00+05:30"),
+            ("infinity", "infinity"),
+        ] {
+            assert!(
+                equal(
+                    &Value::Temporal(left.into()),
+                    &Value::Temporal(right.into())
+                ),
+                "{left} {right}"
+            );
+        }
+        for (left, right) in [
+            ("2024-01-01T12:00:00.000001", "2024-01-01 12:00:00"),
+            ("2024-01-01T12:00:00Z", "2024-01-01 12:00:00"),
+            ("2024-01-01T12:00:00Z", "2024-01-01 07:00:00-05"),
+            ("12:00:00+02", "12:00:00+05:30"),
+            ("2024-01-01", "2024-01-02"),
+        ] {
+            assert!(
+                !equal(
+                    &Value::Temporal(left.into()),
+                    &Value::Temporal(right.into())
+                ),
+                "{left} {right}"
+            );
+        }
+        assert!(states_offset("2024-01-01T12:00:00Z"));
+        assert!(states_offset("2024-01-01 12:00:00-05:00"));
+        assert!(states_offset("infinity"));
+        assert!(!states_offset("2024-01-01T12:00:00"));
+        assert!(!states_offset("2024-01-01"));
+    }
+
+    #[test]
+    fn duckdb_movement_writes_and_reads_postgres_temporal_text_in_utc() {
+        let fixture = tempfile::tempdir().unwrap();
+        let database = fixture.path().join("temporal.duckdb");
+        let engine = Engine::open_mode(Some(database.to_str().unwrap()), true).unwrap();
+        engine
+            .execute(
+                "CREATE TABLE moments(id BIGINT PRIMARY KEY, local_at TIMESTAMP, instant TIMESTAMPTZ, clock TIME, day DATE)",
+            )
+            .unwrap();
+        drop(engine);
+        // A historical offset of this zone is not a whole number of minutes.
+        if !writer_process(
+            "duckdb_movement_writes_and_reads_postgres_temporal_text_in_utc",
+            &database,
+            Some("America/Cancun"),
+        ) {
+            return;
+        }
+        let zone = Engine::open(None)
+            .unwrap()
+            .strings("SELECT current_setting('TimeZone')::VARCHAR", 1, 1, 128)
+            .unwrap()
+            .0;
+        assert_eq!(zone, [[Some("America/Cancun".to_owned())]]);
+        let selected = Selection::capture(
+            &database,
+            &fixture.path().join("private"),
+            SourceKind::Database,
+        )
+        .unwrap();
+        let reader = selected.open().unwrap();
+        let relation = reader
+            .movement_inspect(&DiagramObjectRef::new("main", "moments"))
+            .unwrap()
+            .unwrap();
+        reader.close();
+        let temporal = |text: &str| Value::Temporal(text.into());
+        // PostgreSQL's transfer text for timestamp, timestamptz, time and date.
+        let row = |id: &str, at: &str, instant: &str, clock: &str, day: &str| {
+            vec![
+                Value::Int64(id.into()),
+                temporal(at),
+                temporal(instant),
+                temporal(clock),
+                temporal(day),
+            ]
+        };
+        let mut batch = Batch {
+            relation,
+            columns: ["id", "local_at", "instant", "clock", "day"]
+                .map(String::from)
+                .to_vec(),
+            rows: vec![
+                row(
+                    "1",
+                    "2024-01-01T12:00:00.000000",
+                    "2024-01-01T12:00:00.000000Z",
+                    "12:00:00.000000",
+                    "2024-01-01",
+                ),
+                row(
+                    "2",
+                    "1850-01-01T12:00:00.250000",
+                    "1850-01-01T12:00:00.250000Z",
+                    "23:59:59.999999",
+                    "1850-01-01",
+                ),
+            ],
+        };
+        let writer = selected.open_writer().unwrap();
+        assert!(matches!(
+            writer.movement_append(&batch).unwrap(),
+            Outcome::Committed
+        ));
+        // An instant without an offset would take the host's time zone.
+        let rows = std::mem::replace(
+            &mut batch.rows,
+            vec![row(
+                "3",
+                "2024-01-02T00:00:00",
+                "2024-01-02T00:00:00",
+                "00:00:00",
+                "2024-01-02",
+            )],
+        );
+        assert_eq!(
+            writer.movement_append(&batch).err().unwrap().kind,
+            Kind::Invalid
+        );
+        batch.rows = rows;
+        writer.close();
+        let verifier = selected.open_verifier().unwrap();
+        assert_eq!(verifier.movement_verify(&batch).unwrap(), 2);
+        let mut read = Vec::new();
+        verifier
+            .movement_stream(&batch.relation, |row| {
+                read.push(row);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(read[0][2], temporal("2024-01-01 12:00:00Z"));
+        assert_eq!(read[1][2], temporal("1850-01-01 12:00:00.25Z"));
+        assert_eq!(read[1][1], temporal("1850-01-01 12:00:00.25"));
+        let observed = verifier
+            .movement_observe(
+                &batch.relation,
+                &batch.columns,
+                &[vec![Value::Int64("2".into())]],
+            )
+            .unwrap();
+        assert_eq!(observed, [Some(read[1].clone())]);
     }
 }
