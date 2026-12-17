@@ -429,6 +429,11 @@ fn reopened_private_receipt_preserves_unconfirmed_dispatch() {
             .is_none()
     );
     assert!(journal.recovery("main", &record.receipt.id).is_ok());
+    // History lists the unconfirmed write first, ahead of newer receipts.
+    let listed = journal.history("main", record.mode).unwrap();
+    assert_eq!(listed.len(), 30);
+    assert_eq!(listed[0].receipt.id, record.receipt.id);
+    assert_eq!(listed[1].receipt.id, finished.receipt.id);
     assert_eq!(
         journal
             .read("main", &record.receipt.id)

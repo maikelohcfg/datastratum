@@ -383,7 +383,16 @@ impl Journal {
         mode: datastratum_core::MovementMode,
     ) -> Result<Vec<MovementHistory>, String> {
         let db = self.db.lock().map_err(|_| ERROR)?;
-        let mut statement = db.prepare("SELECT receipt FROM movement WHERE owner=?1 OR (?1='main' AND running=0) ORDER BY rowid DESC LIMIT 128").map_err(|_| ERROR)?;
+        // Receipts whose writes may be unconfirmed come first, however old, so
+        // the evidence that pruning keeps stays reachable.
+        let mut statement = db
+            .prepare(
+                "SELECT receipt FROM movement WHERE owner=?1 OR (?1='main' AND running=0)
+                 ORDER BY CASE WHEN json_valid(receipt)
+                   AND json_extract(receipt,'$.receipt.phase') IN ('outcome_unknown','partial')
+                   THEN 0 ELSE 1 END, rowid DESC LIMIT 128",
+            )
+            .map_err(|_| ERROR)?;
         let rows = statement
             .query_map([owner], |row| row.get::<_, String>(0))
             .map_err(|_| ERROR)?;
