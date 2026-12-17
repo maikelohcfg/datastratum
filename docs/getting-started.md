@@ -24,7 +24,7 @@ Order **101 disappears from the filtered list**. It's still in the table. Remove
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/sample-shop-review-dark.png">
-  <img src="images/sample-shop-review-light.png" width="1280" alt="Review staged changes for the sample shop: deleting order 104, with the DELETE statement and its id parameter shown before anything is applied.">
+  <img src="images/sample-shop-review-light.png" width="1280" alt="Review staged changes for the sample shop: deleting order item 6 from order_items, with the DELETE statement and its id parameter shown before anything is applied.">
 </picture>
 
 *A staged deletion in the review, before anything is written. Rendered from the built frontend in a browser with the sample shop.*

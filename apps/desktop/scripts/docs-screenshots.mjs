@@ -1,10 +1,11 @@
 // Render the documentation pictures from the built interface with the fictional sample shop.
-// Run `pnpm desktop:build` first, then `node apps/desktop/scripts/docs-screenshots.mjs [output folder]`.
+// Run `pnpm desktop:build` first, then `pnpm docs:pictures [output folder]`.
 // It writes light and dark PNGs at twice the 1280 × 800 window size to docs/images unless given another folder.
 // The pictures show the interface code with sample data in headless Chromium, not a recording of the native app.
+import { realpathSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
 import { multiHost } from "../tests/multi-connection-browser.mjs";
@@ -154,6 +155,7 @@ export function shopHost() {
       return { engine: "sqlite", database: "Sample shop", nextAfter: null,
         notes: ["SQLite lists declared foreign keys. Enforcement is configured per connection."],
         objects: Object.entries(tables).map(([name, table]) => ({ ...ref(name), kind: "table", details: [],
+          // In the seed only the INTEGER PRIMARY KEY columns lack NOT NULL, so PRAGMA table_info reports them, and only them, as nullable.
           columns: table.columns.map(c => ({ name: c.name, nativeType: c.declaredType, nullable: c.key, primaryKeyPosition: c.key ? 1 : null })) })),
         relationships: keys.map(([source, column, target]) => {
           const own = keys.filter(k => k[0] === source), id = own.length - 1 - own.findIndex(k => k[1] === column);
@@ -247,13 +249,19 @@ const scenes = {
     await page.getByText("Rows 1–4 of 4").waitFor();
     await page.locator(".monaco-editor .view-lines").first().click();
   },
+  // Order item 6 belongs to cancelled order 104 and no row refers to it, so
+  // with foreign keys on the real app could apply this delete.
   async "sample-shop-review"(page, button) {
-    await page.getByRole("checkbox", { name: /104/ }).first().check();
+    await page.getByRole("navigation").getByRole("button", { name: /^order_items/ }).first().click()
+      .catch(() => page.getByText("order_items", { exact: true }).first().click());
+    const cell = page.getByRole("gridcell", { name: /^id, row 6,/ });
+    await cell.waitFor();
+    await page.getByRole("row").filter({ has: cell }).getByRole("checkbox").first().check();
     await page.getByRole("button", { name: /^Stage delete/ }).click();
     await button("Review changes").click();
     const dialog = page.getByRole("dialog", { name: "Review staged changes" });
     await dialog.getByText("SQL and parameters", { exact: true }).click();
-    await dialog.getByText(/^DELETE FROM main\."orders"/).waitFor();
+    await dialog.getByText(/^DELETE FROM main\."order_items"/).waitFor();
   },
   async "sample-shop-diagram"(page, button) {
     await button("Database diagram").click();
@@ -276,7 +284,8 @@ async function pictures(browser, origin, out, scheme) {
     page.setDefaultTimeout(8000);
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
-    page.on("request", request => { if (!request.url().startsWith(origin + "/")) problems.push("External request " + request.url()); });
+    // Nothing may leave the machine: block and report any request outside the local preview server.
+    await page.route(url => !url.href.startsWith(origin + "/"), route => { problems.push("External request " + route.request().url()); return route.abort(); });
     await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
     await page.goto(origin);
     const button = label => page.getByRole("button", { name: label, exact: true });
@@ -294,4 +303,4 @@ async function pictures(browser, origin, out, scheme) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main();
