@@ -11,7 +11,7 @@ These records say what DataStratum 0.1.0 has been tested against, what it does n
 
 ## What CI runs
 
-Every push runs formatting, Clippy, the Rust workspace tests, the TypeScript contract checks and the renderer build ([checks.yml](../../.github/workflows/checks.yml)). It also starts the PostgreSQL fixtures and runs the PostgreSQL driver, editor, table and CLI fixture tests, and checks dependencies and licenses. The [native workflow](../../.github/workflows/native.yml) builds and launches packages on Linux, macOS and Windows and runs the PostgreSQL TLS and SSH check against the Linux package.
+Every push and pull request runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses and runs `pnpm audit`. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer.
 
 ## Repeat a check
 
@@ -20,12 +20,12 @@ Run commands from the repository root after [setting up a checkout](../../CONTRI
 | Engine or area | Start with | Further checks |
 | --- | --- | --- |
 | PostgreSQL | `python3 scripts/check-postgres-tls.py --ssh --profiles` | `python3 scripts/postgres-versions.py` for 15 to 18. Fixture tests as in [CONTRIBUTING](../../CONTRIBUTING.md#use-the-database-fixtures). Schema, backup and import: `scripts/postgres_*_acceptance.py` with a package. |
-| MySQL and MariaDB | `python3 scripts/check-mysql-table-native.py` | `check-mysql-{profile,catalog,editor}-native.py` and the matching `-desktop.py` checks. |
+| MySQL and MariaDB | `python3 scripts/check-mysql-table-native.py` | `check-mysql-{profile,catalog,editor}-native.py` and the `check-mysql-*-desktop.py` checks. |
 | SQL Server | [Driver fixture](../../crates/sqlserver/README.md#disposable-x64-conformance) on an x64 Docker host | `python3 crates/sqlserver/tests/fixture.py --desktop` |
 | SQLite | `cargo test --locked -p datastratum-sqlite -- --include-ignored` | `scripts/sqlite_*_acceptance.py` with a package. |
 | DuckDB and Parquet | `cargo test --locked -p datastratum-duckdb -- --include-ignored` | Create the sample files with `uv run --no-project --python 3.13 --with duckdb==1.4.2 python scripts/fixtures/manage.py files --engine duckdb`. |
 | MongoDB | `python3 scripts/check-mongo-browse.py --server 8.0` | `check-mongo-aggregation-native.py`, `check-mongo-edit-native.py`, `check-mongo-edit-desktop.py`. |
-| Redis and Valkey | `python3 scripts/check-key-browser-native.py --engine redis` and `--engine valkey` | `check-key-{hash,profile,string-edit}-native.py` and the matching desktop checks. |
+| Redis and Valkey | `python3 scripts/check-key-browser-native.py --engine redis` and `--engine valkey` | `check-key-{hash,profile,string-edit}-native.py` and the `check-key-*-desktop.py` checks. |
 | Several connections and SSH | `python3 scripts/check-multi-connection-desktop.py` | `check-server-explorer.py`, `check-ssh-engines.py`. |
 | Transfers | `python3 scripts/check-network-data-movement.py --help` | `scripts/fixtures/benchmark-data-movement.py` for timing. |
 | Workspaces, jobs and CLI | `cargo test --locked -p datastratum-workspace` | `python3 apps/cli/tests/workspace_workflow.py` with the PostgreSQL fixture. |
