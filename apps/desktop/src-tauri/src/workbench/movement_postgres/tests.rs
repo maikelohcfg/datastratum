@@ -866,3 +866,60 @@ fn tables_without_large_values_read_past_the_statement_timeout() {
     assert_eq!(rows, 300000);
     drop_schema(&schema, None);
 }
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL development fixture as its owner role; run on 16 and on 18"]
+fn migration_keeps_unvalidated_not_null_columns_nullable() {
+    // PostgreSQL 18 sets attnotnull for NOT VALID NOT NULL although the NULL
+    // rows remain. Earlier servers cannot declare that constraint, so there
+    // the case checks that a plain nullable column with NULLs migrates as is.
+    let (_app, window, source, destination, schema) = postgres_pair(
+        &[
+            "CREATE SCHEMA {s}_target",
+            "CREATE TABLE {s}.partly (id BIGINT PRIMARY KEY, v INTEGER)",
+            "INSERT INTO {s}.partly VALUES (1,7),(2,NULL),(3,9)",
+            "DO $$BEGIN IF current_setting('server_version_num')::int >= 180000 THEN
+               EXECUTE 'ALTER TABLE {s}.partly ADD CONSTRAINT v_present NOT NULL v NOT VALID';
+             END IF; END$$",
+        ],
+        None,
+    );
+    let (receipt, _) = run_to_boundary(
+        &window,
+        json!({
+            "mode":"migrate","source":source,"destination":destination,
+            "sourceObjects":[{"schema":schema,"name":"partly"}],
+            "destinationObject":null,"destinationNamespace":format!("{schema}_target"),"mappings":null
+        }),
+    );
+    assert_eq!(receipt["phase"], "verified", "{receipt}");
+    assert_eq!(receipt["rowsCommitted"], "3", "{receipt}");
+    let mut config = datastratum_postgres::Config::new();
+    config
+        .host(env::var("PGHOST").unwrap())
+        .port(env::var("PGPORT").unwrap().parse().unwrap())
+        .dbname(env::var("PGDATABASE").unwrap())
+        .user(env::var("PGUSER").unwrap())
+        .password(env::var("PGPASSWORD").unwrap());
+    let observed = block_on(async {
+        let mut session = Session::connect_loopback_fixture(config).await.unwrap();
+        query(
+            &mut session,
+            &format!(
+                "SELECT (SELECT attnotnull FROM pg_catalog.pg_attribute WHERE attrelid='{schema}_target.partly'::regclass AND attname='v'),
+                        (SELECT count(*) FROM {schema}_target.partly WHERE v IS NULL)::text"
+            ),
+            &[],
+            1,
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(
+        observed,
+        [vec![Value::Bool(false), Value::Text("1".into())]],
+        "the migrated column must stay nullable and keep its NULL row"
+    );
+    drop_schema(&format!("{schema}_target"), None);
+    drop_schema(&schema, None);
+}
