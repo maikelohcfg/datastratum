@@ -1193,6 +1193,10 @@ fn postgres_start_time_identities_are_reported_as_legacy() {
         &current,
         &format!("{SYSTEM_IDENTITY}{old}")
     ));
+    // Anchoring a created table needs proof, which a mixed identity is not.
+    assert!(super::worker::still_created(&current, &current));
+    assert!(!super::worker::still_created(&current, &start));
+    assert!(!super::worker::still_created(&start, &current));
     assert!(
         same_object_issue(&start, &current, "same")
             .starts_with("DataStratum cannot tell whether the source and destination")
