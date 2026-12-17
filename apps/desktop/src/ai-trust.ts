@@ -145,6 +145,7 @@ export const endReason: Record<McpAssistantEnded["reason"], string> = {
   operator: "Ended in DataStratum",
   expired: "24 hours passed",
   idle: "Unused for 30 minutes",
+  disconnected: "Its database access ended. The assistant can open a new session without access",
   sessionEnded: "Its one session ended",
   tokenReuse: "A sign-in token was used twice, which can mean it was copied. Sign in again from the assistant",
   endpointOff: "Assistant sign-in was turned off",

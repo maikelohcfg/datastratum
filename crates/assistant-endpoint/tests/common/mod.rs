@@ -30,6 +30,9 @@ impl ManualClock {
         self.wall.fetch_add(d.as_secs(), Ordering::SeqCst);
         *self.elapsed.lock().unwrap() += d;
     }
+    pub fn set_back(&self, secs: u64) {
+        self.wall.fetch_sub(secs, Ordering::SeqCst);
+    }
     pub fn advance_wall(&self, secs: u64) {
         self.wall.fetch_add(secs, Ordering::SeqCst);
     }
@@ -57,6 +60,8 @@ pub struct TestBroker {
     pub open_slow: std::sync::atomic::AtomicBool,
     /// `open` answers with a response over the limit.
     pub open_big: std::sync::atomic::AtomicBool,
+    /// `open` answers with a JSON-RPC error.
+    pub open_error: std::sync::atomic::AtomicBool,
     /// What each answered request reported about its delivery, in order of report.
     pub deliveries: Arc<Mutex<Vec<(String, bool)>>>,
 }
@@ -64,14 +69,15 @@ impl TestBroker {
     fn answer(&self, method: &str, body: String) -> Option<Answer> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let log = self.deliveries.clone();
-        let method = method.to_owned();
+        let name = method.to_owned();
         tokio::spawn(async move {
             let delivered = rx.await.unwrap_or(false);
-            log.lock().unwrap().push((method, delivered));
+            log.lock().unwrap().push((name, delivered));
         });
         Some(Answer {
             body,
             delivered: Some(tx),
+            last: method == "last",
         })
     }
 }
@@ -93,6 +99,12 @@ impl Broker for TestBroker {
         let m: Value = serde_json::from_str(initialize).unwrap();
         if self.open_slow.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        if self.open_error.load(Ordering::SeqCst) {
+            return Ok(
+                json!({"jsonrpc":"2.0","id":m["id"],"error":{"code":-32602,"message":"bad"}})
+                    .to_string(),
+            );
         }
         if self.open_big.load(Ordering::SeqCst) {
             return Ok(
@@ -321,6 +333,7 @@ pub async fn fixture() -> Fixture {
     fixture_with(Limits::default(), Arc::new(MemoryStore::default()), 0).await
 }
 
+#[derive(Clone)]
 pub struct Tokens {
     pub access: String,
     pub refresh: String,

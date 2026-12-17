@@ -113,6 +113,8 @@ pub enum Ended {
     Shutdown,
     /// No request for `Limits::idle` and none running.
     Idle,
+    /// The broker reported that the session can do no more work (`Answer::last`).
+    Disconnected,
 }
 
 /// A bounded reason code returned to the client, like the companion's denials.
@@ -184,12 +186,16 @@ pub enum Event {
 pub struct Answer {
     pub body: String,
     pub delivered: Option<tokio::sync::oneshot::Sender<bool>>,
+    /// The session can do no more work. The endpoint ends it after this answer, so the
+    /// client opens a new one instead of repeating requests that can only fail.
+    pub last: bool,
 }
 impl From<String> for Answer {
     fn from(body: String) -> Self {
         Self {
             body,
             delivered: None,
+            last: false,
         }
     }
 }
@@ -291,8 +297,14 @@ impl Endpoint {
     /// End every session of the family immediately, including in-flight work, then wait
     /// until the revocation is durable. An error means it is not yet: the family stays
     /// disabled and the write is retried.
-    pub async fn revoke_family(&self, family: &str) -> io::Result<()> {
-        self.shared.revoke_family(family, "operator").await
+    ///
+    /// The sessions have ended when this returns, before the future is awaited. The
+    /// future borrows nothing, so the caller need not hold the endpoint while it waits.
+    pub fn revoke_family(
+        &self,
+        family: &str,
+    ) -> impl Future<Output = io::Result<()>> + Send + 'static {
+        self.shared.revoke_family(family, "operator")
     }
     /// End one session. Other sessions of the assistant continue.
     pub fn revoke_session(&self, session: &str) -> bool {
@@ -300,13 +312,16 @@ impl Endpoint {
     }
 }
 impl Endpoint {
-    /// Stop and wait until the listener has closed, so the port can be bound again.
+    /// Stop and wait until the listener has closed, so the port can be bound again, and
+    /// until running writes are settled, within the write bound.
     pub async fn stop(mut self) {
         self.shared.shutdown();
         if let Some(task) = self.task.take() {
             task.abort();
             let _ = task.await;
         }
+        let _ = tokio::time::timeout(self.shared.limits.store_timeout, self.shared.slots.settle())
+            .await;
     }
 }
 impl Drop for Endpoint {

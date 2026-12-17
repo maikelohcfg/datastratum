@@ -1360,6 +1360,185 @@ async fn a_late_sign_in_write_is_removed() {
     until_store(&store, |r| r.is_empty()).await;
 }
 
+/// Send a token request and hang up while the store still writes.
+async fn send_and_leave(f: &Fixture, body: &str) {
+    let request = format!(
+        "POST /token HTTP/1.1\r\nHost: {}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        f.http.host(),
+        body.len()
+    );
+    let mut s = tokio::net::TcpStream::connect(f.http.addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut s, request.as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+fn refresh_body(f: &Fixture, t: &Tokens) -> String {
+    format!(
+        "grant_type=refresh_token&refresh_token={}&client_id={}&resource={}",
+        enc(&t.refresh),
+        enc(&t.client),
+        enc(&f.resource())
+    )
+}
+
+/// The client disconnects while its rotation is being saved and the operator then
+/// revokes. With and without a store that marks revocations, no live save may follow.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_refresh_cannot_undo_a_revocation() {
+    for marks in [true, false] {
+        let store = Arc::new(MemoryStore::default());
+        store.without_marks(!marks);
+        let f = fixture_with(Limits::default(), store.clone(), 0).await;
+        let t = f.login(Trust::UntilRevoked).await;
+        let family = f.endpoint.families()[0].id.clone();
+        store.delay_saves(Duration::from_millis(600));
+        send_and_leave(&f, &refresh_body(&f, &t)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        f.endpoint.revoke_family(&family).await.unwrap();
+        assert_eq!(f.initialize(&t.access).await.status, 401);
+        f.until_no_families().await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        store.delay_saves(Duration::ZERO);
+        assert!(store.records().is_empty());
+        // The slot alone kept the order: the store never had to refuse a late save.
+        let writes = store.writes(&family);
+        assert_eq!(writes.last(), Some(&"removed"), "{writes:?}");
+        assert!(!writes.contains(&"late"), "{writes:?}");
+        let port = f.http.addr.port();
+        f.endpoint.stop().await;
+        let g = fixture_with(Limits::default(), store.clone(), port).await;
+        assert!(g.endpoint.families().is_empty());
+        assert_eq!(g.initialize(&t.access).await.status, 401);
+    }
+}
+
+/// A rotation whose client went away issues nothing, so the stored record goes back to
+/// the one the client still holds tokens for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_refresh_leaves_the_committed_record() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(Limits::default(), store.clone(), 0).await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let before = store.records();
+    store.delay_saves(Duration::from_millis(300));
+    send_and_leave(&f, &refresh_body(&f, &t)).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    store.delay_saves(Duration::ZERO);
+    assert_eq!(store.records(), before);
+    assert_eq!(f.refresh(&t.client, &t.refresh).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_sign_in_leaves_no_stored_trust() {
+    let store = Arc::new(MemoryStore::default());
+    let f = fixture_with(Limits::default(), store.clone(), 0).await;
+    let client = f.register().await;
+    let code = f.code_for(&client, Trust::UntilRevoked).await;
+    store.delay_saves(Duration::from_millis(400));
+    let body = format!(
+        "grant_type=authorization_code&code={code}&code_verifier={VERIFIER}&client_id={}&redirect_uri={}&resource={}",
+        enc(&client),
+        enc(REDIRECT),
+        enc(&f.resource())
+    );
+    send_and_leave(&f, &body).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(f.endpoint.families().is_empty());
+    assert!(store.records().is_empty());
+}
+
+/// Turning the endpoint off aborts its connections. Their writes are settled before
+/// `stop` returns, so a removal afterwards is the last write.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_settles_running_writes() {
+    let store = Arc::new(MemoryStore::default());
+    let f = Arc::new(fixture_with(Limits::default(), store.clone(), 0).await);
+    let t = f.login(Trust::UntilRevoked).await;
+    let family = f.endpoint.families()[0].id.clone();
+    let client = f.register().await;
+    let code = f.code_for(&client, Trust::UntilRevoked).await;
+    let before = store.records();
+    store.delay_saves(Duration::from_millis(400));
+    let refresh = {
+        let (f, t) = (f.clone(), t.clone());
+        tokio::spawn(async move { f.http.form("/token", &refresh_body(&f, &t)).await })
+    };
+    let exchange = {
+        let f = f.clone();
+        tokio::spawn(async move { f.exchange(&client, &code).await })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    refresh.abort();
+    exchange.abort();
+    let _ = (refresh.await, exchange.await);
+    let Ok(f) = Arc::try_unwrap(f) else {
+        panic!("still in use")
+    };
+    f.endpoint.stop().await;
+    assert_eq!(store.records(), before);
+    store.remove(&family).unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(store.records().is_empty());
+    assert!(!store.writes(&family).contains(&"late"));
+}
+
+#[tokio::test]
+async fn an_initialize_error_leaves_no_session() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    f.broker.open_error.store(true, Ordering::SeqCst);
+    let r = f.initialize(&t.access).await;
+    assert_eq!(r.json()["error"]["message"], "bad");
+    assert!(r.header("mcp-session-id").is_none());
+    assert!(f.endpoint.sessions().is_empty());
+    assert_eq!(f.broker.closed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_last_answer_is_delivered_and_ends_only_its_session() {
+    let f = fixture().await;
+    let t = f.login(Trust::UntilRevoked).await;
+    let (one, other) = (f.session(&t.access).await, f.session(&t.access).await);
+    let r = f.call(&t.access, &one, "last").await;
+    assert_eq!(r.status, 200);
+    assert!(r.json().get("result").is_some());
+    assert_eq!(f.call(&t.access, &one, "ping").await.status, 404);
+    assert_eq!(f.call(&t.access, &other, "ping").await.status, 200);
+    assert_eq!(f.broker.closed.lock().unwrap()[0].1, Ended::Disconnected);
+    // Trust is untouched: the client opens a new session.
+    f.session(&t.access).await;
+}
+
+/// After a restart only the wall clock is left, so a clock set back must not extend
+/// 24-hour trust. Trust for another address can never be used and is removed.
+#[tokio::test]
+async fn restart_drops_trust_for_a_reset_clock_or_another_address() {
+    for case in ["clock", "address"] {
+        let store = Arc::new(MemoryStore::default());
+        let f = fixture_with(Limits::default(), store.clone(), 0).await;
+        let port = f.http.addr.port();
+        f.login(Trust::Day).await;
+        f.endpoint.stop().await;
+        assert_eq!(store.records().len(), 1);
+        let clock = ManualClock::new();
+        if case == "clock" {
+            clock.set_back(3600);
+        }
+        let options = Options {
+            port: if case == "clock" { port } else { 0 },
+            limits: Limits::default(),
+            clock,
+        };
+        let g = start(options, Arc::new(TestBroker::default()), store.clone())
+            .await
+            .unwrap();
+        assert!(g.families().is_empty(), "{case}");
+        assert!(store.records().is_empty(), "{case}");
+    }
+}
+
 #[tokio::test]
 async fn every_session_ends_when_idle_but_remembered_trust_remains() {
     let limits = Limits {

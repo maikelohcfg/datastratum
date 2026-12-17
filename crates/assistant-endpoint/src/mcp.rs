@@ -124,7 +124,7 @@ fn after_end(shared: &Shared, reason: Ended) -> Response<Body> {
     match reason {
         Ended::TrustEnded => challenge(shared, true),
         Ended::Shutdown => error(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
-        Ended::Client | Ended::Revoked | Ended::Idle => {
+        Ended::Client | Ended::Revoked | Ended::Idle | Ended::Disconnected => {
             error(StatusCode::NOT_FOUND, "session_not_found")
         }
     }
@@ -221,7 +221,19 @@ pub(crate) async fn post(shared: &Arc<Shared>, headers: &HeaderMap, body: Bytes)
         return empty(StatusCode::ACCEPTED);
     }
     match result {
-        Some(response) => deliver(shared, &key, &info, &id, response, None),
+        Some(response) => {
+            let last = response.last;
+            let r = deliver(shared, &key, &info, &id, response, None);
+            if last {
+                let mut after = After::default();
+                {
+                    let mut s = shared.lock();
+                    shared.end_session(&mut s, &key, Ended::Disconnected, &mut after);
+                }
+                after.run(shared);
+            }
+            r
+        }
         None => rpc_error(StatusCode::OK, &id, -32603, "no_response"),
     }
 }
@@ -282,6 +294,10 @@ impl Drop for Unanswered {
         }
         after.run(&self.shared);
     }
+}
+
+fn successful(response: &str) -> bool {
+    serde_json::from_str::<Value>(response).is_ok_and(|v| v.get("result").is_some())
 }
 
 /// Only an authenticated `initialize` request opens a session, and so consumes a
@@ -351,6 +367,10 @@ async fn initialize(shared: &Arc<Shared>, family: &str, id: &Value, text: &str) 
         r = work => r,
     };
     match result {
+        // Only a successful answer gives the client a session. The guard ends any other.
+        Ok(response) if !successful(&response) => {
+            deliver(shared, &key, &info, id, response.into(), None)
+        }
         Ok(response) => {
             let r = deliver(shared, &key, &info, id, response.into(), Some(&key));
             guard.armed = !r.headers().contains_key(SESSION);

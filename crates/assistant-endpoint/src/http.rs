@@ -74,7 +74,11 @@ async fn serve(listener: TcpListener, shared: Arc<Shared>, peers: Arc<dyn PeerCh
             Some(_) = connections.join_next() => {}
             _ = sweep.tick() => shared.sweep(),
             accepted = listener.accept() => {
-                let Ok((stream, peer)) = accepted else { continue };
+                let Ok((stream, peer)) = accepted else {
+                    // Out of file descriptors, for example: do not spin.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                };
                 // Over the limit: close at once without reading.
                 let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                 let shared = shared.clone();

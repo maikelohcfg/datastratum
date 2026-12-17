@@ -69,7 +69,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
   const trust=useAssistantTrust(true);
   const trustLabel=(a:Assistant)=>{
     const view=trust.state?.trusts.find(t=>t.id===a.trustId);
-    return view ? trustEnds(view) : "Signed in";
+    return view && !trust.failed ? trustEnds(view) : "Signed in";
   };
   const {cards,hold}=useSteadyAssistants(assistants);
   const status=(c:McpClient)=>{
@@ -101,7 +101,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
           </div>;
         })}
         {!inbox && <p className="mcp-section" role="status">Waiting for the desktop to confirm SQL results and assistant requests.</p>}
-        {inbox && !waiting.length && !state.pending.length && !trust.state?.logins.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
+        {inbox && !waiting.length && !state.pending.length && !trust.failed && !trust.state?.logins.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
       </section>
       <section aria-label="Assistants" className="mcp-card ai-assistants" {...hold}>
         <header><h2 tabIndex={-1}>Assistants · {assistants.length}</h2><p>Assistants that have paired or signed in on this computer.</p></header>

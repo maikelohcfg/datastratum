@@ -4,8 +4,11 @@
 //! can never land after the revocation that follows it. A request prepares its record
 //! under the state lock, releases the lock, writes, then commits in memory only if the
 //! family is still live. Every write runs on a blocking thread and is bounded by
-//! `Limits::store_timeout`. A write that fails or exceeds the bound issues nothing. When
-//! a write finishes after its bound, the slot stays held until the store again matches
+//! `Limits::store_timeout`. A write that fails or exceeds the bound issues nothing.
+//!
+//! The slot travels with the write, not with the request: a request can go away at any
+//! moment, when its client disconnects or the endpoint stops, while its write still
+//! runs. When nobody takes the result, the slot stays held until the store again matches
 //! memory.
 use crate::{
     Event,
@@ -56,10 +59,51 @@ fn apply(store: &dyn Store, op: &Op) -> Result<(), WriteError> {
     }
 }
 
+/// A finished write with its slot. Unless the request takes both, the store is first
+/// made to match memory and only then is the slot released.
+struct Landed {
+    shared: Arc<Shared>,
+    family: String,
+    done: Option<(Result<(), WriteError>, Held)>,
+}
+
+impl Landed {
+    fn take(mut self) -> Option<(Result<(), WriteError>, Held)> {
+        self.done.take()
+    }
+}
+
+impl Drop for Landed {
+    fn drop(&mut self) {
+        let Some((_, held)) = self.done.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let shared = self.shared.clone();
+        let family = std::mem::take(&mut self.family);
+        runtime.spawn(async move {
+            shared.reconcile(&family).await;
+            drop(held);
+        });
+    }
+}
+
 impl Slots {
     fn get(&self, family: &str) -> Arc<Slot<()>> {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         m.entry(family.to_owned()).or_default().clone()
+    }
+    /// Wait until no write is running and the store matches memory.
+    pub async fn settle(&self) {
+        let slots: Vec<_> = {
+            let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            m.values().cloned().collect()
+        };
+        for slot in slots {
+            let _ = slot.lock().await;
+        }
     }
     /// Forget slots of families that no longer exist and that nobody holds.
     pub fn prune(&self, live: impl Fn(&str) -> bool) {
@@ -93,20 +137,28 @@ impl Shared {
         op: Op,
     ) -> Result<Held, WriteError> {
         let store = self.store.clone();
-        let mut task = tokio::task::spawn_blocking(move || apply(store.as_ref(), &op));
-        match tokio::time::timeout(self.limits.store_timeout, &mut task).await {
-            Ok(Ok(result)) => result.map(|()| held),
-            Ok(Err(_)) => Err(WriteError::Failed { marked: false }),
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let shared = self.clone();
+        let id = family.to_owned();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || apply(store.as_ref(), &op))
+                .await
+                .unwrap_or(Err(WriteError::Failed { marked: false }));
+            // Dropped here or in the channel when the request is gone or timed out.
+            let _ = tx.send(Landed {
+                shared,
+                family: id,
+                done: Some((result, held)),
+            });
+        });
+        match tokio::time::timeout(self.limits.store_timeout, rx).await {
+            Ok(landed) => match landed.ok().and_then(Landed::take) {
+                Some((result, held)) => result.map(|()| held),
+                None => Err(WriteError::Failed { marked: false }),
+            },
             Err(_) => {
                 self.broker.notify(Event::StoreFailed {
                     family: family.into(),
-                });
-                let me = self.clone();
-                let family = family.to_owned();
-                tokio::spawn(async move {
-                    let _ = task.await;
-                    me.reconcile(&family).await;
-                    drop(held);
                 });
                 Err(WriteError::TimedOut)
             }

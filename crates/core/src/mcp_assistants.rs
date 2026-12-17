@@ -105,6 +105,9 @@ pub enum McpAssistantEndReason {
     Expired,
     /// Unused for 30 minutes.
     Idle,
+    /// The session lost its connection to the desktop's database side and could do no
+    /// more work.
+    Disconnected,
     /// Session-only trust ended with its session.
     SessionEnded,
     /// A superseded sign-in token was used: possible theft.

@@ -138,7 +138,7 @@ export default function AiRequestNotices() {
     void trustNative.state().then(state => state.logins.some(l => l.id === signIn.reviewing), () => null).then(found => {
       if (!live) return;
       if (found) trust.refresh();
-      else closeSignInReview(found === null ? "DataStratum could not read this sign-in. Try again from AI integrations." : "This sign-in has already ended. Start it again from the assistant.");
+      else closeSignInReview(found === null ? "DataStratum could not read this sign-in. Try again from AI integrations." : "This sign-in is no longer waiting. It expired or was already answered. If the app is not listed under Trusted assistants, start again from the assistant.");
     });
     return () => { live = false; };
   }, [signIn.reviewing, signInReady, signInOpen]);

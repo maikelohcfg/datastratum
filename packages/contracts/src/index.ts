@@ -222,7 +222,7 @@ removalPending: boolean,
  */
 restartRestores: boolean, sessions: Array<McpAssistantSessionView>, };
 
-export type McpAssistantEndReason = "client" | "operator" | "expired" | "idle" | "sessionEnded" | "tokenReuse" | "endpointOff";
+export type McpAssistantEndReason = "client" | "operator" | "expired" | "idle" | "disconnected" | "sessionEnded" | "tokenReuse" | "endpointOff";
 
 export type McpAssistantEnded = { trustId: string,
 /**

@@ -28,7 +28,12 @@ pub struct Reply {
     pub delivered: oneshot::Sender<bool>,
 }
 
-type Waiting = Arc<Plain<HashMap<String, oneshot::Sender<Reply>>>>;
+/// The callers of unanswered requests by JSON-RPC ID. A caller that went away leaves
+/// `None`, so its ID cannot be used again and a later request never gets its answer.
+type Waiting = Arc<Plain<HashMap<String, Option<oneshot::Sender<Reply>>>>>;
+
+/// Unanswered requests of one session, including those whose caller went away.
+const MAX_UNANSWERED: usize = 1024;
 
 fn key(id: &RequestId) -> String {
     serde_json::to_string(id).unwrap_or_default()
@@ -68,6 +73,7 @@ impl Transport<RoleServer> for InProcess {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(id)
+                    .flatten()
             })
         });
         let body = serde_json::to_string(&item);
@@ -101,24 +107,37 @@ impl Transport<RoleServer> for InProcess {
     }
 }
 
-/// Removes a request's waiter if its caller stops waiting.
+/// Forgets a request's waiter, but not its ID, if its caller stops waiting.
 struct Pending<'a>(&'a Waiting, String);
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        self.0
+        if let Some(waiter) = self
+            .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.1);
+            .get_mut(&self.1)
+        {
+            *waiter = None;
+        }
     }
 }
 
 pub struct Session {
     input: mpsc::Sender<RxJsonRpcMessage<RoleServer>>,
     waiting: Waiting,
+    state: Arc<Mutex<State>>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Session {
+    /// The desktop link closed or a delivery failed: every later tool call of this
+    /// session is refused with `invalid_session`. False while a call still runs.
+    pub fn finished(&self) -> bool {
+        self.state
+            .try_lock()
+            .is_ok_and(|state| matches!(*state, State::Closed))
+    }
+
     /// Start the handler. It reaches the desktop through `link` on its first tool call.
     pub fn start(link: Link) -> Self {
         let (input, incoming) = mpsc::channel(16);
@@ -135,7 +154,7 @@ impl Session {
                 incoming,
                 waiting: waiting.clone(),
             },
-            state,
+            state: state.clone(),
         };
         let task = tokio::spawn(async move {
             if let Ok(service) = bridge.serve(transport).await {
@@ -145,6 +164,7 @@ impl Session {
         Self {
             input,
             waiting,
+            state,
             task,
         }
     }
@@ -166,7 +186,10 @@ impl Session {
             if waiting.contains_key(&key(&id)) {
                 return Some(error(Some(&id), -32600, "duplicate_request_id"));
             }
-            waiting.insert(key(&id), tx);
+            if waiting.len() >= MAX_UNANSWERED {
+                return Some(error(Some(&id), -32600, "too_many_requests"));
+            }
+            waiting.insert(key(&id), Some(tx));
         }
         let _pending = Pending(&self.waiting, key(&id));
         if self.input.send(parsed).await.is_err() {
@@ -260,6 +283,40 @@ mod tests {
         );
     }
 
+    /// A caller that went away leaves its request running. Its ID stays taken until the
+    /// answer arrives, which then goes nowhere, not to a later request.
+    #[tokio::test]
+    async fn an_abandoned_request_keeps_its_id_until_answered() {
+        let (input, incoming) = mpsc::channel(8);
+        let waiting = Waiting::default();
+        let session = Session {
+            input,
+            waiting: waiting.clone(),
+            state: Arc::new(Mutex::new(State::New)),
+            task: tokio::spawn(std::future::pending()),
+        };
+        let mut transport = InProcess { incoming, waiting };
+        let list = r#"{"jsonrpc":"2.0","id":5,"method":"tools/list"}"#;
+        let short = std::time::Duration::from_millis(20);
+        assert!(
+            tokio::time::timeout(short, session.handle(list))
+                .await
+                .is_err()
+        );
+        let again = session.handle(list).await.unwrap();
+        assert!(again.body.contains("duplicate_request_id"));
+        let answer: TxJsonRpcMessage<RoleServer> =
+            serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":5,"result":{}}))
+                .unwrap();
+        assert!(transport.send(answer).await.is_err());
+        // Answered: the ID waits for its own answer again.
+        assert!(
+            tokio::time::timeout(short, session.handle(list))
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn a_response_is_sent_only_once_delivered() {
         for delivered in [true, false] {
@@ -270,7 +327,7 @@ mod tests {
                 waiting: waiting.clone(),
             };
             let (tx, rx) = oneshot::channel();
-            waiting.lock().unwrap().insert("5".into(), tx);
+            waiting.lock().unwrap().insert("5".into(), Some(tx));
             let message: TxJsonRpcMessage<RoleServer> =
                 serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":5,"result":{}}))
                     .unwrap();
@@ -343,5 +400,13 @@ mod tests {
         }
         assert_eq!(desk.closed.lock().unwrap().len(), 1);
         assert_eq!(desk.flushed.lock().unwrap().len(), 1);
+        // The session can do nothing more, and says so to the endpoint.
+        let refused = ask(
+            &session,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_session_context","arguments":{}}}"#,
+        )
+        .await;
+        assert!(refused.to_string().contains("invalid_session"), "{refused}");
+        assert!(session.finished());
     }
 }

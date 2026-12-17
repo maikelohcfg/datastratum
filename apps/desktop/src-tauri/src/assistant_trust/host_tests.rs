@@ -209,6 +209,124 @@ async fn an_unsaved_switch_off_warns_until_saved() {
     host.shutdown().await;
 }
 
+/// Turning sign-in on replaces an "off" that is still waiting to be saved, so a later
+/// read cannot switch it off again or hide the warning about a taken port.
+#[tokio::test]
+async fn turning_on_replaces_an_unsaved_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    let port = host.set_enabled(true).await.port.unwrap();
+    let blocker = dir.path().join("assistant-trust").join("endpoint.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(host.set_enabled(false).await.warning.is_some());
+    let squatter = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert_eq!(host.set_enabled(true).await.status, Status::PortInUse);
+    std::fs::remove_dir(&blocker).unwrap();
+    for _ in 0..2 {
+        let state = host.state().await;
+        assert_eq!(state.endpoint.status, Status::PortInUse);
+        assert!(state.endpoint.warning.is_some());
+    }
+    drop(squatter);
+    host.shutdown().await;
+    drop(host);
+    let host = launched(dir.path()).await;
+    assert_eq!(host.state().await.endpoint.status, Status::On);
+    host.shutdown().await;
+}
+
+/// Without the saved port, the assistants set up for it cannot connect again. The
+/// operator is told before and after a new port is chosen, and their trust ends.
+#[tokio::test]
+async fn an_unreadable_port_is_reported_and_ends_the_trust_for_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    host.set_enabled(true).await;
+    host.shutdown().await;
+    drop(host);
+    TrustStore::open(dir.path())
+        .unwrap()
+        .save(&record(A))
+        .unwrap();
+    let settings = dir.path().join("assistant-trust").join("endpoint.json");
+    std::fs::write(&settings, "{").unwrap();
+    let host = launched(dir.path()).await;
+    let state = host.state().await;
+    assert_eq!(state.endpoint.status, Status::Failed);
+    let message = state.endpoint.message.unwrap();
+    assert!(message.contains("chooses a new port"), "{message}");
+    let on = host.set_enabled(true).await;
+    assert_eq!(on.status, Status::On);
+    assert!(on.warning.unwrap().contains("no longer trusted"));
+    assert!(host.state().await.trusts.is_empty());
+    host.shutdown().await;
+    drop(host);
+    let host = launched(dir.path()).await;
+    let state = host.state().await;
+    assert_eq!(
+        (state.endpoint.status, state.endpoint.port),
+        (Status::On, on.port)
+    );
+    assert!(state.endpoint.warning.is_none());
+    host.shutdown().await;
+}
+
+/// The report that stored trust could not be read goes away once it can be.
+#[tokio::test]
+async fn a_repaired_store_is_no_longer_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    host.set_enabled(true).await;
+    host.set_enabled(false).await;
+    host.shutdown().await;
+    drop(host);
+    TrustStore::open(dir.path())
+        .unwrap()
+        .save(&record(A))
+        .unwrap();
+    let path = dir.path().join("assistant-trust").join("trust.sqlite");
+    let run = |sql: &str| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(sql, [])
+            .unwrap()
+    };
+    run("UPDATE families SET record='x'||record");
+    let host = launched(dir.path()).await;
+    assert!(host.state().await.store_error.is_some());
+    run("UPDATE families SET record=substr(record, 2)");
+    let state = host.state().await;
+    assert!(state.store_error.is_none());
+    assert_eq!(state.trusts.len(), 1);
+    host.shutdown().await;
+}
+
+/// A revocation that could not reach the store is an error, not a success.
+#[tokio::test]
+async fn revoking_without_the_store_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = launched(dir.path()).await;
+    host.set_enabled(true).await;
+    host.set_enabled(false).await;
+    host.shutdown().await;
+    // Another process owns the store.
+    let owner = TrustStore::open(dir.path()).unwrap();
+    owner.save(&record(A)).unwrap();
+    assert!(host.revoke_trust(A).await.is_err());
+    drop(owner);
+    // The revocation is kept and saved once the store opens.
+    assert!(host.state().await.trusts.is_empty());
+    host.shutdown().await;
+    drop(host);
+    assert!(
+        TrustStore::open(dir.path())
+            .unwrap()
+            .load()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWXOEjXk";
 const CHALLENGE: &str = "ixTXRNjcs2t268cvWnWX5VszIOQVHn11amyq8l3uFfA";
 const REDIRECT: &str = "http://127.0.0.1:45555/callback/x";

@@ -6,11 +6,16 @@
 //! the entry. Loading applies every pending entry before returning any record, so a crash
 //! at any step ends revoked, and applying an entry twice does no harm. If pending entries
 //! cannot be applied, loading fails and no trust starts.
+//!
+//! A removal is final: family IDs are random and never used again, so the store refuses
+//! any later save of a removed family. Only a write that started before the removal could
+//! attempt one, so the IDs are kept in memory and not across a restart.
 use super::journal::Journal;
 use crate::private_state::{Ownership, open_authority_store};
 use datastratum_assistant_endpoint::{FamilyRecord, Store};
 use rusqlite::{Connection, params};
 use std::{
+    collections::HashSet,
     io,
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -18,8 +23,20 @@ use std::{
 
 const UNAVAILABLE: &str = "The assistant trust store is unavailable.";
 
+struct Db {
+    connection: Connection,
+    /// Families removed by this process, checked under the same lock as each write.
+    removed: HashSet<String>,
+}
+impl std::ops::Deref for Db {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
 pub(crate) struct TrustStore {
-    db: Mutex<Connection>,
+    db: Mutex<Db>,
     journal: Journal,
     _owner: Ownership,
 }
@@ -58,7 +75,10 @@ impl TrustStore {
         let directory = directory.canonicalize().map_err(|_| UNAVAILABLE)?;
         let journal = Journal::open(&directory).map_err(|_| UNAVAILABLE)?;
         Ok(Self {
-            db: Mutex::new(db),
+            db: Mutex::new(Db {
+                connection: db,
+                removed: HashSet::new(),
+            }),
             journal,
             _owner: owner,
         })
@@ -70,27 +90,31 @@ impl TrustStore {
         Ok(self.journal.pending()?.len())
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    fn db(&self) -> MutexGuard<'_, Db> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn delete(&self, id: &str) -> io::Result<()> {
-        self.db()
-            .execute("DELETE FROM families WHERE id=?1", params![id])
-            .map(|_| ())
-            .map_err(failed)
+        let mut db = self.db();
+        db.execute("DELETE FROM families WHERE id=?1", params![id])
+            .map_err(failed)?;
+        db.removed.insert(id.to_owned());
+        Ok(())
     }
 
     fn upsert(&self, record: &FamilyRecord) -> io::Result<()> {
         let json = serde_json::to_string(record).map_err(failed)?;
-        self.db()
-            .execute(
-                "INSERT INTO families(id, record) VALUES(?1, ?2)
+        let db = self.db();
+        if db.removed.contains(&record.id) {
+            return Err(io::Error::other("The family was removed."));
+        }
+        db.execute(
+            "INSERT INTO families(id, record) VALUES(?1, ?2)
                  ON CONFLICT(id) DO UPDATE SET record=excluded.record",
-                params![record.id, json],
-            )
-            .map(|_| ())
-            .map_err(failed)
+            params![record.id, json],
+        )
+        .map(|_| ())
+        .map_err(failed)
     }
 
     /// Delete every family with a pending revocation, then clear its entry.

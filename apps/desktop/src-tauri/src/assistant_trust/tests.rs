@@ -147,6 +147,23 @@ fn a_family_being_revoked_is_never_written_back_as_live() {
     assert!(store.row(A).unwrap().revoked);
 }
 
+/// A save that started before the revocation can finish after the row and its journal
+/// entry are gone. It must not bring the family back.
+#[test]
+fn a_removed_family_is_never_saved_again() {
+    let dir = tempfile::tempdir().unwrap();
+    two_families(dir.path());
+    let store = open(dir.path());
+    store.mark_revoked(A).unwrap();
+    store.remove(A).unwrap();
+    assert_eq!(store.pending_revocations().unwrap(), 0);
+    assert!(store.save(&record(A)).is_err());
+    assert!(store.row(A).is_none());
+    store.save(&record(B)).unwrap();
+    drop(store);
+    assert_eq!(ids(&open(dir.path())), [B]);
+}
+
 #[test]
 fn an_unreadable_journal_starts_no_trust() {
     let dir = tempfile::tempdir().unwrap();

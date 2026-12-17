@@ -11,6 +11,9 @@ const choices: { trust: McpAssistantTrust; name: string; ends: string }[] = [
   { trust: "untilRevoked", name: "Until I revoke it", ends: "Conversations that use this sign-in connect without a code until you revoke the trust in AI integrations." },
 ];
 
+// The host keeps no record of how a request ended, so say only what is known.
+const answered = (name: string) => `The sign-in from ${name} is no longer waiting. It expired or was answered in another window. If ${name} is not listed under Trusted assistants, start again from the assistant.`;
+
 // Count down between reads from the last value the host reported.
 function useRemaining(id: string, seconds: number) {
   const base = useRef({ id: "", seconds: 0, at: 0 });
@@ -61,7 +64,7 @@ export function SignInReview({ initial, logins, close, refresh }: {
 
   // The request expired, or another window decided it.
   useEffect(() => {
-    if (!login && !deciding.current) closer.current(`The sign-in from ${name} ended. Start it again from the assistant.`);
+    if (!login && !deciding.current) closer.current(answered(name));
   }, [login, name, busy]);
 
   async function approve() {
@@ -73,7 +76,7 @@ export function SignInReview({ initial, logins, close, refresh }: {
     try {
       const result = await trustNative.approve(initial, digits, trust);
       if (result.kind === "approved") close(`Sign-in from ${name} approved. It has no database access until you grant it in AI integrations.`);
-      else if (result.kind === "ended") close(`The sign-in from ${name} ended. Start it again from the assistant.`);
+      else if (result.kind === "ended") close(answered(name));
       else if (!result.attemptsLeft) close(`Too many incorrect codes. The sign-in from ${name} was cancelled.`);
       else setProblem(`That code does not match the sign-in page. ${result.attemptsLeft} ${result.attemptsLeft === 1 ? "attempt" : "attempts"} left.`);
     } catch {

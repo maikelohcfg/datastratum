@@ -72,10 +72,21 @@ pub struct AccessRecord {
     pub digest: String,
     pub expires: u64,
 }
+impl FamilyRecord {
+    /// Whether timed trust is over by the wall clock, which is the only clock left after
+    /// a restart. A clock set back to before the sign-in ends it too; five minutes allow
+    /// for ordinary corrections.
+    pub fn expired(&self, wall: u64) -> bool {
+        self.expires
+            .is_some_and(|e| wall >= e || wall.saturating_add(300) < self.created)
+    }
+}
 
 /// Durable storage for approved families. Session-only families are never stored.
 pub trait Store: Send + Sync + 'static {
     fn load(&self) -> io::Result<Vec<FamilyRecord>>;
+    /// Must refuse a live record of a family that `remove` already removed. Family IDs
+    /// are never used again, so such a save can only be a late one.
     fn save(&self, record: &FamilyRecord) -> io::Result<()>;
     fn remove(&self, family: &str) -> io::Result<()>;
     /// Make a revocation durable without touching the family's record, so it never
@@ -95,10 +106,12 @@ pub struct MemoryStore {
     save_delay: Mutex<Duration>,
     marked: Mutex<std::collections::HashSet<String>>,
     no_marks: std::sync::atomic::AtomicBool,
+    removed: Mutex<std::collections::HashSet<String>>,
     log: Mutex<Vec<(String, &'static str)>>,
 }
 impl MemoryStore {
-    /// Every write that landed, in order: `live`, `revoked`, `removed` or `marked`.
+    /// Every write that landed, in order: `live`, `revoked`, `removed` or `marked`. A
+    /// live save refused because the family was already removed is `late`.
     pub fn writes(&self, family: &str) -> Vec<&'static str> {
         self.log
             .lock()
@@ -153,6 +166,10 @@ impl Store for MemoryStore {
         if !record.revoked && self.marked.lock().unwrap().contains(&record.id) {
             return Err(io::Error::other("revoked"));
         }
+        if !record.revoked && self.removed.lock().unwrap().contains(&record.id) {
+            self.log.lock().unwrap().push((record.id.clone(), "late"));
+            return Err(io::Error::other("removed"));
+        }
         self.records
             .lock()
             .unwrap()
@@ -167,6 +184,7 @@ impl Store for MemoryStore {
             return Err(io::Error::other("store_failed"));
         }
         self.records.lock().unwrap().remove(family);
+        self.removed.lock().unwrap().insert(family.into());
         self.marked.lock().unwrap().remove(family);
         self.log.lock().unwrap().push((family.into(), "removed"));
         Ok(())
@@ -350,7 +368,7 @@ impl After {
 impl Family {
     pub fn live(&self, wall: u64, elapsed: Duration) -> bool {
         !self.record.revoked
-            && self.record.expires.is_none_or(|e| wall < e)
+            && !self.record.expired(wall)
             && self.deadline.is_none_or(|d| elapsed < d)
     }
 }
@@ -365,7 +383,12 @@ impl Shared {
         let mut s = self.lock();
         let wall = self.clock.wall();
         for r in records {
-            if r.revoked || r.trust == Trust::SessionOnly || r.expires.is_some_and(|e| wall >= e) {
+            // Tokens of another address can never be used here again.
+            if r.revoked
+                || r.trust == Trust::SessionOnly
+                || r.expired(wall)
+                || r.resource != self.resource
+            {
                 if self.store.remove(&r.id).is_err() {
                     s.unsaved_removals.insert(r.id.clone());
                 }
@@ -517,25 +540,38 @@ impl Shared {
     }
 
     /// End the family in memory at once, then wait for its durable revocation.
-    pub async fn revoke_family(
+    ///
+    /// The family has ended when this returns. The returned future waits until that is
+    /// durable; the write goes on if the future is dropped.
+    pub fn revoke_family(
         self: &Arc<Self>,
         family: &str,
         reason: &'static str,
-    ) -> io::Result<()> {
+    ) -> impl Future<Output = io::Result<()>> + Send + 'static {
         let mut after = After::default();
-        {
+        let queued = {
             let mut s = self.lock();
             self.end_family(&mut s, family, reason, &mut after);
-        }
-        let queued = std::mem::take(&mut after.revocations);
+            let queued = std::mem::take(&mut after.revocations);
+            s.revoking.extend(queued.iter().cloned());
+            queued
+        };
         after.run(self);
-        for id in queued {
-            self.lock().revoking.insert(id.clone());
-            let result = self.persist_revocation(&id).await;
-            self.lock().revoking.remove(&id);
-            result?;
+        let me = self.clone();
+        let writing = tokio::spawn(async move {
+            let mut result = Ok(());
+            for id in queued {
+                let written = me.persist_revocation(&id).await;
+                me.lock().revoking.remove(&id);
+                result = result.and(written);
+            }
+            result
+        });
+        async move {
+            writing
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("revocation_not_saved")))
         }
-        Ok(())
     }
 
     /// Disable the family in memory: tokens, sessions and in-flight work end before the

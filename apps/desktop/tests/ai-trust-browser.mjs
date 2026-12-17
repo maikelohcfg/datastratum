@@ -191,7 +191,7 @@ export async function verifyAssistantSignIn(browser, origin, watch) {
     await inbox.locator(".ai-request").filter({ hasText: "Cursor" }).getByRole("button").click();
     await review(p).waitFor();
     await host(p, () => { window.trustFixture.logins = []; window.trustFixture.poll(); });
-    await notices(p).getByText("The sign-in from Cursor ended. Start it again from the assistant.").waitFor();
+    await notices(p).getByText(/^The sign-in from Cursor is no longer waiting\. It expired or was answered in another window\./).waitFor();
     await review(p).waitFor({ state: "hidden" });
 
     // The review fits the smallest window.
@@ -265,6 +265,10 @@ export async function verifyTrustedAssistants(browser, origin, watch) {
     await codexSessions.filter({ hasText: "…0000s5" }).waitFor();
     assert.equal(await notices(p).count(), 0, "a trusted assistant asks for nothing when it reconnects");
 
+    // A session whose desktop link closed is not shown as one that never asked.
+    await host(p, () => { const f = window.trustFixture; f.clients.find(c => c.signedIn?.sessionId === "s5").connected = false; f.poll(); });
+    await codexSessions.filter({ hasText: "Session whose database access ended" }).waitFor();
+
     // Revoke trust: asks first, ends that assistant's sessions and no other's.
     await trustOf(p, "Codex").getByRole("button", { name: /^Revoke trust in Codex/ }).click();
     const dialog = p.getByRole("dialog", { name: "Revoke trust?" });
@@ -318,6 +322,9 @@ export async function verifyTrustedAssistants(browser, origin, watch) {
     await host(p, () => { window.trustFixture.fails.add("mcp_assistants_state"); window.trustFixture.poll(); });
     await trusted(p).getByText("DataStratum could not read the trusted assistants.").waitFor();
     assert.equal(await trusted(p).getByRole("list").count(), 0);
+    const inbox = p.getByRole("region", { name: "Approvals inbox" });
+    await inbox.getByText("DataStratum could not check for sign-in requests.").waitFor();
+    assert.equal(await inbox.getByText(/^No requests waiting/).count(), 0, "unread requests are not reported as none");
     await host(p, () => window.trustFixture.fails.clear());
     await trusted(p).getByRole("button", { name: "Try again" }).click();
     await trustOf(p, "Codex").waitFor();

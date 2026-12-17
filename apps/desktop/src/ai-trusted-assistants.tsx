@@ -42,7 +42,8 @@ export function RevokeTrustDialog({ name, close }: { name: string; close: (yes: 
 
 // Sign-in requests wait here too, so one whose notice was hidden is not lost.
 export function SignInList({ busy }: { busy: boolean }) {
-  const { state } = useAssistantTrust(true);
+  const { state, failed } = useAssistantTrust(true);
+  if (failed) return <p className="mcp-section" role="status">DataStratum could not check for sign-in requests.</p>;
   return <>{(state?.logins ?? []).map(l => <div className="ai-request" key={l.id}>
     <div><strong><bdi>{text(l.clientName)}</bdi></strong><p>Wants to sign in to DataStratum · Trust</p>
       <small>Name chosen by the app · Port {l.redirectPort} · Ends in {clock(l.remainingSeconds)}</small></div>
@@ -121,8 +122,8 @@ export function TrustedAssistants({ clients, manage, connect }: { clients: McpCl
             <button type="button" disabled={busy || t.disabled && !t.restartRestores} aria-label={`Revoke trust in ${t.clientName}, trust …${t.id.slice(-6)}`}
               onClick={() => ask({ kind: "revoke", trust: t })}>Revoke trust…</button></div>
           {!t.disabled && (t.sessions.length ? <ul className="ai-assistant-sessions" aria-label={`Sessions of ${name}`}>{t.sessions.map(s => {
-            const client = clients.find(c => c.signedIn?.sessionId === s.id && c.connected);
-            const label = client ? `Session …${text(client.keyFingerprint.slice(-6))}` : "Session with no data request yet";
+            const known = clients.filter(c => c.signedIn?.sessionId === s.id), client = known.find(c => c.connected);
+            const label = client ? `Session …${text(client.keyFingerprint.slice(-6))}` : known.length ? "Session whose database access ended" : "Session with no data request yet";
             return <li key={s.id}><span>{label} · Opened {moment(s.openedAt)}{s.busy && " · Working"}</span>
               <span className="ai-buttons">{client && <button type="button" aria-label={`Manage ${label}`} disabled={busy} onClick={() => manage(client.id)}>Manage</button>}
                 <button type="button" aria-label={`End ${label}, opened ${moment(s.openedAt)}`} disabled={busy} onClick={() => end(t, s.id)}>End session</button></span></li>;

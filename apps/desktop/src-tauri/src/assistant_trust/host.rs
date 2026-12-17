@@ -38,6 +38,8 @@ const FAILED: &str = "Assistant sign-in could not start. Pairing with a code sti
 const IMPOSTOR: &str = "An assistant set up for this port may be talking to another program. Stop assistants that use DataStratum.";
 const NOT_DURABLE: &str = "Revoked for now, but DataStratum could not save the revocation. Keep DataStratum open until it is removed, or it may return after a restart.";
 const OFF_NOT_SAVED: &str = "Assistant sign-in is off, but DataStratum could not save that. It will turn on again when DataStratum next starts unless it can be saved. Turn it off again to retry.";
+const SETTINGS_UNREADABLE: &str = "DataStratum could not read the saved assistant port. Turning sign-in on chooses a new port, and assistants that signed in before must be set up again.";
+const NEW_PORT: &str = "The saved port could not be read, so DataStratum chose a new one. Assistants that signed in before are no longer trusted: set each one up again.";
 const STORE_UNREADABLE: &str = "DataStratum could not read the saved assistant sign-ins, so none is trusted. Pairing with a code still works.";
 /// Refusal while the desktop has not connected trusted sessions to its database broker.
 const NOT_CONNECTED: &str = "broker_unavailable";
@@ -123,7 +125,14 @@ impl Outcomes {
 struct TrustBroker {
     outcomes: Arc<Outcomes>,
     links: Option<Links>,
-    sessions: Mutex<HashMap<String, Arc<datastratum_mcp_bridge::server::Session>>>,
+    sessions: Mutex<Sessions>,
+}
+/// Closed sessions remembered, to refuse one that closed while it was opening.
+const MAX_CLOSED: usize = 256;
+#[derive(Default)]
+struct Sessions {
+    open: HashMap<String, Arc<datastratum_mcp_bridge::server::Session>>,
+    closed: VecDeque<String>,
 }
 impl TrustBroker {
     fn new(outcomes: Arc<Outcomes>, links: Option<Links>) -> Self {
@@ -137,6 +146,7 @@ impl TrustBroker {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .open
             .get(id)
             .cloned()
     }
@@ -162,32 +172,42 @@ impl Broker for TrustBroker {
         // An initialize result carries no receipt; the endpoint sends it with the
         // session ID or ends the session.
         let _ = reply.delivered.send(true);
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session.id.clone(), mcp);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        // Its trust or session may have ended while it was opening.
+        if sessions.closed.contains(&session.id) {
+            return Err(Refusal::new("session_ended"));
+        }
+        sessions.open.insert(session.id.clone(), mcp);
         Ok(reply.body)
     }
     async fn handle(&self, session: &SessionInfo, message: &str) -> Option<Answer> {
-        let reply = self.session(&session.id)?.handle(message).await?;
+        let mcp = self.session(&session.id)?;
+        let reply = mcp.handle(message).await?;
         Some(Answer {
             body: reply.body,
             delivered: Some(reply.delivered),
+            // Its desktop link closed, so no later call could reach a database.
+            last: mcp.finished(),
         })
     }
     fn closed(&self, session: &SessionInfo, reason: Ended) {
         // Ends the in-process server and its desktop link: the broker retires the
         // session's grants and running work, as when a STDIO client exits.
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&session.id);
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            sessions.open.remove(&session.id);
+            sessions.closed.push_back(session.id.clone());
+            if sessions.closed.len() > MAX_CLOSED {
+                sessions.closed.pop_front();
+            }
+        }
         self.outcomes
             .remember(&session.family, &session.client_name);
         let reason = match reason {
             Ended::Client => McpAssistantEndReason::Client,
             Ended::Revoked => McpAssistantEndReason::Operator,
             Ended::Idle => McpAssistantEndReason::Idle,
+            Ended::Disconnected => McpAssistantEndReason::Disconnected,
             Ended::Shutdown => match self.outcomes.shutdown() {
                 Some(r) => r,
                 None => return,
@@ -232,6 +252,9 @@ struct Inner {
     /// The operator turned the endpoint off but the setting could not be saved, so it
     /// would start again at the next launch. Retried at every read while off.
     off_unsaved: bool,
+    /// The settings file exists but could not be read, so the port that assistants were
+    /// set up for is unknown.
+    settings_unreadable: bool,
 }
 
 pub(crate) struct AssistantTrust {
@@ -260,9 +283,9 @@ fn read_settings(directory: &Path) -> Result<Option<Settings>, String> {
     match fs::read(directory.join(SETTINGS)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
-            .map_err(|_| FAILED.to_owned()),
+            .map_err(|_| SETTINGS_UNREADABLE.to_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(FAILED.into()),
+        Err(_) => Err(SETTINGS_UNREADABLE.into()),
     }
 }
 /// Save the switch and port on a blocking thread, never on the async runtime.
@@ -310,6 +333,7 @@ impl AssistantTrust {
                 warning: None,
                 unsaved: BTreeSet::new(),
                 off_unsaved: false,
+                settings_unreadable: false,
             }),
             outcomes: Arc::default(),
         }
@@ -344,6 +368,7 @@ impl AssistantTrust {
             Err(message) => {
                 inner.status = Status::Failed;
                 inner.message = Some(message);
+                inner.settings_unreadable = true;
                 return;
             }
         }
@@ -431,6 +456,11 @@ impl AssistantTrust {
                     inner.settings = Some(settings);
                     inner.endpoint = Some(running);
                     inner.status = Status::On;
+                    // Starting read the store.
+                    inner.store_error = None;
+                    if std::mem::take(&mut inner.settings_unreadable) {
+                        inner.warning = Some(NEW_PORT.into());
+                    }
                     self.outcomes.switching_off.store(false, Ordering::SeqCst);
                     return;
                 }
@@ -471,6 +501,8 @@ impl AssistantTrust {
     pub async fn set_enabled(&self, enabled: bool) -> McpAssistantEndpoint {
         let mut inner = self.inner.lock().await;
         if enabled {
+            // A pending "off" must not be saved over this decision.
+            inner.off_unsaved = false;
             if inner.endpoint.is_none() {
                 let first = inner.settings.is_none();
                 if !first
@@ -580,20 +612,23 @@ impl AssistantTrust {
             let wall = u64::from(now());
             let loaded = blocking(move || store.load()).await;
             match loaded.unwrap_or_else(|| Err(std::io::Error::other(FAILED))) {
-                Ok(records) => records
-                    .iter()
-                    .filter(|r| !r.revoked && r.expires.is_none_or(|e| e > wall))
-                    .map(|r| {
-                        self.outcomes.remember(&r.id, &r.client_name);
-                        let mut view = record_view(r);
-                        if inner.unsaved.contains(&r.id) {
-                            view.disabled = true;
-                            view.removal_pending = true;
-                            view.restart_restores = true;
-                        }
-                        view
-                    })
-                    .collect(),
+                Ok(records) => {
+                    inner.store_error = None;
+                    records
+                        .iter()
+                        .filter(|r| !r.revoked && !r.expired(wall))
+                        .map(|r| {
+                            self.outcomes.remember(&r.id, &r.client_name);
+                            let mut view = record_view(r);
+                            if inner.unsaved.contains(&r.id) {
+                                view.disabled = true;
+                                view.removal_pending = true;
+                                view.restart_restores = true;
+                            }
+                            view
+                        })
+                        .collect()
+                }
                 Err(_) => {
                     inner.store_error = Some(STORE_UNREADABLE.into());
                     Vec::new()
@@ -655,13 +690,20 @@ impl AssistantTrust {
     pub async fn revoke_trust(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner.lock().await;
         if let Some(running) = &inner.endpoint {
-            return running
-                .revoke_family(id)
-                .await
-                .map_err(|_| NOT_DURABLE.to_owned());
+            // Its sessions have ended here. Only the durable write is awaited, without
+            // keeping the operator's other decisions waiting.
+            let written = running.revoke_family(id);
+            drop(inner);
+            return written.await.map_err(|_| NOT_DURABLE.to_owned());
         }
         let Some(store) = self.listing_store(&mut inner).await else {
-            return Ok(());
+            if inner.store_error.is_none() {
+                // Never enabled: there is no stored trust.
+                return Ok(());
+            }
+            // Nothing could be written. No trust starts until this is.
+            inner.unsaved.insert(id.to_owned());
+            return Err(NOT_DURABLE.to_owned());
         };
         let result = revoke_blocking(store, id).await;
         match &result {
@@ -790,5 +832,62 @@ mod broker_tests {
             broker.outcomes.list()[0].reason,
             McpAssistantEndReason::EndpointOff
         );
+    }
+
+    /// Trust can end while a session is still opening. The session must not stay behind
+    /// as a connected client that nothing lists or ends.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_session_that_closed_while_opening_is_not_kept() {
+        struct Desk;
+        #[async_trait::async_trait]
+        impl datastratum_mcp_bridge::Broker for Desk {
+            fn opened(
+                &self,
+                _: &datastratum_mcp_bridge::Peer,
+            ) -> Result<datastratum_mcp_bridge::Pairing, datastratum_mcp_bridge::Denial>
+            {
+                Err(datastratum_mcp_bridge::Denial::new("permission_denied"))
+            }
+            fn closed(&self, _: &str) {}
+            fn check_session(&self, _: &str) -> Result<(), datastratum_mcp_bridge::Denial> {
+                Ok(())
+            }
+            async fn describe(
+                &self,
+                _: &str,
+                _: datastratum_mcp_bridge::Describe,
+            ) -> Result<datastratum_mcp_bridge::Pending, datastratum_mcp_bridge::Denial>
+            {
+                Err(datastratum_mcp_bridge::Denial::new("permission_denied"))
+            }
+            async fn deliver(
+                &self,
+                _: &str,
+                _: datastratum_mcp_bridge::Pending,
+                _: &mut (
+                         dyn for<'col> FnMut(&'col [datastratum_mcp_bridge::Column]) -> bool + Send
+                     ),
+            ) -> Result<(), datastratum_mcp_bridge::Denial> {
+                Err(datastratum_mcp_bridge::Denial::new("permission_denied"))
+            }
+        }
+        let links: Links = Arc::new(|trusted| {
+            datastratum_mcp_bridge::Link::trusted(Arc::new(Desk), trusted.clone())
+        });
+        let broker = TrustBroker::new(Arc::default(), Some(links));
+        let session = |id: &str| SessionInfo {
+            id: id.into(),
+            family: "f".into(),
+            client_name: "Codex".into(),
+            trust: Trust::UntilRevoked,
+        };
+        let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+        broker.open(&session("kept"), initialize).await.unwrap();
+        assert!(broker.session("kept").is_some());
+        broker.closed(&session("ended"), Ended::TrustEnded);
+        let refused = broker.open(&session("ended"), initialize).await;
+        assert_eq!(refused.unwrap_err().code(), "session_ended");
+        assert!(broker.session("ended").is_none());
     }
 }
