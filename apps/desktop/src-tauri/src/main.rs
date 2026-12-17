@@ -9,6 +9,8 @@ mod ai_index_integration;
 mod ai_providers;
 mod application_menu;
 mod background_jobs;
+#[cfg(test)]
+mod command_acl_tests;
 mod backup_commands;
 mod data_movement;
 mod database_discovery;
