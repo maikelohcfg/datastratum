@@ -4,9 +4,44 @@ This page lists the one-time GitHub setup for `maikelohcfg/datastratum`, every v
 
 Nothing on this page has been exercised on GitHub yet. The workflows were checked with `actionlint` and `zizmor`, and their scripts were run locally with synthetic inputs. The first real run is the first evidence.
 
+## Before you start
+
+You need to be an administrator of the repository: the **Settings** tab appears at the top of the repository page only then. A few words that GitHub uses throughout:
+
+- A **workflow** is one file in `.github/workflows/`. A **run** is one execution of it, listed under the **Actions** tab.
+- A workflow has **jobs**. Each job reports a **check**: a green tick or a red cross on the commit or pull request.
+- An **environment** (here `release`) is a named gate in **Settings**. Jobs that name it can read its secrets, and only from the branches you allow.
+- A **variable** is a plain setting that workflows read. A **secret** is a value GitHub hides in logs, such as a signing certificate.
+
+**Public or private.** Several protections below are free only on a public repository. GitHub's documentation states these limits:
+
+| Setting | Public repository | Private repository on a personal account |
+| --- | --- | --- |
+| Rulesets for `main` and release tags (items 4–6 of section 1) | Every plan | GitHub Team or Enterprise, according to GitHub's rulesets page. If rules are not enforced, the **Rulesets** page says so. |
+| `release` environment: allowed branches and environment secrets | Every plan | GitHub Pro or Team |
+| `release` environment: required reviewers | Every plan | Not available on Free, Pro or Team |
+| Private vulnerability reporting | Every plan | Not available |
+| GitHub secret scanning and push protection | Every plan | Not available without GitHub's paid security products |
+| Build provenance attestations | Created by the release workflow | Skipped by the release workflow (see section 4) |
+
+Set the repository up after it becomes public. If you must start while it is private, do steps 1–3 of the order below, but add no signing secrets until the `release` environment can restrict them to `main`. The Gitleaks secret scan in the contributor checks runs either way.
+
+## Order of setup
+
+Do these once, in this order. Each step links to its details.
+
+1. **Push `main`.** Open the **Actions** tab. If GitHub asks whether to enable workflows, enable them. A push to `main` starts three workflows: *Contracts and database conformance*, *Contributor checks* and *Native desktop*.
+2. **Wait for the three runs to finish.** Open each run from the **Actions** tab. A red cross means a check failed: open the job, read the failed step and fix the cause on `main` before you go on. A required check in step 5 counts only if it has passed in this repository within the past seven days.
+3. **Repository settings**: items 1–3 of [section 1](#1-repository-settings).
+4. **The `release` environment**: [section 2](#2-the-release-environment). Add signing secrets only when you have certificates; a release works without them.
+5. **Rulesets**: items 4–6 of [section 1](#1-repository-settings). When you add the required checks, type each name and pick it from the list. If a name is not offered, its check has not run on `main` yet: go back to step 2. Save each ruleset with **Create**.
+6. **Variables for the Microsoft Store**, only if you submit there: [section 3](#3-variables-and-secrets) and [Microsoft Store](#microsoft-store).
+7. **Check the setup with a pull request.** Make a small documentation change on a branch, open a pull request and confirm that `contracts`, `dependencies`, `contribution` and `Native desktop result` appear on it and that it cannot be merged until they pass. Your own pull requests skip the review through the bypass in item 5; someone else's need your approval.
+8. **Make the first release** with [RELEASING.md](../RELEASING.md). With required reviewers set, each release run stops twice and shows **Review deployments** at the top of the run page: choose `release`, then **Approve and deploy**. The first stop is before the four builds; the second comes when the attestation, the draft and, if you gave a Store version, the Store package are ready to start.
+
 ## 1. Repository settings
 
-In **Settings**:
+In **Settings** (the last tab on the repository page):
 
 1. **General**: keep `main` as the default branch. The release workflow on `main` refuses every other branch. Someone with write access could still dispatch a modified copy from another branch, so the control that holds is the `release` environment's branch policy in section 2: the build, attestation and draft jobs cannot run anywhere but `main`.
 2. **Actions › General**:
@@ -17,13 +52,13 @@ In **Settings**:
    - *Private vulnerability reporting*: **Enable**. [SECURITY.md](../SECURITY.md) and the issue chooser send reporters there.
    - *Dependency graph*, *Dependabot alerts* and *Dependabot security updates*: enable.
    - *Secret scanning* and *Push protection*: enable. The contributor checks also run Gitleaks: on a pull request over its own commits and on `main` over its full history. A pull request cannot exempt its own finding: the scan ignores inline `gitleaks:allow` comments, reads every change in a pull request as text whatever any `.gitattributes` says, and takes `.github/gitleaks.toml` and `.gitleaksignore` only as the base commit has them. A real exception must be merged first, after review. See [What the secret scan cannot see](#what-the-secret-scan-cannot-see).
-4. **Rules › Rulesets › New branch ruleset** named `main checks`, enforcement *Active*, target the default branch, with an **empty bypass list**. A bypass skips every rule in its ruleset, so the rules nobody may skip live here. Create it after the first push of `main`, since it blocks force pushes for everyone:
+4. **Rules › Rulesets › New ruleset › New branch ruleset** named `main checks`, enforcement *Active*. Under *Target branches* choose **Add target › Include default branch**. Leave the bypass list **empty**. A bypass skips every rule in its ruleset, so the rules nobody may skip live here. Create it after the first push of `main`, and after any history rewrite, since it blocks force pushes for everyone. Then tick:
    - *Restrict deletions* and *Block force pushes*.
-   - *Require status checks to pass*: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.
-5. **Rules › Rulesets › New branch ruleset** named `main review`, enforcement *Active*, target the default branch:
+   - *Require status checks to pass*, then **Add checks**: `contracts`, `dependencies`, `contribution` and `Native desktop result`. Do not require the individual `Package and launch on …` jobs: a change to Markdown only skips them, and `Native desktop result` reports either way.
+5. **Rules › Rulesets › New ruleset › New branch ruleset** named `main review`, enforcement *Active*, target **Include default branch**:
    - *Require a pull request before merging* with 1 required approval and *Require review from Code Owners*. GitHub does not let you approve your own pull request, so add yourself (or, if the list offers only roles, *Repository admin*) to this ruleset's bypass list, set to *For pull requests only*, so you can merge your own pull requests but not push to `main` directly. Every outside pull request then needs your review, and your own still need the checks from `main checks`.
    - That review is the real boundary. A pull request runs its own version of the workflows, so it can change what any required check does; the checks guard against mistakes, not against a hostile pull request. Read changes to `.github/`, `scripts/ci/` and `scripts/release/` with particular care. [CODEOWNERS](../.github/CODEOWNERS) lists them.
-6. **Rules › Rulesets › New tag ruleset** named `release tags`, target `v*`: *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass (or the *Repository admin* role if individual users are not offered; check this when you set it up). Publishing a draft creates its tag as you, and the ruleset stops anyone from creating the tag first, which would otherwise win at publish time.
+6. **Rules › Rulesets › New ruleset › New tag ruleset** named `release tags`, enforcement *Active*; under *Target tags* choose **Add target › Include by pattern** and enter `v*`. Tick *Restrict creations*, *Restrict updates*, *Restrict deletions*, with yourself as the only bypass (or the *Repository admin* role if individual users are not offered; check this when you set it up). Publishing a draft creates its tag as you, and the ruleset stops anyone from creating the tag first, which would otherwise win at publish time.
 
 ### What the secret scan cannot see
 
@@ -41,15 +76,15 @@ These do not hide a secret: NUL bytes (git's own binary detection is overridden)
 
 **Settings › Environments › New environment**, name `release`:
 
-- *Deployment branches and tags*: *Selected branches and tags*, add `main`. Only `main` can then use the environment or its secrets.
-- *Required reviewers*: optional. With yourself as reviewer, every release run waits for your approval before the four builds, and again before the attestation and the draft, which reach the environment at about the same time. Leave *Prevent self-review* off, or you cannot approve your own runs.
+- *Deployment branches and tags*: choose *Selected branches and tags*, then **Add deployment branch or tag rule**, type `main` and add it. Only `main` can then use the environment or its secrets.
+- *Required reviewers*: optional, and only on a public repository. With yourself as reviewer, every release run waits for your approval before the four builds, and again before the attestation, the draft and the Store package, which reach the environment at about the same time. Leave *Prevent self-review* off, or you cannot approve your own runs. Choose **Save protection rules**.
 - *Environment secrets*: the signing secrets below, when you have them. Keep them here, not as repository secrets, so only the release jobs on `main` can read them.
 
 ## 3. Variables and secrets
 
 All are optional. The release works without any of them: it then builds unsigned packages (macOS ad hoc) and no Store package.
 
-**Repository variables** (*Settings › Secrets and variables › Actions › Variables*):
+**Repository variables**: *Settings › Secrets and variables › Actions*, tab *Variables*, **New repository variable**. Enter the name exactly as below.
 
 | Name | Value | Where it comes from |
 | --- | --- | --- |
@@ -58,7 +93,7 @@ All are optional. The release works without any of them: it then builds unsigned
 | `MSIX_PUBLISHER_DISPLAY_NAME` | your publisher name | Same page, `Package/Properties/PublisherDisplayName` |
 | `WINDOWS_TIMESTAMP_URL` | an RFC 3161 timestamp server | Your code-signing certificate's issuer. Defaults to `http://timestamp.digicert.com`. Used only when Windows signing is configured. |
 
-**Environment secrets** of `release`:
+**Environment secrets** of `release`: *Settings › Environments › release*, under *Environment secrets*, **Add environment secret**. Do not add them under *Secrets and variables › Actions*, where every workflow could read them.
 
 | Name | Value | Where it comes from |
 | --- | --- | --- |
