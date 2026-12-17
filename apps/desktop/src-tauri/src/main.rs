@@ -403,6 +403,7 @@ fn main() {
             workbench_windows::workbench_window_close,
             workbench_windows::changes::workbench_window_changes,
             workbench_windows::changes::workbench_window_decide,
+            workbench_windows::changes::workbench_window_acknowledge,
             workbench::snapshots::snapshot_schemas,
             workbench::snapshots::snapshot_start,
             workbench::snapshots::snapshot_status,

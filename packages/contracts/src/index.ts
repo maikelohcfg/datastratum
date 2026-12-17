@@ -118,7 +118,9 @@ label: string, keyFingerprint: string,
  */
 remainingSeconds: number,
 /**
- * Attempts left for the code currently shown. Zero while `waiting`.
+ * Wrong codes still allowed for this request: three in total, shared by
+ * every code it shows. Review request never resets them. At most five
+ * codes are shown per request.
  */
 attemptsLeft: number, clientKeyFingerprint: string | null,
 /**

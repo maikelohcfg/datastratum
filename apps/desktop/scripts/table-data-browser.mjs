@@ -21,7 +21,7 @@ export function closeReviewHost() {
       try { await next.call(this, cmd, args, options); } catch { /* No event support in this fixture. */ }
       return cmd === "plugin:event|listen" ? args.handler : undefined;
     }
-    if (cmd === "workbench_window_changes" || cmd === "workbench_window_decide") {
+    if (cmd === "workbench_window_changes" || cmd === "workbench_window_decide" || cmd === "workbench_window_acknowledge") {
       review.calls.push({ cmd, args: structuredClone(args) });
       return;
     }

@@ -41,57 +41,76 @@ export type AiInboxPresentation = {
   reviewRequest: (request: McpAssistantRequest) => void;
 };
 
-export function useAiInbox(enabled: boolean, focused: boolean) {
-  const [inbox, setInbox] = useState<McpInbox>();
-  const recent = useRef({ key: "", attentive: false });
-  const active = useRef(focused);
-  const wake = useRef<() => void>(() => {});
-  active.current = focused;
-  const refresh = useCallback(() => wake.current(), []);
+// One inbox reader per window, shared by every part that shows the inbox, so
+// the notice bar, the shell and AI integrations do not each poll the host.
+// Poll quickly only while a request or result waits for a decision, or a
+// part that reviews them is in front (the pairing review, AI integrations,
+// the Activity panel); otherwise every 5 seconds. Hidden windows stop.
+type InboxListener = { focused: boolean; set: (inbox: McpInbox | undefined) => void };
+const inboxReader = {
+  listeners: new Set<InboxListener>(),
+  inbox: undefined as McpInbox | undefined,
+  key: "", waiting: false,
+  reading: false, queued: false,
+  timer: undefined as ReturnType<typeof setTimeout> | undefined,
+};
+function publishInbox(inbox: McpInbox | undefined) {
+  inboxReader.inbox = inbox;
+  for (const listener of inboxReader.listeners) listener.set(inbox);
+}
+function pollInbox() {
+  const r = inboxReader;
+  if (!r.listeners.size || document.visibilityState === "hidden") return;
+  if (r.reading) { r.queued = true; return; }
+  clearTimeout(r.timer);
+  r.reading = true;
+  void invoke<McpInbox>("mcp_inbox").then(snapshot => {
+    if (!r.listeners.size) return;
+    if (!snapshot || !Number.isSafeInteger(snapshot.paired) || snapshot.paired < 0 || !Number.isSafeInteger(snapshot.pending)
+      || snapshot.pending < 0 || !Array.isArray(snapshot.clients)) throw Error("Invalid assistant inbox state.");
+    const key = JSON.stringify(snapshot);
+    if (r.key !== key) { r.key = key; publishInbox(snapshot); }
+    r.waiting = snapshot.pending > 0 || (Array.isArray(snapshot.pairing) && snapshot.pairing.length > 0);
+  }).catch(() => {
+    if (r.listeners.size && r.key) { r.key = ""; r.waiting = false; publishInbox(undefined); }
+  }).finally(() => {
+    r.reading = false;
+    if (!r.listeners.size) return;
+    if (r.queued) { r.queued = false; pollInbox(); return; }
+    const quick = r.waiting || [...r.listeners].some(l => l.focused);
+    r.timer = setTimeout(pollInbox, quick ? 1200 : 5000);
+  });
+}
+function subscribeInbox(listener: InboxListener) {
+  const first = !inboxReader.listeners.size;
+  inboxReader.listeners.add(listener);
+  if (first) {
+    window.addEventListener("focus", pollInbox);
+    document.addEventListener("visibilitychange", pollInbox);
+    pollInbox();
+  } else listener.set(inboxReader.key ? inboxReader.inbox : undefined);
+  return () => {
+    inboxReader.listeners.delete(listener);
+    if (inboxReader.listeners.size) return;
+    clearTimeout(inboxReader.timer);
+    inboxReader.queued = false;
+    inboxReader.key = "";
+    inboxReader.inbox = undefined;
+    window.removeEventListener("focus", pollInbox);
+    document.removeEventListener("visibilitychange", pollInbox);
+  };
+}
 
+export function useAiInbox(enabled: boolean, focused: boolean) {
+  const [inbox, setInbox] = useState<McpInbox | undefined>(() => inboxReader.key ? inboxReader.inbox : undefined);
+  const listener = useRef<InboxListener>({ focused, set: setInbox }).current;
+  listener.focused = focused;
+  const refresh = useCallback(() => pollInbox(), []);
   useEffect(() => {
     if (!enabled || !isTauri()) return;
-    let live = true;
-    let reading = false;
-    let queued = false;
-    let timer: ReturnType<typeof setTimeout>;
-
-    function poll() {
-      if (!live || document.visibilityState === "hidden") return;
-      if (reading) { queued = true; return; }
-      clearTimeout(timer);
-      reading = true;
-      void invoke<McpInbox>("mcp_inbox").then(snapshot => {
-        if (!live) return;
-        if (!snapshot || !Number.isSafeInteger(snapshot.paired) || snapshot.paired < 0 || !Number.isSafeInteger(snapshot.pending)
-          || snapshot.pending < 0 || !Array.isArray(snapshot.clients)) throw Error("Invalid assistant inbox state.");
-        const key = JSON.stringify(snapshot);
-        if (recent.current.key !== key) setInbox(snapshot);
-        recent.current = { key, attentive: snapshot.paired > 0 || snapshot.pending > 0 };
-      }).catch(() => {
-        if (live && recent.current.key) { recent.current = { key: "", attentive: false }; setInbox(undefined); }
-      }).finally(() => {
-        reading = false;
-        if (!live) return;
-        if (queued) { queued = false; poll(); }
-        else timer = setTimeout(poll, active.current || recent.current.attentive ? 1200 : 5000);
-      });
-    }
-
-    wake.current = poll;
-    poll();
-    window.addEventListener("focus", poll);
-    document.addEventListener("visibilitychange", poll);
-    return () => {
-      live = false;
-      wake.current = () => {};
-      clearTimeout(timer);
-      window.removeEventListener("focus", poll);
-      document.removeEventListener("visibilitychange", poll);
-    };
-  }, [enabled]);
-
-  useEffect(() => { if (focused) refresh(); }, [focused, refresh]);
+    return subscribeInbox(listener);
+  }, [enabled, listener]);
+  useEffect(() => { if (enabled && focused) refresh(); }, [enabled, focused, refresh]);
   return { inbox: enabled ? inbox : undefined, refresh };
 }
 
@@ -261,7 +280,7 @@ export function AssistantRequestReview({ request, label, inbox, available, close
     {review && !retracted && <>
       <dl className="ai-inbox-facts"><div><dt>Connection</dt><dd><bdi>{text(review.scope.connectionName)}</bdi></dd></div>
         <div><dt>Database</dt><dd><bdi>{text(review.scope.database)}</bdi></dd></div>
-        <div><dt>Assistant registration</dt><dd><code>{text(request.clientId.slice(0, 8))}</code></dd></div>
+        <div><dt>Assistant session</dt><dd><code>{text(request.clientId.slice(0, 8))}</code></dd></div>
         <div><dt>Engine</dt><dd>{text(review.scope.engine)}</dd></div><div><dt>Environment</dt><dd>{text(review.scope.environment)}</dd></div>
         <div><dt>Role</dt><dd><code>{text(review.scope.role)}</code></dd></div><div><dt>Connection revision</dt><dd>{review.scope.connectionRevision}</dd></div>
         {review.object && <div><dt>Object</dt><dd><bdi>{text(review.object.namespace)}</bdi> / <bdi>{text(review.object.name)}</bdi> · {text(review.object.kind)}</dd></div>}

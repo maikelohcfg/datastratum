@@ -11,11 +11,13 @@ import { AiDatabaseAccess } from "./ai-access-workspace";
 import { accessSetNative, aiAccessNative } from "./ai-access-native";
 import { SqlDatabaseBoundary, SqlReleasePolicy } from "./ai-access-review";
 import { AssistantSetup, Progress } from "./ai-integration-setup";
-import { Dashboard, PairingList, accessStatus, interactionName } from "./ai-integration-dashboard";
+import { assistantsFrom, type Assistant } from "./ai-assistants";
+import { openPairingReview } from "./ai-pairing-requests";
+import { Dashboard, accessStatus, interactionName } from "./ai-integration-dashboard";
 import { DatabaseSet, DatabaseSetConfirmation, setSqlReachWarning, type DatabaseSetAction } from "./ai-integration-sets";
 import { PromptLibrary, Verification, live, paired } from "./ai-integration-prompts";
 import { Icon } from "./icons";
-import { Identity, Pair, RevokeDialog, Session } from "./mcp-client-panels";
+import { Identity, RevokeDialog, Session } from "./mcp-client-panels";
 import { McpChangeWorkspace, ChangeHistory } from "./mcp-change-workspace";
 import type { ProposalCell } from "./mcp-change-native";
 import { McpCatalogWorkspace } from "./mcp-catalog-workspace";
@@ -33,7 +35,7 @@ const restoreFailure = "Restore was not confirmed. Verify the assistant is conne
 // Match entire native messages. Unknown driver errors can contain private connection details.
 const restoreHints = new Map<string,string>([
   ["This approval no longer matches the connection, account or assistant. Review access again.", "The connection, account or assistant no longer matches. Review access again."],
-  ["This assistant has no unique verified client key. Choose No time limit for this session.", "Reconnect the original verified assistant or review new session access."],
+  ["This assistant has no security key of its own, so access cannot be remembered for it. Choose No time limit for this session.", "Reconnect the original assistant with its saved key, or review new session access."],
   ["Restore this approval in the original workbench window.", "Choose Restore access in the original workbench window."],
   ["More than one database session matches this approval. Keep one open and try again.", "More than one database session matches. Keep the intended session open, then restore access again."],
   ["Open the original saved connection in its workbench window, then try restoring access again.", "Open the original saved connection and sign in before restoring access."],
@@ -42,6 +44,8 @@ const restoreHints = new Map<string,string>([
   ["Enable SQL access for this production connection before restoring the approval.", "Enable SQL grants on the original production connection, then restore access again."],
   ["This assistant is paused in DataStratum.", "Resume assistant access in Manage before restoring this approval."],
 ]);
+// The assistant changed between drawing a button and its click.
+class StaleChoice extends Error {}
 class RestoreFailure extends Error {
   constructor(reason:unknown) {
     const message = typeof reason==="string" ? reason : reason instanceof Error ? reason.message : "";
@@ -102,7 +106,7 @@ function GrantDetails({grant:g,summary,reviewSql,busy,inSet=false}:{
   </>;
 }
 
-type Selection = {type:"home"|"setup"} | {type:"pending"|"client"; id:string};
+type Selection = {type:"home"|"setup"} | {type:"client"; id:string};
 type Panel = "saved"|"access"|"verify"|"metadata"|"catalog"|"query"|"row"|"comparison"|"sql"|"change";
 type Props = CatalogProps & {
   active:boolean; proposalCell:ProposalCell|null; reviewClient:{clientId:string}|null;
@@ -138,8 +142,8 @@ export default function ExternalClientsWorkspace(props:Props) {
     if(props.showInbox && !savedIssuing.current) choose({type:"home"});
   },[props.showInbox]);
   const [forgetId,setForgetId]=useState<string|null>(null);
+  const [forgetAssistant,setForgetAssistant]=useState<string|null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const [reconnect, setReconnect] = useState(false);
   const sequence = useRef(0), mutating = useRef(false), mounted = useRef(true), reading = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(()=>{
@@ -190,7 +194,7 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(known ? error : error instanceof RestoreFailure ? error.message : "The action was not confirmed. Check the current request or registration below.");
+            setNotice(known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
         } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false);}}
       }
@@ -198,16 +202,45 @@ export default function ExternalClientsWorkspace(props:Props) {
   };
   function choose(next: Selection, nextPanel: Panel|null=null) {
     if (mutating.current) return;
-    setReplacement(undefined);setForgetId(null);
-    select(next); setPanel(nextPanel); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null); setReconnect(false); setNotice("");
+    setReplacement(undefined);setForgetId(null);setForgetAssistant(null);
+    select(next); setPanel(nextPanel); setConfirmRevoke(false); setRevokingGrant(null); setSetAction(null); setNotice("");
     props.refreshInbox?.();
     requestAnimationFrame(() => heading.current?.focus());
   }
   const manage=(id:string)=>choose({type:"client",id});
-  const pair=(id:string)=>choose({type:"pending",id});
+  const pair=(id:string)=>openPairingReview(id);
   const home=()=>choose({type:"home"});
-  const request = selection.type === "pending" ? view?.pending.find(p => p.id === selection.id) : undefined;
-  const client = selection.type === "client" || (selection.type === "pending" && !request) ? view?.clients.find(c => c.id === selection.id) : undefined;
+  const client = selection.type === "client" ? view?.clients.find(c => c.id === selection.id) : undefined;
+  const assistants = view ? assistantsFrom(view, props.inbox) : [];
+  const forgetting_assistant = assistants.find(a=>a.key===forgetAssistant);
+  // Act only if the host still reports the state the card showed when it
+  // was clicked, so a card that changed under the pointer is never resumed.
+  function pauseAssistant(a:Assistant, paused:boolean) {
+    void run(async()=>{
+      const [state, inbox] = await Promise.all([mcpNative.state(), invoke<McpInbox>("mcp_inbox")]);
+      const now = assistantsFrom(state, inbox).find(x => x.key === a.key);
+      if (!now || now.paused !== a.paused || now.paused === paused || !now.pauseTargets.length)
+        throw new StaleChoice(`${text(a.label)} changed before your click. Nothing was ${paused ? "paused" : "resumed"}. Check its status and try again.`);
+      for (const clientId of now.pauseTargets) await invoke<void>("mcp_client_pause",{clientId,paused});
+      return mcpNative.state();
+    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. New conversations that you pair later are not paused.`
+      : `Resumed access for ${text(a.label)}.`));
+  }
+  function forgetConfirmed(a:Assistant) {
+    void run(async()=>{
+      for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
+      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revoke(c.id);
+      return mcpNative.state();
+    },()=>{
+      setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
+      // The Forget button is gone with the card's access: return focus to the
+      // card's heading, or to the list if the card is gone.
+      requestAnimationFrame(() => {
+        const card = [...document.querySelectorAll<HTMLElement>(".ai-assistant h3")].find(h => h.textContent === text(a.label));
+        (card ?? document.querySelector<HTMLElement>(".ai-assistants > header h2"))?.focus();
+      });
+    });
+  }
   const summary = client ? props.inbox?.clients.find(s=>s.clientId===client.id) : undefined;
   const dormant = (view?.persistent ?? []).filter(item=>item.clientId===client?.id && !item.active);
   const forgetting = dormant.find(item=>item.id===forgetId);
@@ -285,21 +318,9 @@ export default function ExternalClientsWorkspace(props:Props) {
       <p>DataStratum could not confirm the current local bridge state.</p><button onClick={() => void refresh()}>Refresh clients</button></div></section> :
       !view ? <p className="mcp-section" role="status">Checking local bridge…</p> :
       selection.type==="home" ? <Dashboard state={view} inbox={props.inbox} busy={busy} connect={()=>choose({type:"setup"})}
-        manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}/> :
+        manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}
+        pause={pauseAssistant} forget={a=>setForgetAssistant(a.key)}/> :
       selection.type==="setup" ? <AssistantSetup view={view} busy={busy} selectRequest={pair}/> :
-      request ? <>
-        <Progress step={1}/>
-        <div className="mcp-grid">
-          <aside className="mcp-card"><Identity client={request}/>
-            {view.pending.length>1 && <nav aria-label="Client registrations"><PairingList state={view} busy={busy} pair={pair}/></nav>}</aside>
-          <section className="mcp-card"><Pair key={request.id} request={request} busy={busy} reconnect={reconnect && !!request.clientKeyFingerprint} setReconnect={setReconnect}
-            confirm={code => void run(() => mcpNative.confirm(request.id,code), next => {
-              if (next.clients.some(c => c.id === request.id && paired(c))) {
-                select({type:"client",id:request.id}); setNotice("Pairing confirmed. Choose what to share."); heading.current?.focus();
-              } else if (next.pending.some(p => p.id === request.id)) setNotice("The code did not match. Check the local pairing window.");
-            })}
-            decline={() => void run(() => mcpNative.decline(request.id), () => {setNotice("Pairing request declined."); heading.current?.focus();})}/></section>
-        </div></> :
       client ? panel==="verify" ? <Verification key={client.id+client.keyFingerprint} client={client} summary={summary} done={manageCurrent}/> :
       <>
         {connected && <Progress step={2}/>}
@@ -308,7 +329,7 @@ export default function ExternalClientsWorkspace(props:Props) {
             <section className="mcp-card">
               {activeReview ? <>
                 <GrantReview {...props} key={JSON.stringify([client.id,props.target?.sessionId,props.target?.connectionRevision])}
-                  client={client} reconnect={reconnect} busy={busy} run={run}/>
+                  client={client} reconnect={false} busy={busy} run={run}/>
                 <div className="mcp-actions"><button disabled={busy} onClick={manageCurrent}>Back to assistant</button>
                   <button disabled={busy} onClick={() => void run(() => mcpNative.decline(client.id), () => {
                     setPanel(null); setNotice("Metadata grant declined."); heading.current?.focus();
@@ -348,8 +369,8 @@ export default function ExternalClientsWorkspace(props:Props) {
                   {dormant.map(item=><div className="ai-grant" key={item.id}>
                     <h4><bdi>{text(item.connectionName)}</bdi> · {text(item.environment)}</h4>
                     <p>{text(item.engine)} · {item.database ? text(item.database) : item.databases.map(text).join(", ") || "No current databases"}{item.future && " · Includes future databases"}</p>
-                    <p>{item.paused && "Paused · "}Until revoked · Waiting for the verified assistant and the original open connection.</p>
-                    <div className="ai-buttons">{!connected && <small>Reconnect the verified assistant to restore access.</small>}{item.paused && connected && <small>Resume assistant access before restoring.</small>}{connected && <button disabled={busy || item.paused || summary?.paused} onClick={()=>void run(async()=>{
+                    <p>{item.paused && "Paused · "}Until revoked · Waiting for this assistant to reconnect with its saved key while the original connection is open.</p>
+                    <div className="ai-buttons">{!connected && <small>It returns without asking you when this assistant reconnects with its saved key.</small>}{item.paused && connected && <small>Resume assistant access before restoring.</small>}{connected && <button disabled={busy || item.paused || summary?.paused} onClick={()=>void run(async()=>{
                       try { await aiAccessNative.restore(client.id,item.id); } catch (reason) { throw new RestoreFailure(reason); }
                       return mcpNative.state();
                     },()=>setNotice("Restore requested. Check active access for confirmation."))}>Restore access</button>}
@@ -384,9 +405,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             {connected && !activeReview && <PromptLibrary client={client} summary={summary}/>}</aside>
         </div>
       </> :
-      <section className="mcp-card"><header><h2>{selection.type === "pending" ? "Pairing request ended" : "Registration ended"}</h2></header>
+      <section className="mcp-card"><header><h2>Session ended</h2></header>
         <div className="mcp-section">
-          <p>{selection.type === "pending" ? "The code expired, the request was declined, or the bridge disconnected. Start a new connection from the external client to pair." : "Choose an available registration to review its current state."}</p>
+          <p>This assistant session is no longer available. Choose an assistant under All assistants to review its access.</p>
           <button onClick={() => choose({type:"setup"})}>Connect assistant</button>
         </div></section>}
     {view && !unavailable && selection.type!=="setup" && <>
@@ -399,6 +420,10 @@ export default function ExternalClientsWorkspace(props:Props) {
     {forgetting && client && !unavailable && <RevokeDialog scope="remembered" label={forgetting.connectionName+" / "+(forgetting.database ?? forgetting.databases.join(", "))} close={yes=>{
       setForgetId(null);
       if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
+    }}/>}
+    {forgetting_assistant && !unavailable && <RevokeDialog scope="assistant" label={forgetting_assistant.label} close={yes=>{
+      setForgetAssistant(null);
+      if(yes)forgetConfirmed(forgetting_assistant);
     }}/>}
     {confirmRevoke && canRevoke && <RevokeDialog label={client.label} close={yes => {
       setConfirmRevoke(false);

@@ -24,7 +24,7 @@ A failed lookup in Explorer checks the affected session. If it is still open, **
 
 Choosing **Disconnect** on a server ends its database sessions. A PostgreSQL close is confirmed when the server acknowledges the end of the session. If a connection drops with a statement in flight, inspect its outcome before retrying. The desktop shares its PostgreSQL editor and background job limits across open connections. [Session lifecycle](../adr/0022-sessions-and-transactions.md) · [Server profiles](../adr/0023-server-explorer.md)
 
-When you close a window, DataStratum checks for unfinished work across its open connections. **Keep editing** or **Escape** returns to the draft. **Discard and close** abandons unsaved work. Quitting the whole app can affect other windows too. Running scheduled jobs have a separate prompt. Open transactions may roll back on disconnect. If you lose the connection while saving, check the database before trying again. This prompt cannot protect against a crash.
+When you close a window, DataStratum checks for unfinished work across its open connections. **Keep editing** or **Escape** returns to the draft. **Discard and close** abandons unsaved work. Quitting the whole app can affect other windows too. If the window stops responding and does not show the question, close or quit again after a few seconds. DataStratum then asks in a system dialog. Its default answer keeps your work. Running scheduled jobs have a separate prompt. Open transactions may roll back on disconnect. If you lose the connection while saving, check the database before trying again. This prompt cannot protect against a crash.
 
 ### Choose encryption and authentication
 
