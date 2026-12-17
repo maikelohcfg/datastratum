@@ -14,6 +14,22 @@ use tauri::{Manager, WebviewWindowBuilder, test::mock_builder};
 #[ignore = "Run scripts/mcp_codex_acceptance.py --pairing on an unlocked macOS desktop"]
 fn stock_codex_pairs_on_demand() {
     let root = PathBuf::from(env::var_os("DS_MCP_ACCEPTANCE_ROOT").unwrap());
+    let conversations: u64 = env::var("DS_MCP_CONVERSATIONS").map_or(3, |n| n.parse().unwrap());
+    // Without a display the companion's code helper records a marker instead
+    // of drawing its window; window presence and focus are then not checked.
+    let recorded = env::var_os("DS_MCP_RECORDED_WINDOWS").is_some();
+    let window_shown = |shown: &Value| {
+        if recorded {
+            assert_eq!(shown["recorded"], true, "{shown}");
+            eprintln!("Code window replaced by the recorder: its helper ran, nothing was drawn.");
+        } else {
+            assert_eq!(shown["visible"], true);
+            assert_eq!(
+                shown["active"], false,
+                "the code window must not take focus"
+            );
+        }
+    };
     let directory = root.join("state");
     fs::create_dir(&directory).unwrap();
     let binary = env::current_exe()
@@ -82,10 +98,10 @@ fn stock_codex_pairs_on_demand() {
         };
     }
 
-    // Three conversations start three bridges. Nothing reaches the operator.
+    // Every conversation starts its own bridge. Nothing reaches the operator.
     assert_eq!(agent(serde_json::from_str(&config).unwrap())["ready"], true);
     let started = tool!(u32::MAX, "");
-    assert_eq!(started["bridges"], 3, "{started}");
+    assert_eq!(started["bridges"], conversations, "{started}");
     assert_eq!(started["helpers"], 0);
     let state = desktop("mcp_clients_state", json!({}));
     assert!(pending(&state).is_empty());
@@ -118,11 +134,12 @@ fn stock_codex_pairs_on_demand() {
     let reviewed = desktop("mcp_clients_review", json!({"requestId":id}));
     assert_eq!(pending(&reviewed)[0]["phase"], "codeShown");
     let shown = agent(json!({"op":"code"}));
-    assert_eq!(shown["visible"], true);
-    assert_eq!(
-        shown["active"], false,
-        "the code window must not take focus"
-    );
+    window_shown(&shown);
+    // Reviewing again shows the same code in the same single helper.
+    let again = desktop("mcp_clients_review", json!({"requestId":id}));
+    assert_eq!(pending(&again)[0]["attemptsLeft"], 3);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(tool!(u32::MAX, "")["helpers"], 1, "one code window");
     // The operator reads the window. Without Accessibility for the reader, use
     // the test-only native accessor for the same, already shown code.
     let code = match shown["code"].as_str() {
@@ -170,9 +187,7 @@ fn stock_codex_pairs_on_demand() {
     let dismissed = desktop("mcp_clients_dismiss", json!({"requestId":both[0]["id"]}));
     assert_eq!(pending(&dismissed).len(), 2, "dismiss keeps the request");
     desktop("mcp_clients_review", json!({"requestId":both[1]["id"]}));
-    let second = agent(json!({"op":"code"}));
-    assert_eq!(second["visible"], true);
-    assert_eq!(second["active"], false);
+    window_shown(&agent(json!({"op":"code"})));
     desktop("mcp_clients_reject", json!({"requestId":both[1]["id"]}));
     assert_eq!(agent(json!({"op":"closed"}))["helpers"], 0);
     let left = pending(&desktop("mcp_clients_state", json!({})));
@@ -185,6 +200,9 @@ fn stock_codex_pairs_on_demand() {
         .collect();
     assert!(rejected.contains(&"rejected".to_owned()), "{rejected:?}");
     assert!(rejected.contains(&"pending".to_owned()), "{rejected:?}");
+
+    // The other conversations never asked: still exactly one request.
+    assert_eq!(pending(&desktop("mcp_clients_state", json!({}))).len(), 1);
 
     // Ending the assistant ends its requests.
     let quit = agent(json!({"op":"quit"}));

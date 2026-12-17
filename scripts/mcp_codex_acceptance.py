@@ -89,6 +89,7 @@ class Codex:
                 + "\nargs="
                 + json.dumps(service["args"])
                 + "\n"
+                + recorded_env()
             )
         env = {k: os.environ[k] for k in ("PATH", "LANG", "TMPDIR") if k in os.environ}
         env.update(
@@ -191,6 +192,27 @@ class Codex:
             self.proc.wait(timeout=6)
 
 
+def recorded_env():
+    """Codex passes this server env to each companion: its code helper records
+    a marker named by its process id instead of opening a window."""
+    folder = os.environ.get("DS_MCP_RECORDED_WINDOWS")
+    if not folder:
+        return ""
+    return "env={ DATASTRATUM_MCP_TEST_WINDOW_DIR = " + json.dumps(folder) + " }\n"
+
+
+def recorded_window(root_pid):
+    """Wait for this Codex's own helper to record that it would show a window."""
+    folder = Path(os.environ["DS_MCP_RECORDED_WINDOWS"])
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for pid in processes(root_pid)[1]:
+            if (folder / str(pid)).exists():
+                return {"recorded": True, "code": None}
+        time.sleep(0.12)
+    raise TimeoutError("No helper below this Codex recorded a code window")
+
+
 def processes(root_pid):
     """Bridge and pairing-window processes below the test's own Codex process."""
     rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,stat=,args="], text=True)
@@ -264,7 +286,7 @@ def pairing_agent():
     try:
         client.start(root)
         threads = [client.thread]
-        for _ in range(2):
+        for _ in range(int(os.environ.get("DS_MCP_CONVERSATIONS", "3")) - 1):
             started = client.request("thread/start", {
                 "cwd": str(root), "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
             })
@@ -274,7 +296,9 @@ def pairing_agent():
         for line in sys.stdin:
             message = json.loads(line)
             op = message.get("op")
-            if op == "code":
+            if op == "code" and os.environ.get("DS_MCP_RECORDED_WINDOWS"):
+                reply(recorded_window(client.proc.pid))
+            elif op == "code":
                 reply(shown_window(client.proc.pid, root / "read-local-code"))
             elif op == "closed":
                 # Every outcome closes the window at once; allow process teardown.
@@ -405,13 +429,17 @@ def exercise(test_binary=None):
             )
 
 
-def exercise_pairing(test_binary=None):
-    """On-demand pairing with stock Codex. Needs the desktop lock and Accessibility."""
+def exercise_pairing(test_binary=None, conversations=3, recorded=False):
+    """On-demand pairing with stock Codex. Needs the desktop lock and Accessibility,
+    unless the code window is replaced by the recorder."""
     with tempfile.TemporaryDirectory(prefix="ds-mcp-", dir="/private/tmp") as temp:
         root = Path(temp)
         prepare_client(root)
         test = "mcp_clients::pairing_acceptance::stock_codex_pairs_on_demand"
-        env = dict(os.environ, DS_MCP_ACCEPTANCE_ROOT=str(root))
+        env = dict(os.environ, DS_MCP_ACCEPTANCE_ROOT=str(root), DS_MCP_CONVERSATIONS=str(conversations))
+        if recorded:
+            (root / "windows").mkdir(mode=0o700)
+            env["DS_MCP_RECORDED_WINDOWS"] = str(root / "windows")
         if test_binary:
             command = [str(test_binary.resolve(strict=True)), test]
         else:
@@ -419,9 +447,15 @@ def exercise_pairing(test_binary=None):
                        "--features", "fixtures", "--bin", "datastratum-desktop", test, "--"]
         subprocess.run([*command, "--ignored", "--exact"], cwd=ROOT, env=env, check=True)
         assert (root / "passed").exists()
-        print("Codex started three conversations without any request or window, created one request "
-              "on demand, showed the code only after review without taking focus, paired, grouped two "
-              "requests, kept a dismissed one, rejected one and closed every window at once.")
+        if recorded:
+            print(f"Codex started {conversations} conversations without any request or helper, created one "
+                  "request on demand with no duplicate on retries, started the code helper only after "
+                  "review, paired, grouped two requests, kept a dismissed one, rejected one and ended "
+                  "every helper at once. The code window was replaced by the recorder: nothing was drawn.")
+        else:
+            print(f"Codex started {conversations} conversations without any request or window, created one "
+                  "request on demand, showed the code only after review without taking focus, paired, "
+                  "grouped two requests, kept a dismissed one, rejected one and closed every window at once.")
 
 
 if __name__ == "__main__":
@@ -432,12 +466,18 @@ if __name__ == "__main__":
                         help="Exercise on-demand pairing with stock Codex and the real desktop registry")
     parser.add_argument("--test-binary", type=Path,
                         help="Reuse the native desktop test executable built with --features fixtures")
+    parser.add_argument("--conversations", type=int, default=3,
+                        help="Conversations Codex starts for --pairing (at least 3)")
+    parser.add_argument("--recorded-window", action="store_true",
+                        help="With --pairing, replace the code window by a recorded marker (no display)")
     args = parser.parse_args()
+    if args.conversations < 3:
+        parser.error("--conversations needs at least 3")
     if args.client_agent:
         client_agent()
     elif args.pairing_agent:
         pairing_agent()
     elif args.pairing:
-        exercise_pairing(args.test_binary)
+        exercise_pairing(args.test_binary, args.conversations, args.recorded_window)
     else:
         exercise(args.test_binary)
