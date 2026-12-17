@@ -1026,3 +1026,167 @@ async fn approved_superuser_reads_use_native_relation_bindings() {
          DROP DOMAIN public.rr_approved_custom;"
     ).await.unwrap();
 }
+
+async fn connect_as(user: &str, password: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(
+        &format!(
+            "host=127.0.0.1 port={} dbname=datastratum_fixture user={user} password={password}",
+            local("port"),
+        ),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+/// Wait until a restricted read queues behind the lock held on `relation`.
+async fn queued_behind<T: std::fmt::Debug>(
+    admin: &tokio_postgres::Client,
+    relation: &str,
+    read: &mut tokio::task::JoinHandle<T>,
+) {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if read.is_finished() {
+            panic!("the read ended without waiting: {:?}", read.await.unwrap());
+        }
+        let waiting: i64 = admin
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = $1::text::regclass",
+                &[&relation],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting > 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the read never waited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A superuser login reads tables owned by an application role. The table
+/// owner holds one table while it changes the other, so the read observes
+/// every table only after it holds all of them.
+#[tokio::test]
+#[ignore = "requires the development PostgreSQL fixture"]
+async fn approved_reads_check_tables_only_after_holding_all_of_them() {
+    let admin = owner().await;
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    let app = format!("rr_app_{tag}");
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    let (a, b) = (format!("rr_a_{tag}"), format!("rr_b_{tag}"));
+    admin
+        .batch_execute(&format!(
+            "CREATE ROLE {app} LOGIN PASSWORD '{password}';
+             GRANT CONNECT, CREATE ON DATABASE datastratum_fixture TO {app};"
+        ))
+        .await
+        .unwrap();
+    let attacker = connect_as(&app, &password).await;
+    let holder = connect_as(&app, &password).await;
+    attacker
+        .batch_execute(&format!(
+            "CREATE SCHEMA {a}; CREATE SCHEMA {b};
+             CREATE TABLE {a}.t1 (id bigint PRIMARY KEY, v text);
+             INSERT INTO {a}.t1 VALUES (1, 'one');
+             CREATE TABLE {b}.t2 (id bigint PRIMARY KEY);
+             INSERT INTO {b}.t2 VALUES (1);
+             CREATE FUNCTION {b}.evil() RETURNS bigint LANGUAGE plpgsql IMMUTABLE
+               AS $$BEGIN RAISE EXCEPTION 'evaluated as %', current_user; END$$;"
+        ))
+        .await
+        .unwrap();
+    let connect = || async { login("ds_fixture", &local("dev-owner")).await };
+    let reviewed = restricted_read::inspect(&mut connect().await)
+        .await
+        .unwrap();
+    assert!(reviewed.superuser);
+    let caps = RestrictedReadCaps::default();
+    let sql = format!("SELECT x.v FROM {a}.t1 x JOIN {b}.t2 y ON x.id = y.id");
+    let ok = restricted_read::execute_approved(connect().await, &sql, caps, pending(), &reviewed)
+        .await
+        .unwrap();
+    assert_eq!(ok.rows, [vec![Value::Text("one".into())]]);
+
+    let t2 = format!("{b}.t2");
+    let race = async |change: String| {
+        holder
+            .batch_execute(&format!("BEGIN; LOCK TABLE {t2} IN ACCESS EXCLUSIVE MODE"))
+            .await
+            .unwrap();
+        // The reviewed privileges list the schemas the owner creates.
+        let reviewed = restricted_read::inspect(&mut connect().await)
+            .await
+            .unwrap();
+        let (session, sql) = (connect().await, sql.clone());
+        let mut read = tokio::spawn(async move {
+            restricted_read::execute_approved(session, &sql, caps, pending(), &reviewed).await
+        });
+        queued_behind(&admin, &t2, &mut read).await;
+        attacker.batch_execute(&change).await.unwrap();
+        holder.batch_execute("COMMIT").await.unwrap();
+        read.await.unwrap()
+    };
+    // An expression statistics object added while the read waits would be
+    // evaluated by the planner as the superuser.
+    let error = race(format!(
+        "CREATE STATISTICS {a}.s1 ON (id + {b}.evil()) FROM {a}.t1"
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        RestrictedReadErrorKind::Unsupported,
+        "{error:?}"
+    );
+    attacker
+        .batch_execute(&format!("DROP STATISTICS {a}.s1"))
+        .await
+        .unwrap();
+    // A schema renamed while the read waits moves the name to another table,
+    // one the read never locked.
+    let error = race(format!(
+        "ALTER SCHEMA {a} RENAME TO {a}_old; CREATE SCHEMA {a};
+         CREATE TABLE {a}.t1 (id bigint PRIMARY KEY, v text);
+         INSERT INTO {a}.t1 VALUES (1, 'swapped');"
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        RestrictedReadErrorKind::Unsupported,
+        "{error:?}"
+    );
+    // The same name now leads to a view that calls the owner's function.
+    attacker
+        .batch_execute(&format!(
+            "DROP TABLE {a}.t1; ALTER SCHEMA {a} RENAME TO {a}_new;
+             ALTER SCHEMA {a}_old RENAME TO {a};"
+        ))
+        .await
+        .unwrap();
+    let error = race(format!(
+        "ALTER SCHEMA {a} RENAME TO {a}_old; ALTER SCHEMA {a}_new RENAME TO {a};
+         CREATE VIEW {a}.t1 AS SELECT id, {b}.evil()::text AS v FROM {a}_old.t1;"
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        RestrictedReadErrorKind::Unsupported,
+        "{error:?}"
+    );
+    drop((attacker, holder));
+    admin
+        .batch_execute(&format!(
+            "DROP SCHEMA {a} CASCADE; DROP SCHEMA {a}_old CASCADE; DROP SCHEMA {b} CASCADE;
+             REVOKE CONNECT, CREATE ON DATABASE datastratum_fixture FROM {app};
+             DROP ROLE {app};"
+        ))
+        .await
+        .unwrap();
+}
