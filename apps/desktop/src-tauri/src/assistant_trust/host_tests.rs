@@ -481,7 +481,8 @@ async fn a_trusted_session_reaches_the_broker_with_no_grant() {
     };
     let (status, head, body) = post(
         None,
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex","version":"1"}}}"#,
+        // Signed in as "Codex", but calls itself something else here.
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Claude Code","version":"1"}}}"#,
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -520,6 +521,8 @@ async fn a_trusted_session_reaches_the_broker_with_no_grant() {
     let listed = clients.listed_clients();
     assert_eq!(listed.len(), 1, "{context}");
     assert_eq!(listed[0].status, "paired");
+    // The operator sees the name approved at sign-in.
+    assert_eq!(listed[0].label, "Codex");
     assert!(listed[0].connected && listed[0].grant.is_none());
     assert_eq!(host.state().await.trusts[0].sessions.len(), 1);
 

@@ -190,7 +190,7 @@ impl Drop for Session {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::link::tests::Desk;
+    use crate::link::tests::{Desk, fixture};
 
     async fn ask(session: &Session, message: &str) -> serde_json::Value {
         let reply = session.handle(message).await.unwrap();
@@ -201,7 +201,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_serves_the_same_tools_and_reaches_the_desktop_only_through_its_family() {
         let desk = Arc::new(Desk::default());
-        let session = Session::start(Link::trusted(desk.clone(), "family-1".into()).unwrap());
+        let session = Session::start(Link::trusted(desk.clone(), fixture()).unwrap());
         let init = ask(
             &session,
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex","version":"1"}}}"#,
@@ -249,7 +249,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_and_duplicate_requests_are_answered_without_the_handler() {
         let desk = Arc::new(Desk::default());
-        let session = Session::start(Link::trusted(desk, "family-1".into()).unwrap());
+        let session = Session::start(Link::trusted(desk, fixture()).unwrap());
         let bad = ask(&session, "{").await;
         assert_eq!(bad["error"]["code"], -32700);
         assert!(
@@ -301,5 +301,47 @@ mod tests {
         )
         .unwrap();
         assert!(transport.send(notice).await.is_ok());
+    }
+
+    /// ADR 0027 rule 4 and the receipts: a released result is confirmed only when the
+    /// endpoint reports its response delivered. A failed delivery confirms nothing and,
+    /// as a failed STDIO flush, ends the session's desktop link, so its grants retire.
+    #[tokio::test]
+    async fn a_released_result_is_confirmed_only_after_delivery() {
+        let desk = Arc::new(Desk::default());
+        let session = Session::start(Link::trusted(desk.clone(), fixture()).unwrap());
+        ask(
+            &session,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Codex","version":"1"}}}"#,
+        )
+        .await;
+        for (n, delivered) in [(2, true), (3, false)] {
+            let result = format!("00000000-0000-4000-8000-00000000000{n}");
+            let call = serde_json::json!({"jsonrpc":"2.0","id":n,"method":"tools/call",
+                "params":{"name":"get_query_result","arguments":{"result":result}}});
+            let reply = session.handle(&call.to_string()).await.unwrap();
+            assert!(reply.body.contains(&result), "{}", reply.body);
+            // Nothing is confirmed while the response is on its way.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(!desk.flushed.lock().unwrap().contains(&result));
+            reply.delivered.send(delivered).unwrap();
+            let mut confirmed = false;
+            for _ in 0..100 {
+                confirmed = desk.flushed.lock().unwrap().contains(&result);
+                if confirmed {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(confirmed, delivered, "{result}");
+        }
+        for _ in 0..100 {
+            if !desk.closed.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(desk.closed.lock().unwrap().len(), 1);
+        assert_eq!(desk.flushed.lock().unwrap().len(), 1);
     }
 }

@@ -1,7 +1,7 @@
 //! How the MCP server reaches the desktop: the desktop's private socket for a STDIO
 //! bridge process, or, inside the desktop, a socket pair served by the desktop's own
 //! broker for an assistant trusted through the loopback endpoint (ADR 0027).
-use crate::{Broker, Endpoint, crypto, local::ClientSocket};
+use crate::{Broker, Endpoint, Trusted, crypto, local::ClientSocket};
 use std::{io, sync::Arc};
 
 type Connect = dyn Fn() -> io::Result<ClientSocket> + Send + Sync;
@@ -41,15 +41,15 @@ impl Link {
     /// family. Nothing on the wire can choose the family. Must be used inside a Tokio
     /// runtime.
     #[cfg(unix)]
-    pub fn trusted<B: Broker>(broker: Arc<B>, family: String) -> io::Result<Self> {
+    pub fn trusted<B: Broker>(broker: Arc<B>, trusted: Trusted) -> io::Result<Self> {
         let key = Arc::new(crypto::key()?);
         Ok(Self(Kind::InProcess(Arc::new(move || {
             let (client, server) = tokio::net::UnixStream::pair()?;
             let broker = broker.clone();
             let key = key.clone();
-            let family = family.clone();
+            let trusted = trusted.clone();
             tokio::spawn(async move {
-                let _ = crate::handle(server, broker.as_ref(), &key, Some(&family)).await;
+                let _ = crate::handle(server, broker.as_ref(), &key, Some(&trusted)).await;
             });
             Ok(client)
         }))))
@@ -62,12 +62,21 @@ pub(crate) mod tests {
     use crate::{Challenge, Denial, Describe, Pairing, Peer, Pending};
     use std::sync::Mutex;
 
+    pub(crate) fn fixture() -> Trusted {
+        Trusted {
+            family: "family-1".into(),
+            name: "Signed in".into(),
+        }
+    }
+
     #[derive(Default)]
     pub(crate) struct Desk {
         pub opened: Mutex<usize>,
         pub trusted: Mutex<Vec<(String, String)>>,
         pub closed: Mutex<Vec<String>>,
         pub refuse: bool,
+        /// SQL results confirmed as delivered.
+        pub flushed: Mutex<Vec<String>>,
     }
     #[async_trait::async_trait]
     impl Broker for Desk {
@@ -75,20 +84,31 @@ pub(crate) mod tests {
             *self.opened.lock().unwrap() += 1;
             Ok(Pairing::Unpaired)
         }
-        fn opened_trusted(&self, peer: &Peer, family: &str) -> Result<Pairing, Denial> {
+        fn opened_trusted(&self, peer: &Peer, trusted: &Trusted) -> Result<Pairing, Denial> {
             if self.refuse {
                 return Err(Denial::new("permission_denied"));
             }
             self.trusted
                 .lock()
                 .unwrap()
-                .push((peer.label.clone(), family.into()));
+                .push((peer.label.clone(), trusted.family.clone()));
             Ok(Pairing::Resumed)
         }
         fn closed(&self, session: &str) {
             self.closed.lock().unwrap().push(session.into());
         }
         fn check_session(&self, _session: &str) -> Result<(), Denial> {
+            Ok(())
+        }
+        /// Releases the requested result, which is spent once delivered.
+        async fn sql(&self, _: &str, request: crate::SqlTool) -> Result<String, Denial> {
+            let crate::SqlTool::Result { result } = request else {
+                return Err(Denial::new("permission_denied"));
+            };
+            Ok(serde_json::json!({"status":"released","result":result,"rows":[]}).to_string())
+        }
+        fn sql_flushed(&self, _: &str, result: &str) -> Result<(), Denial> {
+            self.flushed.lock().unwrap().push(result.into());
             Ok(())
         }
         async fn describe(&self, _: &str, _: Describe) -> Result<Pending, Denial> {
@@ -107,7 +127,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_trusted_link_admits_only_its_family_and_closes_with_the_client() {
         let desk = Arc::new(Desk::default());
-        let link = Link::trusted(desk.clone(), "family-1".into()).unwrap();
+        let link = Link::trusted(desk.clone(), fixture()).unwrap();
         let (client, pairing) = Challenge::begin_with(&link, "Codex".into(), None)
             .await
             .unwrap()
@@ -136,7 +156,7 @@ pub(crate) mod tests {
             refuse: true,
             ..Desk::default()
         });
-        let link = Link::trusted(desk.clone(), "family-1".into()).unwrap();
+        let link = Link::trusted(desk.clone(), fixture()).unwrap();
         let proved = Challenge::begin_with(&link, "Codex".into(), None)
             .await
             .unwrap()

@@ -212,7 +212,9 @@ The desktop refuses a trusted `initialize` with `broker_unavailable` only while 
 2. **Desktop link seam** (bridge library):
    - The server reaches the desktop through a `Link` that yields a connected client socket. `Endpoint` is the STDIO link, connecting to the desktop's private socket.
    - A trusted link, Unix only, creates a socket pair. It runs the library's existing per-connection `handle` on the desktop end, with the desktop's `Broker`, and returns the other end. The signed handshake runs unchanged over the pair.
-   - The family is an argument of the per-connection `handle`, not a `Peer` field. `serve` passes `None`; only the trusted link passes the family. The broker receives it through `Broker::opened_trusted(peer, family)`, whose default refuses, and the wire protocol cannot reach it.
+   - What the endpoint verified, `Trusted { family, name }`, is an argument of the per-connection `handle`, not a `Peer` field. `name` is the client name the operator approved at sign-in.
+   - `serve` passes `None`; only the trusted link passes a `Trusted`. The broker receives it through `Broker::opened_trusted(peer, trusted)`, whose default refuses, and the wire protocol cannot reach it.
+   - `peer.label` comes from the assistant's `initialize` and is never shown as a trusted session's identity.
    - A link inside the desktop never opens the pairing window, because that would start the desktop executable again (`Link::in_process`).
 3. **In-process MCP session** (bridge library):
    - A session object runs the same `Bridge` handler over an in-process rmcp transport instead of STDIO. `open(initialize)` returns the initialize response.
@@ -230,23 +232,29 @@ The desktop refuses a trusted `initialize` with `broker_unavailable` only while 
      - A dropped write is an uncertain outcome.
    - This replaces the current rule "Use one session for a remembered assistant" in `opened()` for trusted families only. Paired STDIO clients keep it.
    - **Built first increment** (`Registry::opened_trusted`):
-     - Each trusted session is its own registry client, created with the audit event "Trusted assistant session opened": paired, connected, no grant.
+     - Each trusted session is its own registry client: paired, connected, no grant.
+       - It is labelled with the name approved at sign-in, so an assistant cannot call its sessions by another assistant's name.
+       - It keeps its family. Its audit event "Trusted assistant session opened" records the family ID in the event's reference column.
+       - A name that is empty, too long, or contains control or lookalike characters is refused.
+       - The client is removed once its session's end is saved, so ended sessions never fill the registry or push out paired STDIO clients.
      - It has no verified client key, and any client key the assistant offers in the pairing extension is ignored. So it can hold neither a reconnect grant (`mcp_clients_grant` refuses reconnect without a key) nor a remembered approval (`verified_client_key` refuses).
      - Every database approval of a trusted session is session-bound and ends with the session.
      - Rules 1–3 hold because no remembered approval of a trusted assistant can exist. Offering one needs family-keyed registrations, the holder choice of rule 3 and forgetting from `FamilyEnded`. None of these is built.
-     - Several sessions of one family run as separate clients. When the registry is full, a disconnected client without grant or remembered approval is evicted, as for pairing.
+     - Several sessions of one family run as separate clients.
      - Rule 4: a trusted session ends through the same path as a STDIO client that exits. The endpoint drops the session, the link reaches end of file, and the broker's `close` retires grants and staged work.
-     - When the endpoint drops a request without ending the session, the bridge finishes the call. The response then fails to send, so its receipt is not confirmed. There is no separate test of rule 4 for trusted sessions yet.
+     - When the endpoint drops a request without ending the session, the bridge finishes the call. The response then fails to send, so its receipt is not confirmed.
+     - A failed delivery also ends the session's desktop link, as a failed STDIO flush does, so its grants retire and later tool calls answer `invalid_session`. The client opens a new session to continue.
+     - Tested by `a_released_result_is_confirmed_only_after_delivery`. The uncertain-outcome record for a dropped write is the broker's existing STDIO behaviour and has no trusted-session test of its own.
 6. **Desktop host** (`assistant_trust/host.rs`): `TrustBroker` keeps one in-process session per endpoint session. `open` and `handle` forward to it, and `closed` drops it.
    - `main.rs` hands the host `mcp_clients::trusted_links(app)` through `AssistantTrust::link` before `launch`.
    - Not built: writing endpoint events (sign-in, trust revoked, token reuse) to the paired audit. Today they reach the operator through the trust view's outcomes only.
 7. **Tests:**
    - Built:
      - bridge `link::tests`: admission only through `opened_trusted`; refusal; close on drop.
-     - bridge `server::session::tests`: same tools; desktop reached only through the family; send only after delivery; an unwaited response is never delivered; malformed input.
+     - bridge `server::session::tests`: same tools; desktop reached only through the family; send only after delivery; an unwaited response is never delivered; a released result confirmed only after delivery, and a failed delivery ending the link; malformed input.
      - endpoint `body` and `a_response_reports_its_delivery_and_an_unsent_one_does_not`.
-     - desktop `mcp_clients::tests::trusted`.
-     - desktop `assistant_trust::host_tests::a_trusted_session_reaches_the_broker_with_no_grant`: sign-in, `initialize`, `tools/list`, `get_session_context` through the real registry; paired with no grant; revocation disconnects; 401 afterwards.
+     - desktop `mcp_clients::tests::trusted`: the sign-in name as label, the family in the audit, refused lookalike names, and ended sessions removed without pushing out paired clients.
+     - desktop `assistant_trust::host_tests::a_trusted_session_reaches_the_broker_with_no_grant`: sign-in, `initialize`, `tools/list`, `get_session_context` through the real registry; labelled with the sign-in name although `initialize` sends another; paired with no grant; revocation disconnects; 401 afterwards.
    - Still planned:
      - The STDIO tests unchanged (they pass at every step so far).
      - The desktop end-to-end test extended: a database tool asks for access through the existing review, the grant works, and revoking the session or the trust retires the grant during a running call.

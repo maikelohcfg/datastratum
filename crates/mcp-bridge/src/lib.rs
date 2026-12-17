@@ -21,6 +21,15 @@ pub use crypto::{deceptive, strong_key};
 pub use link::Link;
 pub use local::Endpoint;
 
+/// What the loopback endpoint verified about a trusted session (ADR 0027): its trust
+/// family and the client name the operator approved at sign-in. The desktop labels the
+/// session with this name, never with the name the assistant sends in `initialize`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trusted {
+    pub family: String,
+    pub name: String,
+}
+
 #[derive(Clone)]
 pub struct Peer {
     pub session: String,
@@ -298,9 +307,10 @@ impl Denial {
 pub trait Broker: Send + Sync + 'static {
     fn opened(&self, peer: &Peer) -> Result<Pairing, Denial>;
     /// Admit a session of an assistant trusted through the loopback endpoint (ADR 0027)
-    /// as `family`. Only the desktop's in-process link calls this; no message on the
-    /// private socket can. It never creates a pairing request.
-    fn opened_trusted(&self, _peer: &Peer, _family: &str) -> Result<Pairing, Denial> {
+    /// as `trusted`. Only the desktop's in-process link calls this; no message on the
+    /// private socket can. `peer.label` is what the assistant sent and must not be
+    /// shown as its identity. It never creates a pairing request.
+    fn opened_trusted(&self, _peer: &Peer, _trusted: &Trusted) -> Result<Pairing, Denial> {
         Err(Denial::new("permission_denied"))
     }
     fn closed(&self, session: &str);
@@ -445,12 +455,12 @@ impl<B: Broker> Drop for Session<'_, B> {
     }
 }
 
-/// One authenticated connection. `family` is set only by the desktop's in-process link.
+/// One authenticated connection. `trusted` is set only by the desktop's in-process link.
 pub(crate) async fn handle(
     socket: local::ServerSocket,
     broker: &impl Broker,
     host_key: &crypto::Key,
-    family: Option<&str>,
+    trusted: Option<&Trusted>,
 ) -> io::Result<()> {
     let hello: Hello = timeout(Duration::from_secs(5), recv(&socket)).await??;
     let (offer, peer) = crypto::offer(hello, host_key)?;
@@ -458,8 +468,8 @@ pub(crate) async fn handle(
     let proof: Proof = timeout(Duration::from_secs(90), recv(&socket)).await??;
     crypto::verify_peer(&offer, &peer, proof)?;
     let session = Session(broker, peer.session.clone());
-    let opened = match family {
-        Some(family) => broker.opened_trusted(&peer, family),
+    let opened = match trusted {
+        Some(trusted) => broker.opened_trusted(&peer, trusted),
         None => broker.opened(&peer),
     };
     let response = match opened {

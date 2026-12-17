@@ -44,8 +44,11 @@ const NOT_CONNECTED: &str = "broker_unavailable";
 
 /// Opens the desktop link for one trusted family: the same broker, grants, reviews,
 /// limits, pause and audit as a paired STDIO session.
-pub(crate) type Links =
-    Arc<dyn Fn(&str) -> std::io::Result<datastratum_mcp_bridge::Link> + Send + Sync>;
+pub(crate) type Links = Arc<
+    dyn Fn(&datastratum_mcp_bridge::Trusted) -> std::io::Result<datastratum_mcp_bridge::Link>
+        + Send
+        + Sync,
+>;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -144,7 +147,12 @@ impl Broker for TrustBroker {
         self.outcomes
             .remember(&session.family, &session.client_name);
         let links = self.links.as_ref().ok_or(Refusal::new(NOT_CONNECTED))?;
-        let link = links(&session.family).map_err(|_| Refusal::new(NOT_CONNECTED))?;
+        // The family and the name the operator approved, both verified by the endpoint.
+        let trusted = datastratum_mcp_bridge::Trusted {
+            family: session.family.clone(),
+            name: session.client_name.clone(),
+        };
+        let link = links(&trusted).map_err(|_| Refusal::new(NOT_CONNECTED))?;
         let mcp = Arc::new(datastratum_mcp_bridge::server::Session::start(link));
         let reply = mcp
             .handle(initialize)

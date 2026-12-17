@@ -3,6 +3,13 @@ use super::*;
 
 const FAMILY: &str = "0123456789abcdef0123456789abcdef";
 
+fn signed_in(family: &str) -> Trusted {
+    Trusted {
+        family: family.into(),
+        name: "Codex".into(),
+    }
+}
+
 fn trusted(n: u8) -> Peer {
     Peer {
         // An offered client key must not make a trusted session resumable.
@@ -19,11 +26,15 @@ fn a_trusted_session_is_paired_without_a_grant_or_a_pairing_request() {
     let now = c.now().unwrap();
     let p = trusted(1);
     assert!(matches!(
-        r.opened_trusted(&p, FAMILY).unwrap(),
+        r.opened_trusted(&p, &signed_in(FAMILY)).unwrap(),
         Pairing::Resumed
     ));
     let id = r.sessions[&p.session].clone();
     assert!(r.paired(&id).is_ok());
+    // Labelled with the name approved at sign-in, not the one the assistant sent.
+    assert_eq!(p.label, "Same test label");
+    assert_eq!(r.clients[&id].view.label, "Codex");
+    assert_eq!(r.clients[&id].family.as_deref(), Some(FAMILY));
     // Trust alone opens no database.
     assert!(r.admitted(&p.session).is_err());
     assert!(r.clients[&id].grant.is_none());
@@ -42,11 +53,12 @@ fn a_trusted_session_is_paired_without_a_grant_or_a_pairing_request() {
             .activity()
             .unwrap()
             .iter()
-            .any(|s| s.contains("Trusted assistant session opened"))
+            .any(|s| s.contains("Trusted assistant session opened") && s.contains(&FAMILY[..8]))
     );
+    // The client ends with its session.
     r.close(&p.session).unwrap();
     assert!(r.paired(&id).is_err());
-    assert!(!r.clients[&id].view.connected);
+    assert!(!r.clients.contains_key(&id));
 }
 
 #[test]
@@ -54,8 +66,8 @@ fn sessions_of_one_family_are_separate_clients() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::open(dir.path()).unwrap();
     let (a, b) = (trusted(1), trusted(2));
-    r.opened_trusted(&a, FAMILY).unwrap();
-    r.opened_trusted(&b, FAMILY).unwrap();
+    r.opened_trusted(&a, &signed_in(FAMILY)).unwrap();
+    r.opened_trusted(&b, &signed_in(FAMILY)).unwrap();
     let (ida, idb) = (
         r.sessions[&a.session].clone(),
         r.sessions[&b.session].clone(),
@@ -64,6 +76,38 @@ fn sessions_of_one_family_are_separate_clients() {
     r.close(&a.session).unwrap();
     assert!(r.paired(&ida).is_err());
     assert!(r.paired(&idb).is_ok());
+}
+
+#[test]
+fn ended_trusted_sessions_never_push_out_paired_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    let c = Clock::new();
+    let now = c.now().unwrap();
+    let stdio = peer(250, Some(9));
+    let (id, code) = pair(&mut r, &c, now, &stdio);
+    r.confirm(&id, &code).unwrap();
+    r.close(&stdio.session).unwrap();
+    for n in 0..(MAX_CLIENTS as u8 + 10).min(240) {
+        let p = trusted(n);
+        r.opened_trusted(&p, &signed_in(FAMILY)).unwrap();
+        r.close(&p.session).unwrap();
+    }
+    assert!(r.clients.contains_key(&id));
+    assert_eq!(r.clients.len(), 1);
+}
+
+#[test]
+fn a_sign_in_name_that_imitates_another_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = Registry::open(dir.path()).unwrap();
+    for name in ["", " ", "Co\u{202E}dex", "Co\u{200B}dex", "Co\u{0007}dex"] {
+        let t = Trusted {
+            family: FAMILY.into(),
+            name: name.into(),
+        };
+        assert!(r.opened_trusted(&trusted(1), &t).is_err(), "{name:?}");
+    }
 }
 
 #[test]
@@ -78,13 +122,13 @@ fn a_trusted_session_needs_a_family_and_a_fresh_session() {
         &FAMILY[1..],
         "family",
     ] {
-        assert!(r.opened_trusted(&trusted(1), family).is_err());
+        assert!(r.opened_trusted(&trusted(1), &signed_in(family)).is_err());
     }
     let p = trusted(1);
-    r.opened_trusted(&p, FAMILY).unwrap();
-    assert!(r.opened_trusted(&p, FAMILY).is_err());
+    r.opened_trusted(&p, &signed_in(FAMILY)).unwrap();
+    assert!(r.opened_trusted(&p, &signed_in(FAMILY)).is_err());
     assert!(r.opened(&c, now, &p).is_err());
     let q = peer(2, None);
     r.opened(&c, now, &q).unwrap();
-    assert!(r.opened_trusted(&q, FAMILY).is_err());
+    assert!(r.opened_trusted(&q, &signed_in(FAMILY)).is_err());
 }

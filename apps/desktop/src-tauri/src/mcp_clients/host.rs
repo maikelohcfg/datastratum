@@ -206,8 +206,8 @@ impl<R: Runtime> Host<R> {
 /// admitted through `opened_trusted` with the family the endpoint verified.
 pub(crate) fn trusted_links<R: Runtime>(app: AppHandle<R>) -> crate::assistant_trust::Links {
     let host = Arc::new(Host(app));
-    Arc::new(move |family: &str| {
-        datastratum_mcp_bridge::Link::trusted(host.clone(), family.to_owned())
+    Arc::new(move |trusted: &datastratum_mcp_bridge::Trusted| {
+        datastratum_mcp_bridge::Link::trusted(host.clone(), trusted.clone())
     })
 }
 
@@ -219,10 +219,14 @@ impl<R: Runtime> Broker for Host<R> {
             .access(|r, now| r.opened(&state.clock, now, peer))
             .map_err(|_| denied())
     }
-    fn opened_trusted(&self, peer: &Peer, family: &str) -> std::result::Result<Pairing, Denial> {
+    fn opened_trusted(
+        &self,
+        peer: &Peer,
+        trusted: &datastratum_mcp_bridge::Trusted,
+    ) -> std::result::Result<Pairing, Denial> {
         self.0
             .state::<McpClients>()
-            .access(|r, _| r.opened_trusted(peer, family))
+            .access(|r, _| r.opened_trusted(peer, trusted))
             .map_err(|_| denied())
     }
     fn check_session(&self, session: &str) -> std::result::Result<(), Denial> {
