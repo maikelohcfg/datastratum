@@ -172,7 +172,12 @@ Nothing is issued or rotated before its store write succeeds, and no revocation 
 - A refresh takes the family's slot before it decides, so concurrent refreshes of one family run one at a time. It prepares the new record under the state lock, releases the lock, writes, then takes the lock again and commits only if the family is still live and unchanged. Otherwise the prepared tokens are discarded and the request fails with `invalid_grant`. A sign-in writes the new family before it reaches memory.
 - Each write runs on a blocking thread with a 2-second bound. A write that fails or exceeds the bound returns 503 `temporarily_unavailable` and issues nothing. A write that completes after its bound keeps the slot until a second write makes the store match memory again: the committed record of a live family, or the removal of a revoked or never-committed one.
 - Revocation ends the family in memory at once. Its durable write, the revoked marker and then the removal, goes through the slot. The operator's revoke waits for it and reports whether it is durable. A failed one is retried every second, and the family stays listed as disabled until it succeeds.
-- The desktop store keeps a separate revocation journal. A pending entry is written before the store is changed and cleared after the removal. At startup, pending entries are applied before any family is restored. If that fails, no trust starts and the operator is told why. If neither the journal nor the store can be written, the app warns that restarting will restore access, until a retry succeeds.
+- The desktop store (`apps/desktop/src-tauri/src/assistant_trust/`) keeps families in a private SQLite database and revocations in a separate journal file beside it.
+  - Saving the revoked marker first writes the family ID to the journal (through a private temporary file, `fsync` and rename), then marks the row. The journal entry alone makes the revocation durable.
+  - Removal deletes the row, then clears the entry. A live record is never saved for a family with a pending entry.
+  - At startup, every pending entry is applied before any family is loaded. A crash after the entry, after the marker or after the delete therefore ends revoked, and applying an entry twice does nothing.
+  - An unreadable journal or record fails closed: no trust starts, and the start error tells the operator.
+- While the app runs and nothing can be written, the family stays disabled in memory and the write is retried every second. The family view reports `removal_pending`, and `restart_restores` until a revoked marker or the removal has been stored. The `RevocationNotDurable` warning is raised once and stays visible through `restart_restores` until a write succeeds.
 
 ## Verification for stage 2
 
