@@ -1,0 +1,61 @@
+# SQLite, DuckDB and Parquet files
+
+Local files open without a server. SQLite and DuckDB files open read-only unless you choose **Read and write**; Parquet files are always read-only.
+
+## Open or create a SQLite file
+
+In **Explorer → New connection**, choose **SQLite** and use **Choose file…** to select an existing local database. **Open database** opens it read-only by default. Choose **Read and write** before opening when you need write access. If the operating system refuses write access, select **Read only** and open the file again.
+
+To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
+
+Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**.
+
+## Browse a SQLite database catalog
+
+In the shared Explorer, searching a SQLite file filters the objects loaded so far. Choose **Search more objects** to read the next page. Once Explorer has read the last page, an empty search result covers the entire catalog.
+
+Open a SQLite file, expand it in Explorer and choose **Database catalog**. You can also choose **Browse objects** from its connection details. The catalog lists tables, views and virtual tables in `main`. Select an object to inspect its declared column types, NOT NULL flags, primary-key positions and hidden or generated columns. Ordinary tables also show STRICT and WITHOUT ROWID. Use the separate paging controls for objects and columns. **Refresh catalog** starts the list again.
+
+If another connection changes the schema, **Reload objects** reads its current definitions. If the file has moved or been replaced, return to its receipt and choose the file again. A busy database can be retried after its lock is released.
+
+## Run SQL on a SQLite file
+
+Open a file, then choose **New query** from its connection receipt or database catalog. Each query tab opens a separate SQLite connection with the access chosen in the system file workflow. The tab opens with an empty draft.
+
+**Run statement** executes the statement under the caret. Select one or more complete statements to use **Run selection**, or use **Run all** to execute the whole tab in order. Trigger bodies count as one statement. The first error stops the batch and later statements show **Not run**. **Format SQL** reformats supported SELECT text in the selection or whole tab. **Undo formatting** restores the original text and selection.
+
+Select a result cell to inspect its actual SQLite storage class and value. An integer stays exact beyond JavaScript’s safe integer range. Empty text, a zero-length BLOB and NULL have distinct representations. The result controls page through retained rows.
+
+**Transaction** controls the current tab. A busy COMMIT can leave the transaction open. After the competing reader releases its lock, choose Commit or Rollback explicitly. **Cancel** requests interruption of the current run. The statement receipt shows whether SQLite completed or interrupted it. Closing a tab rolls back its outstanding transaction. If a write shows **Outcome unknown**, select **Open fresh query** and verify the expected value before deciding whether to retry. If the file was replaced, return to the connection receipt and choose it again.
+
+## Browse and edit SQLite table data
+
+Select a table or view in **Database catalog**, then choose **Browse data**. Each cell shows its SQLite storage class. **Inspect value** shows the captured value, including exact 64-bit integers and BLOB bytes. Use **Filter rows** and **Sort rows** to control the read.
+
+In a read/write file session, double-click an eligible cell to edit and save it. For row operations, choose **Insert row** or select rows for deletion. **Review changes** shows the file, key, original and proposed values, and the SQL with its bindings. Apply checks the captured rows while holding the write lock.
+
+If another connection has changed the row, inspect the comparison and choose **Use current row as base** or **Discard change**. A confirmed rollback lets you review the proposal again. If the commit acknowledgement is lost, **Verify on fresh session** compares the expected rows with an independent read of the same file. The receipt keeps the original outcome unknown.
+
+## Preview DuckDB databases and Parquet files
+
+Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or **Parquet file**, choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
+
+The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview.
+
+Choose **Browse data** for filtering, sorting and paging. A DuckDB database opened **Read and write** supports single-cell saves and reviewed inserts and deletions on eligible keyed tables. Parquet browsing and its **File diagram** are read-only.
+
+## Query a DuckDB table or Parquet file
+
+On a **Connection** receipt, select a database table or open a Parquet file and choose **New query**. The editor opens with an unsent SELECT for that table or for the Parquet relation `selected_file`. Each query tab keeps its original relation. You can return to **Connection**, choose a different table and open a second tab.
+
+Use **Run statement** at the cursor, **Run selection** after selecting complete statements, or **Run all** for the whole tab. **Format SQL** reflows a supported draft or selection. **Undo formatting** restores its text and selection. The read-only editor supports column projections, filters, ordering, limits and aggregates such as COUNT and SUM over the selected relation.
+
+Each statement has its own outcome, retained result and messages. Use **Inspect value** to see a cell's exact representation. **Cancel** targets the running tab. A current statement can finish before the interrupt arrives, and the batch records which later statements stayed unsent. If the selected file changes, the editor withdraws results and keeps the draft available. **Open connection receipt** returns you to file selection.
+
+## Join a DuckDB table with a Parquet file
+
+Choose **Tools → Join DuckDB & Parquet → New analytics workspace**. Choose a Parquet file and a DuckDB database in either order. For the database, select a base table. Review the native columns and the name for each copy, then choose **Copy dataset**. Once the copy completes, DataStratum releases that source file. The in-memory copy remains usable if the file moves or closes.
+
+Select an equality column on each input with matching DuckDB types. Choose the numeric column to sum from the Parquet copy and the grouping column from the database copy. **Run join** shows a bar chart, an exact **Chart data** table, **Joined rows**, and the generated **SQL**. The integer and decimal labels retain their full precision. NULL and empty text have distinct labels. A limit or interruption discards the pending output. **Cancel** waits for DuckDB's receipt, including when the job finishes first.
+
+**Save definition** keeps the query, aliases, expected column names and types, and chart settings on this machine. Closing the workspace releases the copies and results. Reopen the saved definition from **Tools → Join DuckDB & Parquet**, choose both sources again and check their schemas, then explicitly run the join.

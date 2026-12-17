@@ -7,7 +7,7 @@ DataStratum 0.1.0 is a technical preview. These pages describe the code in this 
 | Page | Read it to |
 | --- | --- |
 | [Getting started](getting-started.md) | Try the desktop with the temporary sample shop. No server or SQL needed. |
-| [Desktop guide](../apps/desktop/README.md) | Connect to a database, run SQL, edit rows, export, transfer, compare schemas, back up and use the assistant. |
+| [Desktop guide](guide/README.md) | Connect to a database, run SQL, edit rows, export, transfer, compare schemas, back up and use the assistant, one page per task. |
 | [CLI](../apps/cli/README.md) | Run queries, schema snapshots and saved jobs from a terminal. |
 | [AI integrations](ai-integrations.md) | Connect an MCP client such as Codex or Claude Code, and choose what it may see and do. |
 | [Example workspaces](../examples/workspaces/README.md) | See how a portable workspace stores saved queries, connection references and jobs. |

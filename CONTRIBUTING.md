@@ -140,7 +140,7 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
 - The engine(s) and version(s) affected, and the fixture and entry point you used to exercise it: desktop workbench, CLI or MCP companion. Exercise a feature through its real entry point, not only a unit test.
 - Tests at the natural boundary: unit tests for pure logic, fixture tests for database behavior, browser tests for workbench flows.
 - The checks you ran, with your operating system and architecture. Say what you could not run.
-- Updated user documentation (`apps/desktop/README.md`, `apps/cli/README.md` or the engine's README) and a `CHANGELOG.md` entry under **Unreleased** for user-visible changes.
+- Updated user documentation (the desktop guide in `docs/guide/`, `apps/cli/README.md` or the engine's README) and a `CHANGELOG.md` entry under **Unreleased** for user-visible changes.
 - Regenerated contracts if a Rust contract changed.
 - Known limitations stated plainly. A partial feature with honest limits is better than an overstated one.
 
