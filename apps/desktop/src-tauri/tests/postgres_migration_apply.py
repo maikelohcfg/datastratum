@@ -16,7 +16,7 @@ from postgres_snapshot_acceptance import sql  # noqa: E402
 
 def main():
     fixture = runpy.run_path(
-        str(ROOT / "docs/design/postgres-migration-apply-v1/fixture_probe.py")
+        str(ROOT / "fixtures/probes/postgres-migration-apply/fixture_probe.py")
     )
     with tempfile.TemporaryDirectory(prefix="ds-pg-migration-ipc-") as temp:
         path = Path(temp).resolve()

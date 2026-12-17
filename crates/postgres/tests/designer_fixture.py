@@ -35,7 +35,7 @@ def native(root, db, case):
 
 def main():
     base = runpy.run_path(
-        str(ROOT / "docs/design/postgres-table-designer-v1/fixture_probe.py")
+        str(ROOT / "fixtures/probes/postgres-table-designer/fixture_probe.py")
     )["BASE"]
     with tempfile.TemporaryDirectory(prefix="ds-native-designer-") as d:
         root = Path(d)

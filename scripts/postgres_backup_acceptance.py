@@ -16,7 +16,7 @@ from postgres_migration_commit_recovery import synchronous_wait, wait_for
 from postgres_snapshot_acceptance import sql
 
 DESIGN = runpy.run_path(
-    str(ROOT / "docs/design/postgres-backup-restore-v1/fixture_probe.py")
+    str(ROOT / "fixtures/probes/postgres-backup-restore/fixture_probe.py")
 )
 SOURCE = "orders_dev"
 TARGET = "orders_recovery"

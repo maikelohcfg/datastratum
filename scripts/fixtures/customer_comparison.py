@@ -8,7 +8,7 @@ from .customer_transfer import MYSQL_DB
 SEED = runpy.run_path(
     str(
         Path(__file__).resolve().parents[2]
-        / "docs/design/postgres-mysql-data-comparison-v1/fixture_probe.py"
+        / "fixtures/probes/postgres-mysql-data-comparison/fixture_probe.py"
     )
 )["MYSQL_SEED"]
 

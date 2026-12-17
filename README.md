@@ -146,7 +146,7 @@ Build the renderer once with `pnpm desktop:build`. Use `pnpm desktop:test --list
 - [Development status, implemented features and remaining release work](docs/development-handoff.md)
 - [Tested engine versions and capabilities](docs/verification/engine-compatibility.md)
 - [Installer qualification, benchmarks and ten reproducible POC scenarios](docs/verification/release-candidate.md)
-- [Portable scheduled job example](docs/design/workspace-schedules-v1/example/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
+- [Portable scheduled job example](examples/workspaces/ecommerce-jobs/datastratum.yaml) and [native formatter SDK](docs/plugin-development/README.md)
 - [Architecture decisions](docs/adr/README.md) and [initial threat model](docs/security/threat-model.md)
 - [DataStratum brand assets and usage](docs/design/brand.md)
 - [Current workbench shell palette review](docs/design/workbench-shell-v2/review.md)

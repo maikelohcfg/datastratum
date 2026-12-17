@@ -40,7 +40,7 @@ CSV preserves exact database text by default. Use `--spreadsheet-safe` when the 
 
 ## Run a workspace job once
 
-Inspect the checked-in [example workspace](../../docs/design/workspace-schedules-v1/example/datastratum.yaml) and its exact definition. The explicit `--reference` maps that reference to the PostgreSQL environment of this invocation. The selected database role needs read access to the objects included by pg_dump. Install matching pg_dump and pg_restore, or set `DATASTRATUM_POSTGRES_BIN` to their absolute directory.
+Inspect the checked-in [example workspace](../../examples/workspaces/ecommerce-jobs/datastratum.yaml) and its exact definition. The explicit `--reference` maps that reference to the PostgreSQL environment of this invocation. The selected database role needs read access to the objects included by pg_dump. Install matching pg_dump and pg_restore, or set `DATASTRATUM_POSTGRES_BIN` to their absolute directory.
 
 ```sh
 datastratum job inspect --workspace ./example --job daily-development-backup

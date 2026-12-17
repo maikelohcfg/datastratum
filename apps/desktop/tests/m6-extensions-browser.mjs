@@ -114,12 +114,12 @@ async function verifySharedSchedules(browser,origin,watch,definition){
 }
 
 export async function verifyM6Extensions(browser,origin,watch){
-  const def=readFileSync(new URL("../../../docs/design/workspace-schedules-v1/example/jobs/daily-backup.yaml",import.meta.url),"utf8");
+  const def=readFileSync(new URL("../../../examples/workspaces/ecommerce-jobs/jobs/daily-backup.yaml",import.meta.url),"utf8");
   await verifySharedSchedules(browser,origin,watch,def);
   const p=await browser.newPage({viewport:{width:1440,height:900}});watch(p);
   const b=n=>p.getByRole("button",{name:n,exact:true}),h=n=>p.getByRole("heading",{name:n,exact:true});
   const calls=cmd=>p.evaluate(s=>window.extensionsFixture.calls.filter(x=>x.cmd===s),cmd);
-  const capture=async name=>{if(process.env.DATASTRATUM_CAPTURE_PLUGINS!=="1")return;await p.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await p.screenshot({path:fileURLToPath(new URL("../../../docs/design/local-export-plugins-v1/"+name,import.meta.url)),animations:"disabled"});};
+  const capture=async name=>{if(process.env.DATASTRATUM_CAPTURE_PLUGINS!=="1")return;await p.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});await p.screenshot({path:fileURLToPath(new URL("../../../target/plugin-captures/"+name,import.meta.url)),animations:"disabled"});};
   try{
     await p.addInitScript({content:[installSqlFixture,mcpEventFixture].map(fn=>"("+fn.toString()+")();").join("")+"("+extensionsBridge.toString()+")("+JSON.stringify(def)+");"});
     await p.goto(origin);await p.getByRole("region",{name:"Portable workspaces"}).getByRole("button",{name:"Open workspace…",exact:true}).click();await h("Ecommerce").waitFor();await b("Jobs and schedules").click();await h("Daily development backup").waitFor();

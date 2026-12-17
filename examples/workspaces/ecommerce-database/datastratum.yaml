@@ -1,0 +1,7 @@
+version: 1
+name: Ecommerce
+connections:
+  - connections/development.yaml
+queries:
+  - path: queries/monthly-revenue.sql
+    connection: ecommerce-development

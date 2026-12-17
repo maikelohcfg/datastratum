@@ -10,7 +10,7 @@ from postgres_desktop_fixture import ROOT
 from postgres_snapshot_acceptance import arguments, drive_steps, exercise_package, sql
 
 spec = importlib.util.spec_from_file_location(
-    "designer_fixture", ROOT / "docs/design/postgres-table-designer-v1/fixture_probe.py"
+    "designer_fixture", ROOT / "fixtures/probes/postgres-table-designer/fixture_probe.py"
 )
 fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)

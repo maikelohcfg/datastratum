@@ -20,7 +20,7 @@ fn live_schedule() {
     let output = temp.path().join("output");
     crate::private_state::private_dir(&output).unwrap();
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../docs/design/workspace-schedules-v1/example")
+        .join("../../../examples/workspaces/ecommerce-jobs")
         .canonicalize()
         .unwrap();
     let example = datastratum_workspace::Folder::open(&example)

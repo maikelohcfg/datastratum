@@ -68,7 +68,7 @@ def main(package, tools, output):
                     (package, "/input/app.deb"),
                     (tools, INSTALL),
                     (
-                        ROOT / "docs/design/workspace-schedules-v1/example",
+                        ROOT / "examples/workspaces/ecommerce-jobs",
                         "/input/example",
                     ),
                     (
