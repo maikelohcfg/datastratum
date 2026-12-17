@@ -13,6 +13,8 @@ These records say what DataStratum 0.1.0 has been tested against, what it does n
 
 Every push and pull request runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses and runs `pnpm audit`. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer.
 
+This describes what the workflows are set up to run. A workflow counts as evidence only after a successful run, and the other pages in this folder record only checks that were actually run.
+
 ## Repeat a check
 
 Run commands from the repository root after [setting up a checkout](../../CONTRIBUTING.md#set-up-a-checkout). Database checks use [disposable fixtures](../../fixtures/README.md); many scripts start their own private container instead. The [scripts guide](../../scripts/README.md) explains the families of checks.

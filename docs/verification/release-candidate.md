@@ -10,7 +10,7 @@ This record says which operating systems and packages DataStratum 0.1.0 has run 
 | macOS Intel | DMG, 53.8 MB | Under Rosetta 2 on Apple Silicon: workbench, bundled MCP companion, saved SQL and a reviewed backup. | Needs a physical Intel Mac. |
 | Debian 12 x64 | DEB, 60.3 MB | Installed with `dpkg` as an unprivileged user under Xvfb with WebKitGTK 2.50.6, in amd64 containers emulated on Apple Silicon. | Exercised under emulation. |
 | Ubuntu 24.04 and Fedora 44 x64 | DEB and RPM, 60.3 MB each | Installed offline in fresh containers with WebKitGTK 2.52.6 and 2.54.3. Both launched the workbench, CLI and MCP companion. No network connection was attempted during startup and six idle seconds. | Exercised under emulation. |
-| Windows 11 x64 | NSIS, 33.4 MB | Cross-built. The archive was extracted and its desktop, CLI, MCP and DuckDB files checked as AMD64 executables with their notices. The CI Windows job installs and launches it once it has run. | Not run natively. |
+| Windows 11 x64 | NSIS, 33.4 MB | Cross-built. The archive was extracted and its desktop, CLI, MCP and DuckDB files checked as AMD64 executables with their notices. The CI Windows job is set up to install and launch it; no run of it is recorded. | Not run natively. |
 
 Every package includes the desktop, the `datastratum` CLI, the `datastratum-mcp` companion, the DuckDB runtime and license notices. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on the host.
 
