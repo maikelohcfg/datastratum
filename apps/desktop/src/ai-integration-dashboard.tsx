@@ -4,6 +4,8 @@ import {statusName} from "./mcp-client-panels";
 import {futurePolicies,live,paired} from "./ai-integration-prompts";
 import {Icon} from "./icons";
 import {clock} from "./ai-pairing-requests";
+import {SignInList, TrustedAssistants, trustEnds} from "./ai-trusted-assistants";
+import {useAssistantTrust} from "./ai-trust";
 import {ActiveSessions, AssistantCard, DatabaseGrants, RecentActivity, assistantsFrom, useSteadyAssistants, type Assistant} from "./ai-assistants";
 
 const requestNames:Record<string,string>={
@@ -64,6 +66,11 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
   const summaries=new Map(inbox?.clients.map(s=>[s.clientId,s]));
   const waiting=state.clients.filter(c=>paired(c) && (c.change?.phase==="review" || summaries.get(c.id)?.pendingSql || summaries.get(c.id)?.requests.some(r=>!r.automatic)));
   const assistants=assistantsFrom(state,inbox);
+  const trust=useAssistantTrust(true);
+  const trustLabel=(a:Assistant)=>{
+    const view=trust.state?.trusts.find(t=>t.id===a.trustId);
+    return view && !trust.failed ? trustEnds(view) : "Signed in";
+  };
   const {cards,hold}=useSteadyAssistants(assistants);
   const status=(c:McpClient)=>{
     const summary=summaries.get(c.id);
@@ -75,6 +82,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
       <section className="mcp-card ai-inbox-list" aria-label="Approvals inbox">
         <header><h2>Pending requests</h2></header>
         <PairingList state={state} busy={busy} pair={pair}/>
+        <SignInList busy={busy}/>
         {waiting.map(c=>{
           const s=summaries.get(c.id);
           const assistant=<strong><bdi>{text(c.label)}</bdi> · {c.id.slice(0,8)}</strong>;
@@ -93,15 +101,16 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
           </div>;
         })}
         {!inbox && <p className="mcp-section" role="status">Waiting for the desktop to confirm SQL results and assistant requests.</p>}
-        {inbox && !waiting.length && !state.pending.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
+        {inbox && !waiting.length && !state.pending.length && !trust.failed && !trust.state?.logins.length && <p className="mcp-section">No requests waiting. Assistant requests, held results and proposed actions appear here.</p>}
       </section>
       <section aria-label="Assistants" className="mcp-card ai-assistants" {...hold}>
-        <header><h2 tabIndex={-1}>Assistants · {assistants.length}</h2><p>Assistants that have paired with DataStratum on this computer.</p></header>
-        {cards.map(({assistant:a,ended})=><AssistantCard key={a.key} assistant={a} ended={ended} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
+        <header><h2 tabIndex={-1}>Assistants · {assistants.length}</h2><p>Assistants that have paired or signed in on this computer.</p></header>
+        {cards.map(({assistant:a,ended})=><AssistantCard key={a.key} assistant={a} trust={trustLabel(a)} ended={ended} busy={busy} manage={manage} pause={pause} forget={forget}/>)}
         {!assistants.length && <div className="mcp-section"><h3>Connect your first assistant</h3>
           <p>Connect an assistant, then ask it to explain a schema, investigate a slow query or prepare a draft for review. When it asks for data, DataStratum shows its request here and at the bottom of the window.</p>
           <button onClick={connect} disabled={busy}>See setup instructions</button></div>}
       </section>
+      <TrustedAssistants clients={state.clients} manage={manage} connect={connect}/>
       <ActiveSessions state={state} busy={busy} manage={manage} status={status}/>
     </div>
     <aside className="ai-stack">
@@ -109,7 +118,7 @@ export function Dashboard({state,inbox,busy,connect,manage,pair,sql,change,revie
       <RecentActivity state={state} inbox={inbox}/>
       <section className="ai-guide"><Icon name="database"/><h2>What can I share?</h2>
         <p>Choose Manage permissions beside an assistant to grant access, copy a prompt for an available task or revoke access.</p>
-        <p>Pairing alone grants no database access. Your assistant may send shared data to its provider or retain it.</p>
+        <p>Pairing or trust alone grants no database access. Your assistant may send shared data to its provider or retain it.</p>
         <details><summary>How does this work?</summary><p>Connect assistant shows how to add DataStratum to Codex, Claude, Cursor, VS Code or another app that supports local MCP servers over STDIO. Your database credentials stay on this device.</p>
           <p>Start with schema access to ask which tables are related. For totals or trends, grant read-only SQL on a supported database and choose whether to review each result before sharing it.</p>
           <p>To find shared databases, ask the assistant to start with the first page of <code>get_session_context</code> or unfiltered <code>list_databases</code>. If it returns <code>nextAfter</code>, pass that value as <code>after</code> to the same tool.</p>

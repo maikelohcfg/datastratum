@@ -30,7 +30,7 @@
 }
 .ai-pairing-review::backdrop { background: #182b464a; }
 .ai-pairing-review * { box-sizing: border-box; }
-.ai-pairing-review h2 { margin: 0 0 6px; font-size: 17px; }
+.ai-pairing-review h2 { margin: 0 0 6px; font-size: 17px; overflow-wrap: anywhere; }
 .ai-pairing-review p { font-size: 12px; line-height: 1.5; color: var(--sub); }
 .ai-pairing-review button {
   border: 1px solid var(--line); background: var(--paper); color: var(--sub); border-radius: 4px;
@@ -63,3 +63,10 @@
 #root:has(> .workbench, > .connection-shell) > .ai-request-notices { border-inline-start: 64px solid var(--rail); }
 @media (max-width: 850px) { #root:has(> .workbench) > .ai-request-notices { border-inline-start-width: 51px; } }
 @media (max-width: 760px) { #root:has(> .connection-shell) > .ai-request-notices { border-inline-start-width: 51px; } }
+/* How long to trust an app: nothing is chosen in advance. */
+.ai-trust-choice { gap: 8px; min-width: 0; }
+.ai-trust-choice label { align-items: flex-start; }
+.ai-trust-choice input { flex: none; margin: 3px 0 0; accent-color: var(--action); }
+.ai-trust-choice span { display: grid; gap: 1px; min-width: 0; }
+.ai-trust-choice strong { color: var(--ink); }
+.ai-trust-choice small { color: var(--sub); font-size: 12px; line-height: 1.4; }

@@ -392,6 +392,19 @@ impl Store {
     pub fn event(&self, id: &str, event: &'static str, columns: usize) -> Result<()> {
         Self::insert_event(&self.db, id, event, columns, None)
     }
+    /// An event of a session trusted through the loopback endpoint (ADR 0027). Its trust
+    /// family ID is kept in the reference column, which other events use for the
+    /// operation, so the activity list shows which trust the session belonged to.
+    pub fn trusted_event(&self, id: &str, event: &'static str, family: &str) -> Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO events(client,outcome,columns_count,utc,operation_id)
+                 VALUES(?,?,0,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?)",
+                params![id, event, family],
+            )
+            .map_err(|_| PRIVATE)?;
+        Ok(())
+    }
     pub fn scoped(&self, a: &Audit, event: &'static str, count: usize) -> Result<()> {
         Self::insert_event(&self.db, &a.client, event, count, Some(a))
     }

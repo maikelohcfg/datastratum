@@ -13,6 +13,8 @@ import { SqlDatabaseBoundary, SqlReleasePolicy } from "./ai-access-review";
 import { AssistantSetup, Progress } from "./ai-integration-setup";
 import { assistantsFrom, type Assistant } from "./ai-assistants";
 import { openPairingReview } from "./ai-pairing-requests";
+import { trustNative, useAssistantTrust } from "./ai-trust";
+import { RevokeTrustDialog, SignInSetup } from "./ai-trusted-assistants";
 import { Dashboard, accessStatus, interactionName } from "./ai-integration-dashboard";
 import { DatabaseSet, DatabaseSetConfirmation, setSqlReachWarning, type DatabaseSetAction } from "./ai-integration-sets";
 import { PromptLibrary, Verification, live, paired } from "./ai-integration-prompts";
@@ -211,6 +213,9 @@ export default function ExternalClientsWorkspace(props:Props) {
   const pair=(id:string)=>openPairingReview(id);
   const home=()=>choose({type:"home"});
   const client = selection.type === "client" ? view?.clients.find(c => c.id === selection.id) : undefined;
+  const signedIn = client?.signedIn;
+  const trust = useAssistantTrust(props.active && onScreen);
+  const trustOf = trust.state?.trusts.find(t => t.id === signedIn?.trustId);
   const assistants = view ? assistantsFrom(view, props.inbox) : [];
   const forgetting_assistant = assistants.find(a=>a.key===forgetAssistant);
   // Act only if the host still reports the state the card showed when it
@@ -223,8 +228,21 @@ export default function ExternalClientsWorkspace(props:Props) {
         throw new StaleChoice(`${text(a.label)} changed before your click. Nothing was ${paused ? "paused" : "resumed"}. Check its status and try again.`);
       for (const clientId of now.pauseTargets) await invoke<void>("mcp_client_pause",{clientId,paused});
       return mcpNative.state();
-    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. New conversations that you pair later are not paused.`
+    },()=>setNotice(paused ? `Paused access for ${text(a.label)}. ${a.trustId ? "Conversations that it opens later start without database access and are not paused." : "New conversations that you pair later are not paused."}`
       : `Resumed access for ${text(a.label)}.`));
+  }
+  function revokeTrust(a:Assistant) {
+    if (!a.trustId) return;
+    const id = a.trustId;
+    void run(async()=>{
+      try { await trustNative.revoke(id); }
+      catch (reason) { throw typeof reason==="string" && reason.startsWith("Revoked for now") ? new StaleChoice(reason) : reason; }
+      finally { trust.refresh(); }
+      return mcpNative.state();
+    },()=>{
+      setNotice(`Trust in ${text(a.label)} revoked. Its sessions and their database access ended. It must sign in again.`);
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(".ai-assistants > header h2")?.focus());
+    });
   }
   function forgetConfirmed(a:Assistant) {
     void run(async()=>{
@@ -320,7 +338,7 @@ export default function ExternalClientsWorkspace(props:Props) {
       selection.type==="home" ? <Dashboard state={view} inbox={props.inbox} busy={busy} connect={()=>choose({type:"setup"})}
         manage={manage} pair={pair} reviewRequest={props.reviewRequest} sql={id=>choose({type:"client",id},"sql")} change={id=>choose({type:"client",id},"change")}
         pause={pauseAssistant} forget={a=>setForgetAssistant(a.key)}/> :
-      selection.type==="setup" ? <AssistantSetup view={view} busy={busy} selectRequest={pair}/> :
+      selection.type==="setup" ? <AssistantSetup view={view} busy={busy} selectRequest={pair} signIn={<SignInSetup home={home}/>}/> :
       client ? panel==="verify" ? <Verification key={client.id+client.keyFingerprint} client={client} summary={summary} done={manageCurrent}/> :
       <>
         {connected && <Progress step={2}/>}
@@ -376,7 +394,7 @@ export default function ExternalClientsWorkspace(props:Props) {
                     },()=>setNotice("Restore requested. Check active access for confirmation."))}>Restore access</button>}
                     <button disabled={busy} onClick={()=>setForgetId(item.id)}>Revoke remembered access…</button></div>
                   </div>)}</section>}
-                {canRevoke && <div className="mcp-actions"><button disabled={busy} onClick={()=>setConfirmRevoke(true)}>Revoke client access…</button></div>}
+                {canRevoke && <div className="mcp-actions"><button disabled={busy} onClick={()=>setConfirmRevoke(true)}>{signedIn ? "End session…" : "Revoke client access…"}</button></div>}
               </>}
             </section>
             {connected && summary && !activeReview && <AccessPreferences key={client.id} clientId={client.id} paused={summary.paused}
@@ -401,7 +419,7 @@ export default function ExternalClientsWorkspace(props:Props) {
                 {connected && !pg && <p className="mcp-section">Open a saved PostgreSQL connection to review individual table, row and query plan grants.</p>}
               </section>}
           </div>
-          <aside className="ai-stack ai-manage-context"><section className="mcp-card"><Identity client={client}/></section>
+          <aside className="ai-stack ai-manage-context"><section className="mcp-card"><Identity client={client} trust={trustOf}/></section>
             {connected && !activeReview && <PromptLibrary client={client} summary={summary}/>}</aside>
         </div>
       </> :
@@ -421,13 +439,21 @@ export default function ExternalClientsWorkspace(props:Props) {
       setForgetId(null);
       if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
     }}/>}
-    {forgetting_assistant && !unavailable && <RevokeDialog scope="assistant" label={forgetting_assistant.label} close={yes=>{
+    {forgetting_assistant?.trustId && !unavailable && <RevokeTrustDialog name={forgetting_assistant.label} close={yes=>{
+      setForgetAssistant(null);
+      if(yes)revokeTrust(forgetting_assistant);
+    }}/>}
+    {forgetting_assistant && !forgetting_assistant.trustId && !unavailable && <RevokeDialog scope="assistant" label={forgetting_assistant.label} close={yes=>{
       setForgetAssistant(null);
       if(yes)forgetConfirmed(forgetting_assistant);
     }}/>}
-    {confirmRevoke && canRevoke && <RevokeDialog label={client.label} close={yes => {
+    {confirmRevoke && canRevoke && <RevokeDialog scope={signedIn ? "session" : "client"} label={client.label} close={yes => {
       setConfirmRevoke(false);
-      if (yes) void run(() => mcpNative.revoke(client.id), () => {setPanel(null); setNotice("Revocation recorded."); heading.current?.focus();});
+      // A signed-in session is ended where it lives, so the assistant is told
+      // at its next request and can open a new one under the same trust.
+      if (yes && signedIn) void run(async () => { await trustNative.endSession(signedIn.sessionId); return mcpNative.state(); },
+        () => {setPanel(null); setNotice(trustOf?.trust === "sessionOnly" ? "Session ended, and with it the trust in this assistant." : "Session ended. The assistant can open a new one without a code until you revoke its trust."); trust.refresh(); heading.current?.focus();});
+      else if (yes) void run(() => mcpNative.revoke(client.id), () => {setPanel(null); setNotice("Revocation recorded."); heading.current?.focus();});
     }}/>}
     {currentGrant && client && !unavailable && <RevokeDialog scope="access"
       label={[client.label,currentGrant.scope.connectionName,currentGrant.scope.database].join(" / ")} close={yes=>{

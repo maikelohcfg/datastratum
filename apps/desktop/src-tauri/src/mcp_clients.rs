@@ -28,7 +28,7 @@ pub(crate) use comparison::commands::*;
 pub(crate) use durable::*;
 #[cfg(all(test, feature = "fixtures"))]
 pub(crate) use host::hold_metadata;
-pub(crate) use host::start_mcp_host;
+pub(crate) use host::{start_mcp_host, trusted_links};
 pub(crate) use inbox::*;
 pub(crate) use policy::*;
 pub(crate) use queries::commands::*;
@@ -40,9 +40,10 @@ pub(crate) use sql::commands::*;
 use crate::{ai_context::source::Source, profiles::Profiles, workbench::Workbench};
 use clock::{Clock, Deadline, Now};
 use datastratum_core::{
-    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, WorkbenchTarget,
+    McpClient, McpClientsState, McpGrant, McpPairingOutcome, McpPending, McpScope, McpSignedIn,
+    WorkbenchTarget,
 };
-use datastratum_mcp_bridge::{Denial, Notice, Pairing, Peer};
+use datastratum_mcp_bridge::{Denial, Notice, Pairing, Peer, Trusted};
 use datastratum_postgres::{administration::Identity, ai_context::Table};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -122,6 +123,9 @@ struct Client {
     binding: Option<String>,
     review: Option<Arc<Review>>,
     reviewing: Option<String>,
+    /// The trust family of a session signed in through the loopback endpoint
+    /// (ADR 0027). Such a client lives only as long as its session.
+    family: Option<String>,
 }
 struct Review {
     view: McpScope,
@@ -335,6 +339,7 @@ impl Registry {
                         connected: false,
                         status: "active".into(),
                         grant: Some(grant.view.clone()),
+                        signed_in: None,
                         comparison: None,
                         row_read: None,
                         query: None,
@@ -345,6 +350,7 @@ impl Registry {
                     binding: None,
                     review: None,
                     reviewing: None,
+                    family: None,
                 },
             );
         }
@@ -463,7 +469,13 @@ impl Registry {
             }
             self.store.end(&id, event, scope.as_ref())?;
             self.retiring.remove(&id);
-            self.clients.get_mut(&id).ok_or(UNPAIRED)?.view.status = status.into();
+            let client = self.clients.get_mut(&id).ok_or(UNPAIRED)?;
+            client.view.status = status.into();
+            // A trusted session's client ends with it, so ended sessions never fill
+            // the registry or push out paired STDIO clients.
+            if client.family.is_some() && !client.view.connected {
+                self.clients.remove(&id);
+            }
         }
         Ok(())
     }
@@ -606,6 +618,80 @@ impl Registry {
             },
         );
         Ok(Pairing::Unpaired)
+    }
+    /// Admit one session of an assistant trusted through the loopback endpoint
+    /// (ADR 0027). The desktop's in-process link supplies `family`; nothing on the
+    /// wire can. Each session is its own client: paired, with no grant, so trust
+    /// alone opens no database, and no pairing request or code ever exists for it.
+    /// It has no verified client key, so it can hold neither a reconnect grant nor
+    /// a remembered approval: every approval ends with the session. A client key
+    /// the assistant offers is ignored.
+    fn opened_trusted(&mut self, peer: &Peer, trusted: &Trusted) -> Result<Pairing> {
+        let family = trusted.family.as_str();
+        let name = trusted.name.trim();
+        if family.len() != 32
+            || !family
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            || name.is_empty()
+            || name.chars().count() > 128
+            || name
+                .chars()
+                .any(|c| c.is_control() || datastratum_mcp_bridge::deceptive(c))
+            || self.sessions.contains_key(&peer.session)
+            || self.unpaired.contains_key(&peer.session)
+            || self.pairs.values().any(|p| p.session == peer.session)
+        {
+            return Err(UNPAIRED.into());
+        }
+        if self.clients.len() >= MAX_CLIENTS {
+            let old = self
+                .clients
+                .iter()
+                .find(|(id, c)| !c.view.connected && c.grant.is_none() && !self.remembers(id))
+                .map(|(k, _)| k.clone())
+                .ok_or("Revoke an unused client before another assistant connects.")?;
+            self.clients.remove(&old);
+        }
+        let id = new_id();
+        self.store
+            .trusted_event(&id, "Trusted assistant session opened", family)?;
+        let key_fingerprint = fingerprint(&peer.bridge_key);
+        // The name the operator approved at sign-in, never the one in `initialize`.
+        self.peers.insert(
+            peer.session.clone(),
+            (name.to_owned(), key_fingerprint.clone()),
+        );
+        self.sessions.insert(peer.session.clone(), id.clone());
+        self.clients.insert(
+            id.clone(),
+            Client {
+                key: None,
+                grant: None,
+                binding: None,
+                review: None,
+                reviewing: None,
+                family: Some(family.to_owned()),
+                view: McpClient {
+                    id,
+                    label: name.to_owned(),
+                    key_fingerprint,
+                    client_key_fingerprint: None,
+                    connected: true,
+                    status: "paired".into(),
+                    grant: None,
+                    signed_in: Some(McpSignedIn {
+                        trust_id: family.to_owned(),
+                        session_id: trusted.session.clone(),
+                    }),
+                    comparison: None,
+                    row_read: None,
+                    query: None,
+                    change: None,
+                },
+            },
+        );
+        Ok(Pairing::Resumed)
     }
     /// Test stand-in for an operator who requests, reviews and reads a code.
     #[cfg(test)]
@@ -881,6 +967,7 @@ impl Registry {
                 binding: None,
                 review: None,
                 reviewing: None,
+                family: None,
                 view: McpClient {
                     id: id.into(),
                     label: pair.view.label,
@@ -889,6 +976,7 @@ impl Registry {
                     connected: true,
                     status: "paired".into(),
                     grant: None,
+                    signed_in: None,
                     comparison: None,
                     row_read: None,
                     query: None,
@@ -1016,6 +1104,21 @@ impl McpClients {
         })
         .ok()
         .flatten()
+    }
+    /// The registry's clients, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn listed_clients(&self) -> Vec<McpClient> {
+        self.access(|r, _| Ok(r.clients.values().map(|c| c.view.clone()).collect()))
+            .unwrap_or_default()
+    }
+    /// Let the clock run out on one database grant, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn expire_access(&self, id: &str) {
+        self.access(|r, now| {
+            r.expire_share(id, &self.clock, now);
+            Ok(())
+        })
+        .unwrap();
     }
     fn access<T>(&self, f: impl FnOnce(&mut Registry, Now) -> Result<T>) -> Result<T> {
         let mut inner = self.inner.lock().map_err(|_| store::PRIVATE)?;

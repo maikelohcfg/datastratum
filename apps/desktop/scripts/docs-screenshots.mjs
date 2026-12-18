@@ -226,6 +226,7 @@ function assistantHost() {
     if (cmd === "mcp_inbox") return { paired: clients.length, pending: pending.length, pairing: structuredClone(pending), pairingEnded: [],
       clients: shared ? [structuredClone(summary)] : [] };
     if (cmd === "mcp_preferences_list") return [];
+    if (cmd === "mcp_assistants_state") return { endpoint: { status: "off", port: null, url: null, message: null, warning: null }, logins: [], trusts: [], ended: [], storeError: null };
     if (cmd === "mcp_clients_state") return structuredClone({ pending, clients, persistent: [], activity, message: "", configuration: "{}", changeReceipts: [] });
     return upstream(cmd, args, options);
   };

@@ -30,3 +30,16 @@
 .ai-steady > span { grid-area:1 / 1; }
 .ai-steady > span[aria-hidden] { visibility:hidden; }
 .ai-assistant[data-ended] { opacity:.6; }
+/* Trust lists the sign-in, then the sessions it has open now. */
+.ai-trusted > header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; }
+.ai-trusted h2:focus-visible { outline:2px solid var(--rule); outline-offset:2px; }
+.ai-trust-list { list-style:none; margin:0; padding:0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); }
+.ai-trust-list > li { padding:12px 16px; min-width:0; }
+.ai-trust-list > li + li { border-top:1px solid var(--line); }
+.ai-trust-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; }
+.ai-trust-head > div { display:grid; gap:2px; flex:1 1 200px; min-width:0; overflow-wrap:anywhere; }
+.ai-trust-head strong { font-size:13px; color:var(--ink); }
+.ai-trust-head small { color:var(--sub); font-size:12px; }
+.ai-trust-list .ai-assistant-sessions li > span:first-child { flex:1 1 180px; min-width:0; }
+.ai-integrations .ai-trust-idle { margin:6px 0 0; font-size:12px; color:var(--muted); }
+.ai-integrations .ai-trust-result { margin:10px 0 0; }

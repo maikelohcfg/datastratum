@@ -64,6 +64,17 @@ pub struct McpGrant {
     pub reconnect: bool,
 }
 
+/// What the desktop's loopback endpoint verified about a signed-in session (ADR 0027).
+/// Neither value is a credential, and neither comes from the assistant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSignedIn {
+    /// The trust in `McpAssistantsState.trusts`.
+    pub trust_id: String,
+    /// The session of that trust. Not the session header value the assistant holds.
+    pub session_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct McpClient {
@@ -74,6 +85,11 @@ pub struct McpClient {
     pub connected: bool,
     pub status: String,
     pub grant: Option<McpGrant>,
+    /// Present only for a session signed in through the loopback endpoint. A label never
+    /// says this: any assistant can choose any name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signed_in: Option<McpSignedIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub comparison: Option<McpComparisonGrant>,

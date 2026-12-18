@@ -1,6 +1,4 @@
-mod mcp;
-mod window;
-use datastratum_mcp_bridge::Endpoint;
+use datastratum_mcp_bridge::{Endpoint, server, window};
 use std::{ffi::OsStr, path::Path};
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -26,7 +24,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("runtime");
-    let code = runtime.block_on(mcp::run(endpoint));
+    let code = runtime.block_on(server::run(endpoint));
     // A blocking stdin read owned by the SDK must not keep a finished connection alive.
     std::process::exit(code);
 }

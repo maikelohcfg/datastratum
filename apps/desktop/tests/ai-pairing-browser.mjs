@@ -48,6 +48,7 @@ function pairingFixture() {
       pairingEnded: structuredClone(f.ended).reverse().slice(0, 16) };
     if (cmd === "mcp_clients_state") return state();
     if (cmd === "mcp_preferences_list") return [];
+    if (cmd === "mcp_assistants_state") return { endpoint: { status: "off", port: null, url: null, message: null, warning: null }, logins: [], trusts: [], ended: [], storeError: null };
     if (["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"].includes(cmd)) {
       // Record only that a code arrived, never its digits.
       f.calls.push({ cmd, requestId: a.requestId, ...(cmd === "mcp_clients_confirm" && { code: /^\d{6}$/.test(a.code) }) });
@@ -543,8 +544,9 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     // arrivals are added at the end, so nothing moves under the pointer.
     const order = () => page.locator("article.ai-assistant h3").allInnerTexts();
     assert.deepEqual(await order(), ["Claude Code", "Codex"]);
-    // Trust is not available yet, so nothing on the page mentions it.
-    assert.equal(await page.getByText(/trust/i).count(), 0, "no trust section or status until trust exists");
+    // Assistant sign-in is off here: nobody is trusted, and no card says so.
+    await page.getByRole("heading", { name: "Trusted assistants · 0", exact: true }).waitFor();
+    assert.equal(await page.locator("article.ai-assistant").getByText(/trust/i).count(), 0, "a paired assistant is not a trusted one");
     const codex = page.getByRole("article", { name: "Codex" });
     const fact = async (name, value) => assert.equal(await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: name }) }).locator("dd").innerText(), value);
     await fact("Active sessions", "1");
@@ -714,6 +716,6 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1 && document.documentElement.scrollHeight <= window.innerHeight + 1));
     const content = await p.locator(".mcp-scroll").boundingBox();
     assert(content.y + content.height <= box.y + 1, "the notice must not cover AI integrations");
-    console.log("Assistant dashboard passed · assistants first, no trust until it exists, sessions, grants, pause online and remembered offline, remembered access, stable order, activity totals, forget and 760 by 500.");
+    console.log("Assistant dashboard passed · assistants first, nobody trusted while sign-in is off, sessions, grants, pause online and remembered offline, remembered access, stable order, activity totals, forget and 760 by 500.");
   } finally { await p.close(); }
 }

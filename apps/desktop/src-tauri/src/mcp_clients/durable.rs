@@ -242,6 +242,7 @@ pub(super) fn load(
                     connected: false,
                     status: "disconnected".into(),
                     grant: None,
+                    signed_in: None,
                     comparison: None,
                     row_read: None,
                     query: None,
@@ -252,6 +253,7 @@ pub(super) fn load(
                 binding: None,
                 review: None,
                 reviewing: None,
+                family: None,
             });
         if client.key.as_ref() != Some(&item.key) || clients.len() > MAX_CLIENTS {
             return Err(store::PRIVATE.into());

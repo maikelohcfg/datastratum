@@ -1,5 +1,5 @@
 use super::denied;
-use datastratum_mcp_bridge::{
+use crate::{
     AssistantTool, CatalogTool, ChangeTool, Client, ComparisonTool, Describe, FlushReceipt,
     QueryTool, Replacement, RowTool, SqlTool,
 };

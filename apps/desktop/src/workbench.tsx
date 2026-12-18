@@ -18,6 +18,7 @@ import { Icon, type IconName } from "./icons";
 import { clamp, CommandPalette, Splitter, useLayout, usePaneSize, type Command } from "./layout";
 import { DocumentTabs, useActiveExplorerObject, useDocumentTabFocus, useDocumentTabId, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation } from "./workspace-documents";
 import { useAiInbox } from "./ai-inbox";
+import { useAssistantTrust } from "./ai-trust";
 import { liveDiagram } from "./live-diagram-native";
 import { networkObject } from "./explorer-identity";
 import { editorAdoption, useMcpQueryHandoff } from "./use-mcp-query-handoff";
@@ -352,6 +353,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
   }, [administrationTab, adminTarget, adminActive]);
   const externalActive = !activeQuery && externalOpen && activeName === externalClientsDocument;
   const standaloneInbox = useAiInbox(!shared, externalActive);
+  const signIns = useAssistantTrust(false), signInsWaiting = signIns.failed ? 0 : signIns.state?.logins.length ?? 0;
   const assistantStatus = shared ? shared.aiInbox?.inbox : standaloneInbox.inbox;
   const refreshWindowInbox = shared?.aiInbox?.refreshInbox;
   useEffect(() => { if (externalActive && (!shared || shared.active)) refreshWindowInbox?.(); }, [externalActive, shared?.active, refreshWindowInbox]);
@@ -1294,8 +1296,8 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         <span className="status-field"><Icon name="message"/>{assistantStatus
           ? `${assistantStatus.paired} paired ${assistantStatus.paired === 1 ? "assistant" : "assistants"}`
           : "Assistant status unavailable"}</span>
-        {assistantStatus && <span className="session-status">{assistantStatus.pending
-          ? `${assistantStatus.pending} awaiting review` : "No requests pending"}</span>}
+        {assistantStatus && <span className="session-status">{assistantStatus.pending + signInsWaiting
+          ? `${assistantStatus.pending + signInsWaiting} awaiting review` : signIns.failed ? "Sign-in requests not checked" : "No requests pending"}</span>}
       </footer> : portableActive ? <footer className="status-bar" aria-label="Workspace status"><span className="status-field"><Icon name="workspace"/>{portable.view?.trusted ? "Reviewed workspace trusted" : "Inspection only"}</span>
         <span className="status-field"><Icon name="laptop"/>Local device</span><span className="session-status">{target ? catalogText(target.connectionName).text+" · Connected" : "Disconnected"}</span></footer> : fixtureActive && target ? <footer className="status-bar" aria-label="Session status">
         <span className="status-field"><Icon name="database"/>{catalogText(target.connectionName).text} · Revision {target.connectionRevision}</span>

@@ -28,7 +28,8 @@ pub(crate) async fn open(code: String) -> io::Result<Child> {
     Ok(child)
 }
 
-pub(crate) fn present() -> i32 {
+/// The `--pairing-window` helper process: show the code read from stdin.
+pub fn present() -> i32 {
     let mut bytes = [0u8; 7];
     if std::io::stdin().read_exact(&mut bytes[..6]).is_err()
         || !bytes[..6].iter().all(u8::is_ascii_digit)

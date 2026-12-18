@@ -10,10 +10,14 @@ const capabilityNames: Record<string, string> = { schema: "Schema", monitoring: 
 
 // An assistant is the app the operator installed, such as Codex. Several
 // transport sessions can belong to one assistant. A verified client key
-// identifies it across sessions; otherwise its label groups the sessions.
+// identifies it across sessions, and so does the trust it signed in with;
+// otherwise its label groups the sessions. A label never joins a signed-in
+// assistant: one that only uses the same name has its own card.
 export type Assistant = {
   key: string;
   label: string;
+  // Set only for sessions that the host reports as signed in under this trust.
+  trustId?: string;
   registrations: McpClient[];
   sessions: McpClient[];
   summaries: McpAssistantSummary[];
@@ -58,7 +62,7 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
   const seen = lastSeen(state);
   const byKey = new Map<string, McpClient[]>();
   for (const client of state.clients) {
-    const key = client.clientKeyFingerprint ? "key:" + client.clientKeyFingerprint : "label:" + client.label;
+    const key = client.signedIn ? "trust:" + client.signedIn.trustId : client.clientKeyFingerprint ? "key:" + client.clientKeyFingerprint : "label:" + client.label;
     byKey.set(key, [...byKey.get(key) ?? [], client]);
   }
   const assistants = [...byKey].map(([key, registrations]) => {
@@ -86,7 +90,7 @@ export function assistantsFrom(state: McpClientsState, inbox?: McpInbox): Assist
     const times = registrations.map(c => seen.get(c.id.slice(0, 8)))
       .filter((t): t is string => !!t).sort((x, y) => Date.parse(x) - Date.parse(y));
     return {
-      key, registrations, sessions, summaries, grants, label: registrations[registrations.length - 1].label,
+      key, trustId: registrations[0].signedIn?.trustId, registrations, sessions, summaries, grants, label: registrations[registrations.length - 1].label,
       primary: sessions[sessions.length - 1] ?? registrations[registrations.length - 1],
       verified: registrations.some(c => !!c.clientKeyFingerprint),
       paused: pauseState.size > 0 && [...pauseState.values()].every(Boolean),
@@ -159,8 +163,8 @@ function Steady({ shown, others }: { shown: React.ReactNode; others: React.React
   return <span className="ai-steady"><span>{shown}</span>{others.map((other, i) => <span key={i} aria-hidden="true">{other}</span>)}</span>;
 }
 
-export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended = false }: {
-  assistant: Assistant; busy: boolean; manage: (id: string) => void;
+export function AssistantCard({ assistant: a, trust, busy, manage, pause, forget, ended = false }: {
+  assistant: Assistant; trust: string; busy: boolean; manage: (id: string) => void;
   pause: (a: Assistant, paused: boolean) => void; forget: (a: Assistant) => void;
   // A placeholder for an assistant that left the list under the pointer.
   ended?: boolean;
@@ -181,6 +185,7 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended
       <div><dt>Databases</dt><dd>{a.databases.length ? a.databases.map(d => <bdi key={d}>{d}</bdi>) : a.sessions.length ? "None shared" : "None while offline"}</dd></div>
       <div><dt>Permissions</dt><dd>{a.permissions.length ? a.permissions.join(" · ") : "None"}</dd></div>
       {/* The same rows whether connected or not, so cards never move. */}
+      {a.trustId ? <div><dt>Trust</dt><dd>{trust}<small>Connects without a code. Each session starts without database access.</small></dd></div> :
       <div><dt>Remembered access</dt><dd>{a.rememberedScopes.length ? <>{a.rememberedScopes.map(d => <bdi key={d}>{d}</bdi>)}
         {/* One sentence whether connected or offline, so the card keeps its height. */}
         {(() => {
@@ -188,7 +193,7 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended
           const stays = <>Paused. It stays paused when <bdi>{name}</bdi> reconnects with its saved key. Resume or Forget to change that.</>;
           return <small><Steady shown={a.paused ? stays : resumes} others={[a.paused ? resumes : stays]}/></small>;
         })()}</>
-        : "None"}</dd></div>
+        : "None"}</dd></div>}
       <div><dt>Result sharing</dt><dd>{a.sharing}</dd></div>
       <div><dt>Last activity</dt><dd>{a.lastActivity ? <time dateTime={a.lastActivity}>{when(a.lastActivity)}</time> : "None in recent activity"}</dd></div>
     </dl>
@@ -198,7 +203,7 @@ export function AssistantCard({ assistant: a, busy, manage, pause, forget, ended
       <button type="button" disabled={off} aria-expanded={showSessions} aria-controls={list} onClick={() => setShowSessions(v => !v)}>View sessions</button>
       <button type="button" disabled={off || !a.pauseTargets.length} onClick={() => pause(a, !a.paused)}>
         <Steady shown={a.paused ? "Resume access" : "Pause access"} others={[a.paused ? "Pause access" : "Resume access"]}/></button>
-      <button type="button" disabled={off || !forgettable(a)} onClick={() => forget(a)}>Forget assistant…</button>
+      <button type="button" disabled={off || !forgettable(a)} onClick={() => forget(a)}>{a.trustId ? "Revoke trust…" : "Forget assistant…"}</button>
     </div>
     <ul className="ai-assistant-sessions" id={list} hidden={!showSessions} aria-label="Sessions">
       {[...a.registrations].reverse().map(c => <li key={c.id}>

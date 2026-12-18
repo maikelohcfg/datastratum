@@ -1,6 +1,6 @@
 use crate::{
-    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Notice,
-    Pairing, QueryTool, RowTool, SqlTool, crypto, invalid, local::ClientSocket, wire::*,
+    CatalogTool, ChangeTool, Column, ComparisonTool, Describe, Endpoint, FlushReceipt, Link,
+    Notice, Pairing, QueryTool, RowTool, SqlTool, crypto, invalid, local::ClientSocket, wire::*,
 };
 use std::{io, time::Duration};
 use tokio::time::timeout;
@@ -20,8 +20,16 @@ impl Challenge {
         label: String,
         client: Option<String>,
     ) -> io::Result<Self> {
+        Self::begin_with(&Link::from(endpoint.clone()), label, client).await
+    }
+    /// As `begin`, over any link to the desktop.
+    pub async fn begin_with(
+        link: &Link,
+        label: String,
+        client: Option<String>,
+    ) -> io::Result<Self> {
         timeout(Duration::from_secs(5), async {
-            let socket = endpoint.connect().await?;
+            let socket = link.connect().await?;
             let key = crypto::key()?;
             let hello = Hello {
                 label,
