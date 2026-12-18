@@ -115,10 +115,11 @@ December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · Rust 1.96.1 · Chr
 - `crates/assistant-endpoint/tests/codex/codex_acceptance.py` passed 27 of 27 checks against the endpoint alone, including simultaneous token refreshes from two Codex processes.
 - The browser groups `assistant-sign-in` and `trusted-assistants` covered the screens against a simulated desktop: the explicit choice of duration, a wrong code, denying, ending one session, revoking trust, a revocation that could not be saved, a port in use, and a window of 760 by 500.
 - In the debug app with isolated state, assistant sign-in was off at first. After it was turned on, `codex mcp login` appeared under **Pending requests** and in the notice at the bottom, and the status bar counted it. The review offered three durations with none selected, and **Trust app** stayed disabled. The sign-in nobody approved ended by itself and left no trust. With sign-in on, the real companion still created a pairing request. Turning sign-in off closed the local address and left that request in place.
+- On 18 December 2026 a person typed the code in the debug app bundle of `0cbdde40` (macOS 27.3, arm64, isolated state, Codex CLI 0.159.2 with an isolated `CODEX_HOME` and no model call). They turned sign-in on, `codex mcp login datastratum` opened the sign-in page in the default browser, and they approved the sign-in in the app's window. The login ended successfully. Two Codex processes then connected one after the other without a code. Each was paired with no connections and no grants. After the person revoked the trust, with sign-in still on, the open conversation received `Authentication required` and a new Codex process was refused. The check observed Codex's side only, not the windows.
 
 Not run:
-- Typing the code in the packaged app, and the steps after it in that window. The browser groups and the Codex script above cover these steps separately.
-- The dialog's line for a missing sign-in page, in the packaged app. It was added after that run and checked in the browser group.
+- The same steps in a release build or an installer. The debug bundle above is the only app build in which a person typed the code.
+- The dialog's line for a missing sign-in page, in the app. It was checked in the browser group.
 - Linux and Windows desktops. Assistant sign-in is not available on Windows.
 - A connection from a second macOS user. Two users were exercised on Linux against the endpoint alone.
 - Waiting 24 hours for trust to end, a power loss during a save, and a restore from Time Machine.
