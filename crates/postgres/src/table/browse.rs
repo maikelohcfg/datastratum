@@ -22,6 +22,15 @@ fn stoppable(stop: &tokio::sync::watch::Receiver<bool>) -> bool {
     stop.has_changed().is_ok()
 }
 
+/// Resolve when the running statement must be cancelled: when `stop` is set, or, if its
+/// sender goes away first, once `fallback` has passed since then. From that moment nobody
+/// can stop the read, so it gets the deadline of a read that nobody can stop.
+async fn stopped_or_orphaned(stop: &mut tokio::sync::watch::Receiver<bool>, fallback: Duration) {
+    if stop.wait_for(|stopped| *stopped).await.is_err() {
+        tokio::time::sleep(fallback).await;
+    }
+}
+
 /// Native handles contain actual database values and must never enter IPC or logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RowIdentity {
@@ -351,7 +360,13 @@ impl Table {
     /// session is kept when PostgreSQL confirms the cancel; such a read has no deadline,
     /// because the person reading can end it. A read that nobody can stop (`None`, or a
     /// receiver whose sender is gone) keeps the earlier bound instead: each statement gets
-    /// [`UNSTOPPABLE_PAGE`], then a cancel on the server, which retires the session.
+    /// [`UNSTOPPABLE_PAGE`], then a cancel on the server, which retires the session. If the
+    /// sender goes away during a statement, that statement gets [`UNSTOPPABLE_PAGE`] from
+    /// then on, then the same cancel.
+    ///
+    /// Pass a `stop` only when a person can set it (a Cancel they can reach, or closing
+    /// what started the read). A sender that is kept alive but never set looks live, and
+    /// such a read has no deadline.
     pub async fn browse(
         &self,
         session: &mut Session,
@@ -412,6 +427,11 @@ impl Table {
         read.finish(result).await
     }
 
+    /// Count the rows `query` selects. A live `stop` cancels the count on the server and
+    /// the count has no deadline. A count that nobody can stop (its sender is gone) keeps
+    /// the earlier bound, [`UNSTOPPABLE_COUNT`], then a cancel on the server; a sender that
+    /// goes away during the count gives it that bound from then on. Pass a `stop` only when
+    /// a person can set it: a sender that is kept alive but never set looks live.
     pub async fn count(
         &self,
         session: &mut Session,
@@ -426,7 +446,8 @@ impl Table {
         }
         // A count that someone can stop has no deadline; one that nobody can stop keeps
         // its earlier bound and is cancelled on the server when it runs out.
-        let deadline = if stoppable(&stop) {
+        let live = stoppable(&stop);
+        let deadline = if live {
             Duration::MAX
         } else {
             UNSTOPPABLE_COUNT
@@ -468,9 +489,11 @@ impl Table {
                     biased;
                     result = &mut run => result?,
                     _ = async {
-                        if stop.wait_for(|stopped| *stopped).await.is_err() {
+                        // A count nobody could stop already runs with its deadline.
+                        if !live {
                             std::future::pending::<()>().await;
                         }
+                        stopped_or_orphaned(&mut stop, UNSTOPPABLE_COUNT).await;
                     } => {
                         let (signal, outcome) = tokio::join!(cancel.request(), tokio::time::timeout(Duration::from_secs(5), &mut run));
                         signal?;
@@ -1455,11 +1478,7 @@ impl ReadPlan {
                 tokio::select! {
                     biased;
                     result = &mut run => result,
-                    _ = async {
-                        if stop.wait_for(|stopped| *stopped).await.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
+                    _ = stopped_or_orphaned(stop, UNSTOPPABLE_PAGE) => {
                         let (signal, outcome) = tokio::join!(
                             cancel.request(),
                             tokio::time::timeout(Duration::from_secs(5), &mut run)
