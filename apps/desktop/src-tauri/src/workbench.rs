@@ -634,7 +634,13 @@ impl Workbench {
         Some(message)
     }
 
-    /// Close this workspace's PostgreSQL Data tabs; see `Workspaces::release_window_tables`.
+    /// Stop this workspace's PostgreSQL Data tab requests at once, before an exit closes it.
+    pub(crate) fn stop_tables(&self) {
+        self.tables.stop_all();
+    }
+
+    /// Close this workspace's PostgreSQL Data tabs after its window's page was replaced:
+    /// a release for `workbench_windows::page_loaded`.
     pub(crate) fn release_tables(
         &self,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
