@@ -24,6 +24,17 @@ const phaseLabels: Record<ExportPhase, [string, string]> = {
 const completedCancel: [string, string] = ["Cancelled after the statement completed", "The statement's changes were not undone."];
 const labelsOf = (job: ExportJob) =>
   job.phase === "cancelled" && job.statementCompleted ? completedCancel : phaseLabels[job.phase];
+// A Run and export statement sent inside an open transaction. The sentence holds for
+// a read and a write, and stays true after that transaction is committed or rolled back.
+const transactionNotes = {
+  open: "Ran inside an open transaction: any change it made is kept only if that transaction is committed.",
+  unknown:
+    "Whether it ran inside an open transaction is not known: if it did, any change it made is kept only if that transaction is committed.",
+};
+function transactionNote(job: ExportJob) {
+  if (job.phase !== "published" && !job.statementCompleted) return null;
+  return job.transaction === "open" || job.transaction === "unknown" ? transactionNotes[job.transaction] : null;
+}
 const nameOf = (path: string) => path.split(/[\\/]/).at(-1) || path;
 function time(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -236,6 +247,7 @@ function JobCard({ job, store }: { job: ExportJob; store: ExportJobs }) {
         {session}
         <span className="ex-path">{job.destination}</span>
       </div>
+      {transactionNote(job) && <p className="ex-hint">{transactionNote(job)}</p>}
       {job.message && (
         <p className="ex-hint" role="status">
           {job.message}
@@ -339,6 +351,7 @@ export function ExportDetails({ store }: { store: ExportJobs }) {
           </Fragment>
         ))}
       </dl>
+      {transactionNote(job) && <p className="ex-hint">{transactionNote(job)}</p>}
       {job.message && <p className="ex-hint">{job.message}</p>}
       {store.actionErrors[job.id] && (
         <p role="status" className="ex-error">

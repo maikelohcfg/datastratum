@@ -7,7 +7,8 @@ mod profile_fixture;
 use crate::query_export::{QueryOrigin, ResultCapture, RunCapture, UNCONFIRMED_OUTCOME};
 use crate::workbench::sqlserver::SavedSqlServer;
 use datastratum_core::{
-    EditorPage, QueryExportChunk, QueryExportSink, QueryResultSource, QueryRunSource,
+    EditorPage, ExportTransaction, QueryExportChunk, QueryExportSink, QueryResultSource,
+    QueryRunSource,
 };
 use datastratum_sqlserver::{
     CatalogColumn, Connect, DEFAULT_PAGE_SIZE, Error, Execution, ExportItem, Identity, Kind,
@@ -489,6 +490,7 @@ impl SqlServer {
     ) -> Result<()> {
         let (signal, cancel) = watch::channel(sink.is_cancelled());
         let mut session = self.claim(id, owner, run, sequence, previous_run, signal.clone())?;
+        sink.dispatching(before_batch(session.transaction()));
         let result = {
             let output = sink.clone();
             let execute = session.execute_export_in(sql, cancel, &self.directory, move |item| {
@@ -512,8 +514,28 @@ impl SqlServer {
                 }
             }
         };
+        sink.after_batch(export_transaction(session.transaction()));
         self.finish(id, owner, sequence, run, result)?;
         Ok(())
+    }
+}
+
+/// The export's transaction from the session's last observed `@@TRANCOUNT`: open
+/// while it is above zero, unknown when the session has no observed state.
+/// The batch is sent whole, so a transaction it begins itself is not visible before
+/// it: only one already open is. The state after the batch settles the rest.
+fn before_batch(observed: Option<datastratum_sqlserver::Transaction>) -> ExportTransaction {
+    match export_transaction(observed) {
+        ExportTransaction::Open => ExportTransaction::Open,
+        _ => ExportTransaction::Unknown,
+    }
+}
+
+fn export_transaction(observed: Option<datastratum_sqlserver::Transaction>) -> ExportTransaction {
+    match observed {
+        Some(transaction) if transaction.depth > 0 => ExportTransaction::Open,
+        Some(_) => ExportTransaction::Idle,
+        None => ExportTransaction::Unknown,
     }
 }
 
@@ -1095,4 +1117,48 @@ pub(crate) fn sqlserver_close(
     }
     editors.remove(&session_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod export_transaction_tests {
+    use super::{ExportTransaction, before_batch, export_transaction};
+    use datastratum_core::{QueryExportChunk, QueryExportSink};
+    use datastratum_sqlserver::Transaction;
+    use std::sync::{Arc, Mutex};
+
+    fn sink(seen: Arc<Mutex<Vec<ExportTransaction>>>) -> QueryExportSink {
+        QueryExportSink::new(
+            "run".into(),
+            |_| Box::pin(async { Ok(()) }),
+            |_| Ok(()),
+            || false,
+            || false,
+            || Box::pin(std::future::pending()),
+        )
+        .on_transaction(move |state| seen.lock().unwrap().push(state))
+    }
+
+    /// The state reported around one SQL Server batch, as `run_export` reports it.
+    fn reported(before: Option<Transaction>, after: Option<Transaction>) -> ExportTransaction {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = sink(Arc::clone(&seen));
+        sink.dispatching(before_batch(before));
+        tauri::async_runtime::block_on(sink.send(QueryExportChunk::Columns(Vec::new()))).unwrap();
+        sink.after_batch(export_transaction(after));
+        *seen.lock().unwrap().last().unwrap()
+    }
+
+    #[test]
+    fn an_export_batch_records_the_trancount_around_it() {
+        let depth = |depth| Some(Transaction { depth, state: 1 });
+        // Open before the batch: open, whatever the batch did.
+        assert_eq!(reported(depth(1), depth(0)), ExportTransaction::Open);
+        // A transaction the batch began and left open.
+        assert_eq!(reported(depth(0), depth(1)), ExportTransaction::Open);
+        // None open before or after.
+        assert_eq!(reported(depth(0), depth(0)), ExportTransaction::Idle);
+        // The session lost its observed state.
+        assert_eq!(reported(depth(0), None), ExportTransaction::Unknown);
+        assert_eq!(reported(None, None), ExportTransaction::Unknown);
+    }
 }

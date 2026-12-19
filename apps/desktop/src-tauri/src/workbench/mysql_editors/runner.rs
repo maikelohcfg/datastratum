@@ -348,6 +348,9 @@ impl Tab {
             let budget = self.view().remaining;
             let directory = self.profiles.directory();
             runtime.editor.set_time_limit(time_limit);
+            if let Some(sink) = &export {
+                sink.dispatching(export_transaction(&self.view().snapshot));
+            }
             let outcome = if let Some(sink) = &export {
                 let execute = runtime
                     .editor
@@ -572,5 +575,24 @@ impl crate::workbench::page_editors::PageEditor for Tab {
         Box::pin(async move {
             let _ = self.close().await;
         })
+    }
+}
+
+/// The session's transaction state for a statement about to be sent, from the
+/// server status the editor read after its last reply. A statement that commits
+/// implicitly (DDL, for example) ends the transaction, and the state read after it
+/// says so. With autocommit off the statement itself starts a transaction that
+/// stays open after it, so it counts as open.
+fn export_transaction(snapshot: &MysqlEditorSnapshot) -> datastratum_core::ExportTransaction {
+    use datastratum_core::ExportTransaction as Export;
+    if !snapshot.available {
+        return Export::Unknown;
+    }
+    match (snapshot.autocommit, snapshot.transaction) {
+        (_, EditorTransaction::Active | EditorTransaction::Failed) | (Some(false), _) => {
+            Export::Open
+        }
+        (Some(true), EditorTransaction::Idle) => Export::Idle,
+        _ => Export::Unknown,
     }
 }

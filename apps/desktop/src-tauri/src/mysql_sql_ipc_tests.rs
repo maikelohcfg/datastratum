@@ -406,6 +406,59 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(status["batch"]["id"], job);
     assert_eq!(status["batch"]["statements"][0]["state"], "completed");
     first.last = status["batch"]["id"].clone();
+    // The export record's transaction mark: the session's state as each export's
+    // statement is sent.
+    let mark = |previous: &Value, sql: &str| {
+        let run = QueryRunSource {
+            previous_run_id: Some(previous.as_str().unwrap().to_owned()),
+            sql: sql.into(),
+            start: 0,
+            end: 0,
+            ..export_run.clone()
+        };
+        let captured = block_on(host.capture_mysql_run(&run)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let id = Uuid::new_v4().to_string();
+        let sink = QueryExportSink::new(
+            id.clone(),
+            |_| Box::pin(async { Ok(()) }),
+            |_| panic!("MySQL uses the async export sink"),
+            || false,
+            || false,
+            || Box::pin(std::future::pending()),
+        )
+        .on_transaction(move |state| recorded.lock().unwrap().push(state));
+        block_on((captured.execute)(sink)).unwrap();
+        let last = seen.lock().unwrap().last().copied();
+        (json!(id), last)
+    };
+    let (run, idle) = mark(&first.last, "SELECT 1");
+    first.last = run;
+    first.all("START TRANSACTION");
+    let (run, explicit) = mark(&first.last, "SELECT 2");
+    first.last = run;
+    first.all("ROLLBACK");
+    first.all("SET autocommit=0");
+    let (run, implicit) = mark(&first.last, "SELECT 3");
+    first.last = run;
+    first.all("SET autocommit=1");
+    // A statement that commits implicitly ends the open transaction.
+    first.all("START TRANSACTION");
+    let analyze = first.all("ANALYZE TABLE editor_ledger");
+    let (run, committed) = mark(&first.last, "SELECT 4");
+    first.last = run;
+    println!(
+        "{family} export marks: autocommit {idle:?}, after START TRANSACTION {explicit:?}, with autocommit off {implicit:?}, \
+         after START TRANSACTION then ANALYZE TABLE ({}, transaction {}) {committed:?}",
+        analyze["batch"]["statements"][0]["state"], analyze["transaction"]
+    );
+    use datastratum_core::ExportTransaction;
+    assert_eq!(idle, Some(ExportTransaction::Idle));
+    assert_eq!(explicit, Some(ExportTransaction::Open));
+    assert_eq!(implicit, Some(ExportTransaction::Open));
+    assert_eq!(analyze["batch"]["statements"][0]["state"], "completed");
+    assert_eq!(committed, Some(ExportTransaction::Idle));
     assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");

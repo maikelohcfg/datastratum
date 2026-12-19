@@ -112,7 +112,19 @@ pub struct QueryExportSink {
     cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
     wait_cancel: Arc<dyn Fn() -> QueryExportFuture<()> + Send + Sync>,
     rows_sent: Arc<AtomicU64>,
+    transaction: Arc<Transaction>,
 }
+
+/// The transaction state an engine reports as it sends each statement, held until
+/// the first result set's columns are sent: that result set is the one exported.
+#[derive(Default)]
+struct Transaction {
+    state: std::sync::Mutex<Option<crate::ExportTransaction>>,
+    columns_sent: std::sync::atomic::AtomicBool,
+    report: std::sync::OnceLock<TransactionReport>,
+}
+
+type TransactionReport = Arc<dyn Fn(crate::ExportTransaction) + Send + Sync>;
 
 impl QueryExportSink {
     pub fn new(
@@ -131,10 +143,62 @@ impl QueryExportSink {
             cancelled: Arc::new(cancelled),
             wait_cancel: Arc::new(wait_cancel),
             rows_sent: Arc::new(AtomicU64::new(0)),
+            transaction: Arc::default(),
+        }
+    }
+
+    /// Receive each transaction state the engine reports; see [`Self::dispatching`].
+    pub fn on_transaction(
+        self,
+        report: impl Fn(crate::ExportTransaction) + Send + Sync + 'static,
+    ) -> Self {
+        let _ = self.transaction.report.set(Arc::new(report));
+        self
+    }
+
+    /// The editor session's transaction state as the engine sends a statement of
+    /// the run, read from the session itself just before the statement is sent.
+    /// The last report before the first result set's columns stands; later ones
+    /// are ignored, since that result set is the one exported.
+    pub fn dispatching(&self, state: crate::ExportTransaction) {
+        if self.transaction.columns_sent.load(Ordering::Acquire) {
+            return;
+        }
+        self.set_transaction(state);
+    }
+
+    /// For an engine that sends the run as one batch: the session's state once the
+    /// batch has ended. It replaces only an unknown state at dispatch.
+    pub fn after_batch(&self, state: crate::ExportTransaction) {
+        let current = *self
+            .transaction
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if matches!(current, None | Some(crate::ExportTransaction::Unknown)) {
+            self.set_transaction(state);
+        }
+    }
+
+    fn set_transaction(&self, state: crate::ExportTransaction) {
+        *self
+            .transaction
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(state);
+        if let Some(report) = self.transaction.report.get() {
+            report(state);
+        }
+    }
+
+    fn columns(&self, chunk: &QueryExportChunk) {
+        if matches!(chunk, QueryExportChunk::Columns(_)) {
+            self.transaction.columns_sent.store(true, Ordering::Release);
         }
     }
 
     pub async fn send(&self, chunk: QueryExportChunk) -> Result<(), String> {
+        self.columns(&chunk);
         let rows = chunk.row_count();
         (self.send)(chunk).await?;
         self.rows_sent.fetch_add(rows, Ordering::Relaxed);
@@ -142,6 +206,7 @@ impl QueryExportSink {
     }
 
     pub fn blocking_send(&self, chunk: QueryExportChunk) -> Result<(), String> {
+        self.columns(&chunk);
         let rows = chunk.row_count();
         (self.blocking_send)(chunk)?;
         self.rows_sent.fetch_add(rows, Ordering::Relaxed);
@@ -166,5 +231,41 @@ impl QueryExportSink {
 
     pub async fn cancelled(&self) {
         (self.wait_cancel)().await;
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use crate::ExportTransaction;
+    use std::sync::Mutex;
+
+    /// The state that stands is the last one reported before the first result
+    /// set's columns: a BEGIN earlier in the same run counts, a later statement
+    /// does not.
+    #[test]
+    fn the_state_before_the_first_result_set_stands() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let sink = QueryExportSink::new(
+            "run".into(),
+            |_| Box::pin(async { Ok(()) }),
+            |_| Ok(()),
+            || false,
+            || false,
+            || Box::pin(std::future::pending()),
+        )
+        .on_transaction(move |state| recorded.lock().unwrap().push(state));
+        // BEGIN; INSERT … RETURNING; COMMIT
+        sink.dispatching(ExportTransaction::Idle);
+        sink.dispatching(ExportTransaction::Open);
+        sink.blocking_send(QueryExportChunk::Columns(Vec::new()))
+            .unwrap();
+        sink.dispatching(ExportTransaction::Open);
+        sink.after_batch(ExportTransaction::Idle);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [ExportTransaction::Idle, ExportTransaction::Open]
+        );
     }
 }
