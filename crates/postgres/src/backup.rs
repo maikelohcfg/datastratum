@@ -164,8 +164,9 @@ fn mebibytes(n: u64) -> String {
 }
 impl Scale {
     /// Explains why a backup of this database cannot complete in the current design,
-    /// before pg_dump runs. `None` means the catalog and statistics show no such limit;
-    /// a backup can still stop on a limit that depends on the data itself.
+    /// before pg_dump runs. Only exact catalog counts refuse here: `None` means none of
+    /// them exceeds a limit. A backup can still stop on a limit that depends on the data
+    /// itself, such as the sampled values that `may_exceed` estimates from statistics.
     pub fn beyond_design(&self) -> Option<String> {
         let limit = catalog::MAX_TABLES as u64;
         let mut reasons = Vec::new();
