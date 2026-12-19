@@ -619,3 +619,80 @@ fn an_open_overtaken_by_a_reload_closes_its_editor() {
     );
     w.disconnect();
 }
+
+/// A reload while an export holds its SQL tab leaves the tab to the export. The
+/// replaced page could still send a Run with the tab's id and the run id it knew:
+/// the tab refuses it, and the export goes on to publish. With the refusal turned
+/// off (`keep_runs`), the same Run runs.
+#[test]
+fn a_tab_kept_for_its_export_refuses_the_replaced_pages_run() {
+    use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+    use crate::sqlite_editor_ipc_tests::{export_desktop, retained};
+    use datastratum_core::QueryExportEngine;
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    for keep_runs in [false, true] {
+        let desktop = export_desktop();
+        let w = Workspace::open(&desktop, &db, Kind::Database);
+        let tab = w.tab(&w.table("samples"));
+        let shown = w.run(&tab, "SELECT id FROM main.samples ORDER BY id");
+        let editor = Uuid::parse_str(tab.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = retained(
+            QueryExportEngine::Duckdb,
+            &w.session,
+            &tab,
+            &shown["batch"]["id"],
+        );
+        let path = desktop.private.path().join("kept.csv");
+        let job = start_for_test(&desktop.main, &request, &path).unwrap();
+        tauri::async_runtime::block_on(held).unwrap();
+        crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
+
+        let late = w.call("run", &tab, w.run_args(&tab, "SELECT 42"));
+        let again = start_for_test(
+            &desktop.main,
+            &request,
+            &desktop.private.path().join("again.csv"),
+        );
+        if keep_runs {
+            assert!(late.is_ok(), "{late:?}");
+            let ran = w.end(&tab);
+            assert_eq!(ran["batch"]["statements"][0]["state"], "completed");
+        } else {
+            let refused = late.unwrap_err().to_string();
+            assert!(refused.contains("reloaded"), "{refused}");
+            assert!(again.unwrap_err().to_string().contains("reloaded"));
+            assert_eq!(
+                w.status(&tab)["batch"]["id"],
+                shown["batch"]["id"],
+                "no run started"
+            );
+        }
+        resume.send(()).unwrap();
+        let phase = settled_for_test(&desktop.main, &job);
+        let closed = Instant::now();
+        while w.call("status", &tab, json!({})).is_ok() {
+            assert!(
+                closed.elapsed() < Duration::from_secs(5),
+                "the tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!(
+            "DuckDB tab kept for its export (refusal {}): late Run {}; the export {phase}; \
+             the tab closed {:?} after it settled",
+            if keep_runs { "off" } else { "on" },
+            if keep_runs { "ran" } else { "refused" },
+            closed.elapsed()
+        );
+        if !keep_runs {
+            assert_eq!(phase, "published");
+            assert!(path.exists(), "the file was published");
+        }
+        w.disconnect();
+    }
+}

@@ -42,6 +42,9 @@ struct Tab {
     directory: std::path::PathBuf,
     opening: Uuid,
     retiring: AtomicBool,
+    /// Set when a page release keeps this tab for its running export: it then
+    /// refuses new runs and exports, and closes once the export ends.
+    kept_for_export: AtomicBool,
     revoked: Arc<AtomicBool>,
     owner: super::state_cell::WeakStateCell,
     native: Arc<Mutex<Option<Editor>>>,
@@ -290,6 +293,7 @@ async fn open_tab(
         directory,
         opening,
         retiring: Default::default(),
+        kept_for_export: Default::default(),
         revoked: session.revoked.clone(),
         owner: owner.downgrade(),
         native: Arc::new(Mutex::new(Some(editor))),

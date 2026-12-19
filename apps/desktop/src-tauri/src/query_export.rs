@@ -182,6 +182,10 @@ pub(crate) fn exporting_editors<R: tauri::Runtime>(app: &tauri::AppHandle<R>) ->
         .unwrap_or_default()
 }
 
+/// The error of a run or export on an editor that a page release kept for its
+/// running export.
+pub(crate) const KEPT_FOR_EXPORT: &str = "The window was reloaded, so this SQL tab no longer runs statements. It closes once its export ends.";
+
 /// The editors with a query export in flight, by editor id. A replaced page
 /// leaves such an editor to its export, which the export list can still cancel.
 #[derive(Clone)]
@@ -210,6 +214,72 @@ impl ExportingEditors {
             .subscribe()
             .wait_for(|editors| !editors.contains(&editor))
             .await;
+    }
+
+    /// Whether a release that keeps `editor` for its export also refuses its new
+    /// runs. Always, outside tests: no page can address the editor any more, so a
+    /// later run on it would come from the replaced page.
+    pub(crate) fn stops_new_runs(&self, editor: Uuid) -> bool {
+        #[cfg(test)]
+        if test_hooks().keep_runs.contains(&editor) {
+            return false;
+        }
+        let _ = editor;
+        true
+    }
+
+    /// Let the release keep `editor`'s new runs, as before this check existed: the
+    /// negative control of the tests that show the refusal.
+    #[cfg(test)]
+    pub(crate) fn keep_runs_for_test(editor: Uuid) {
+        test_hooks().keep_runs.push(editor);
+    }
+
+    /// Hold `editor`'s next query export after its admission, before it writes: the
+    /// export is listed as running and holds its editor. The receiver hears when it
+    /// is held; the export goes on when the sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn pause_export_for_test(
+        editor: Uuid,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held, seen) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        test_hooks().gates.insert(editor, (held, resumed));
+        (seen, resume)
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestHooks {
+    keep_runs: Vec<Uuid>,
+    gates: std::collections::HashMap<
+        Uuid,
+        (
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        ),
+    >,
+}
+
+#[cfg(test)]
+fn test_hooks() -> std::sync::MutexGuard<'static, TestHooks> {
+    static HOOKS: std::sync::OnceLock<std::sync::Mutex<TestHooks>> = std::sync::OnceLock::new();
+    HOOKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+async fn export_gate(editor: Option<Uuid>) {
+    let gate = editor.and_then(|editor| test_hooks().gates.remove(&editor));
+    if let Some((held, resume)) = gate {
+        let _ = held.send(());
+        let _ = resume.await;
     }
 }
 
@@ -459,9 +529,13 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
             let held = Uuid::parse_str(&job.source_tab_id)
                 .ok()
                 .map(|editor| exports.editors.hold(editor));
+            #[cfg(test)]
+            let gated = Uuid::parse_str(&job.source_tab_id).ok();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _held = held;
+                #[cfg(test)]
+                export_gate(gated).await;
                 let run = Arc::new(run);
                 if let Err(error) = worker::write(&run, captured, page, format, job_id).await {
                     let _ = tokio::task::spawn_blocking(move || record_failure(&run, error)).await;
@@ -473,7 +547,7 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
 }
 
 /// A destination chosen for `request`, as the picker grants one.
-#[cfg(all(test, feature = "fixtures"))]
+#[cfg(test)]
 pub(crate) fn grant_for_test(
     exports: &Exports,
     owner: Uuid,
@@ -495,6 +569,64 @@ pub(crate) fn grant_for_test(
         },
     );
     token
+}
+
+/// Start a CSV export of `request`'s entire result through `query_export_start`,
+/// as the page sends it, to `path`. Returns the job's id.
+#[cfg(test)]
+pub(crate) fn start_for_test(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    request: &QueryExportRequest,
+    path: &std::path::Path,
+) -> Result<String, serde_json::Value> {
+    use tauri::Manager;
+    let owner = window.state::<crate::workspaces::Workspaces>().keys()[0];
+    let token = grant_for_test(
+        &window.state::<Exports>(),
+        owner,
+        window.label(),
+        request,
+        QueryExportScope::Entire,
+        ExportFormat::Csv,
+        path,
+    );
+    let job = Uuid::new_v4().to_string();
+    crate::editor_commands::test_invoke(
+        window,
+        "query_export_start",
+        serde_json::json!({"request": request, "scope": "entire", "format": "csv",
+            "jobId": job, "destinationToken": token.to_string()}),
+    )?;
+    Ok(job)
+}
+
+/// Job `job`'s phase once it has settled, as `export_list` shows it.
+#[cfg(test)]
+pub(crate) fn settled_for_test(
+    window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
+    job: &str,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let jobs =
+            crate::editor_commands::test_invoke(window, "export_list", serde_json::json!({}))
+                .unwrap();
+        let phase = jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["id"] == job)
+            .expect("the export is listed")["phase"]
+            .clone();
+        if !["queued", "streaming", "cancelling", "publishing"].contains(&phase.as_str().unwrap()) {
+            return phase;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the export did not settle: {phase}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]

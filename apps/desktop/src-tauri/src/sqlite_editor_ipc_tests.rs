@@ -2,7 +2,10 @@ use crate::{
     editor_commands::test_invoke as invoke,
     sqlite_file_ipc_tests::{Desktop, request},
 };
-use datastratum_core::SqliteFileIntent as Intent;
+use datastratum_core::{
+    QueryExportEngine, QueryExportRequest, QueryResultPage, QueryResultSource,
+    SqliteFileIntent as Intent,
+};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -20,13 +23,15 @@ struct Workspace {
 }
 impl Workspace {
     fn new(access: &str) -> Self {
+        Self::on(Desktop::new(), access)
+    }
+    fn on(desktop: Desktop, access: &str) -> Self {
         let data = tempfile::tempdir().unwrap();
         let path = data.path().join("fixture.sqlite");
         Connection::open(&path)
             .unwrap()
             .execute_batch("CREATE TABLE edits(n INTEGER);INSERT INTO edits VALUES(1)")
             .unwrap();
-        let desktop = Desktop::new();
         let picked = desktop.capture(&path, Intent::Open);
         let opened = invoke(&desktop.main, "sqlite_file_admit", request(&picked, access)).unwrap();
         Self {
@@ -634,4 +639,143 @@ fn an_open_overtaken_by_a_reload_closes_its_session() {
         "the source stays for the new page"
     );
     w.desktop.close(&w.session).unwrap();
+}
+
+/// A desktop with the SQLite and DuckDB editor commands, the query export's start and
+/// the export list, as the page has them.
+pub(super) fn export_desktop() -> Desktop {
+    use crate::{MongoBrowser, Workbench, desktop_context, profiles::Profiles};
+    use tauri::test::mock_builder;
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(Profiles::new(private.path().to_owned()))
+        .manage(crate::sqlserver::SqlServer::new(false))
+        .manage(crate::export_commands::Exports::open(
+            &private.path().join("exports"),
+        ))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            crate::workbench_context,
+            crate::workbench::duckdb_editors::duckdb_editor_open,
+            crate::workbench::duckdb_editors::duckdb_editor_status,
+            crate::workbench::duckdb_editors::duckdb_editor_run,
+            crate::workbench::duckdb_editors::duckdb_editor_page,
+            crate::workbench::duckdb_editors::duckdb_editor_close,
+            crate::workbench::duckdb_sources::duckdb_source_open,
+            crate::workbench::duckdb_sources::workbench_disconnect,
+            crate::workbench::sqlite_editors::sqlite_editor_close,
+            crate::workbench::sqlite_editors::sqlite_editor_page,
+            crate::workbench::sqlite_editors::sqlite_editor_run,
+            crate::workbench::sqlite_editors::sqlite_editor_status,
+            crate::workbench::sqlite_editors::sqlite_editor_open,
+            crate::workbench::sqlite_files::sqlite_file_admit,
+            crate::workbench::sqlite_files::sqlite_file_disconnect,
+            crate::query_export::query_export_start,
+            crate::export_commands::export_list,
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    Desktop { private, app, main }
+}
+
+/// The retained result of `run` on `editor`, as an export request names it.
+pub(super) fn retained(
+    engine: QueryExportEngine,
+    session: &Value,
+    editor: &Value,
+    run: &Value,
+) -> QueryExportRequest {
+    QueryExportRequest::Retained {
+        source: QueryResultSource {
+            engine,
+            session_id: session.as_str().unwrap().into(),
+            editor_id: editor.as_str().unwrap().into(),
+            run_id: run.as_str().unwrap().into(),
+            statement: 0,
+            result: 0,
+            page: QueryResultPage {
+                index: 0,
+                size: Some(1000),
+            },
+        },
+    }
+}
+
+/// A reload while an export holds its SQL tab leaves the tab to the export. The
+/// replaced page could still send a Run with the tab's id and the run id it knew:
+/// the tab refuses it, and a new export, and the export goes on to publish. With
+/// the refusal turned off (`keep_runs`), the same Run writes to the file.
+#[test]
+fn a_tab_kept_for_its_export_refuses_the_replaced_pages_run() {
+    use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+    for keep_runs in [false, true] {
+        let w = Workspace::on(export_desktop(), "read_write");
+        let tab = w.open();
+        let shown = w.run(&tab, "SELECT n FROM edits");
+        let editor = Uuid::parse_str(tab.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = retained(
+            QueryExportEngine::Sqlite,
+            &w.session,
+            &tab,
+            &shown["batch"]["id"],
+        );
+        let path = w.desktop.private.path().join("kept.csv");
+        let job = start_for_test(&w.desktop.main, &request, &path).unwrap();
+        tauri::async_runtime::block_on(held).unwrap();
+        crate::workbench_windows::page_loaded(w.desktop.app.handle(), w.desktop.main.label());
+
+        let late = w.call(
+            "sqlite_editor_run",
+            &tab,
+            w.run_args(&tab, "UPDATE edits SET n=n+10"),
+        );
+        let again = start_for_test(
+            &w.desktop.main,
+            &request,
+            &w.desktop.private.path().join("again.csv"),
+        );
+        if keep_runs {
+            assert!(late.is_ok(), "{late:?}");
+            w.observe(&tab, |s| s["batch"]["active"] == false);
+            assert_eq!(w.fresh_value(), 11, "the Run wrote to the file");
+        } else {
+            let refused = late.unwrap_err().to_string();
+            assert!(refused.contains("reloaded"), "{refused}");
+            assert!(again.unwrap_err().to_string().contains("reloaded"));
+            assert_eq!(w.fresh_value(), 1, "nothing reached the file");
+            assert_eq!(w.status(&tab)["batch"]["id"], shown["batch"]["id"]);
+        }
+        resume.send(()).unwrap();
+        let phase = settled_for_test(&w.desktop.main, &job);
+        let closed = Instant::now();
+        while w.call("sqlite_editor_status", &tab, json!({})).is_ok() {
+            assert!(
+                closed.elapsed() < Duration::from_secs(5),
+                "the tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!(
+            "SQLite tab kept for its export (refusal {}): late Run {}; the export {phase}; \
+             the tab closed {:?} after it settled",
+            if keep_runs { "off" } else { "on" },
+            if keep_runs { "ran" } else { "refused" },
+            closed.elapsed()
+        );
+        if !keep_runs {
+            assert_eq!(phase, "published");
+            assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "n\r\n1");
+        }
+        w.desktop.close(&w.session).unwrap();
+    }
 }

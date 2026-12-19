@@ -49,6 +49,9 @@ struct Tab {
     directory: std::path::PathBuf,
     opening: Uuid,
     retiring: AtomicBool,
+    /// Set when a page release keeps this tab for its running export: it then
+    /// refuses new runs and exports, and closes once the export ends.
+    kept_for_export: AtomicBool,
     interrupt: Arc<editor::InterruptHandle>,
     runtime: AsyncMutex<Option<Runtime>>,
     view: Mutex<runner::View>,
@@ -155,6 +158,7 @@ impl Workbench {
             directory: profiles.directory(),
             opening,
             retiring: Default::default(),
+            kept_for_export: Default::default(),
             interrupt: editor.interrupt_handle(),
             runtime: AsyncMutex::new(Some(Runtime {
                 editor: Arc::new(Mutex::new(editor)),

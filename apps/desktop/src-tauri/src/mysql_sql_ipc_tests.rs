@@ -8,8 +8,8 @@ use crate::{
     workbench::mysql_editors,
 };
 use datastratum_core::{
-    ProfileEngine, QueryExportChunk, QueryExportEngine, QueryExportSink, QueryResultPage,
-    QueryResultSource, QueryRunSource,
+    ProfileEngine, QueryExportChunk, QueryExportEngine, QueryExportRequest, QueryExportSink,
+    QueryResultPage, QueryResultSource, QueryRunSource,
 };
 use serde_json::{Value, json};
 use std::{
@@ -107,6 +107,10 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     let profiles = Profiles::new(private.path().into());
     let app = mock_builder()
         .manage(profiles)
+        .manage(crate::sqlserver::SqlServer::new(false))
+        .manage(crate::export_commands::Exports::open(
+            &private.path().join("exports"),
+        ))
         .manage(crate::workspaces::Workspaces::single_with_mongo(
             Workbench::new(None),
             MongoBrowser::new(None),
@@ -124,7 +128,9 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
             mysql_editors::mysql_editor_status,
             mysql_editors::mysql_editor_page,
             mysql_editors::mysql_editor_cancel,
-            mysql_editors::mysql_editor_close
+            mysql_editors::mysql_editor_close,
+            crate::query_export::query_export_start,
+            crate::export_commands::export_list
         ])
         .build(desktop_context())
         .unwrap();
@@ -551,6 +557,69 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         "the open reports the reload"
     );
     assert!(status.is_err(), "the overtaken editor was closed");
+    // A reload while a query export holds its tab leaves the tab to the export. The
+    // replaced page could still send a Run with the tab's id and the run id it knew:
+    // the tab refuses it before anything reaches the server, and a new export too,
+    // and the export publishes. With the refusal turned off, the same Run commits.
+    for keep_runs in [false, true] {
+        use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+        let mut kept = start_fresh();
+        kept.all("SELECT n FROM editor_kept WHERE id=1");
+        let editor = Uuid::parse_str(kept.id.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = QueryExportRequest::Retained {
+            source: kept.export_source(QueryResultPage {
+                index: 0,
+                size: Some(1000),
+            }),
+        };
+        let path = private.path().join(format!("kept-{keep_runs}.csv"));
+        let job = start_for_test(&main, &request, &path).unwrap();
+        block_on(held).unwrap();
+        crate::workbench_windows::page_loaded(app.handle(), "main");
+        let late = kept.call(
+            "mysql_editor_run",
+            json!({"sql":"UPDATE editor_kept SET n=n+1 WHERE id=1","scope":"all",
+                "start":0,"end":0,"previousRunId":kept.last}),
+        );
+        let again = start_for_test(&main, &request, &private.path().join("again.csv"));
+        if keep_runs {
+            assert!(late.is_ok(), "{late:?}");
+            kept.wait();
+            checkpoint(&dir, "kept-ran");
+        } else {
+            let refused = late.unwrap_err().to_string();
+            assert!(refused.contains("reloaded"), "{refused}");
+            assert!(again.unwrap_err().to_string().contains("reloaded"));
+            let status = kept.call("mysql_editor_status", json!({})).unwrap();
+            assert_eq!(status["batch"]["id"], kept.last, "no run started");
+            checkpoint(&dir, "kept-refused");
+        }
+        resume.send(()).unwrap();
+        let phase = settled_for_test(&main, &job);
+        let settled = Instant::now();
+        while kept.call("mysql_editor_status", json!({})).is_ok() {
+            assert!(
+                settled.elapsed() < Duration::from_secs(10),
+                "the kept tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        println!(
+            "{family} tab kept for its export (refusal {}): late Run {}; the export {phase}; \
+             the tab closed {:?} after it settled",
+            if keep_runs { "off" } else { "on" },
+            if keep_runs { "ran" } else { "refused" },
+            settled.elapsed()
+        );
+        if !keep_runs {
+            assert_eq!(phase, "published");
+            assert_eq!(fs::read_to_string(&path).unwrap().trim(), "n\r\n0");
+        }
+    }
     // Closing a tab whose KILL QUERY cannot be sent: the script locks the editor's
     // account, so the control connection is refused while the statement runs on.
     // The close returns within its bound and says the outcome is unknown; the write
@@ -713,7 +782,8 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(counts, (8, 0));
+    // Two of these sessions are the tabs kept for their export after the reload.
+    assert_eq!(counts, (10, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     // Review N1, as decided: Disconnect returns while a closed tab's statement runs

@@ -87,6 +87,9 @@ struct Editor {
     connection: Arc<AsyncMutex<Session>>,
     executing: Option<(Uuid, watch::Sender<bool>)>,
     last_sequence: u32,
+    /// Set when a page release keeps this editor for its running export: it then
+    /// refuses new runs and exports, and is removed once the export ends.
+    kept_for_export: bool,
     _permit: OwnedSemaphorePermit,
 }
 #[derive(Clone)]
@@ -162,7 +165,8 @@ impl SqlServer {
     /// window's editors as their Close does: the running statement is cancelled now
     /// and the session ends, which rolls back an open transaction. An editor running
     /// a query export stays until that export ends, since the export list can still
-    /// cancel it. Grid tabs are not touched here.
+    /// cancel it; meanwhile it refuses new runs, which only the replaced page could
+    /// send. Grid tabs are not touched here.
     pub(crate) fn release_page(
         &self,
         owner: &str,
@@ -177,6 +181,7 @@ impl SqlServer {
                     return true;
                 }
                 if exporting.contains(*id) {
+                    tab.kept_for_export = exporting.stops_new_runs(*id);
                     kept.push(*id);
                     return true;
                 }
@@ -357,6 +362,7 @@ impl SqlServer {
                 connection: Arc::new(AsyncMutex::new(session)),
                 executing: None,
                 last_sequence: 0,
+                kept_for_export: false,
                 _permit: self.opens.clone().try_acquire_owned().unwrap(),
             },
         );
@@ -394,7 +400,11 @@ impl SqlServer {
             .ok_or(RESULT_GONE)?;
         let origin = {
             let editors = self.editors().map_err(Failure::message)?;
-            origin(tab(&editors, id, window).map_err(Failure::message)?, id)
+            let tab = tab(&editors, id, window).map_err(Failure::message)?;
+            if tab.kept_for_export {
+                return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+            }
+            origin(tab, id)
         };
         let state = self.clone();
         let owner = window.to_owned();
@@ -572,15 +582,40 @@ fn tab_mut<'a>(
 }
 
 fn check_run(tab: &Editor, sequence: u32, previous: Option<Uuid>) -> Result<()> {
-    if sequence <= tab.last_sequence {
+    let latest = match &tab.latest {
+        Some(Latest::Complete(id, _)) => Some(*id),
+        _ => None,
+    };
+    admit_run(
+        tab.kept_for_export,
+        tab.executing.is_some(),
+        tab.last_sequence,
+        latest,
+        sequence,
+        previous,
+    )
+}
+
+/// Whether an editor admits run `sequence` after run `previous`: `latest` is the
+/// editor's last completed run.
+fn admit_run(
+    kept_for_export: bool,
+    executing: bool,
+    last_sequence: u32,
+    latest: Option<Uuid>,
+    sequence: u32,
+    previous: Option<Uuid>,
+) -> Result<()> {
+    if kept_for_export {
+        return Err(Failure::Local(crate::query_export::KEPT_FOR_EXPORT));
+    }
+    if sequence <= last_sequence {
         return Err(Failure::Local(DUPLICATE));
     }
-    if tab.executing.is_some() {
+    if executing {
         return Err(Error::busy().into());
     }
-    if previous.is_some()
-        && !matches!(tab.latest, Some(Latest::Complete(id, _)) if Some(id) == previous)
-    {
+    if previous.is_some() && latest != previous {
         return Err(Failure::Local(RESULT_GONE));
     }
     Ok(())
@@ -909,6 +944,7 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
             connection: Arc::new(AsyncMutex::new(session)),
             executing: None,
             last_sequence: 0,
+            kept_for_export: false,
             _permit: permit,
         },
     );
@@ -1146,5 +1182,23 @@ mod page_tests {
         assert_eq!(next, started + 1);
         assert!(server.current_page("main", next).is_some());
         assert!(server.current_page("other", server.page("other")).is_some());
+    }
+
+    /// An editor a release kept for its running export refuses the next run that
+    /// it would otherwise admit; the others keep their own reasons.
+    #[test]
+    fn an_editor_kept_for_its_export_admits_no_run() {
+        use super::{Failure, admit_run};
+        let previous = Some(uuid::Uuid::new_v4());
+        assert!(admit_run(false, false, 3, previous, 4, previous).is_ok());
+        let kept = admit_run(true, false, 3, previous, 4, previous);
+        assert!(matches!(
+            kept,
+            Err(Failure::Local(message)) if message == crate::query_export::KEPT_FOR_EXPORT
+        ));
+        assert!(admit_run(false, false, 3, previous, 3, previous).is_err());
+        assert!(admit_run(false, true, 3, previous, 4, previous).is_err());
+        assert!(admit_run(false, false, 3, None, 4, previous).is_err());
+        assert!(admit_run(false, false, 3, previous, 4, None).is_ok());
     }
 }

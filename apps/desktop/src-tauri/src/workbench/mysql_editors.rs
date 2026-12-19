@@ -53,6 +53,9 @@ struct Tab {
     owner: (Uuid, u32),
     profiles: Profiles,
     retiring: AtomicBool,
+    /// Set when a page release keeps this tab for its running export: it then
+    /// refuses new runs and exports, and closes once the export ends.
+    kept_for_export: AtomicBool,
     /// Counted in `orphans` from a close that gave up waiting until the session is
     /// released, or the tab dropped.
     orphaned: AtomicBool,
@@ -242,6 +245,7 @@ impl Workbench {
             owner,
             profiles,
             retiring: AtomicBool::new(false),
+            kept_for_export: AtomicBool::new(false),
             orphaned: AtomicBool::new(false),
             orphans,
             cancel: editor.cancel_handle(),

@@ -30,6 +30,11 @@ pub(super) trait PageEditor: Send + Sync {
     fn begin_close(&self);
     /// The rest of the close, network cancels included.
     fn close_rest(self: Arc<Self>) -> Closing;
+    /// Refuse new runs and new exports from now on, but let the running export
+    /// finish: the release keeps an exporting editor for its export, and closes it
+    /// once that export ends. PostgreSQL needs nothing here: the release has already
+    /// taken its editor out of the handle registry that every command looks up.
+    fn stop_new_runs(&self) {}
 }
 
 /// An editor's id and a handle that does not keep the editor open.
@@ -150,7 +155,8 @@ impl PageEditors {
 
 /// Stop each editor at call time and return the rest of the closes. An editor
 /// running a query export is left to that export, which keeps its Cancel export
-/// in the export list, and closed once the export ends.
+/// in the export list, and closed once the export ends; until then it refuses
+/// new runs, which could only come from the replaced page.
 /// `closed` runs after each editor's own close, so one that waits for its
 /// export does not hold back the others.
 pub(super) fn release(
@@ -162,6 +168,9 @@ pub(super) fn release(
     for (id, editor) in editors {
         let closed = Arc::clone(&closed);
         if exporting.contains(id) {
+            if exporting.stops_new_runs(id) {
+                editor.stop_new_runs();
+            }
             let exporting = exporting.clone();
             closes.push(Box::pin(async move {
                 exporting.ended(id).await;

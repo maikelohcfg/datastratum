@@ -84,6 +84,9 @@ impl View {
 
 impl Tab {
     fn check_batch(&self, view: &View, mode: &str, previous: Option<&str>) -> Result<(), String> {
+        if self.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         if !view.snapshot.available
             || self.retiring.load(Ordering::Acquire)
             || view.snapshot.sql_mode.as_deref() != Some(mode)
@@ -623,6 +626,11 @@ impl crate::workbench::page_editors::PageEditor for Tab {
         Box::pin(async move {
             let _ = self.close().await;
         })
+    }
+
+    /// Refuse new runs; the running export goes on.
+    fn stop_new_runs(&self) {
+        self.kept_for_export.store(true, Ordering::Release);
     }
 }
 
