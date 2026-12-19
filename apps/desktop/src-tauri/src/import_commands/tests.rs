@@ -159,10 +159,10 @@ async fn a_queued_job_stops_waiting_for_its_file_when_cancelled() {
     drop(lease);
 }
 
-/// Stop reaches every file read and verification of one tab and no other, and
-/// a scan or review stops at the next row once it is stopped.
+/// Stop reaches the reads of its kind in one tab, and no other tab's or kind's,
+/// and a scan or review stops at the next row once it is stopped.
 #[tokio::test]
-async fn stop_ends_the_reads_of_its_own_tab_only() {
+async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
     use std::time::Duration;
     let dir = tempfile::tempdir().unwrap();
     let imports = Imports::open(dir.path());
@@ -171,27 +171,32 @@ async fn stop_ends_the_reads_of_its_own_tab_only() {
         (Uuid::new_v4(), Uuid::new_v4()),
     );
     let (first, second, elsewhere) = (
-        imports.reading(tab).unwrap(),
-        imports.reading(tab).unwrap(),
-        imports.reading(other).unwrap(),
+        imports.reading(tab, Reading::File).unwrap(),
+        imports.reading(tab, Reading::File).unwrap(),
+        imports.reading(other, Reading::File).unwrap(),
     );
+    let verifying = imports.reading(tab, Reading::Verification).unwrap();
     let waiting = tokio::spawn({
         let first = first.clone();
         async move { first.wait().await }
     });
     tokio::task::yield_now().await;
-    imports.stop_reads(tab).unwrap();
+    imports.stop_reads(tab, Reading::File).unwrap();
     tokio::time::timeout(Duration::from_secs(1), waiting)
         .await
         .expect("Stop ends the wait")
         .unwrap();
     assert!(first.stopped() && second.stopped() && !elsewhere.stopped());
+    // Stopping a file read leaves the tab's verification running.
+    assert!(!verifying.stopped());
+    imports.stop_reads(tab, Reading::Verification).unwrap();
+    assert!(verifying.stopped());
     // A read registered after the stop is not stopped by it.
-    assert!(!imports.reading(tab).unwrap().stopped());
+    assert!(!imports.reading(tab, Reading::File).unwrap().stopped());
     // Reads that ended are forgotten when the next one starts: what remains is
     // the running read of the other tab and the new one.
-    drop((first, second));
-    let _next = imports.reading(other).unwrap();
+    drop((first, second, verifying));
+    let _next = imports.reading(other, Reading::File).unwrap();
     assert_eq!(imports.stops.lock().unwrap().len(), 2);
 
     let path = dir.path().join("rows.csv");

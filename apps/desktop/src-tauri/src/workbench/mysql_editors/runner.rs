@@ -445,9 +445,12 @@ fn terminal(out: &StatementOutcome) -> EditorState {
             EditorState::OutcomeUnknown
         }
         Some(EditorFailure::Interrupted) => EditorState::Cancelled,
-        Some(EditorFailure::Rejected | EditorFailure::Database | EditorFailure::Control) => {
-            EditorState::Failed
-        }
+        Some(
+            EditorFailure::Rejected
+            | EditorFailure::Database
+            | EditorFailure::Control
+            | EditorFailure::TimeLimit,
+        ) => EditorState::Failed,
     }
 }
 fn operation_state(state: EditorState) -> OperationState {

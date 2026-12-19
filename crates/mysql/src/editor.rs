@@ -29,6 +29,9 @@ pub enum EditorFailure {
     Rejected,
     Database,
     Interrupted,
+    /// The statement reached its time limit and the editor's KILL QUERY
+    /// stopped it on the server.
+    TimeLimit,
     Unknown,
     ResultPacketTooLarge,
     StateUnavailable,
@@ -88,6 +91,9 @@ impl fmt::Display for EditorError {
                 "The cancellation stopped the statement before dispatch."
             }
             EditorFailure::Interrupted => "The server interrupted the statement.",
+            EditorFailure::TimeLimit => {
+                "The statement reached its time limit and was stopped on the server."
+            }
             EditorFailure::Unknown => {
                 "The terminal reply was lost. The statement outcome is unknown."
             }
@@ -161,6 +167,15 @@ async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, 
         autocommit,
         in_transaction: flags.contains(StatusFlags::SERVER_STATUS_IN_TRANS),
     })
+}
+
+/// How a statement under a time limit ended.
+enum Ended {
+    Answered(Result<(), EditorError>),
+    /// It reached the limit and then answered, before or after the KILL QUERY.
+    Limited(Result<(), EditorError>),
+    /// No answer could be had, so the session is retired.
+    Lost,
 }
 
 struct Active {
@@ -257,6 +272,14 @@ impl EditorCancel {
         }
         active.dispatched = true;
         Ok(())
+    }
+
+    /// A KILL QUERY for this operation was sent, or is being sent, and the
+    /// server has not yet answered it.
+    fn kill_in_flight(&self, operation: Uuid) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|a| a.operation == operation && a.kill_unconfirmed)
     }
 
     pub async fn request(&self, operation: Uuid) -> Result<bool, EditorError> {
@@ -815,6 +838,7 @@ impl MysqlEditor {
         };
         let mut dispatched = false;
         let mut broken = false;
+        let canceller = self.cancel.clone();
         let run = async {
             if let Some(command) = transaction_literal(sql) {
                 self.cancel.dispatch(operation)?;
@@ -858,18 +882,67 @@ impl MysqlEditor {
             .await
             .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
         };
-        let result = match limit {
-            Some(limit) => timeout(limit, run).await,
-            None => Ok(run.await),
+        let ended = {
+            tokio::pin!(run);
+            match limit {
+                None => Ended::Answered((&mut run).await),
+                Some(limit) => match timeout(limit, &mut run).await {
+                    Ok(result) => Ended::Answered(result),
+                    // At the limit, stop the statement on the server as Cancel
+                    // does, through the control connection, and wait for its
+                    // answer. Dropped unanswered, the statement would run on
+                    // until the server next wrote to the closed socket.
+                    //
+                    // The statement keeps being read while the KILL is prepared:
+                    // one that ends at the limit keeps its own answer, and one
+                    // waiting for the control gate can take it. If it ends first,
+                    // the request is dropped, unless its KILL is already on the
+                    // way: the server can answer the statement before it
+                    // confirms the KILL, so that answer is waited for (it is
+                    // bounded by IO_TIMEOUT), or the session is retired.
+                    Err(_) => {
+                        let request = canceller.request(operation);
+                        tokio::pin!(request);
+                        tokio::select! {
+                            biased;
+                            result = &mut run => {
+                                if canceller.kill_in_flight(operation) {
+                                    let _ = request.await;
+                                }
+                                Ended::Limited(result)
+                            }
+                            sent = &mut request => match sent {
+                                Ok(_) => match timeout(IO_TIMEOUT, &mut run).await {
+                                    Ok(result) => Ended::Limited(result),
+                                    Err(_) => Ended::Lost,
+                                },
+                                Err(_) => Ended::Lost,
+                            },
+                        }
+                    }
+                },
+            }
         };
-        let result = result.unwrap_or_else(|_| {
-            broken = true;
-            Err(EditorError::new(if dispatched {
-                EditorFailure::Unknown
-            } else {
-                EditorFailure::Rejected
-            }))
-        });
+        let result = match ended {
+            Ended::Answered(result) => result,
+            // A statement that ended with the KILL's interruption reached its
+            // limit; one that ended first keeps its own result.
+            Ended::Limited(Err(error)) if error.kind == EditorFailure::Interrupted => {
+                Err(EditorError {
+                    kind: EditorFailure::TimeLimit,
+                    ..error
+                })
+            }
+            Ended::Limited(result) => result,
+            Ended::Lost => {
+                broken = true;
+                Err(EditorError::new(if dispatched {
+                    EditorFailure::Unknown
+                } else {
+                    EditorFailure::Rejected
+                }))
+            }
+        };
         let interrupted = matches!(
             &result,
             Err(error) if error.kind == EditorFailure::Interrupted && error.code == Some(1317)
