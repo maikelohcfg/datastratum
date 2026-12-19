@@ -330,37 +330,36 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// The app is exiting: stop what is running, then close every workspace. Data tab stops
-/// are sent first, so a held workspace state lock cannot delay them, then backup and
-/// restore stops. Table export cancels are written to the export journal once the wait
-/// starts. The closes and the ends of the stopped work share one wait of `CLOSE_WAIT`.
+/// and backup and restore stops are sent first, so a held workspace state lock cannot
+/// delay them; then the closes and the utilities' ends share one wait of `CLOSE_WAIT`.
+/// Running table exports are cancelled through their journal within the same wait.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
-    let backups = app
+    let utilities = app
         .try_state::<crate::backup_commands::Backups>()
         .map(|backups| backups.stop_for_exit());
     let exports = app
         .try_state::<crate::export_commands::Exports>()
         .map(|exports| exports.stop_for_exit());
     tauri::async_runtime::block_on(async {
-        let stopped = async {
-            let both = async {
-                tokio::join!(
-                    async {
-                        if let Some(ended) = backups {
-                            ended.await;
-                        }
-                    },
-                    async {
-                        if let Some(ended) = exports {
-                            ended.await;
-                        }
-                    },
-                )
+        let utilities = async {
+            let ended = async {
+                let backups = async {
+                    if let Some(ended) = utilities {
+                        ended.await;
+                    }
+                };
+                let exports = async {
+                    if let Some(ended) = exports {
+                        ended.await;
+                    }
+                };
+                tokio::join!(backups, exports)
             };
-            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, both).await;
+            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
         };
-        tokio::join!(workspaces.close_all(), stopped);
+        tokio::join!(workspaces.close_all(), utilities);
     });
 }
 
