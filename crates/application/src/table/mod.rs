@@ -6,6 +6,8 @@ mod progress;
 mod proposal;
 pub use proposal::SelectedCell;
 #[cfg(all(test, feature = "fixtures"))]
+mod big;
+#[cfg(all(test, feature = "fixtures"))]
 mod tests;
 mod verify;
 
@@ -14,12 +16,13 @@ use datastratum_activity::{Action, Actor, SessionLease};
 use datastratum_core::{
     OperationContext, OperationState, TableApplyReceipt, TableApplyState, TableChangeReview,
     TableColumnInfo, TableDataInfo, TableDataPage, TableDataRow, TableDraft, TableForeignKeyInfo,
-    TableQuery, TableReviewParameter, TableReviewStatement,
+    TablePaging, TableQuery, TableReviewParameter, TableReviewStatement,
 };
 use datastratum_postgres::{
     Session, TransactionStatus,
     table::{
-        BuilderCatalog, ForeignTarget, PageCursor, Table, TableError, TableRow,
+        BuilderCatalog, ForeignTarget, PageCursor, PageRequest, Paging, Table, TableError,
+        TableRow,
         changes::{self, PreparedChanges},
     },
 };
@@ -54,6 +57,8 @@ pub enum TableDataError {
     ReadOnly,
     #[error("This read stopped. Open a fresh Data tab to continue.")]
     Interrupted,
+    #[error("The read was cancelled on the server. The rows shown are unchanged.")]
+    Cancelled,
     #[error("The saved target revision changed or could not be verified. Reopen the connection.")]
     Target,
     #[error("The table activity journal is unavailable.")]
@@ -66,6 +71,21 @@ pub enum TableDataError {
     Change(#[from] changes::MutationError),
     #[error("The native table worker stopped. Check the operation receipt before retrying.")]
     Worker,
+}
+
+/// Which page to read, relative to the pages this tab returned.
+pub enum PageMove {
+    First,
+    /// The page after the one whose `next_cursor` this is.
+    Next(Uuid),
+    /// The page before the one whose `previous_cursor` this is, read backwards.
+    Previous(Uuid),
+    /// The last rows, read backwards without a count.
+    Last,
+    /// Skip rows of a keyed table, up to the direct navigation limit.
+    Seek(usize),
+    /// Go to a value of the first key column. PostgreSQL parses the text.
+    Key(String),
 }
 
 pub struct TableOwner {
@@ -328,8 +348,8 @@ impl TableTab {
         after: Option<Uuid>,
     ) -> Result<TableDataPage, TableDataError> {
         let remaining = query.limit;
-        self.page_window(request, query, after, None, remaining)
-            .await
+        let movement = after.map_or(PageMove::First, PageMove::Next);
+        self.browse(request, query, movement, remaining).await
     }
 
     pub async fn page_window(
@@ -340,9 +360,27 @@ impl TableTab {
         seek: Option<usize>,
         remaining: u16,
     ) -> Result<TableDataPage, TableDataError> {
+        let movement = match (after, seek) {
+            (Some(_), Some(_)) => return Err(TableDataError::Invalid),
+            (Some(cursor), None) => PageMove::Next(cursor),
+            (None, Some(offset)) => PageMove::Seek(offset),
+            (None, None) => PageMove::First,
+        };
+        self.browse(request, query, movement, remaining).await
+    }
+
+    /// Read a page. The read has no deadline: `cancel` with the same request stops it on
+    /// the server and keeps the session when PostgreSQL confirms.
+    pub async fn browse(
+        self: &Arc<Self>,
+        request: Uuid,
+        query: TableQuery,
+        movement: PageMove,
+        remaining: u16,
+    ) -> Result<TableDataPage, TableDataError> {
         let active = Active::begin(&self.progress, request)?;
         let me = self.clone();
-        tokio::spawn(async move { me.read_page(active, query, after, seek, remaining).await })
+        tokio::spawn(async move { me.read_page(active, query, movement, remaining).await })
             .await
             .map_err(|_| TableDataError::Worker)?
     }
@@ -351,8 +389,7 @@ impl TableTab {
         &self,
         mut active: Active,
         query: TableQuery,
-        after: Option<Uuid>,
-        seek: Option<usize>,
+        movement: PageMove,
         remaining: u16,
     ) -> Result<TableDataPage, TableDataError> {
         let mut inner = self.inner.lock().await;
@@ -362,24 +399,48 @@ impl TableTab {
             native, cursors, ..
         } = &mut *inner;
         let native = native.as_mut().ok_or(TableDataError::Closed)?;
-        let cursor = after
-            .map(|id| {
-                cursors
-                    .iter()
-                    .find(|c| c.0 == id)
-                    .map(|c| &c.1)
-                    .ok_or(TableDataError::Stale)
-            })
-            .transpose()?;
+        let cursor = |id: &Uuid| {
+            cursors
+                .iter()
+                .find(|c| c.0 == *id)
+                .map(|c| &c.1)
+                .ok_or(TableDataError::Stale)
+        };
+        let request = match &movement {
+            PageMove::First => PageRequest::First,
+            PageMove::Next(id) => PageRequest::After(cursor(id)?),
+            PageMove::Previous(id) => PageRequest::Before(cursor(id)?),
+            PageMove::Last => PageRequest::Last,
+            PageMove::Seek(offset) => PageRequest::Seek(*offset),
+            PageMove::Key(value) => PageRequest::Key(value),
+        };
         self.audit_start(active.id, Action::TableBrowse).await?;
+        let read = self.table.browse(
+            native,
+            &query,
+            request,
+            remaining,
+            Some(active.stop.clone()),
+        );
         let result = tokio::select! { biased;
-            _ = active.stop.wait_for(|v| *v) => Err(TableDataError::Interrupted),
-            page = tokio::time::timeout(Duration::from_secs(60), self.table.page_window(native, &query, cursor, seek, remaining)) => match page {
-                Ok(result) => result.map_err(TableDataError::from), Err(_) => Err(TableDataError::Interrupted) },
+            page = read => page.map_err(|error| match error {
+                TableError::Native(native) if native.operation_state() == OperationState::Cancelled => TableDataError::Cancelled,
+                other => TableDataError::from(other),
+            }),
+            // A statement stops on the server and the read returns. Between statements, as
+            // while waiting for a lock, give it the same short grace before abandoning it.
+            _ = async {
+                if active.stop.wait_for(|v| *v).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_secs(7)).await;
+            } => Err(TableDataError::Interrupted),
         };
         let state = match &result {
             Ok(_) => OperationState::Completed,
-            Err(TableDataError::Interrupted) => OperationState::Cancelled,
+            Err(TableDataError::Interrupted | TableDataError::Cancelled) => {
+                OperationState::Cancelled
+            }
             Err(_) => OperationState::Failed,
         };
         // Dropping an interrupted read retires its native transaction. Never reuse that session.
@@ -399,7 +460,7 @@ impl TableTab {
         self.flush(&mut inner).await?;
         self.owner.check().await?;
         let page = result?;
-        if seek.is_some_and(|offset| offset > 0) && page.rows.is_empty() {
+        if matches!(movement, PageMove::Seek(offset) if offset > 0) && page.rows.is_empty() {
             return Err(TableDataError::PageUnavailable);
         }
         inner.rows.clear();
@@ -432,23 +493,34 @@ impl TableTab {
             });
             inner.rows.insert(id, Arc::new(row));
         }
-        let next_cursor = page.next.map(|cursor| {
+        let mut keep = |cursor: PageCursor| {
             if let Some((id, _)) = inner.cursors.iter().find(|(_, known)| *known == cursor) {
                 return id.to_string();
             }
             let id = Uuid::new_v4();
-            // The renderer retains 32 previous pages plus its current and next cursor.
-            if inner.cursors.len() >= 34 {
+            // The renderer keeps only the current page's two cursors. A few more stay
+            // valid for a read that is already on its way.
+            if inner.cursors.len() >= 16 {
                 inner.cursors.pop_front();
             }
             inner.cursors.push_back((id, cursor));
             id.to_string()
-        });
+        };
+        let next_cursor = page.next.map(&mut keep);
+        let previous_cursor = page.previous.map(&mut keep);
         Ok(TableDataPage {
             row_count: None,
             rows,
             has_more: page.has_more,
             next_cursor,
+            previous_cursor,
+            at_start: page.at_start,
+            paging: Some(match page.paging {
+                Paging::Key => TablePaging::Key,
+                Paging::RowId => TablePaging::RowId,
+                Paging::Offset => TablePaging::Offset,
+            }),
+            estimate: page.estimate.map(|rows| rows.to_string()),
         })
     }
 
@@ -474,13 +546,12 @@ impl TableTab {
         self.flush(&mut inner).await?;
         let native = inner.native.as_mut().ok_or(TableDataError::Closed)?;
         self.audit_start(active.id, Action::TableBrowse).await?;
-        let count = tokio::time::timeout(
-            Duration::from_secs(40),
-            self.table.count(native, &query, active.stop.clone()),
-        )
-        .await
-        .map_err(|_| TableDataError::Closed)
-        .and_then(|result| result.map_err(TableDataError::from));
+        // No deadline: Cancel stops the count on the server.
+        let count = self
+            .table
+            .count(native, &query, active.stop.clone())
+            .await
+            .map_err(TableDataError::from);
         let closed = native.transaction_status() != TransactionStatus::Idle
             || matches!(count, Err(TableDataError::Closed));
         if closed {
@@ -517,6 +588,10 @@ impl TableTab {
             rows: vec![],
             has_more: false,
             next_cursor: None,
+            previous_cursor: None,
+            at_start: false,
+            paging: None,
+            estimate: None,
         })
     }
 
