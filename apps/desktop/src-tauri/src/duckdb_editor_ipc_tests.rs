@@ -572,3 +572,50 @@ fn a_replaced_page_closes_its_tabs() {
     );
     w.disconnect();
 }
+
+/// An open the reload overtakes: the page that sent it was replaced while its native
+/// open ran, after the release had taken the window's editors. The open closes its
+/// editor and says so, rather than leaving a tab no page can address.
+#[test]
+fn an_open_overtaken_by_a_reload_closes_its_editor() {
+    use tauri::Manager;
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let table = w.table("samples");
+    let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
+    let (seen, resume) = host.pause_next_editor_open();
+    let main = desktop.main.clone();
+    let args = w.open_args(&table);
+    let opening = std::thread::spawn(move || invoke(&main, "duckdb_editor_open", args));
+    let editor = json!(tauri::async_runtime::block_on(seen).unwrap().to_string());
+    crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
+    resume.send(()).unwrap();
+    let opened = opening.join().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let status = w.call("status", &editor, json!({}));
+    println!(
+        "open overtaken by a reload: DuckDB open {}; its editor afterwards: {}",
+        match &opened {
+            Ok(_) => "succeeded".to_string(),
+            Err(e) => format!("failed: {e}"),
+        },
+        if status.is_ok() {
+            "still open"
+        } else {
+            "closed"
+        }
+    );
+    assert!(
+        opened.unwrap_err().to_string().contains("reloaded"),
+        "the open reports the reload"
+    );
+    assert!(status.is_err(), "the overtaken editor was closed");
+    assert_eq!(
+        w.run(&w.tab(&table), "SELECT 9")["batch"]["statements"][0]["state"],
+        "completed",
+        "the source stays for the new page"
+    );
+    w.disconnect();
+}

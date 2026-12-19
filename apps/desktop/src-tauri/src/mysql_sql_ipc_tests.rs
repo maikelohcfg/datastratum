@@ -512,6 +512,43 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     assert!(second.call("mysql_editor_status", json!({})).is_err());
     checkpoint(&dir, "reloaded");
+    // An open the reload overtakes: the page that sent it is replaced while its
+    // session connects, after the release took the window's editors. The open closes
+    // its session and says so, rather than leaving a tab no page can address.
+    let (seen, resume) = host.pause_next_editor_open();
+    let opening = {
+        let (main, args) = (main.clone(), open(Uuid::new_v4()));
+        std::thread::spawn(move || invoke(&main, "mysql_editor_open", args))
+    };
+    let overtaken = block_on(seen).unwrap().to_string();
+    crate::workbench_windows::page_loaded(app.handle(), "main");
+    resume.send(()).unwrap();
+    let answer = opening.join().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let status = Editor {
+        view: &main,
+        source: source.clone(),
+        id: json!(overtaken),
+        last: Value::Null,
+    }
+    .call("mysql_editor_status", json!({}));
+    println!(
+        "open overtaken by a reload: {family} open {}; its editor afterwards: {}",
+        match &answer {
+            Ok(_) => "succeeded".to_owned(),
+            Err(error) => format!("failed: {error}"),
+        },
+        if status.is_ok() {
+            "still open"
+        } else {
+            "closed"
+        }
+    );
+    assert!(
+        answer.unwrap_err().to_string().contains("reloaded"),
+        "the open reports the reload"
+    );
+    assert!(status.is_err(), "the overtaken editor was closed");
     // Closing a tab whose KILL QUERY cannot be sent: the script locks the editor's
     // account, so the control connection is refused while the statement runs on.
     // The close returns within its bound and says the outcome is unknown; the write

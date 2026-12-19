@@ -587,3 +587,51 @@ fn a_replaced_page_closes_its_running_tabs_and_rolls_back() {
         .unwrap();
     w.desktop.close(&w.session).unwrap();
 }
+
+/// An open the reload overtakes: the page that sent it was replaced while its native
+/// open ran, after the release had taken the window's editors. The open closes its
+/// session and says so, rather than leaving a tab no page can address.
+#[test]
+fn an_open_overtaken_by_a_reload_closes_its_session() {
+    use tauri::Manager;
+    let w = Workspace::new("read_write");
+    let host = w
+        .desktop
+        .app
+        .state::<crate::workspaces::Workspaces>()
+        .sole();
+    let (seen, resume) = host.pause_next_editor_open();
+    let main = w.desktop.main.clone();
+    let args = json!({"sessionId":w.session,"requestId":uid()});
+    let opening = std::thread::spawn(move || invoke(&main, "sqlite_editor_open", args));
+    let editor = json!(tauri::async_runtime::block_on(seen).unwrap().to_string());
+    crate::workbench_windows::page_loaded(w.desktop.app.handle(), w.desktop.main.label());
+    resume.send(()).unwrap();
+    let opened = opening.join().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let status = w.call("sqlite_editor_status", &editor, json!({}));
+    println!(
+        "open overtaken by a reload: SQLite open {}; its editor afterwards: {}",
+        match &opened {
+            Ok(_) => "succeeded".to_string(),
+            Err(e) => format!("failed: {e}"),
+        },
+        if status.is_ok() {
+            "still open"
+        } else {
+            "closed"
+        }
+    );
+    assert!(
+        opened.unwrap_err().to_string().contains("reloaded"),
+        "the open reports the reload"
+    );
+    assert!(status.is_err(), "the overtaken editor was closed");
+    let fresh = w.open();
+    assert_eq!(
+        entry(&w.run(&fresh, "SELECT 1"), 0)["state"],
+        "completed",
+        "the source stays for the new page"
+    );
+    w.desktop.close(&w.session).unwrap();
+}

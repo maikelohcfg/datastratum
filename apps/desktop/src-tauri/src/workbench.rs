@@ -739,8 +739,7 @@ impl Workbench {
         &self,
         exporting: &crate::query_export::ExportingEditors,
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
-        let mut editors = self.handles.take_adopted();
-        editors.extend(self.page_editors.take());
+        let editors = self.page_editors.take(|| self.handles.take_adopted());
         let state = Arc::new(self.state.downgrade());
         // Each closed editor leaves its source as its own close ends.
         let closed = Arc::new(move |id: Uuid| -> page_editors::Closing {
@@ -752,6 +751,17 @@ impl Workbench {
             })
         });
         page_editors::release(editors, exporting, closed)
+    }
+
+    /// Hold the next SQL editor open after its native open; see `PageEditors::opened`.
+    #[cfg(test)]
+    pub(crate) fn pause_next_editor_open(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<Uuid>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.page_editors.pause_next_open()
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {

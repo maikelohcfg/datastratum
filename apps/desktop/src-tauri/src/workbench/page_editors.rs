@@ -8,6 +8,10 @@
 //! opens. PostgreSQL editors are reached through their own handle registry.
 //! Both are plain mutexes: the page-load handler sends every stop at call time,
 //! and any network cancel runs in the returned future.
+//!
+//! An open reads the page counter when it starts and lists its editor only while
+//! that page is still current. An open the release overtook, one whose page was
+//! replaced while it connected, closes its editor instead: no page can address it.
 use crate::query_export::ExportingEditors;
 use std::future::Future;
 use std::pin::Pin;
@@ -30,23 +34,105 @@ pub(super) trait PageEditor: Send + Sync {
 /// An editor's id and a handle that does not keep the editor open.
 type Registered = (Uuid, Weak<dyn PageEditor>);
 
+/// The error of an open whose page was replaced before its editor was listed.
+pub(crate) const PAGE_REPLACED: &str =
+    "The window was reloaded while this SQL tab was opening, so its session was closed.";
+
+#[derive(Default)]
+struct Registry {
+    /// How many times this workspace's page was replaced.
+    page: u64,
+    editors: Vec<Registered>,
+    #[cfg(test)]
+    gate: Option<OpenGate>,
+}
+
+#[cfg(test)]
+type OpenGate = (
+    tokio::sync::oneshot::Sender<Uuid>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+
 #[derive(Clone, Default)]
-pub(super) struct PageEditors(Arc<Mutex<Vec<Registered>>>);
+pub(super) struct PageEditors(Arc<Mutex<Registry>>);
 
 impl PageEditors {
-    pub(super) fn register(&self, id: Uuid, editor: Weak<dyn PageEditor>) {
-        let mut editors = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        editors.retain(|(_, e)| e.strong_count() > 0);
-        editors.push((id, editor));
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub(super) fn take(&self) -> Vec<(Uuid, Arc<dyn PageEditor>)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    /// The page that is current now. An open reads it before anything else.
+    pub(super) fn page(&self) -> u64 {
+        self.registry().page
+    }
+
+    /// List an editor an open made. Refused when the page that started the open was
+    /// replaced meanwhile: the opener must then close the editor.
+    pub(super) fn register(&self, page: u64, id: Uuid, editor: Weak<dyn PageEditor>) -> bool {
+        let mut registry = self.registry();
+        if registry.page != page {
+            return false;
+        }
+        registry.editors.retain(|(_, e)| e.strong_count() > 0);
+        registry.editors.push((id, editor));
+        true
+    }
+
+    /// Run `list`, which lists an editor elsewhere, only while `page` is current, under
+    /// the same lock the release takes.
+    pub(super) fn admit(&self, page: u64, list: impl FnOnce()) -> bool {
+        let registry = self.registry();
+        if registry.page != page {
+            return false;
+        }
+        list();
+        true
+    }
+
+    /// Start a new page and take the listed editors, with those `elsewhere` takes under
+    /// the same lock.
+    pub(super) fn take(
+        &self,
+        elsewhere: impl FnOnce() -> Vec<(Uuid, Arc<dyn PageEditor>)>,
+    ) -> Vec<(Uuid, Arc<dyn PageEditor>)> {
+        let mut registry = self.registry();
+        registry.page += 1;
+        let mut taken: Vec<(Uuid, Arc<dyn PageEditor>)> = registry
+            .editors
             .drain(..)
             .filter_map(|(id, e)| Some((id, e.upgrade()?)))
-            .collect()
+            .collect();
+        taken.extend(elsewhere());
+        taken
+    }
+
+    /// Called by an open between its native open and its listing. Tests hold it there.
+    pub(super) async fn opened(&self, id: Uuid) {
+        #[cfg(test)]
+        {
+            let gate = self.registry().gate.take();
+            if let Some((observed, resume)) = gate {
+                let _ = observed.send(id);
+                let _ = resume.await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = id;
+    }
+
+    /// Hold the next open after its native open, until the returned sender is used or
+    /// dropped. The receiver gets the editor's id.
+    #[cfg(test)]
+    pub(super) fn pause_next_open(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<Uuid>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (observed, seen) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        self.registry().gate = Some((observed, resumed));
+        (seen, resume)
     }
 }
 

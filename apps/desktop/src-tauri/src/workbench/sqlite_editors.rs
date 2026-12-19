@@ -112,6 +112,7 @@ impl Workbench {
         session_id: String,
         opening: Uuid,
     ) -> Result<SqliteEditorSnapshot, String> {
+        let page = self.page_editors.page();
         let mut state = self.state.lock().await;
         let session = source(&mut state, &session_id).await?;
         if let Some(tab) = session.editors.open.values().find(|t| t.opening == opening) {
@@ -164,11 +165,15 @@ impl Workbench {
             #[cfg(test)]
             lose_next_reply: Default::default(),
         });
+        self.page_editors.opened(editor_id).await;
         match source(&mut state, &session_id).await {
             Ok(current) => {
-                let page = Arc::downgrade(&tab);
-                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
-                self.page_editors.register(editor_id, page);
+                let listed = Arc::downgrade(&tab);
+                let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
+                if !self.page_editors.register(page, editor_id, listed) {
+                    let _ = tab.close().await;
+                    return Err(super::page_editors::PAGE_REPLACED.into());
+                }
                 current.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }

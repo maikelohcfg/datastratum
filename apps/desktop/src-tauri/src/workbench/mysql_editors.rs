@@ -134,6 +134,7 @@ impl Workbench {
         source: MysqlCatalogSource,
         request: Uuid,
     ) -> Result<MysqlEditorSnapshot, String> {
+        let page = self.page_editors.page();
         let mut state = self.state.lock().await;
         let session = self.mysql_source(&mut state, &source).await?;
         if let Some(tab) = session.editors.open.values().find(|t| t.request == request) {
@@ -216,11 +217,15 @@ impl Workbench {
             view: Mutex::new(runner::View::new(snapshot.clone())),
             closed: Default::default(),
         });
+        self.page_editors.opened(editor_id).await;
         match self.mysql_source(&mut state, &source).await {
             Ok(session) => {
-                let page = Arc::downgrade(&tab);
-                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
-                self.page_editors.register(editor_id, page);
+                let listed = Arc::downgrade(&tab);
+                let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
+                if !self.page_editors.register(page, editor_id, listed) {
+                    let _ = tab.close().await;
+                    return Err(super::page_editors::PAGE_REPLACED.into());
+                }
                 session.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }
