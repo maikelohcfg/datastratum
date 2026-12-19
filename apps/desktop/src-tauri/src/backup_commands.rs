@@ -134,11 +134,16 @@ impl Backups {
             id,
         }
     }
-    /// The window of each running backup and restore, one entry per job.
-    pub(crate) fn running_owners(&self) -> Vec<String> {
+    /// The id and starting window of each running backup and restore.
+    pub(crate) fn running_jobs(&self) -> Vec<(Uuid, String)> {
         self.windows
             .lock()
-            .map(|windows| windows.values().cloned().collect())
+            .map(|windows| {
+                windows
+                    .iter()
+                    .map(|(id, owner)| (*id, owner.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
     /// At exit, stop every running backup, and every restore that has not recorded that
