@@ -377,6 +377,47 @@ async fn copy_stores_the_reviewed_text_of_values_it_escapes() {
             (receipt.matched, receipt.absent, receipt.different),
             (cases.len() + 1, 0, 0)
         );
+
+        // Only a one-column target can send `\.` alone on a line, which an
+        // unescaped COPY would read as the end of data.
+        let mut job = session().await;
+        let lone = format!("{schema}.lone");
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {lone} (note text PRIMARY KEY)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "lone").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let prepared = target
+            .prepare(
+                &decode(ExportFormat::Csv, b"note\n\\.\nafter\n").unwrap(),
+                &[Some(1)],
+            )
+            .unwrap();
+        let original = Original::capture(&mut job).await.unwrap();
+        let outcome = import::append(&mut job, &target, &prepared, |_| ready(true)).await;
+        assert_eq!(outcome, Outcome::Committed);
+        job.close().await.unwrap();
+        let stored = rows(
+            &mut tab,
+            &format!("SELECT note::text FROM {lone} ORDER BY note COLLATE \"C\""),
+        )
+        .await;
+        assert_eq!(
+            stored,
+            vec![
+                vec![Value::Text("\\.".into())],
+                vec![Value::Text("after".into())],
+            ]
+        );
+        let receipt = import::verify(&mut tab, &target, &prepared, &original)
+            .await
+            .unwrap();
+        assert_eq!(
+            (receipt.matched, receipt.absent, receipt.different),
+            (2, 0, 0)
+        );
     })
     .await
 }

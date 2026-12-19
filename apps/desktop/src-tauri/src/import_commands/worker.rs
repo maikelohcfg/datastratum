@@ -54,7 +54,7 @@ async fn prepare(
 }
 
 /// Completes once a queued job is cancelled, or its state cannot be read.
-async fn cancelled_while_queued(ledger: &Ledger, id: Uuid) {
+pub(super) async fn cancelled_while_queued(ledger: &Ledger, id: Uuid) {
     loop {
         tokio::time::sleep(Duration::from_millis(120)).await;
         if !matches!(ledger.call(move |s| s.queued(id)).await, Ok(true)) {

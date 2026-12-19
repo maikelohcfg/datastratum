@@ -120,3 +120,41 @@ fn independent_journals_recover_only_abandoned_workers_and_never_repeat_a_commit
 }
 #[cfg(feature = "fixtures")]
 mod fixture;
+
+/// The wait for a file's header ends once a queued job is cancelled, or once
+/// its state cannot be read, and not before.
+#[tokio::test]
+async fn a_queued_job_stops_waiting_for_its_file_when_cancelled() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let scope = "bound table";
+    let queued = record(scope);
+    let id = super::id(&queued.job.id).unwrap();
+    let Admission::New(lease, _) = ledger.admit(queued, 0).unwrap() else {
+        panic!()
+    };
+    let waiting = worker::cancelled_while_queued(&ledger, id);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut waiting)
+            .await
+            .is_err(),
+        "a queued job kept waiting"
+    );
+    assert_eq!(
+        ledger.cancel(scope, id).unwrap().phase,
+        ImportPhase::Cancelling
+    );
+    tokio::time::timeout(Duration::from_secs(1), &mut waiting)
+        .await
+        .expect("Cancel ends the wait");
+    // A job the ledger cannot read ends the wait too.
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        worker::cancelled_while_queued(&ledger, Uuid::new_v4()),
+    )
+    .await
+    .expect("an unreadable state ends the wait");
+    drop(lease);
+}
