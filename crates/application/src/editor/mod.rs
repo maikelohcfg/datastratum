@@ -1049,6 +1049,13 @@ impl Editor {
         })
     }
 
+    /// Send close's stop now, without waiting: the running statement's cancel
+    /// is requested and no further statement is dispatched. [`Self::close`]
+    /// then waits for the worker to end.
+    pub fn begin_close(&self) {
+        self.0.stop();
+    }
+
     pub async fn close(&self) -> Result<(), EditorError> {
         self.0.stop();
         let mut finished = self.0.finished.clone();

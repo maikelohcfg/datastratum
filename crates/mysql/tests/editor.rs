@@ -857,6 +857,70 @@ async fn a_statement_that_ends_just_after_its_limit_keeps_its_answer() {
     other.disconnect().await.unwrap();
 }
 
+/// Cancel on a CALL, with no time limit: the KILL check cannot find the marked
+/// CALL, so Cancel reports that it could not stop it after its 10 s deadline,
+/// and the editor keeps waiting for the procedure's own answer on its open
+/// connection. The procedure runs on to its INSERT. Printed for the report.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn cancel_on_a_procedure_waits_for_its_own_answer() {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let marker = format!("ds_proc_cancel_{}", Uuid::new_v4().simple());
+    other
+        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!(
+            "CREATE PROCEDURE {marker}_p() BEGIN DO SLEEP(15); INSERT INTO {marker} VALUES (1); END"
+        ))
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let cancel = editor.cancel_handle();
+    cancel.arm(id).unwrap();
+    let started = std::time::Instant::now();
+    let sql = format!("CALL {marker}_p()");
+    let (out, requested) = tokio::join!(editor.execute(id, &sql), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let requested = cancel.request(id).await;
+        (requested, started.elapsed())
+    });
+    let ended = started.elapsed();
+    let (requested, answered) = requested;
+    let rows: Option<u64> = other
+        .query_first(format!("SELECT COUNT(*) FROM {marker}"))
+        .await
+        .unwrap();
+    println!(
+        "Cancel answered after {answered:?} with {:?}; CALL ended after {ended:?} with {:?}; session kept: {}; rows: {rows:?}",
+        requested.as_ref().map_err(|e| e.kind),
+        out.error.as_ref().map(|e| (e.kind, e.code)),
+        out.state.is_some()
+    );
+    let refused = requested.unwrap_err();
+    assert_eq!(refused.kind, EditorFailure::Control);
+    assert!(answered < Duration::from_secs(13), "{answered:?}");
+    // The procedure's own answer, on the same connection, after its body ran.
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(ended >= Duration::from_secs(15), "{ended:?}");
+    assert!(out.state.is_some(), "the session was not kept");
+    assert_eq!(rows, Some(1));
+    other
+        .query_drop(format!("DROP PROCEDURE {marker}_p"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("DROP TABLE {marker}"))
+        .await
+        .unwrap();
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
 /// A procedure that sleeps and then writes, under a 1 s limit: what the editor
 /// reports must agree with what the server did. Inside a CALL the process
 /// list shows the body's current statement, not the marked CALL, so the KILL

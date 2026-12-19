@@ -295,13 +295,11 @@ async function unreadOpen(browser,origin,watch) {
     const timer=pager.getByRole("timer");
     await timer.waitFor({timeout:10_000});
     assert.match(await timer.textContent(),/^Reading rows… \d+ s$/);
-    // The tab's × says why it does not close while the read runs.
-    await button("Close Table Data").click();
-    await page.getByText("Cancel the running read, or wait for the save to finish, before closing this tab.",{exact:true}).waitFor();
-    assert.ok(!(await page.evaluate(()=>window.mysqlData.calls.some(c=>c.op==="close"))), "a busy tab is not closed");
+    assert.ok(await button("Close Table Data").isDisabled(),"a tab with a read running cannot be closed");
     await pager.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByText("The read was cancelled.",{exact:true}).waitFor();
     await timer.waitFor({state:"hidden"});
+    assert.ok(await button("Close Table Data").isEnabled(),"the tab can be closed once the read ended");
     const reads=()=>page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="page").map(c=>c.args));
     const first=await reads();
     const read=first.find(c=>c.direction==="refresh");

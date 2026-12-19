@@ -1007,6 +1007,8 @@ impl Workspaces {
 }
 
 pub(crate) mod database_targets;
+#[cfg(all(test, feature = "fixtures"))]
+mod editor_reload_proof;
 pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;

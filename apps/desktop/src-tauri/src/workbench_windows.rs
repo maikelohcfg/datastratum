@@ -325,8 +325,15 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
         // DuckDB Table Data tabs and MongoDB collection reads.
         releases.push(release(workspace.workbench.release_duckdb_tables()));
         releases.push(release(workspace.mongo.release_reads()));
+        // SQL editors on every engine but SQL Server; one running a query export is
+        // closed when the export ends.
+        releases.push(crate::query_export::release_page_editors(app, &workspace));
+        // PostgreSQL import file reads and verifications; an import's append keeps going.
+        releases.push(crate::import_commands::release_page(app, &workspace));
         // Add each engine's release for one of the window's workspaces here.
     }
+    // SQL Server editors, kept per window outside the workspaces.
+    releases.push(crate::sqlserver::release_page_editors(app, label));
     // Add the release of work kept per window outside the workspaces here.
     tauri::async_runtime::spawn(async move {
         let mut running = tokio::task::JoinSet::new();

@@ -547,3 +547,43 @@ fn partial_constraint_failure_shows_the_native_count_and_stops_the_batch() {
     );
     workspace.desktop.close(&workspace.session).unwrap();
 }
+
+/// A replaced page loses its editor ids, and nothing lists editors. The page-load
+/// handler closes them as their Close would: the statement is interrupted and the
+/// open transaction is rolled back.
+#[test]
+fn a_replaced_page_closes_its_running_tabs_and_rolls_back() {
+    let w = Workspace::new("read_write");
+    let tab = w.open();
+    let args=w.run_args(&tab,"BEGIN; UPDATE edits SET n=9; WITH RECURSIVE c(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM c) SELECT sum(n) FROM c; COMMIT;");
+    w.call("sqlite_editor_run", &tab, args).unwrap();
+    w.observe(&tab, |s| entry(s, 2)["state"] == "running");
+    let context = w.desktop.context();
+    assert!(!context.to_string().contains(tab.as_str().unwrap()));
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(entry(&w.status(&tab), 2)["state"], "running");
+    let held = Connection::open(&w.path)
+        .unwrap()
+        .execute("UPDATE edits SET n=5", []);
+    assert!(held.is_err(), "the open transaction holds the write lock");
+
+    let reloaded = Instant::now();
+    crate::workbench_windows::page_loaded(w.desktop.app.handle(), w.desktop.main.label());
+    while w.call("sqlite_editor_status", &tab, json!({})).is_ok() {
+        assert!(
+            reloaded.elapsed() < Duration::from_secs(5),
+            "the tab was not closed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!(
+        "page_loaded: SQLite tab closed after {:?}",
+        reloaded.elapsed()
+    );
+    assert_eq!(w.fresh_value(), 1, "the update was rolled back");
+    Connection::open(&w.path)
+        .unwrap()
+        .execute("UPDATE edits SET n=2", [])
+        .unwrap();
+    w.desktop.close(&w.session).unwrap();
+}
