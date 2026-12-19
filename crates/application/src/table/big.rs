@@ -246,6 +246,73 @@ async fn big_tables() {
     }
 }
 
+/// A typed page number deep in the 50,000,000-row keyed table, which has no row stop,
+/// and Cancel on one. Run alone:
+///
+/// ```sh
+/// python3 scripts/fixtures/manage.py exec -- cargo test --release -p datastratum-application \
+///   --features fixtures deep_page_number -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "requires numeric_key from scripts/fixtures/big/postgres.py"]
+async fn deep_page_number() {
+    let directory = tempfile::tempdir().unwrap();
+    let activity = Activity::new(Journal::open(&directory.path().join("activity.sqlite")).unwrap());
+    let mut report = Report(Vec::new());
+    println!("| Table | Order and filter | Step | ms | Result |\n|---|---|---|---:|---|");
+    let tab = tab(&activity, "numeric_key").await;
+    let query = TableQuery {
+        limit: 100,
+        ..TableQuery::default()
+    };
+    for (step, offset) in [
+        ("page 5,001 (offset 500,000)", 500_000),
+        ("page 250,001 (offset 25,000,000)", 25_000_000),
+        ("last page by number (offset 49,999,900)", 49_999_900),
+        ("last page by number again", 49_999_900),
+    ] {
+        report
+            .time(
+                "numeric_key",
+                "default order",
+                step,
+                tab.browse(Uuid::new_v4(), query.clone(), PageMove::Seek(offset), 100),
+                summary,
+            )
+            .await;
+    }
+    let request = Uuid::new_v4();
+    let stopper = {
+        let tab = tab.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let sent = Instant::now();
+            tab.cancel(request).ok();
+            sent
+        })
+    };
+    let started = Instant::now();
+    let result = tab
+        .browse(request, query.clone(), PageMove::Seek(49_999_900), 100)
+        .await;
+    let sent = stopper.await.unwrap();
+    println!(
+        "| numeric_key | default order | cancel page number after 0.5 s | {:.0} | returned {:.0} ms after Cancel: {} ; session {} |",
+        started.elapsed().as_secs_f64() * 1000.0,
+        sent.elapsed().as_secs_f64() * 1000.0,
+        match &result {
+            Ok(_) => "finished before the cancel".to_string(),
+            Err(error) => error.to_string(),
+        },
+        if tab.available().await {
+            "kept"
+        } else {
+            "closed"
+        }
+    );
+    tab.close().await.unwrap();
+}
+
 fn id(text: &str) -> Uuid {
     Uuid::parse_str(text).unwrap()
 }
