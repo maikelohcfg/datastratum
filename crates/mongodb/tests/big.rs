@@ -187,3 +187,109 @@ async fn big_mongo_measure() {
         elapsed.as_millis()
     );
 }
+
+/// What the array probe costs: it looks for a document whose sort field holds an array,
+/// so when there is none it examines every document the filter matches.
+async fn probe(db: &Database, collection: &str, field: &str) -> String {
+    let explained = db
+        .run_command(doc! {
+            "explain": {
+                "find": collection,
+                "filter": {field: {"$type": "array"}},
+                "projection": {"_id": 1},
+                "limit": 1,
+            },
+            "verbosity": "executionStats",
+        })
+        .await
+        .unwrap();
+    let stats = explained.get_document("executionStats").unwrap();
+    let number = |key: &str| stats.get(key).map_or("?".into(), |v| v.to_string());
+    format!(
+        "probe alone: {} ms, {} keys and {} documents examined",
+        number("executionTimeMillis"),
+        number("totalKeysExamined"),
+        number("totalDocsExamined")
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires the large MongoDB browsing fixture"]
+async fn big_mongo_sort_probe() {
+    let client = Client::with_uri_str(std::env::var("DS_BIG_MONGO_URI").unwrap())
+        .await
+        .unwrap();
+    let db = client.database("datastratum_big");
+    let collection = "numeric_key";
+    println!("| step | ms | detail |\n|---|---:|---|");
+    for index in [
+        None,
+        Some(doc! {"label": 1}),
+        Some(doc! {"label": 1, "_id": 1}),
+    ] {
+        let state = match &index {
+            None => "unindexed".to_owned(),
+            Some(key) => format!("index {key}"),
+        };
+        if let Some(key) = &index {
+            let t = Instant::now();
+            db.run_command(doc! {
+                "createIndexes": collection,
+                "indexes": [{"key": key.clone(), "name": "measure_label"}],
+            })
+            .await
+            .unwrap();
+            row(&format!("create {state}"), t, "");
+        }
+        for descending in [false, true] {
+            let sorted = MongoGridQuery {
+                sort: Some(MongoGridSort {
+                    field: "label".into(),
+                    descending,
+                }),
+                comparison: None,
+            };
+            let order = if descending {
+                "descending"
+            } else {
+                "ascending"
+            };
+            // A new grid each time, so the array check runs for this first page.
+            let grid = Grid::new(collection, None, Some(&sorted)).unwrap();
+            let t = Instant::now();
+            let first = grid
+                .read(&db, &Window::First, PAGE, "big-measure", &GO)
+                .await
+                .unwrap();
+            row(
+                &format!("{state}, label {order}: first page"),
+                t,
+                format!("{} documents", first.documents.len()),
+            );
+            let t = Instant::now();
+            grid.read(
+                &db,
+                &Window::After(first.last.unwrap()),
+                PAGE,
+                "big-measure",
+                &GO,
+            )
+            .await
+            .unwrap();
+            row(&format!("{state}, label {order}: Next"), t, "");
+            let t = Instant::now();
+            grid.read(&db, &Window::Last, PAGE, "big-measure", &GO)
+                .await
+                .unwrap();
+            row(&format!("{state}, label {order}: Last"), t, "");
+        }
+        let t = Instant::now();
+        let detail = probe(&db, collection, "label").await;
+        row(&format!("{state}: probe"), t, detail);
+        if index.is_some() {
+            db.run_command(doc! {"dropIndexes": collection, "index": "measure_label"})
+                .await
+                .unwrap();
+        }
+    }
+}

@@ -147,6 +147,50 @@ fn running(cancelled: &AtomicBool) -> Result<(), Error> {
     }
 }
 
+/// Whether `index` is a plain ascending or descending index whose first key is `field`
+/// and that holds an entry for every document.
+fn covers_all(index: &BsonDocument, field: &str) -> bool {
+    let first = index
+        .get_document("key")
+        .ok()
+        .and_then(|key| key.iter().next());
+    let ordered = first.is_some_and(|(key, direction)| {
+        key == field
+            && match direction {
+                Bson::Int32(n) => *n != 0,
+                Bson::Int64(n) => *n != 0,
+                Bson::Double(n) => *n != 0.0,
+                _ => false,
+            }
+    });
+    let set = |option: &str| index.get_bool(option).unwrap_or(false);
+    ordered && !index.contains_key("partialFilterExpression") && !set("sparse") && !set("hidden")
+}
+
+/// Whether the explained plan's scan of `index` reports a multikey path for `field`:
+/// None when the plan has no such scan or reports neither `multiKeyPaths` nor
+/// `isMultiKey`. The scan may sit at any depth, as the plan's shape differs between
+/// the classic and the slot-based engine.
+fn multikey(plan: &Bson, index: &str, field: &str) -> Option<bool> {
+    match plan {
+        Bson::Document(stage) => {
+            if stage.get_str("stage") == Ok("IXSCAN") && stage.get_str("indexName") == Ok(index) {
+                if let Ok(paths) = stage.get_document("multiKeyPaths") {
+                    return paths.get_array(field).ok().map(|path| !path.is_empty());
+                }
+                return stage.get_bool("isMultiKey").ok();
+            }
+            stage
+                .values()
+                .find_map(|value| multikey(value, index, field))
+        }
+        Bson::Array(values) => values
+            .iter()
+            .find_map(|value| multikey(value, index, field)),
+        _ => None,
+    }
+}
+
 impl Grid {
     pub fn new(
         collection: &str,
@@ -278,6 +322,11 @@ impl Grid {
             return Ok(());
         }
         running(cancelled)?;
+        if self.index_rules_out_arrays(database, name, comment).await {
+            self.no_arrays.store(true, Ordering::Release);
+            return Ok(());
+        }
+        running(cancelled)?;
         let mut probe = BsonDocument::new();
         probe.insert(name.clone(), doc! { "$type": "array" });
         let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
@@ -295,6 +344,56 @@ impl Grid {
         }
         self.no_arrays.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// Whether an index shows that no document holds an array at the sort field, so the
+    /// probe, which examines every matching document when none has one, can be skipped.
+    /// The server marks an index multikey, for each indexed path, before it stores the
+    /// first document with an array there, and does not clear the mark when the array
+    /// goes. An ascending or descending index whose first key is the field and that holds
+    /// every document (not partial, not sparse, not hidden) qualifies when the explain of
+    /// a query hinted to it reports no multikey path for the field. Anything else, an
+    /// error included, leaves the decision to the probe.
+    async fn index_rules_out_arrays(&self, database: &Database, name: &str, comment: &str) -> bool {
+        let Ok(listed) = database
+            .run_command(doc! { "listIndexes": &self.collection, "comment": comment })
+            .await
+        else {
+            return false;
+        };
+        let Ok(indexes) = listed
+            .get_document("cursor")
+            .and_then(|cursor| cursor.get_array("firstBatch"))
+        else {
+            return false;
+        };
+        for index in indexes.iter().filter_map(Bson::as_document) {
+            let Some(index_name) = index
+                .get_str("name")
+                .ok()
+                .filter(|_| covers_all(index, name))
+            else {
+                continue;
+            };
+            let explained = database
+                .run_command(doc! {
+                    "explain": {
+                        "find": &self.collection,
+                        "filter": {},
+                        "hint": index_name,
+                        "limit": 1,
+                    },
+                    "verbosity": "queryPlanner",
+                    "comment": comment,
+                })
+                .await;
+            if let Ok(explained) = explained
+                && multikey(&Bson::Document(explained), index_name, name) == Some(false)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Reads one page. No time limit applies; `comment` tags the server operation so

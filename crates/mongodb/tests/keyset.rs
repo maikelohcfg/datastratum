@@ -309,6 +309,99 @@ async fn keyset_pages_match_server_order_in_both_directions() {
         Err(Error::SortArray)
     ));
 
+    // An index on the sort field that the server reports as not multikey for it proves
+    // that no document holds an array there, so the probe, which examines every matching
+    // document, is skipped. The profiler records whether the probe ran.
+    db.run_command(doc! { "profile": 2 }).await.unwrap();
+    let plain: Vec<Document> = (1..=20_i64)
+        .map(|i| doc! { "_id": i, "v": i, "group": "plain" })
+        .collect();
+    let cases: [(&str, Document, Document, Option<Document>, bool); 4] = [
+        // A plain index: no probe.
+        ("indexed", doc! { "v": 1 }, doc! {}, None, false),
+        // A compound index that is multikey only for another field: no probe.
+        (
+            "compound",
+            doc! { "v": -1, "tags": 1 },
+            doc! {},
+            Some(doc! { "_id": 200_i64, "v": 0_i64, "tags": ["a", "b"], "group": "plain" }),
+            false,
+        ),
+        // An index made multikey by an array that is gone again: the probe runs and
+        // finds nothing.
+        (
+            "was_multikey",
+            doc! { "v": 1 },
+            doc! {},
+            Some(doc! { "_id": 100_i64, "v": [1, 2], "group": "gone" }),
+            true,
+        ),
+        // A partial index leaves out the document with the array, so it is not multikey
+        // and proves nothing: the probe runs and refuses the order.
+        (
+            "partial",
+            doc! { "v": 1 },
+            doc! { "partialFilterExpression": { "group": "plain" } },
+            Some(doc! { "_id": 100_i64, "v": [1, 2], "group": "array" }),
+            true,
+        ),
+    ];
+    for (name, key, options, extra, probed) in cases {
+        let collection = db.collection::<Document>(name);
+        collection.insert_many(plain.clone()).await.unwrap();
+        let mut index = doc! { "key": key, "name": "sort_index" };
+        index.extend(options);
+        db.run_command(doc! { "createIndexes": name, "indexes": [index] })
+            .await
+            .unwrap();
+        if let Some(extra) = extra {
+            collection.insert_one(extra).await.unwrap();
+        }
+        if name == "was_multikey" {
+            collection
+                .delete_one(doc! { "_id": 100_i64 })
+                .await
+                .unwrap();
+        }
+        let query = MongoGridQuery {
+            sort: Some(MongoGridSort {
+                field: "v".into(),
+                descending: false,
+            }),
+            comparison: None,
+        };
+        let comment = format!("probe-{name}");
+        let grid = Grid::new(name, None, Some(&query)).unwrap();
+        let read = grid.read(&db, &Window::First, 3, &comment, &go).await;
+        if name == "partial" {
+            assert!(matches!(read, Err(Error::SortArray)), "{name}");
+        } else {
+            assert_eq!(read.unwrap().documents.len(), 3, "{name}");
+        }
+        let mut profiled = db
+            .collection::<Document>("system.profile")
+            .find(doc! { "ns": format!("{}.{name}", db.name()), "command.comment": &comment })
+            .await
+            .unwrap();
+        let mut probes = 0;
+        while profiled.advance().await.unwrap() {
+            let entry = profiled.deserialize_current().unwrap();
+            let filter = entry
+                .get_document("command")
+                .ok()
+                .filter(|command| command.contains_key("find"))
+                .and_then(|command| command.get_document("filter").ok());
+            if filter
+                .and_then(|filter| filter.get_document("v").ok())
+                .is_some_and(|v| v.contains_key("$type"))
+            {
+                probes += 1;
+            }
+        }
+        assert_eq!(probes, u64::from(probed), "{name}");
+    }
+    db.run_command(doc! { "profile": 0 }).await.unwrap();
+
     // Cancel stops a tagged server operation.
     let slow = db.clone();
     let read = tokio::spawn(async move {
