@@ -1,9 +1,16 @@
-use super::{Cursor, Failure, Result, Shape, Value, quote, rows};
+use super::{Failure, Result, Shape, Value, quote, rows};
 use datastratum_core::{FilterOperator, TableQuery};
 use std::collections::HashSet;
 
+#[derive(Clone, Copy)]
+enum Term {
+    Column(usize),
+    /// The accessible name of the rowid of a table without a usable declared key.
+    Rowid(&'static str),
+}
+
 struct Order {
-    column: usize,
+    term: Term,
     descending: bool,
     nulls_first: bool,
 }
@@ -12,14 +19,21 @@ pub(super) struct Clauses {
     pub sql: String,
     pub predicate_len: usize,
     pub values: Vec<Value>,
+    /// The columns of a keyset cursor, in order. A rowid term follows them.
     pub ordered_columns: Vec<usize>,
-    pub offset: Option<usize>,
+    pub rowid: Option<&'static str>,
 }
 
+/// Filters and a total order for `query`. With `backward` the order is
+/// inverted. A boundary holds the cursor values of a row; rows strictly
+/// beyond it in the (possibly inverted) order match, and the row itself too
+/// when `inclusive`.
 pub(super) fn clauses(
     shape: &Shape,
     query: &TableQuery,
-    after: Option<&Cursor>,
+    boundary: Option<&[Value]>,
+    inclusive: bool,
+    backward: bool,
 ) -> Result<Clauses> {
     if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
         return Err(Failure::Limit.into());
@@ -82,7 +96,7 @@ pub(super) fn clauses(
             return Err(Failure::Invalid.into());
         }
         order.push(Order {
-            column,
+            term: Term::Column(column),
             descending: sort.descending,
             nulls_first: sort.nulls_first,
         });
@@ -90,32 +104,61 @@ pub(super) fn clauses(
     for &column in &shape.key {
         if ordered.insert(column) {
             order.push(Order {
-                column,
+                term: Term::Column(column),
                 descending: false,
                 nulls_first: false,
             });
         }
     }
-    let name = |column: usize| format!("{} COLLATE BINARY", quote(&shape.columns[column].name));
-    let offset = after
-        .and_then(|c| c.offset)
-        .or_else(|| shape.key.is_empty().then_some(0));
-    if let Some(after) = after.filter(|_| offset.is_none()) {
-        if after.values.len() != order.len() {
+    let rowid = shape.key.is_empty().then_some(shape.rowid).flatten();
+    if let Some(alias) = rowid {
+        // A rowid is unique and never NULL, so it completes a stable order.
+        order.push(Order {
+            term: Term::Rowid(alias),
+            descending: false,
+            nulls_first: false,
+        });
+    }
+    let keyed = !shape.key.is_empty() || rowid.is_some();
+    if !keyed {
+        // Without a unique order, ties fall back to every remaining column.
+        order.extend(
+            (0..shape.columns.len())
+                .filter(|i| !ordered.contains(i))
+                .map(|column| Order {
+                    term: Term::Column(column),
+                    descending: false,
+                    nulls_first: true,
+                }),
+        );
+    }
+    if backward {
+        for field in &mut order {
+            field.descending = !field.descending;
+            field.nulls_first = !field.nulls_first;
+        }
+    }
+    let name = |term: Term| match term {
+        Term::Column(column) => format!("{} COLLATE BINARY", quote(&shape.columns[column].name)),
+        Term::Rowid(alias) => alias.to_owned(),
+    };
+    let cursor_len = if keyed { order.len() } else { 0 };
+    if let Some(boundary) = boundary {
+        if !keyed || boundary.len() != cursor_len {
             return Err(Failure::Invalid.into());
         }
         let mut terms = Vec::new();
         for (i, field) in order.iter().enumerate() {
-            let current = &after.values[i];
+            let current = &boundary[i];
             if matches!(current, Value::Null) && !field.nulls_first {
                 continue;
             }
             let mut parts = Vec::new();
-            for (prefix, value) in order[..i].iter().zip(&after.values[..i]) {
-                parts.push(format!("{} IS ?", name(prefix.column)));
+            for (prefix, value) in order[..i].iter().zip(&boundary[..i]) {
+                parts.push(format!("{} IS ?", name(prefix.term)));
                 values.push(value.clone());
             }
-            let target = name(field.column);
+            let target = name(field.term);
             parts.push(if matches!(current, Value::Null) {
                 format!("{target} IS NOT NULL")
             } else {
@@ -127,6 +170,14 @@ pub(super) fn clauses(
                     format!("({target} {op} ? OR {target} IS NULL)")
                 }
             });
+            terms.push(format!("({})", parts.join(" AND ")));
+        }
+        if inclusive {
+            let mut parts = Vec::new();
+            for (field, value) in order.iter().zip(boundary) {
+                parts.push(format!("{} IS ?", name(field.term)));
+                values.push(value.clone());
+            }
             terms.push(format!("({})", parts.join(" AND ")));
         }
         if terms.is_empty() {
@@ -141,33 +192,33 @@ pub(super) fn clauses(
         sql.push_str(&filters.join(" AND "));
     }
     let predicate_len = sql.len();
-    let mut parts = order
+    let parts = order
         .iter()
         .map(|field| {
             format!(
                 "{} {} NULLS {}",
-                name(field.column),
+                name(field.term),
                 if field.descending { "DESC" } else { "ASC" },
                 if field.nulls_first { "FIRST" } else { "LAST" }
             )
         })
         .collect::<Vec<_>>();
-    if shape.key.is_empty() {
-        parts.extend(
-            (0..shape.columns.len())
-                .filter(|i| !ordered.contains(i))
-                .map(name),
-        );
-    }
     if !parts.is_empty() {
         sql.push_str(" ORDER BY ");
         sql.push_str(&parts.join(", "));
     }
+    order.truncate(cursor_len);
     Ok(Clauses {
         sql,
         predicate_len,
         values,
-        ordered_columns: order.into_iter().map(|sort| sort.column).collect(),
-        offset,
+        ordered_columns: order
+            .iter()
+            .filter_map(|field| match field.term {
+                Term::Column(column) => Some(column),
+                Term::Rowid(_) => None,
+            })
+            .collect(),
+        rowid,
     })
 }

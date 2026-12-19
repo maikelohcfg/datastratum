@@ -407,6 +407,7 @@ pub(crate) async fn sqlite_table_grid(
     data_id: String,
     version: u32,
     command: SqliteGridCommand,
+    read_token: Option<String>,
 ) -> Result<Snapshot> {
     let tab = if matches!(command, SqliteGridCommand::Verify { .. }) {
         workbench.sqlite_verifier(&session_id, &data_id).await?
@@ -429,10 +430,18 @@ pub(crate) async fn sqlite_table_grid(
                 data.check(version)?;
                 match command {
                     SqliteGridCommand::Query { query } => {
-                        data.read_query(Direction::Refresh, Some(query)).await?;
+                        let cancel = tab.cancellable(read_token.as_deref(), version)?;
+                        let result = data
+                            .read_query(Direction::Refresh, Some(query), cancel)
+                            .await;
+                        tab.settle(read_token.as_deref());
+                        result?;
                     }
                     SqliteGridCommand::Columns { columns, query } => {
-                        data.read_columns(query, columns).await?;
+                        let cancel = tab.cancellable(read_token.as_deref(), version)?;
+                        let result = data.read_columns(query, columns, cancel).await;
+                        tab.settle(read_token.as_deref());
+                        result?;
                     }
                     SqliteGridCommand::Stage { changes } => data.stage_batch(changes).await?,
                     SqliteGridCommand::Review => data.prepare_batch().await?,

@@ -16,8 +16,12 @@ import { TableDialog } from "./table-forms";
 import { projectedTableQuery, TableColumnChooser } from "./table-column-chooser";
 import { postgresInput } from "./table-values";
 import { TableCellEditor, TableDataPager } from "./table-data-controls";
+import { useSlowRead } from "./table-slow-read";
 import "./table-workspace.css";
 import "./mysql-table.css";
+
+/** An estimate at or below this many rows starts an exact count automatically. */
+const AUTO_COUNT_ROWS = 100_000;
 
 type Props = {
   initial:MysqlTableSnapshot; target:Target; visible:boolean; status:SourceStatus; name:string;
@@ -36,6 +40,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   const [inline,setInline] = useState<{point:Position; text:string; nullValue:boolean; staged:boolean; version:number} | null>(null);
   const [busy,setBusy] = useState(false), [error,setError] = useState(""), [uncertain,setUncertain] = useState(false);
   const [counting,setCounting] = useState<string|null>(null);
+  const slowRead = useSlowRead(reason => setError(dataError(reason)));
   const [submitted,setSubmitted] = useState<string|null>(null);
   const alive = useRef(true), gate = useRef(false), generation = useRef(0), visibleNow = useRef(visible), sourceActive = useRef(status==="active");
   const snapshot = useRef(s), root = useRef<HTMLElement>(null), presentation = useRef(0);
@@ -151,9 +156,15 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       else applied(value);
     },true);
   }
+  // A read can be cancelled on the server with its token, also while it holds the tab busy.
+  function cancellable(direction: Parameters<typeof mysqlTable.page>[1], query?: TableQuery, columns?: string[]) {
+    const version = expected;
+    return () => slowRead.run("Reading rows", token => mysqlTable.page(version, {cancel_count: token}),
+      token => mysqlTable.page(version, direction, query, columns, token));
+  }
   function turn(direction:Parameters<typeof mysqlTable.page>[1]) {
     if (inline || locked || retired || unresolved || direction==="previous"&&!s.hasPrevious || direction==="next"&&!s.hasNext) return;
-    void request(()=>mysqlTable.page(expected,direction),()=>{
+    void request(cancellable(direction),()=>{
       select(p=>({...p,row:0}));
       selectedRows.clear();
     },true);
@@ -264,7 +275,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   function queryRows(query: TableQuery, keepSelection=false) {
     if (locked || retired || unresolved || inline) return;
     setSheet(null);
-    void request(()=>mysqlTable.page(expected,"refresh",query),value=>{
+    void request(cancellable("refresh",query),value=>{
       if(keepSelection && value.query?.limit===query.limit)rememberTablePageSize(gridSource,query.limit);
       selectedRows.clear();
       const row=keepSelection ? value.rows.findIndex(row=>mysqlRowKey(value,row)===pageKeys[position.row]) : -1;
@@ -280,7 +291,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   function chooseColumns(columns: string[]) {
     if (locked || retired || unresolved || draft || batch) return;
     const query = projectedTableQuery(s.query, s.columns.map(field => field.name), columns);
-    void request(() => mysqlTable.page(expected, "refresh", query, columns), () => {
+    void request(cancellable("refresh", query, columns), () => {
       setSheet(null);
       selectedRows.clear();
       select({row:0,column:0});
@@ -329,6 +340,22 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   const closedRead=s.readError?.kind==="closed";
   const readable=available && !s.readError && !retired;
   const readLocked=locked || retired || unresolved || closedRead || !!inline;
+  const keyField = keys.length === 1 ? s.columns[keys[0]] : undefined;
+  const goToKey = keyField ? {label:keyField.name, go:(text:string)=>{
+    const value = typedTableInput(keyField, text, false);
+    if (!value) { setError(`Enter a valid value for ${keyField.name}.`); return; }
+    turn({go_to_key:[value]});
+  }} : undefined;
+  // Count automatically only when the statistics say the table is small.
+  const autoCounted = useRef("");
+  useEffect(() => {
+    const estimate = s.estimate && /^\d+$/.test(s.estimate) ? Number(s.estimate) : null;
+    const key = s.dataId + "\u0000" + JSON.stringify(s.query);
+    if (estimate === null || estimate > AUTO_COUNT_ROWS || s.rowCount != null || counting || readLocked || !rich ||
+        !available || autoCounted.current === key) return;
+    autoCounted.current = key;
+    countRows();
+  });
   const gridQuery = useGridQuery({
     columns:s.columns.map((field, number) => ({...field, number, kind:mysqlGridKind(field),
       equality:field.comparable || field.editKind === "text" || field.editKind === "enum",
@@ -418,7 +445,8 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       disabled={readLocked} pageSizeDisabled={!!batch}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}
       cancelCount={counting ? ()=>void mysqlTable.page(expected,{cancel_count:counting}).catch(reason=>setError(dataError(reason))) : undefined}
-      first={()=>turn("first")} seek={keys.length ? offset=>turn({seek:offset}) : undefined} seekLimit={500_000}
+      first={()=>turn("first")} seek={offset=>turn({seek:offset})} seekLimit={4_294_967_295}
+      last={()=>turn("last")} fromEnd={s.fromEnd} estimate={s.estimate} slow={slowRead.slow} goToKey={goToKey}
       canPrevious={s.hasPrevious} canNext={s.hasNext} previous={()=>turn("previous")} next={()=>turn("next")}
       onPageSize={limit=>queryRows({...s.query,limit},true)}>
       {s.query.order.length ? "Custom sort" : !keys.length ? <BestEffortPaging/> : null}

@@ -1,5 +1,5 @@
 use super::{
-    Res, Source, TableFailure, input, quoted,
+    Res, Source, TableError, TableFailure, input, quoted,
     rows::{CELL_BYTES, PAGE_BYTES, decode, expression_with_limit, parameter},
     schema::{Field, Kind, Shape},
 };
@@ -8,7 +8,6 @@ use mysql_async::{Conn, Row, Value as Wire, prelude::Queryable};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub const TABLE_GRID_SEEK_LIMIT: usize = 500_000;
 const MAX_ROWS: u16 = 1000;
 // Bound the displayed rows independently of the legacy and before-image
 // limit. The desktop retains and serializes copies of the decoded grid page.
@@ -34,8 +33,42 @@ pub struct TableGridCursor {
 
 #[derive(Clone, Debug)]
 enum Position {
+    /// The order values of the row on this side of the boundary.
     Key(Vec<Value>),
+    /// A boundary this many rows after the first row in the filtered order.
     Offset(usize),
+    /// A boundary this many rows before the end of the filtered order.
+    EndOffset(usize),
+}
+
+/// Where a Table Data read starts. Reads from the end and before a cursor run
+/// the inverted order on the server, so no page needs a count or a remembered
+/// list of earlier pages.
+#[derive(Clone, Copy, Debug)]
+pub enum TableGridRead<'a> {
+    First,
+    /// Skip this many rows of the filtered order. Deep offsets are slow but cancellable.
+    Seek(usize),
+    After(&'a TableGridCursor),
+    Before(&'a TableGridCursor),
+    Last,
+    /// Start at the row with these primary key values, in key column order.
+    Key(&'a [Value]),
+}
+
+pub(super) struct GridPage {
+    /// Rows in the filtered order. A key that matches no filtered row reads none.
+    pub rows: Vec<Vec<Option<Value>>>,
+    /// Present when rows follow this page.
+    pub next: Option<TableGridCursor>,
+    /// Present when rows precede this page.
+    pub previous: Option<TableGridCursor>,
+}
+
+impl TableGridCursor {
+    pub(super) fn matches(&self, source: &Source, query: &[u8; 32], table: &[u8; 32]) -> bool {
+        self.source == *source && self.query == *query && self.table == *table
+    }
 }
 
 fn key_position(row: &[Option<Value>], columns: &[usize]) -> Res<Position> {
@@ -132,6 +165,7 @@ fn cursor_clause(
     shape: &Shape,
     order: &[TableSort],
     cursor: &[Value],
+    inclusive: bool,
     parameters: &mut Vec<Wire>,
 ) -> Res<String> {
     if order.len() != cursor.len() {
@@ -166,6 +200,21 @@ fn cursor_clause(
             } else {
                 format!("({name} {op} {bound} OR {name} IS NULL)")
             });
+        }
+        beyond.push(format!("({})", clauses.join(" AND ")));
+    }
+    if inclusive {
+        // The boundary row itself: equal on every order column.
+        let mut clauses = Vec::new();
+        for (sort, value) in order.iter().zip(cursor) {
+            let field = sortable_field(shape, sort.column)?;
+            if *value == Value::Null {
+                clauses.push(format!("{} IS NULL", quoted(&field.name)));
+            } else {
+                let (name, bound) = cursor_comparison(field, value);
+                clauses.push(format!("{name} <=> {bound}"));
+                parameters.push(parameter(value)?);
+            }
         }
         beyond.push(format!("({})", clauses.join(" AND ")));
     }
@@ -233,11 +282,18 @@ fn where_clause(
     filter_parameters: &[Wire],
     filters: &[String],
     position: Option<&Position>,
+    inclusive: bool,
 ) -> Res<(String, Vec<Wire>)> {
     let mut parameters = filter_parameters.to_vec();
     let mut conditions = filters.to_vec();
     if let Some(Position::Key(values)) = position {
-        conditions.push(cursor_clause(shape, order, values, &mut parameters)?);
+        conditions.push(cursor_clause(
+            shape,
+            order,
+            values,
+            inclusive,
+            &mut parameters,
+        )?);
     }
     let sql = if conditions.is_empty() {
         String::new()
@@ -276,16 +332,116 @@ pub(super) fn count_statement(shape: &Shape, query: &TableQuery) -> Res<(String,
     Ok((sql, parameters))
 }
 
+fn key_value(field: &Field, value: &Value) -> Res<Value> {
+    if field.kind == Kind::Bytes
+        && matches!(value, Value::Bytes(bytes) if bytes.len() <= super::rows::CELL_BYTES)
+    {
+        return Ok(value.clone());
+    }
+    input::canonical(field, value)
+        .filter(|value| *value != Value::Null)
+        .ok_or_else(|| TableFailure::Invalid.into())
+}
+
+fn inverted(order: &[TableSort]) -> Vec<TableSort> {
+    order
+        .iter()
+        .map(|sort| TableSort {
+            column: sort.column,
+            descending: !sort.descending,
+            nulls_first: !sort.nulls_first,
+        })
+        .collect()
+}
+
+fn order_by(shape: &Shape, order: &[TableSort]) -> Res<String> {
+    let ordered = order
+        .iter()
+        .map(|sort| {
+            let field = sortable_field(shape, sort.column)?;
+            let name = quoted(&field.name);
+            let direction = if sort.descending { "DESC" } else { "ASC" };
+            // Both engines put NULL first in ascending order and last in descending order.
+            Ok(if field.nullable && sort.nulls_first == sort.descending {
+                format!(
+                    "({name} IS NULL) {}, {name} {direction}",
+                    if sort.nulls_first { "DESC" } else { "ASC" }
+                )
+            } else {
+                format!("{name} {direction}")
+            })
+        })
+        .collect::<Res<Vec<_>>>()?;
+    Ok(if ordered.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", ordered.join(", "))
+    })
+}
+
+/// Read the order values of the row with these key values, within the filters.
+async fn locate(
+    conn: &mut Conn,
+    shape: &Shape,
+    order: &[TableSort],
+    filters: &[String],
+    filter_parameters: &[Wire],
+    values: &[Value],
+    marker: &str,
+) -> Res<Option<Vec<Value>>> {
+    if values.len() != shape.keys.len() {
+        return Err(TableFailure::Invalid.into());
+    }
+    let mut parameters = filter_parameters.to_vec();
+    let mut conditions = filters.to_vec();
+    for (&key, value) in shape.keys.iter().zip(values) {
+        let field = shape.fields.get(key).ok_or(TableFailure::Invalid)?;
+        parameters.push(parameter(&key_value(field, value)?)?);
+        conditions.push(format!("{} = {}", quoted(&field.name), comparison(field)));
+    }
+    let select = order
+        .iter()
+        .map(|sort| {
+            Ok(expression_with_limit(
+                sortable_field(shape, sort.column)?,
+                CELL_BYTES,
+            ))
+        })
+        .collect::<Res<Vec<_>>>()?
+        .join(", ");
+    let sql = format!(
+        "{marker}SELECT /* datastratum_table_locate */ {select} FROM {} WHERE {} LIMIT 1",
+        shape.qualified(),
+        conditions.join(" AND ")
+    );
+    let Some(row) = conn.exec_first::<Row, _, _>(sql, parameters).await? else {
+        return Ok(None);
+    };
+    if row.len() != order.len() {
+        return Err(TableFailure::Changed.into());
+    }
+    order
+        .iter()
+        .zip(row.unwrap())
+        .map(|(sort, cell)| {
+            decode(cell, sortable_field(shape, sort.column)?)?
+                .ok_or_else(|| TableFailure::Limit.into())
+        })
+        .collect::<Res<Vec<_>>>()
+        .map(Some)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn page(
     conn: &mut Conn,
     source: &Source,
     shape: &Shape,
     query: &TableQuery,
-    after: Option<&TableGridCursor>,
-    seek: Option<usize>,
+    read: TableGridRead<'_>,
     remaining_rows: usize,
-) -> Res<(Vec<Vec<Option<Value>>>, Option<TableGridCursor>)> {
-    let order = order_for(shape, query)?;
+    marker: &str,
+) -> Res<GridPage> {
+    let forward = order_for(shape, query)?;
     let query_digest = query_digest(query)?;
     let table = shape.cursor_identity();
     let keyed = !shape.keys.is_empty();
@@ -293,7 +449,7 @@ pub(super) async fn page(
     // take six bytes in JSON, so a broad projection uses smaller cell bounds.
     let cell_budget = if shape.projected() {
         let order_budget = if keyed {
-            (order.len() * (CELL_BYTES * 6 + 64)).min(PAGE_BYTES / 2)
+            (forward.len() * (CELL_BYTES * 6 + 64)).min(PAGE_BYTES / 2)
         } else {
             0
         };
@@ -304,7 +460,7 @@ pub(super) async fn page(
         CELL_BYTES
     };
     let cursor_columns: Vec<_> = if keyed {
-        order.iter().map(|sort| sort.column as usize).collect()
+        forward.iter().map(|sort| sort.column as usize).collect()
     } else {
         vec![]
     };
@@ -336,54 +492,82 @@ pub(super) async fn page(
         .join(", ");
     let mut filter_parameters = Vec::new();
     let filters = filter_clauses(shape, query, &mut filter_parameters)?;
-    let mut position = match after {
-        Some(after)
-            if after.source == *source && after.query == query_digest && after.table == table =>
-        {
-            Some(after.position.clone())
+    let bound = |cursor: &TableGridCursor| {
+        if cursor.matches(source, &query_digest, &table) {
+            Ok(cursor.position.clone())
+        } else {
+            Err(TableError::from(TableFailure::Changed))
         }
-        Some(_) => return Err(TableFailure::Changed.into()),
-        None => None,
     };
-    let mut offset = match &position {
-        Some(Position::Offset(offset)) if !keyed && *offset <= TABLE_GRID_SEEK_LIMIT => *offset,
-        Some(Position::Key(_)) if keyed => 0,
-        None if seek.is_none_or(|offset| keyed && offset <= TABLE_GRID_SEEK_LIMIT) => {
-            seek.unwrap_or(0)
+    if remaining_rows == 0 {
+        return Err(TableFailure::Invalid.into());
+    }
+    // Plan the read: its direction, its boundary and how many rows it may return.
+    let (backward, mut position, mut offset, mut inclusive, take) = match read {
+        TableGridRead::First => (false, None, 0, false, remaining_rows),
+        TableGridRead::Seek(skip) => (false, None, skip, false, remaining_rows),
+        TableGridRead::Last => (true, None, 0, false, remaining_rows),
+        TableGridRead::After(cursor) => match bound(cursor)? {
+            Position::Key(values) if keyed => {
+                (false, Some(Position::Key(values)), 0, false, remaining_rows)
+            }
+            Position::Offset(skip) if !keyed => (false, None, skip, false, remaining_rows),
+            Position::EndOffset(end) if !keyed && end > 0 => {
+                let take = remaining_rows.min(end);
+                (true, None, end - take, false, take)
+            }
+            _ => return Err(TableFailure::Changed.into()),
+        },
+        TableGridRead::Before(cursor) => match bound(cursor)? {
+            Position::Key(values) if keyed => {
+                (true, Some(Position::Key(values)), 0, false, remaining_rows)
+            }
+            Position::Offset(skip) if !keyed && skip > 0 => {
+                let take = remaining_rows.min(skip);
+                (false, None, skip - take, false, take)
+            }
+            Position::EndOffset(end) if !keyed => (true, None, end, false, remaining_rows),
+            _ => return Err(TableFailure::Changed.into()),
+        },
+        TableGridRead::Key(values) => {
+            if !keyed {
+                return Err(TableFailure::Invalid.into());
+            }
+            let Some(target) = locate(
+                conn,
+                shape,
+                &forward,
+                &filters,
+                &filter_parameters,
+                values,
+                marker,
+            )
+            .await?
+            else {
+                return Ok(GridPage {
+                    rows: Vec::new(),
+                    next: None,
+                    previous: None,
+                });
+            };
+            (false, Some(Position::Key(target)), 0, true, remaining_rows)
         }
-        _ => return Err(TableFailure::Changed.into()),
     };
-    let ordered = order
-        .iter()
-        .map(|sort| {
-            let field = sortable_field(shape, sort.column)?;
-            let name = quoted(&field.name);
-            let direction = if sort.descending { "DESC" } else { "ASC" };
-            // Both engines put NULL first in ascending order and last in descending order.
-            Ok(if field.nullable && sort.nulls_first == sort.descending {
-                format!(
-                    "({name} IS NULL) {}, {name} {direction}",
-                    if sort.nulls_first { "DESC" } else { "ASC" }
-                )
-            } else {
-                format!("{name} {direction}")
-            })
-        })
-        .collect::<Res<Vec<_>>>()?;
-    let order_by = if ordered.is_empty() {
-        String::new()
+    let order = if backward {
+        inverted(&forward)
     } else {
-        format!(" ORDER BY {}", ordered.join(", "))
+        forward.clone()
     };
+    let order_by = order_by(shape, &order)?;
     // A unique order and a read-only InnoDB snapshot allow consecutive SQL
     // batches to fill one logical page. Use a single result for keyless and
     // nontransactional tables, where a second statement could change the row
     // order or contents within the page.
     let can_batch = keyed && shape.object.engine.as_deref() == Some("InnoDB");
     let limit = if can_batch {
-        remaining_rows
+        take
     } else {
-        remaining_rows.min(WIRE_PAGE_BYTES / wire_row_bytes - 1)
+        take.min(WIRE_PAGE_BYTES / wire_row_bytes - 1)
     };
     let mut page = RowBuffer::new(limit, GRID_JSON_BYTES, GRID_MEMORY_BYTES);
     // Keep room for a one-row existence probe if a full projected row can
@@ -407,10 +591,11 @@ pub(super) async fn page(
                 &filter_parameters,
                 &filters,
                 position.as_ref(),
+                inclusive,
             )?;
             let sql_limit = limit + 1;
             let sql = format!(
-                "SELECT /* datastratum_table_sort_keys */ {key} FROM {table_name}{conditions}{order_by} LIMIT {sql_limit} OFFSET {offset}"
+                "{marker}SELECT /* datastratum_table_sort_keys */ {key} FROM {table_name}{conditions}{order_by} LIMIT {sql_limit} OFFSET {offset}"
             );
             let mut result = conn.exec_iter(sql, parameters).await?;
             let mut keys = VecDeque::with_capacity(sql_limit);
@@ -439,7 +624,7 @@ pub(super) async fn page(
             let sql_limit = batch_limit.min(keys.len());
             let placeholders = vec!["?"; sql_limit].join(", ");
             let sql = format!(
-                "SELECT /* datastratum_table_rows */ {fields} FROM {table_name} FORCE INDEX (PRIMARY) WHERE {key} IN ({placeholders}) LIMIT {sql_limit}"
+                "{marker}SELECT /* datastratum_table_rows */ {fields} FROM {table_name} FORCE INDEX (PRIMARY) WHERE {key} IN ({placeholders}) LIMIT {sql_limit}"
             );
             (sql, keys.drain(..sql_limit).collect(), sql_limit)
         } else {
@@ -454,9 +639,10 @@ pub(super) async fn page(
                 &filter_parameters,
                 &filters,
                 position.as_ref(),
+                inclusive,
             )?;
             let sql = format!(
-                "SELECT /* datastratum_table_rows */ {select} FROM {table_name}{conditions}{order_by} LIMIT {sql_limit} OFFSET {offset}"
+                "{marker}SELECT /* datastratum_table_rows */ {select} FROM {table_name}{conditions}{order_by} LIMIT {sql_limit} OFFSET {offset}"
             );
             if batch_limit == 0 {
                 break conn
@@ -516,25 +702,103 @@ pub(super) async fn page(
         let last = page.rows.last().ok_or(TableFailure::Limit)?;
         position = Some(key_position(last, &cursor_columns)?);
         offset = 0;
+        inclusive = false;
     };
-    let rows = page.rows;
-    let position = if !limited {
-        None
-    } else if keyed {
-        let last = rows.last().ok_or(TableFailure::Limit)?;
-        Some(key_position(last, &cursor_columns)?)
-    } else {
-        // Advance by retained rows so a short byte-limited page skips no rows.
-        let next = offset + rows.len();
-        (next <= TABLE_GRID_SEEK_LIMIT).then_some(Position::Offset(next))
-    };
-    let cursor = position.map(|position| TableGridCursor {
+    let mut rows = page.rows;
+    if backward {
+        rows.reverse();
+    }
+    let cursor = |position| TableGridCursor {
         source: source.clone(),
         query: query_digest,
         table,
         position,
-    });
-    Ok((rows, cursor))
+    };
+    let (next, previous) = if keyed {
+        let at = |row: Option<&Vec<Option<Value>>>| {
+            row.map(|row| key_position(row, &cursor_columns).map(cursor))
+                .transpose()
+        };
+        if backward {
+            // A read before a cursor came from a later page; Last has none after it.
+            let later = matches!(read, TableGridRead::Before(_));
+            (
+                if later { at(rows.last())? } else { None },
+                if limited { at(rows.first())? } else { None },
+            )
+        } else {
+            let earlier = match read {
+                TableGridRead::First => false,
+                TableGridRead::Seek(skip) => skip > 0,
+                TableGridRead::After(_) => true,
+                TableGridRead::Key(_) => match rows.first() {
+                    Some(first) => {
+                        earlier_row(
+                            conn,
+                            shape,
+                            &inverted(&forward),
+                            &filters,
+                            &filter_parameters,
+                            key_position(first, &cursor_columns)?,
+                            marker,
+                        )
+                        .await?
+                    }
+                    None => false,
+                },
+                TableGridRead::Before(_) | TableGridRead::Last => unreachable!(),
+            };
+            (
+                if limited { at(rows.last())? } else { None },
+                if earlier { at(rows.first())? } else { None },
+            )
+        }
+    } else if backward {
+        (
+            (offset > 0).then(|| cursor(Position::EndOffset(offset))),
+            limited.then(|| cursor(Position::EndOffset(offset + rows.len()))),
+        )
+    } else {
+        // Advance by retained rows so a short byte-limited page skips no rows.
+        (
+            limited.then(|| cursor(Position::Offset(offset + rows.len()))),
+            (offset > 0).then(|| cursor(Position::Offset(offset))),
+        )
+    };
+    Ok(GridPage {
+        rows,
+        next,
+        previous,
+    })
+}
+
+/// Whether any filtered row precedes the boundary, read in the inverted order.
+async fn earlier_row(
+    conn: &mut Conn,
+    shape: &Shape,
+    inverted: &[TableSort],
+    filters: &[String],
+    filter_parameters: &[Wire],
+    boundary: Position,
+    marker: &str,
+) -> Res<bool> {
+    let (conditions, parameters) = where_clause(
+        shape,
+        inverted,
+        filter_parameters,
+        filters,
+        Some(&boundary),
+        false,
+    )?;
+    let sql = format!(
+        "{marker}SELECT /* datastratum_table_rows */ 1 FROM {}{conditions}{} LIMIT 1",
+        shape.qualified(),
+        order_by(shape, inverted)?
+    );
+    Ok(conn
+        .exec_first::<u8, _, _>(sql, parameters)
+        .await?
+        .is_some())
 }
 
 pub(super) async fn bounded_rows(

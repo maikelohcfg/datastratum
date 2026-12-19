@@ -12,7 +12,7 @@ use datastratum_core::{
     MysqlTableDirection as Direction, MysqlTableResolution as Resolution,
     MysqlTableSnapshot as Snapshot, TableQuery,
 };
-use datastratum_mysql::{CatalogObject, EditorCancel, MysqlConnection, TableError, TableFailure};
+use datastratum_mysql::{CatalogObject, MysqlConnection, TableCancel, TableError, TableFailure};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -145,7 +145,8 @@ struct Tab {
     origin: OpenOrigin,
     object: CatalogObject,
     data: Mutex<Data>,
-    count: std::sync::Mutex<Option<(Uuid, u32, EditorCancel)>>,
+    /// The running count or read that Cancel can stop: its token, version and handle.
+    count: std::sync::Mutex<Option<(Uuid, u32, TableCancel)>>,
 }
 #[derive(PartialEq, Eq)]
 enum OpenOrigin {
@@ -330,6 +331,7 @@ pub(crate) async fn mysql_table_status(
         .await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mysql_table_page(
     workbench: crate::workspaces::Scoped<Workbench>,
     source: MysqlCatalogSource,
@@ -338,9 +340,11 @@ pub(crate) async fn mysql_table_page(
     direction: Direction,
     query: Option<TableQuery>,
     columns: Option<Vec<String>>,
+    read_token: Option<String>,
 ) -> Result<Snapshot> {
     let tab = workbench.mysql_data_tab(&source, &data_id).await?;
     if let Direction::CancelCount(token) = &direction {
+        // Cancels the running count or read with this token.
         tab.owner.current().await?;
         let token = uuid(token)?;
         let cancel = tab
@@ -353,7 +357,9 @@ pub(crate) async fn mysql_table_page(
         if let Some(cancel) = cancel {
             cancel.request(token).await.map_err(|e| Error {
                 kind: Kind::Read,
-                message: e.to_string(),
+                message: format!(
+                    "{e} The read could not be stopped on the server, so its session ended."
+                ),
                 code: e.code,
                 sqlstate: e.sqlstate,
             })?;
@@ -362,26 +368,43 @@ pub(crate) async fn mysql_table_page(
     let mut data = tab.data.lock().await;
     tab.owner.current().await?;
     data.check(version)?;
+    let armed = |data: &Data, token: Uuid| -> Result<TableCancel> {
+        let cancel = data
+            .client
+            .as_ref()
+            .ok_or_else(closed)?
+            .table_cancel_handle();
+        cancel
+            .arm(token)
+            .map_err(|_| invalid("The database operation could not be started."))?;
+        *tab.count.lock().map_err(|_| closed())? = Some((token, version, cancel.clone()));
+        Ok(cancel)
+    };
     match direction {
         Direction::Count(token) if query.is_none() && columns.is_none() => {
             let token = uuid(&token)?;
-            let cancel = data
-                .client
-                .as_ref()
-                .ok_or_else(closed)?
-                .table_count_cancel_handle();
-            cancel
-                .arm(token)
-                .map_err(|_| invalid("The row count could not be started."))?;
-            *tab.count.lock().map_err(|_| closed())? = Some((token, version, cancel.clone()));
+            let cancel = armed(&data, token)?;
             let result = data.count(&tab.object, &cancel, token).await;
             *tab.count.lock().map_err(|_| closed())? = None;
             result?;
         }
         Direction::CancelCount(_) => {}
         direction => {
-            data.read_query(&tab.object, direction, query, columns)
-                .await?
+            let token = read_token.as_deref().map(uuid).transpose()?;
+            let cancel = token.map(|token| armed(&data, token)).transpose()?;
+            let result = data
+                .read_query(
+                    &tab.object,
+                    direction,
+                    query,
+                    columns,
+                    cancel.as_ref().zip(token),
+                )
+                .await;
+            if cancel.is_some() {
+                *tab.count.lock().map_err(|_| closed())? = None;
+            }
+            result?
         }
     }
     tab.owner.current().await?;
