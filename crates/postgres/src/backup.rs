@@ -660,9 +660,12 @@ async fn apply(
     }
     if s.transaction_status() != TransactionStatus::Active || !on_commit() {
         let _ = c.batch_execute("ROLLBACK").await;
-        return Err(Error::new(
-            "The durable restore decision or target authority changed before COMMIT.",
-        ));
+        // The commit step refuses a restore that was stopped, for example at exit.
+        return Err(Error::new(if stop.load(Ordering::Acquire) {
+            "The restore was stopped before COMMIT."
+        } else {
+            "The durable restore decision or target authority changed before COMMIT."
+        }));
     }
     s.wire.command.lock().expect("command tag").take();
     let commit = tokio::select! {
