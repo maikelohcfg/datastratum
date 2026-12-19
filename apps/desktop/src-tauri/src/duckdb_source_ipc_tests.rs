@@ -547,11 +547,15 @@ const SLOW: &str = "slow_reads";
 
 /// While set, reads of `slow_saves` are held too, so a save's refresh reaches its bound.
 static HOLD_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same for `reload_saves`, so the reload test and the save test, which share the
+/// installed hook, do not hold each other's reads.
+static HOLD_RELOAD_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn slow_reads(table: &str, filtered: bool) -> bool {
     table == SLOW
         || (filtered && table == "slow_reads_filtered")
         || (table == "slow_saves" && HOLD_SAVES.load(std::sync::atomic::Ordering::Acquire))
+        || (table == "reload_saves" && HOLD_RELOAD_SAVES.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// A disposable database whose reads the test build holds for minutes once the hook is
@@ -578,8 +582,9 @@ assert lib.duckdb_connect(db,c.byref(conn))==0
 for name in (sys.argv[3], sys.argv[3] + "_filtered"):
     text = "CREATE TABLE " + name + " (x BIGINT); INSERT INTO " + name + " VALUES (1)"
     assert lib.duckdb_query(conn,text.encode(),None)==0,text
-text = "CREATE TABLE slow_saves (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO slow_saves VALUES (1, 10), (2, 20)"
-assert lib.duckdb_query(conn,text.encode(),None)==0,text
+for name in ("slow_saves", "reload_saves"):
+    text = "CREATE TABLE " + name + " (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO " + name + " VALUES (1, 10), (2, 20)"
+    assert lib.duckdb_query(conn,text.encode(),None)==0,text
 lib.duckdb_disconnect(c.byref(conn))
 lib.duckdb_close(c.byref(db))
 "#,
@@ -851,7 +856,7 @@ fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
             .unwrap()["tableId"]
             .clone()
     };
-    let (slow, saves) = (table(SLOW), table("slow_saves"));
+    let (slow, saves) = (table(SLOW), table("reload_saves"));
     let run = |id: &str, command: Value| {
         invoke(
             &desktop.main,
@@ -929,7 +934,7 @@ fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
     )
     .unwrap();
     let reviewed = run(id, json!({"kind":"review","version":staged["version"]})).unwrap();
-    HOLD_SAVES.store(true, Ordering::Release);
+    HOLD_RELOAD_SAVES.store(true, Ordering::Release);
     let (saved, took, kept) = std::thread::scope(|threads| {
         let saving = threads.spawn(|| {
             run(
@@ -942,7 +947,7 @@ fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
         // Sent by the new page while the save still holds the source.
         let kept = threads.spawn(|| open_tab(&saves));
         let saved = saving.join().unwrap();
-        HOLD_SAVES.store(false, Ordering::Release);
+        HOLD_RELOAD_SAVES.store(false, Ordering::Release);
         (saved, took, kept.join().unwrap())
     });
     assert!(took < Duration::from_millis(100), "{took:?}");
