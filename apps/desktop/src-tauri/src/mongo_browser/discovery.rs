@@ -152,6 +152,7 @@ impl MongoBrowser {
         after: Option<&str>,
     ) -> Result<ConnectionDiscoveryPage, String> {
         validate_cursor(after, 36)?;
+        let page = self.page.load(std::sync::atomic::Ordering::SeqCst);
         let connection = self.connection(session_id).await.map_err(|e| e.message)?;
         let mut slot = connection.discovery_catalog.lock().await;
         let result = if let Some(page_id) = after {
@@ -178,6 +179,7 @@ impl MongoBrowser {
                 request,
                 "",
                 datastratum_mongodb::keyset::Stop::Bounded,
+                page,
             )
             .await
         };
