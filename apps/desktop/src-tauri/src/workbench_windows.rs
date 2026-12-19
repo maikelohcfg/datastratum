@@ -120,6 +120,7 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
     if !workspaces.is_window(caller.label()) {
         return Err(REFUSED.into());
     }
+    // The label counts as a window for the close question only once its window exists.
     let workspace = workspaces.register_window(&label)?;
     let windows = app.state::<WorkbenchWindows>();
 
@@ -174,6 +175,8 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             #[cfg(target_os = "macos")]
             let _ = _window
                 .with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
+            // Another workbench window now exists: an open last-window question says so.
+            changes::refresh_open(&app);
             Ok(())
         }
         Err(_) => {
@@ -342,9 +345,11 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// The app is exiting: stop what is running, then close every workspace. Data tab stops
-/// (PostgreSQL, DuckDB and MongoDB reads) and backup and restore stops are sent first, so
-/// a held workspace state lock cannot delay them; then the closes, the utilities' ends and
-/// the MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`.
+/// (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB and MongoDB reads) and backup and restore
+/// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
+/// MariaDB and SQLite Data tabs are then closed by a task on the runtime. The closes, the
+/// utilities' ends, the running table exports' cancels through their journal and the
+/// MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
@@ -352,11 +357,25 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let utilities = app
         .try_state::<crate::backup_commands::Backups>()
         .map(|backups| backups.stop_for_exit());
+    let exports = app
+        .try_state::<crate::export_commands::Exports>()
+        .map(|exports| exports.stop_for_exit());
     tauri::async_runtime::block_on(async {
         let utilities = async {
-            if let Some(ended) = utilities {
-                let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
-            }
+            let ended = async {
+                let backups = async {
+                    if let Some(ended) = utilities {
+                        ended.await;
+                    }
+                };
+                let exports = async {
+                    if let Some(ended) = exports {
+                        ended.await;
+                    }
+                };
+                tokio::join!(backups, exports)
+            };
+            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
         };
         let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
         let _ = tokio::join!(workspaces.close_all(), utilities, reads);
@@ -378,6 +397,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
         .lock()
         .expect("new workbench setup")
         .remove(label);
+    changes::refresh_open(app);
     if windows.release_exit(label)
         && let Some(host) = hold_scheduled_exit(app)
     {

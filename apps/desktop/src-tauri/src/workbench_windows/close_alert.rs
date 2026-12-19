@@ -7,11 +7,10 @@ pub(super) struct Alert {
     pub title: &'static str,
     pub body: String,
     pub discard: &'static str,
+    /// The answer that keeps the window open. Windows shows Yes and No, and explains
+    /// both in the text.
+    pub keep: &'static str,
 }
-
-// Windows shows Yes and No, and explains them in the text.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-const KEEP: &str = "Keep editing";
 
 type Done = Box<dyn FnOnce(bool) + Send>;
 
@@ -69,7 +68,7 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
         text(alert.title),
         text(&alert.body),
         text(alert.discard),
-        text(KEEP),
+        text(alert.keep),
     );
     let owner = parent.ns_window().unwrap_or(std::ptr::null_mut());
     let ctx = Box::into_raw(Box::new(done)).cast();
@@ -99,7 +98,7 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
     );
     dialog.set_secondary_text(Some(alert.body.as_str()));
     dialog.add_button(alert.discard, ResponseType::Accept);
-    dialog.add_button(KEEP, ResponseType::Cancel);
+    dialog.add_button(alert.keep, ResponseType::Cancel);
     dialog.set_default_response(ResponseType::Cancel);
     // The GTK nested event loop continues to dispatch events on the main thread.
     let discard = dialog.run() == ResponseType::Accept;
@@ -120,9 +119,10 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
     // MessageBox has no custom labels. Name the effect of each answer and
     // make No, which keeps the work, the default.
     let text = wide(&format!(
-        "{}\n\nChoose Yes to {}. Choose No to keep editing.",
+        "{}\n\nChoose Yes to {}. Choose No to {}.",
         alert.body,
-        alert.discard.to_lowercase()
+        alert.discard.to_lowercase(),
+        alert.keep.to_lowercase()
     ));
     let title = wide(alert.title);
     let owner = parent

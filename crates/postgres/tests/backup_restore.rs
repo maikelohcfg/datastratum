@@ -105,20 +105,45 @@ async fn archive_restore_and_missing_acknowledgement() {
     let target = prepare(&mut s, &archive, &tools).await.unwrap();
     let empty_view = verify(&mut s, &target, &archive).await.unwrap();
     assert_eq!(empty_view.kind, "empty");
+    let refused = restore(
+        &mut s,
+        &target,
+        &tools,
+        &archive,
+        "ds_rollback",
+        &stop,
+        &|| false,
+    )
+    .await
+    .unwrap_err();
+    assert!(!refused.dispatched);
     assert!(
-        !restore(
-            &mut s,
-            &target,
-            &tools,
-            &archive,
-            "ds_rollback",
-            &stop,
-            &|| false
-        )
-        .await
-        .unwrap_err()
-        .dispatched
+        refused.message.contains("authority changed"),
+        "{}",
+        refused.message
     );
+    assert_eq!(
+        verify(&mut s, &target, &archive).await.unwrap().kind,
+        "empty"
+    );
+    // A stop that reaches the commit step, as at exit, is reported as a stop.
+    let exiting = AtomicBool::new(false);
+    let refused = restore(
+        &mut s,
+        &target,
+        &tools,
+        &archive,
+        "ds_exit",
+        &exiting,
+        &|| {
+            exiting.store(true, Ordering::Release);
+            false
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(!refused.dispatched);
+    assert_eq!(refused.message, "The restore was stopped before COMMIT.");
     assert_eq!(
         verify(&mut s, &target, &archive).await.unwrap().kind,
         "empty"

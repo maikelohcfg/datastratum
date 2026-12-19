@@ -57,6 +57,9 @@ pub(crate) struct Backups {
     /// them, so that record and its recovery at the next start stay as they are. The
     /// record is written under this lock, and an exit takes it before it stops a job.
     committing: Arc<Mutex<HashSet<Uuid>>>,
+    /// The window that started each running backup or restore. Closing and quitting ask
+    /// about them.
+    windows: Arc<Mutex<HashMap<Uuid, String>>>,
     /// The latest progress of each running utility, shown instead of its start message.
     progress: Arc<Mutex<HashMap<Uuid, String>>>,
     workers: Arc<tokio::sync::Semaphore>,
@@ -110,10 +113,33 @@ impl Backups {
             instance: Uuid::new_v4(),
             running: Default::default(),
             committing: Default::default(),
+            windows: Default::default(),
             progress: Default::default(),
             workers: Arc::new(tokio::sync::Semaphore::new(2)),
             inspections: Arc::new(tokio::sync::Semaphore::new(3)),
         }
+    }
+    /// Tests: a running job started in `window`, until the returned entries drop.
+    #[cfg(test)]
+    pub(crate) fn running_in(&self, window: &str) -> impl Drop + use<> {
+        let id = Uuid::new_v4();
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(id, Arc::default());
+        }
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.insert(id, window.to_owned());
+        }
+        worker::Entries {
+            backups: self.clone(),
+            id,
+        }
+    }
+    /// The window of each running backup and restore, one entry per job.
+    pub(crate) fn running_owners(&self) -> Vec<String> {
+        self.windows
+            .lock()
+            .map(|windows| windows.values().cloned().collect())
+            .unwrap_or_default()
     }
     /// At exit, stop every running backup, and every restore that has not recorded that
     /// COMMIT may be sent, as **Stop** does: cancel on the server, then end the utility.
@@ -393,7 +419,17 @@ pub(crate) async fn backup_start(
     if let Some(reason) = actual.scale.beyond_design() {
         return Err(reason);
     }
-    worker::launch(app.inner(), &source.profiles, &w.jobs, id, r, lease).await
+    let window = w.workspace().owner().to_owned();
+    worker::launch(
+        app.inner(),
+        &source.profiles,
+        &w.jobs,
+        &window,
+        id,
+        r,
+        lease,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -510,7 +546,17 @@ pub(crate) async fn backup_restore(
     {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), profiles.inner(), &w.jobs, id, r, lease).await
+    let window = w.workspace().owner().to_owned();
+    worker::launch(
+        app.inner(),
+        profiles.inner(),
+        &w.jobs,
+        &window,
+        id,
+        r,
+        lease,
+    )
+    .await
 }
 #[tauri::command]
 pub(crate) async fn backup_status(app: State<'_, Backups>, id: String) -> Result<BackupStatus> {

@@ -911,7 +911,7 @@ fn main() {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
-                } if app.state::<Workspaces>().is_last_window(label)
+                } if workbench_windows::changes::last_window(app, label)
                     && app.state::<schedules::Schedules>().closing_request() =>
                 {
                     api.prevent_close();
