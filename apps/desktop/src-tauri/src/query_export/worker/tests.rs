@@ -234,7 +234,13 @@ async fn a_long_silence_is_reported_and_does_not_stop_the_export() {
     run.record_written(1, 10);
     let (signal, mut cancelled) = tokio::sync::watch::channel(false);
     let after = Duration::from_millis(300);
-    let monitor = tokio::spawn(super::monitor_within(Arc::clone(&run), signal, after));
+    let (finish, finished) = tokio::sync::oneshot::channel();
+    let monitor = tokio::spawn(super::monitor_within(
+        Arc::clone(&run),
+        signal,
+        after,
+        finished,
+    ));
     let message = || store.get(id).unwrap().unwrap().message;
     let mut first = None;
     for _ in 0..50 {
@@ -268,5 +274,25 @@ async fn a_long_silence_is_reported_and_does_not_stop_the_export() {
         }
     }
     assert!(cleared, "{:?}", store.get(id).unwrap().unwrap().message);
-    monitor.abort();
+    // Silent again, then the writer finishes: the monitor ends and clears its
+    // notice while the job still streams, before the file is sealed.
+    let mut again = false;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if message().is_some() {
+            again = true;
+            break;
+        }
+    }
+    assert!(again, "a second idle notice");
+    finish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), monitor)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let job = store.get(id).unwrap().unwrap();
+    assert_eq!(job.phase, ExportPhase::Streaming);
+    assert_eq!(job.message, None);
+    assert!(!*cancelled.borrow());
 }

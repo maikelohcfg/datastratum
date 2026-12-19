@@ -25,7 +25,8 @@ export function useImportJob(
     [pending, setPending] = useState(false);
   const [listed, setListed] = useState(false),
     [listing, setListing] = useState(false),
-    [checking, setChecking] = useState(false);
+    [checking, setChecking] = useState(false),
+    [verifying, setVerifying] = useState(false);
   const mounted = useRef(true),
     generation = useRef(0),
     listGeneration = useRef(0),
@@ -183,8 +184,13 @@ export function useImportJob(
     void action(job.id, () => importApi.cancel(owner, job.id));
   }
   async function verify(token: string | null) {
-    if (!job || !heldImport(job.phase)) return;
-    await action(job.id, () => importApi.verify(owner, job.id, token));
+    if (!job || !heldImport(job.phase) || working.current) return;
+    setVerifying(true);
+    try {
+      await action(job.id, () => importApi.verify(owner, job.id, token));
+    } finally {
+      if (mounted.current) setVerifying(false);
+    }
   }
   function reset() {
     if (working.current || !job || liveImport(job.phase) || heldImport(job.phase)) return;
@@ -213,6 +219,7 @@ export function useImportJob(
     append,
     cancel,
     verify,
+    verifying,
     reset,
     inspect,
     list,

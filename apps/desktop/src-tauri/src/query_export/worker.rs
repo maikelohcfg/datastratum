@@ -101,14 +101,23 @@ fn span(time: Duration) -> String {
     }
 }
 
-async fn monitor(run: Arc<Run>, cancelled: watch::Sender<bool>) -> Result<(), String> {
-    monitor_within(run, cancelled, IDLE_NOTICE).await
+async fn monitor(
+    run: Arc<Run>,
+    cancelled: watch::Sender<bool>,
+    finished: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), String> {
+    monitor_within(run, cancelled, IDLE_NOTICE, finished).await
 }
 
+/// Report progress until `finished` fires or a stop is requested. Once the
+/// writer has finished, the monitor clears its idle notice before it returns,
+/// so a stale "No rows written" does not show while the file is sealed. It
+/// stops between checks, never during one, so no write of its own follows.
 async fn monitor_within(
     run: Arc<Run>,
     cancelled: watch::Sender<bool>,
     notice_after: Duration,
+    mut finished: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let mut previous = None;
     let mut changed = std::time::Instant::now();
@@ -162,7 +171,19 @@ async fn monitor_within(
                 return Ok(());
             }
         }
-        tokio::time::sleep(Duration::from_millis(125)).await;
+        tokio::select! {
+            biased;
+            _ = &mut finished => {
+                if shown.is_some() {
+                    let owner = Arc::clone(&run);
+                    tokio::task::spawn_blocking(move || owner.idle(None))
+                        .await
+                        .map_err(|_| "The export progress check stopped.")??;
+                }
+                return Ok(());
+            }
+            () = tokio::time::sleep(Duration::from_millis(125)) => {}
+        }
     }
 }
 
@@ -236,7 +257,8 @@ pub(super) async fn write(
     let owner = Arc::clone(run);
     let encoder = tokio::task::spawn_blocking(move || encode(&owner, file, format, chunks));
     let (signal, cancelled) = watch::channel(false);
-    let check = tokio::spawn(monitor(Arc::clone(run), signal));
+    let (finish, finished) = tokio::sync::oneshot::channel();
+    let check = tokio::spawn(monitor(Arc::clone(run), signal, finished));
     let sink = sink(id, send, cancelled);
     let dispatch = matches!(&capture, Capture::Run(_));
     // Wait for the original database command even if the file writer fails or
@@ -249,8 +271,14 @@ pub(super) async fn write(
         .await
         .map_err(|_| "The file writer stopped unexpectedly.".to_owned())
         .and_then(|written| written);
-    check.abort();
-    let monitor_error = check.await.ok().and_then(Result::err);
+    // The rows are written. Let the monitor end between checks and clear its
+    // idle notice; aborting it could leave a write of its own still running.
+    let _ = finish.send(());
+    let monitor_error = check
+        .await
+        .map_err(|_| "The export progress check stopped.".to_owned())
+        .and_then(|checked| checked)
+        .err();
     let expected = match outcome {
         // Engine adapters report this sentinel only after the database has settled.
         Err(error) if error == OUTPUT_CLOSED && written.is_err() => None,

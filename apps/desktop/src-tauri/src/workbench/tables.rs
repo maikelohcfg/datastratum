@@ -331,9 +331,14 @@ impl TableHandles {
         result
     }
 
-    pub(super) async fn close_all(&self, catalog: Option<Uuid>) -> Result<(), String> {
-        let mut closing = JoinSet::new();
-        {
+    /// Close every Data tab (of one catalog session, or all). The tabs are marked closing
+    /// and their running requests are told to stop before this returns, without a runtime;
+    /// the returned future waits for each tab to finish closing.
+    pub(super) fn close_all(
+        &self,
+        catalog: Option<Uuid>,
+    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let closing: Vec<_> = {
             let mut registry = self.registry();
             if registry
                 .pending
@@ -347,26 +352,33 @@ impl TableHandles {
                 .copied()
                 .filter(|(owner, _)| catalog.is_none_or(|id| id == *owner))
                 .collect();
-            for key in keys {
-                if let Some(tab) = registry.begin_close(key) {
-                    closing.spawn(async move { (key, tab.service.close().await) });
-                }
+            keys.into_iter()
+                .filter_map(|key| Some((key, registry.begin_close(key)?)))
+                .collect()
+        };
+        let tables = self.clone();
+        async move {
+            let mut running = JoinSet::new();
+            for (key, tab) in closing {
+                running.spawn(async move { (key, tab.service.close().await) });
             }
+            let mut failed = 0;
+            while let Some(result) = running.join_next().await {
+                let clean = match result {
+                    Ok((key, result)) => {
+                        matches!(tables.registry().settle_close(key, result), Ok(None))
+                    }
+                    Err(_) => false,
+                };
+                failed += usize::from(!clean);
+            }
+            if failed != 0 {
+                return Err(format!(
+                    "Could not confirm shutdown and activity recording for {failed} Data tab(s)."
+                ));
+            }
+            Ok(())
         }
-        let mut failed = 0;
-        while let Some(result) = closing.join_next().await {
-            let clean = match result {
-                Ok((key, result)) => matches!(self.registry().settle_close(key, result), Ok(None)),
-                Err(_) => false,
-            };
-            failed += usize::from(!clean);
-        }
-        if failed != 0 {
-            return Err(format!(
-                "Could not confirm shutdown and activity recording for {failed} Data tab(s)."
-            ));
-        }
-        Ok(())
     }
 }
 

@@ -42,9 +42,16 @@ fn each(
     file: &FileGrant,
     format: ExportFormat,
     directory: &Path,
+    stopped: &dyn Fn() -> bool,
     mut header: impl FnMut(&[SourceField]) -> Decoded<()>,
     mut row: impl FnMut(usize, Vec<Cell>) -> Decoded<()>,
 ) -> Decoded<usize> {
+    let mut row = |index, cells| {
+        if stopped() {
+            return Err(DecodeProblem::new(crate::import_file::STOPPED));
+        }
+        row(index, cells)
+    };
     if format == ExportFormat::Parquet {
         let bytes = file.read().map_err(|e| DecodeProblem::new(&e))?;
         let input = datastratum_import::decode_parquet(file.path(), directory, &bytes);
@@ -68,13 +75,20 @@ fn each(
     Ok(rows)
 }
 
-/// The fields and row count of a newly selected file.
-pub(super) fn scan(file: &FileGrant, format: ExportFormat, directory: &Path) -> Decoded<Scan> {
+/// The fields and row count of a newly selected file, unless `stopped` turns
+/// true first.
+pub(super) fn scan(
+    file: &FileGrant,
+    format: ExportFormat,
+    directory: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Decoded<Scan> {
     let mut fields = Vec::new();
     let rows = each(
         file,
         format,
         directory,
+        stopped,
         |f| {
             fields = f.to_vec();
             Ok(())
@@ -87,19 +101,22 @@ pub(super) fn scan(file: &FileGrant, format: ExportFormat, directory: &Path) -> 
     })
 }
 
-/// Check every row of the file against the target through `mapping`.
+/// Check every row of the file against the target through `mapping`, unless
+/// `stopped` turns true first.
 pub(super) fn review(
     file: &FileGrant,
     format: ExportFormat,
     directory: &Path,
     target: &Target,
     mapping: &[Option<i16>],
+    stopped: &dyn Fn() -> bool,
 ) -> Decoded<Review> {
     let reviewer = RefCell::new(None);
     let rows = each(
         file,
         format,
         directory,
+        stopped,
         |fields| {
             *reviewer.borrow_mut() = Some(target.plan(fields, format, mapping)?.review());
             Ok(())
@@ -165,10 +182,12 @@ pub(super) async fn rows(
     tokio::task::spawn_blocking(move || {
         let mut planned = Some(planned);
         let current = RefCell::new(None::<Plan>);
+        // Dropping the receiver stops this reader.
         let result = each(
             &file,
             format,
             &directory,
+            &|| false,
             |fields| {
                 let plan = target.plan(fields, format, &mapping)?;
                 *current.borrow_mut() = Some(plan.clone());
@@ -184,9 +203,16 @@ pub(super) async fn rows(
                     .expect("the header precedes rows")
                     .map(index, &cells)?;
                 let stopped = || DecodeProblem::new("The import stopped reading the source.");
-                let permit = runtime
-                    .block_on(budget.clone().acquire_many_owned(row_kib(&canonical)))
-                    .map_err(|_| stopped())?;
+                // Take the budget without entering the runtime while it lasts,
+                // which is almost always; wait for it only when it is used up.
+                let kib = row_kib(&canonical);
+                let permit = match budget.clone().try_acquire_many_owned(kib) {
+                    Ok(permit) => permit,
+                    Err(tokio::sync::TryAcquireError::Closed) => return Err(stopped()),
+                    Err(tokio::sync::TryAcquireError::NoPermits) => runtime
+                        .block_on(budget.clone().acquire_many_owned(kib))
+                        .map_err(|_| stopped())?,
+                };
                 send.blocking_send((SourceRow::Row(canonical), Some(permit)))
                     .map_err(|_| stopped())
             },

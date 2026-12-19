@@ -282,6 +282,16 @@ pub(crate) async fn workbench_window_close<R: Runtime>(
         .map_err(|_| "The workbench window could not be closed.".into())
 }
 
+/// A window's page was replaced: reloaded, or reloaded after its web content process
+/// ended. The old page's cleanup never ran, so stop the Data tab reads it started, as
+/// closing their tabs would. A first load has no tabs and changes nothing.
+pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    let Some(workspaces) = app.try_state::<Workspaces>() else {
+        return;
+    };
+    tauri::async_runtime::spawn(workspaces.release_window_tables(label));
+}
+
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if !app.state::<Workspaces>().revoke_window(label) {
         return;
