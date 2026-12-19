@@ -514,7 +514,7 @@ impl SqlServer {
                 }
             }
         };
-        sink.after_batch(export_transaction(session.transaction()));
+        sink.after_statement(export_transaction(session.transaction()));
         self.finish(id, owner, sequence, run, result)?;
         Ok(())
     }
@@ -1144,7 +1144,7 @@ mod export_transaction_tests {
         let sink = sink(Arc::clone(&seen));
         sink.dispatching(before_batch(before));
         tauri::async_runtime::block_on(sink.send(QueryExportChunk::Columns(Vec::new()))).unwrap();
-        sink.after_batch(export_transaction(after));
+        sink.after_statement(export_transaction(after));
         *seen.lock().unwrap().last().unwrap()
     }
 

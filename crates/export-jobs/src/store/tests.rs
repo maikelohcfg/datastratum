@@ -178,3 +178,34 @@ fn a_reported_transaction_is_kept_through_published_and_failed() {
     run.abort("Cancellation requested.".into()).unwrap();
     assert_eq!(transaction(unsent), Some(ExportTransaction::Unknown));
 }
+
+/// A reading after the statement reaches the record before publication: idle
+/// before and open after is published as open; idle before and no reading after
+/// as unknown.
+#[test]
+fn the_reading_after_the_statement_is_the_one_published() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join("state")).unwrap();
+    for (name, after) in [
+        ("left-open.csv", ExportTransaction::Open),
+        ("unread.csv", ExportTransaction::Unknown),
+    ] {
+        let (id, run) = run_export_job(&store, root.path(), name);
+        let mut file = run.start_file(Uuid::new_v4()).unwrap();
+        run.record_transaction(ExportTransaction::Idle);
+        run.progress(0, 0).unwrap();
+        assert_eq!(
+            store.get(id).unwrap().unwrap().transaction,
+            Some(ExportTransaction::Idle)
+        );
+        file.write_all(b"id\n1\n").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        run.record_transaction(after);
+        let prepared = run.prepare(1, 5).unwrap();
+        run.publish(prepared).unwrap();
+        let job = store.get(id).unwrap().unwrap();
+        assert_eq!(job.phase, Phase::Published);
+        assert_eq!(job.transaction, Some(after), "{name}");
+    }
+}

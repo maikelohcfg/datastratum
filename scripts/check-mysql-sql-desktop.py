@@ -40,7 +40,16 @@ def exercise(binary, fixture, forwarding):
     fixture._admin(
         f"USE {DATABASE};\nDELIMITER //\nCREATE PROCEDURE editor_slow_write() SQL SECURITY DEFINER "
         "BEGIN DO SLEEP(16); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
-        f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account}"
+        # Review F1: procedures that return rows and leave a transaction open.
+        "CREATE PROCEDURE editor_open_rows() SQL SECURITY DEFINER "
+        "BEGIN START TRANSACTION; UPDATE editor_ledger SET amount=amount WHERE id=1; "
+        "SELECT id, amount FROM editor_ledger ORDER BY id; END//\n"
+        "CREATE PROCEDURE editor_autocommit_rows() SQL SECURITY DEFINER "
+        "BEGIN SET autocommit=0; UPDATE editor_ledger SET amount=amount WHERE id=1; "
+        "SELECT id, amount FROM editor_ledger ORDER BY id; END//\n"
+        f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_open_rows TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_autocommit_rows TO {account}"
     )
     common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
     env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}

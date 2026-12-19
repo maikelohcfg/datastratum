@@ -364,6 +364,9 @@ impl Tab {
                     done = &mut execute => done,
                 };
                 exported = result;
+                // A CALL can open a transaction and leave it open: the state the
+                // reply reports after it counts too. Publication waits for this run.
+                sink.after_statement(after_transaction(outcome.state.as_ref()));
                 outcome
             } else {
                 runtime
@@ -594,5 +597,16 @@ fn export_transaction(snapshot: &MysqlEditorSnapshot) -> datastratum_core::Expor
         }
         (Some(true), EditorTransaction::Idle) => Export::Idle,
         _ => Export::Unknown,
+    }
+}
+
+/// The session's transaction state as the exported statement's reply left it:
+/// unknown when the editor could not read it.
+fn after_transaction(state: Option<&SessionState>) -> datastratum_core::ExportTransaction {
+    use datastratum_core::ExportTransaction as Export;
+    match state {
+        None => Export::Unknown,
+        Some(state) if state.in_transaction || !state.autocommit => Export::Open,
+        Some(_) => Export::Idle,
     }
 }

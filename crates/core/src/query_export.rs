@@ -167,16 +167,33 @@ impl QueryExportSink {
         self.set_transaction(state);
     }
 
-    /// For an engine that sends the run as one batch: the session's state once the
-    /// batch has ended. It replaces only an unknown state at dispatch.
-    pub fn after_batch(&self, state: crate::ExportTransaction) {
-        let current = *self
-            .transaction
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if matches!(current, None | Some(crate::ExportTransaction::Unknown)) {
-            self.set_transaction(state);
+    /// The session's state once the exported statement or batch has ended, for a
+    /// statement that can open a transaction and leave it open (a MySQL `CALL`, a SQL
+    /// Server batch). A transaction open after it overrides the state read before;
+    /// a reading that failed turns `idle` into `unknown`; `idle` after it replaces
+    /// only an unknown state. `open` is never replaced.
+    pub fn after_statement(&self, after: crate::ExportTransaction) {
+        use crate::ExportTransaction::{Idle, Open, Unknown};
+        let next = {
+            let mut state = self
+                .transaction
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let next = match (*state, after) {
+                (Some(Open), _) => None,
+                (_, Open) => Some(Open),
+                (Some(Idle), Unknown) | (None, Unknown) => Some(Unknown),
+                (None | Some(Unknown), Idle) => Some(Idle),
+                _ => None,
+            };
+            if next.is_some() {
+                *state = next;
+            }
+            next
+        };
+        if let (Some(state), Some(report)) = (next, self.transaction.report.get()) {
+            report(state);
         }
     }
 
@@ -262,10 +279,48 @@ mod transaction_tests {
         sink.blocking_send(QueryExportChunk::Columns(Vec::new()))
             .unwrap();
         sink.dispatching(ExportTransaction::Open);
-        sink.after_batch(ExportTransaction::Idle);
+        sink.after_statement(ExportTransaction::Idle);
         assert_eq!(
             *seen.lock().unwrap(),
             [ExportTransaction::Idle, ExportTransaction::Open]
         );
+    }
+
+    /// The state read after the statement, from each state read before it.
+    #[test]
+    fn the_state_after_the_statement_only_moves_towards_open() {
+        use ExportTransaction::{Idle, Open, Unknown};
+        let recorded = |before: Option<ExportTransaction>, after| {
+            let seen = Arc::new(Mutex::new(None));
+            let last = Arc::clone(&seen);
+            let sink = QueryExportSink::new(
+                "run".into(),
+                |_| Box::pin(async { Ok(()) }),
+                |_| Ok(()),
+                || false,
+                || false,
+                || Box::pin(std::future::pending()),
+            )
+            .on_transaction(move |state| *last.lock().unwrap() = Some(state));
+            if let Some(before) = before {
+                sink.dispatching(before);
+            }
+            sink.blocking_send(QueryExportChunk::Columns(Vec::new()))
+                .unwrap();
+            sink.after_statement(after);
+            *seen.lock().unwrap()
+        };
+        // Idle before, then a transaction the statement left open (a MySQL CALL).
+        assert_eq!(recorded(Some(Idle), Open), Some(Open));
+        // Idle before, then no reading after it.
+        assert_eq!(recorded(Some(Idle), Unknown), Some(Unknown));
+        assert_eq!(recorded(Some(Idle), Idle), Some(Idle));
+        assert_eq!(recorded(Some(Unknown), Idle), Some(Idle));
+        assert_eq!(recorded(Some(Unknown), Unknown), Some(Unknown));
+        assert_eq!(recorded(Some(Unknown), Open), Some(Open));
+        for after in [Idle, Unknown, Open] {
+            assert_eq!(recorded(Some(Open), after), Some(Open));
+        }
+        assert_eq!(recorded(None, Idle), Some(Idle));
     }
 }

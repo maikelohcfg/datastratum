@@ -448,6 +448,33 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     let analyze = first.all("ANALYZE TABLE editor_ledger");
     let (run, committed) = mark(&first.last, "SELECT 4");
     first.last = run;
+    // Review F1: one exported CALL that leaves its own transaction open.
+    let tab_transaction = |editor: &Editor| {
+        editor.call("mysql_editor_status", json!({})).unwrap()["transaction"].clone()
+    };
+    let (run, procedure_txn) = mark(&first.last, "CALL editor_open_rows()");
+    first.last = run;
+    let tab_after_txn = tab_transaction(&first);
+    first.all("ROLLBACK");
+    let (run, procedure_autocommit) = mark(&first.last, "CALL editor_autocommit_rows()");
+    first.last = run;
+    let tab_after_autocommit = tab_transaction(&first);
+    first.all("ROLLBACK");
+    first.all("SET autocommit=1");
+    // XA START before an export.
+    let xa_start = first.all("XA START 'ds_export_mark'");
+    let tab_after_xa = (
+        xa_start["transaction"].clone(),
+        xa_start["autocommit"].clone(),
+    );
+    let (run, xa) = mark(&first.last, "SELECT 6");
+    first.last = run;
+    first.all("XA END 'ds_export_mark'");
+    first.all("XA ROLLBACK 'ds_export_mark'");
+    println!(
+        "{family} export marks (F1): CALL that starts a transaction {procedure_txn:?} (tab then {tab_after_txn}), \
+         CALL that sets autocommit=0 {procedure_autocommit:?} (tab then {tab_after_autocommit}), after XA START {xa:?} (tab after XA START {tab_after_xa:?})"
+    );
     println!(
         "{family} export marks: autocommit {idle:?}, after START TRANSACTION {explicit:?}, with autocommit off {implicit:?}, \
          after START TRANSACTION then ANALYZE TABLE ({}, transaction {}) {committed:?}",
@@ -459,6 +486,16 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(implicit, Some(ExportTransaction::Open));
     assert_eq!(analyze["batch"]["statements"][0]["state"], "completed");
     assert_eq!(committed, Some(ExportTransaction::Idle));
+    assert_eq!(procedure_txn, Some(ExportTransaction::Open));
+    assert_eq!(procedure_autocommit, Some(ExportTransaction::Open));
+    // MariaDB's reply to XA START sets the in-transaction status; MySQL 8.4's does
+    // not, so the tab shows no transaction and the export is recorded outside one.
+    let expected_xa = if family == "mariadb" {
+        ExportTransaction::Open
+    } else {
+        ExportTransaction::Idle
+    };
+    assert_eq!(xa, Some(expected_xa));
     assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");
