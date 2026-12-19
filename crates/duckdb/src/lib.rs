@@ -12,6 +12,7 @@ mod ffi;
 mod live_diagram;
 pub mod movement;
 mod preview;
+pub mod resources;
 mod source;
 
 pub use datastratum_core::{Column, DuckdbSourceKind as SourceKind, Value};
@@ -92,7 +93,7 @@ impl Selection {
                 None
             }
         };
-        let engine = Engine::open_mode(data_source, writable || data_source.is_none())?
+        let engine = Engine::open_source(data_source, writable || data_source.is_none())?
             .with_file_lease(lease);
         let context = engine.timed(|| {
             if self.kind == SourceKind::Parquet {

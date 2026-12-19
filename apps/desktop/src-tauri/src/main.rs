@@ -350,6 +350,7 @@ fn main() {
             } else {
                 directory
             };
+            workbench::duckdb_sources::configure_resources(&directory);
             app.manage(portable_workspace::PortableWorkspace::new(
                 directory.clone(),
             ));

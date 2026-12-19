@@ -21,10 +21,22 @@ pub struct Page {
     pub key_columns: Vec<i16>,
     pub rows: Vec<Vec<Value>>,
     pub has_next: bool,
+    /// Rows exist before this page in the page order.
+    pub has_previous: bool,
     pub limited: bool,
     pub can_write: bool,
     pub definition: Option<String>,
+    /// The order ends in a unique key or row identifier: `first` and `last` continue it.
+    pub keyset: bool,
+    pub first: Option<Vec<Value>>,
+    pub last: Option<Vec<Value>>,
 }
+
+/// The inner page query's name for DuckDB's row identifier.
+const ROWID_ALIAS: &str = "datastratum rowid";
+
+/// The native type of an error for a key value no row of the current filter has.
+pub const KEY_NOT_FOUND: &str = "DATASTRATUM_KEY_NOT_FOUND";
 
 impl Session {
     pub fn open_data(&self, table: Option<&Table>) -> Result<Data> {
@@ -60,6 +72,150 @@ impl Session {
     }
 }
 
+/// Where a page starts. Boundaries are the order values of a row from an earlier
+/// page of the same query and order, as DuckDB text. They are bound back with each
+/// column's own type, so DuckDB performs every comparison.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Window {
+    /// Skip this many rows in the page order. Deep offsets are slow but allowed.
+    Offset(u64),
+    /// Rows strictly after the boundary.
+    After(Vec<Value>),
+    /// Rows at or after the boundary: the same page again.
+    From(Vec<Value>),
+    /// Rows strictly before the boundary, read backwards from it.
+    Before(Vec<Value>),
+    /// The final rows, read backwards from the end without a count.
+    Last,
+    /// The row with this primary key value, or with no custom sort the first row at or after it.
+    Key(Vec<Value>),
+}
+
+/// One column of the page order, ready for a keyset predicate.
+struct OrderPart {
+    expr: String,
+    /// The same value in the outer query, which sees only the inner query's columns.
+    outer: String,
+    cast: String,
+    descending: bool,
+    nulls_first: bool,
+    nullable: bool,
+}
+
+impl OrderPart {
+    fn clause(&self, reverse: bool) -> String {
+        self.clause_on(&self.expr, reverse)
+    }
+    fn clause_on(&self, expr: &str, reverse: bool) -> String {
+        let descending = self.descending != reverse;
+        let nulls_first = self.nulls_first != reverse;
+        format!(
+            "{} {} NULLS {}",
+            expr,
+            if descending { "DESC" } else { "ASC" },
+            if nulls_first { "FIRST" } else { "LAST" }
+        )
+    }
+}
+
+/// A predicate selecting rows after (or, with `inclusive`, at or after) a boundary in
+/// the given direction. Missing values follow the order's NULLS placement.
+fn keyset(
+    parts: &[OrderPart],
+    boundary: &[Value],
+    reverse: bool,
+    inclusive: bool,
+    bindings: &mut Vec<Value>,
+) -> Result<String> {
+    if parts.len() != boundary.len() || boundary.iter().any(|v| matches!(v, Value::NativeBinary(_)))
+    {
+        return Err(Kind::Stale.into());
+    }
+    let mut terms: Vec<String> = Vec::new();
+    let mut prefix: Vec<String> = Vec::new();
+    let mut prefix_bindings: Vec<Value> = Vec::new();
+    let mut term_bindings: Vec<Vec<Value>> = Vec::new();
+    for (part, value) in parts.iter().zip(boundary) {
+        let descending = part.descending != reverse;
+        let nulls_first = part.nulls_first != reverse;
+        let bound = format!("CAST(? AS {})", part.cast);
+        let after = if matches!(value, Value::Null) {
+            // Nothing follows a missing value placed last; every value follows one placed first.
+            nulls_first.then(|| (format!("{} IS NOT NULL", part.expr), Vec::new()))
+        } else {
+            let op = if descending { "<" } else { ">" };
+            let mut sql = format!("{} {op} {bound}", part.expr);
+            if !nulls_first && part.nullable {
+                sql = format!("({sql} OR {} IS NULL)", part.expr);
+            }
+            Some((sql, vec![value.clone()]))
+        };
+        if let Some((sql, values)) = after {
+            let mut all = prefix.clone();
+            all.push(sql);
+            terms.push(all.join(" AND "));
+            let mut b = prefix_bindings.clone();
+            b.extend(values);
+            term_bindings.push(b);
+        }
+        if matches!(value, Value::Null) {
+            prefix.push(format!("{} IS NULL", part.expr));
+        } else {
+            prefix.push(format!("{} = {bound}", part.expr));
+            prefix_bindings.push(value.clone());
+        }
+    }
+    if inclusive {
+        terms.push(prefix.join(" AND "));
+        term_bindings.push(prefix_bindings);
+    }
+    if terms.is_empty() {
+        return Ok("false".into());
+    }
+    // A plain bound on a leading NOT NULL column lets DuckDB skip row groups by their statistics.
+    let mut hint = String::new();
+    if let (Some(first), Some(value)) = (parts.first(), boundary.first())
+        && !first.nullable
+        && !matches!(value, Value::Null)
+    {
+        let op = if first.descending != reverse {
+            "<="
+        } else {
+            ">="
+        };
+        hint = format!("{} {op} CAST(? AS {}) AND ", first.expr, first.cast);
+        bindings.push(value.clone());
+    }
+    for b in term_bindings {
+        bindings.extend(b);
+    }
+    Ok(format!(
+        "{hint}({})",
+        terms
+            .iter()
+            .map(|t| format!("({t})"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    ))
+}
+
+/// The resolved shape of one page read.
+struct Plan<'a> {
+    relation_from: String,
+    table: Option<&'a Table>,
+    columns: Vec<Column>,
+    column_options: Vec<String>,
+    fields: Vec<TableColumnInfo>,
+    keys: Vec<i16>,
+    can_write: bool,
+    limited: bool,
+    filter: String,
+    filter_bindings: Vec<Value>,
+    order: Vec<OrderPart>,
+    /// The order ends in a unique key (primary key or rowid), so boundaries are exact.
+    keyset: bool,
+}
+
 impl Data {
     pub fn read(&self, query: &TableQuery, offset: usize) -> Result<Page> {
         self.read_projected(query, offset, None)
@@ -70,157 +226,465 @@ impl Data {
         offset: usize,
         selection: Option<&[String]>,
     ) -> Result<Page> {
-        self.read_window(query, offset, selection, usize::from(query.limit), false)
+        self.read_page(
+            query,
+            &Window::Offset(offset as u64),
+            selection,
+            &AtomicBool::new(false),
+        )
     }
 
-    pub fn read_window(
+    fn plan<'a>(
+        &'a self,
+        engine: &Engine,
+        query: &TableQuery,
+        selection: Option<&[String]>,
+    ) -> Result<Plan<'a>> {
+        let relation = self.session.resolve_relation_bounded(
+            engine,
+            self.table.as_ref(),
+            preview::DATA_CATALOG_COLUMNS,
+        )?;
+        let keys = relation
+            .table
+            .map(|t| primary_key(engine, t, &relation.columns))
+            .transpose()?
+            .unwrap_or_default();
+        let column_options = relation
+            .columns
+            .iter()
+            .map(|column| column.name.clone())
+            .collect::<Vec<_>>();
+        let shadows_rowid = relation
+            .columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case("rowid"));
+        let (columns, keys) = project_columns(relation.columns, keys, selection)?;
+        let projected = columns.len() < column_options.len();
+        let can_write = self.writable_grid
+            && !relation.limited
+            && !projected
+            && !keys.is_empty()
+            && columns
+                .iter()
+                .all(|column| cast_type(&column.native_type).is_some());
+        let native_columns = relation.table.filter(|_| can_write).map(|table| {
+            let sql = format!("SELECT column_name::VARCHAR, is_nullable::VARCHAR, (column_default IS NOT NULL)::VARCHAR
+                FROM system.main.duckdb_columns() WHERE database_oid={} AND schema_oid={} AND table_oid={} AND NOT internal
+                ORDER BY column_index LIMIT {}",table.database_id,table.schema_id,table.id, COLUMN_LIMIT + 1);
+            let (rows, limited) = engine.strings(&sql, 3, COLUMN_LIMIT, 128 * 1024)?;
+            if limited || rows.len() != columns.len() || rows.iter().zip(&columns).any(|(row, column)| row[0].as_deref() != Some(column.name.as_str())) {
+                return Err(Kind::Stale.into());
+            }
+            Ok::<_, crate::Error>(rows)
+        }).transpose()?.unwrap_or_default();
+        let fields = columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| TableColumnInfo {
+                number: i as i16,
+                name: col.name.clone(),
+                native_type: col.native_type.clone(),
+                comparable: cast_type(&col.native_type).is_some(),
+                nullable: !keys.contains(&(i as i16))
+                    && native_columns
+                        .get(i)
+                        .is_none_or(|col| col[1].as_deref() != Some("false")),
+                has_default: !keys.contains(&(i as i16))
+                    && native_columns
+                        .get(i)
+                        .is_some_and(|col| col[2].as_deref() == Some("true")),
+                generated: false,
+                identity: keys.contains(&(i as i16)),
+                insertable: can_write,
+                updatable: can_write && !keys.contains(&(i as i16)),
+                enum_options: None,
+            })
+            .collect::<Vec<_>>();
+        let (filter, filter_bindings) = filter_clause(&columns, query)?;
+        let filter = filter
+            .strip_prefix(" WHERE ")
+            .unwrap_or_default()
+            .to_owned();
+        let mut seen = HashSet::new();
+        let mut order = Vec::new();
+        let part = |i: i16, descending: bool, nulls_first: bool| -> Result<OrderPart> {
+            let field = get(&columns, i)?;
+            let cast = cast_type(&field.native_type).ok_or(Kind::Invalid)?;
+            Ok(OrderPart {
+                expr: identifier(&field.name),
+                outer: identifier(&field.name),
+                cast: cast.to_owned(),
+                descending,
+                nulls_first,
+                nullable: fields[i as usize].nullable,
+            })
+        };
+        for sort in &query.order {
+            if !seen.insert(sort.column) {
+                return Err(Kind::Invalid.into());
+            }
+            order.push(part(sort.column, sort.descending, sort.nulls_first)?);
+        }
+        // A primary key gives a unique suffix. Tables without one use the native row
+        // identifier when visible; other relations sort every stored value and page by offset.
+        let keys_comparable = keys
+            .iter()
+            .all(|&i| get(&columns, i).is_ok_and(|c| cast_type(&c.native_type).is_some()));
+        let keyset = if !keys.is_empty() && keys_comparable {
+            for &i in &keys {
+                if seen.insert(i) {
+                    order.push(part(i, false, false)?);
+                }
+            }
+            true
+        } else if relation.table.is_some()
+            && !shadows_rowid
+            && !relation.limited
+            && !columns.iter().any(|c| c.name == ROWID_ALIAS)
+        {
+            order.push(OrderPart {
+                expr: "rowid".into(),
+                outer: identifier(ROWID_ALIAS),
+                cast: "BIGINT".into(),
+                descending: false,
+                nulls_first: false,
+                nullable: false,
+            });
+            true
+        } else {
+            for &i in &keys {
+                if seen.insert(i) {
+                    order.push(part(i, false, false)?);
+                }
+            }
+            if !order.is_empty() || relation.table.is_some() {
+                for field in fields.iter().filter(|c| c.comparable) {
+                    if seen.insert(field.number) {
+                        order.push(part(field.number, false, false)?);
+                    }
+                }
+            }
+            false
+        };
+        Ok(Plan {
+            relation_from: relation.from,
+            table: relation.table,
+            columns,
+            column_options,
+            fields,
+            keys,
+            can_write,
+            limited: relation.limited,
+            filter,
+            filter_bindings,
+            order,
+            keyset,
+        })
+    }
+
+    /// Reads one page. No deadline applies: setting `cancel` interrupts DuckDB.
+    pub fn read_page(
         &self,
         query: &TableQuery,
-        offset: usize,
+        window: &Window,
         selection: Option<&[String]>,
-        remaining: usize,
-        keyed_seek: bool,
+        cancel: &AtomicBool,
     ) -> Result<Page> {
-        if !(1..=1000).contains(&query.limit)
-            || query.filters.len() > 8
-            || query.order.len() > 8
-            || offset > 500_000
-            || remaining == 0
-            || remaining > usize::from(query.limit)
-        {
+        if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
             return Err(Kind::Limit.into());
         }
         self.session.status()?;
         let engine = &self.session.engine;
-        let result = engine.read(|| {
-            let relation = self.session.resolve_relation_bounded(engine, self.table.as_ref(), preview::DATA_CATALOG_COLUMNS)?;
-            let keys = relation
-                .table
-                .map(|t| primary_key(engine, t, &relation.columns))
-                .transpose()?
-                .unwrap_or_default();
-            let column_options = relation.columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
-            let shadows_rowid = relation.columns.iter().any(|column| column.name.eq_ignore_ascii_case("rowid"));
-            let (columns, keys) = project_columns(relation.columns, keys, selection)?;
-            if keyed_seek && keys.is_empty() { return Err(Kind::Invalid.into()); }
-            let projected = columns.len() < column_options.len();
-            let can_write = self.writable_grid && !relation.limited && !projected && !keys.is_empty()
-                && columns.iter().all(|column| cast_type(&column.native_type).is_some());
-            let native_columns = relation.table.filter(|_| can_write).map(|table| {
-                let sql = format!("SELECT column_name::VARCHAR, is_nullable::VARCHAR, (column_default IS NOT NULL)::VARCHAR
-                    FROM system.main.duckdb_columns() WHERE database_oid={} AND schema_oid={} AND table_oid={} AND NOT internal
-                    ORDER BY column_index LIMIT {}",table.database_id,table.schema_id,table.id, COLUMN_LIMIT + 1);
-                let (rows, limited) = engine.strings(&sql, 3, COLUMN_LIMIT, 128 * 1024)?;
-                if limited || rows.len() != columns.len() || rows.iter().zip(&columns).any(|(row, column)| row[0].as_deref() != Some(column.name.as_str())) {
-                    return Err(Kind::Stale.into());
-                }
-                Ok::<_, crate::Error>(rows)
-            }).transpose()?.unwrap_or_default();
-            let fields = columns
-                .iter()
-                .enumerate()
-                .map(|(i, col)| TableColumnInfo {
-                    number: i as i16,
-                    name: col.name.clone(),
-                    native_type: col.native_type.clone(),
-                    comparable: cast_type(&col.native_type).is_some(),
-                    nullable: !keys.contains(&(i as i16)) && native_columns.get(i).is_none_or(|col| col[1].as_deref()!=Some("false")),
-                    has_default: !keys.contains(&(i as i16)) && native_columns.get(i).is_some_and(|col| col[2].as_deref()==Some("true")),
-                    generated: false,
-                    identity: keys.contains(&(i as i16)),
-                    insertable: can_write,
-                    updatable: can_write && !keys.contains(&(i as i16)),
-                    enum_options: None,
-                })
-                .collect::<Vec<_>>();
-            let (where_clause, bindings) = filter_clause(&columns, query)?;
-            let mut seen = HashSet::new();
-            let mut order = Vec::new();
-            for sort in &query.order {
-                let field = get(&columns, sort.column)?;
-                if !seen.insert(sort.column) || cast_type(&field.native_type).is_none() {
-                    return Err(Kind::Invalid.into());
-                }
-                order.push(format!(
-                    "{} {} NULLS {}",
-                    identifier(&field.name),
-                    if sort.descending { "DESC" } else { "ASC" },
-                    if sort.nulls_first { "FIRST" } else { "LAST" }
-                ));
+        let result = engine.read_cancellable(cancel, || {
+            let plan = self.plan(engine, query, selection)?;
+            if matches!(window, Window::Key(_)) && plan.keys.is_empty() {
+                return Err(Kind::Invalid.into());
             }
-            // A selected key gives a deterministic suffix. Tables without one use
-            // the native row identifier when visible, or sort the stored values.
-            for &i in &keys {
-                if seen.insert(i) {
-                    order.push(identifier(&get(&columns, i)?.name));
-                }
+            if !plan.keyset
+                && matches!(
+                    window,
+                    Window::After(_) | Window::From(_) | Window::Before(_) | Window::Last
+                )
+            {
+                return Err(Kind::Stale.into());
             }
-            if keys.is_empty() {
-                if relation.table.is_some()
-                    && !shadows_rowid
-                    && !relation.limited
-                {
-                    order.push("rowid".into());
-                } else if !order.is_empty() || relation.table.is_some() {
-                    order.extend(
-                        fields
-                            .iter()
-                            .filter(|c| c.comparable && !seen.contains(&c.number))
-                            .map(|c| identifier(&c.name)),
-                    );
-                }
+            let limit = usize::from(query.limit);
+            let mut bindings = plan.filter_bindings.clone();
+            let mut predicates = Vec::new();
+            if !plan.filter.is_empty() {
+                predicates.push(plan.filter.clone());
             }
-            let projection = columns
-                .iter()
-                .map(|c| identifier(&c.name))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let order_clause = if order.is_empty() {
+            // A deep position in a keyed order: find its boundary with a narrow read of the
+            // order columns alone, then read the page by key.
+            let located;
+            let window = match window {
+                Window::Offset(skip) if *skip > 0 && plan.keyset => {
+                    located = self
+                        .locate(engine, &plan, *skip)?
+                        .map_or(Window::Offset(*skip), Window::From);
+                    &located
+                }
+                window => window,
+            };
+            let reverse = matches!(window, Window::Before(_) | Window::Last);
+            match window {
+                Window::After(boundary) | Window::Before(boundary) => {
+                    predicates.push(keyset(
+                        &plan.order,
+                        boundary,
+                        reverse,
+                        false,
+                        &mut bindings,
+                    )?);
+                }
+                Window::Key(values) => {
+                    if values.len() != plan.keys.len() {
+                        return Err(Kind::Invalid.into());
+                    }
+                    let boundary = if query.order.is_empty() && plan.keyset {
+                        values.clone()
+                    } else {
+                        self.key_boundary(engine, &plan, values)?
+                            .ok_or_else(|| Error {
+                                kind: Kind::Invalid,
+                                native_type: Some(KEY_NOT_FOUND.into()),
+                            })?
+                    };
+                    if plan.keyset {
+                        predicates.push(keyset(
+                            &plan.order,
+                            &boundary,
+                            false,
+                            true,
+                            &mut bindings,
+                        )?);
+                    } else {
+                        return Err(Kind::Stale.into());
+                    }
+                }
+                Window::From(boundary) => {
+                    predicates.push(keyset(&plan.order, boundary, false, true, &mut bindings)?);
+                }
+                Window::Offset(_) | Window::Last => {}
+            }
+            let where_clause = if predicates.is_empty() {
                 String::new()
             } else {
-                format!(" ORDER BY {}", order.join(", "))
+                format!(" WHERE {}", predicates.join(" AND "))
             };
-            let limit = remaining;
+            let order_clause = if plan.order.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ORDER BY {}",
+                    plan.order
+                        .iter()
+                        .map(|p| p.clause(reverse))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let mut captured = plan.columns.clone();
+            let columns = plan
+                .columns
+                .iter()
+                .map(|c| identifier(&c.name))
+                .collect::<Vec<_>>();
+            let mut inner = columns.clone();
+            let mut outer = columns;
+            if plan.keyset {
+                for (i, part) in plan.order.iter().enumerate() {
+                    if part.expr != part.outer {
+                        inner.push(format!("{} AS {}", part.expr, part.outer));
+                    }
+                    outer.push(format!("CAST({} AS VARCHAR)", part.outer));
+                    captured.push(Column {
+                        name: format!("boundary {i}"),
+                        native_type: "VARCHAR".into(),
+                    });
+                }
+            }
             // Count storage for nullable string slots as well as text bytes.
             // The existing capture budget bounds string payload independently.
-            let cell_slots = columns.len() + 1;
-            let mut native_limit = (limit + 1).min(GRID_CELL_SLOTS_BYTES / (cell_slots * size_of::<Option<String>>()));
+            let cell_slots = captured.len() + 1;
+            let mut native_limit =
+                limit.min(GRID_CELL_SLOTS_BYTES / (cell_slots * size_of::<Option<String>>()));
             // DuckDB also allocates native sort and projection vectors before streaming.
             // Keep wide statements small enough for the fixed native memory allowance.
-            if columns.len() > preview::COLUMNS {
+            if captured.len() > preview::COLUMNS {
                 native_limit = native_limit.min(WIDE_PAGE_CELLS / cell_slots);
             }
-            let sql = format!(
-                "SELECT {projection} FROM {}{where_clause}{order_clause} LIMIT {} OFFSET {offset}",
-                relation.from,
+            let offset = match window {
+                Window::Offset(offset) if *offset > 0 => format!(" OFFSET {offset}"),
+                _ => String::new(),
+            };
+            // Sort and limit the stored values first; text for display and boundaries is
+            // computed for the page's rows only.
+            let inner = format!(
+                "SELECT {} FROM {}{where_clause}{order_clause} LIMIT {}{offset}",
+                inner.join(", "),
+                plan.relation_from,
                 native_limit + 1
+            );
+            let outer_order = if plan.order.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ORDER BY {}",
+                    plan.order
+                        .iter()
+                        .map(|p| p.clause_on(&p.outer, reverse))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            let sql = format!(
+                "SELECT {} FROM ({inner}) AS page{outer_order}",
+                outer.join(", ")
             );
             let mut result = preview::bounded_grid_projection(
                 engine,
                 &sql,
-                columns,
+                captured,
                 native_limit,
                 512 * 1024,
                 &bindings,
             )?;
-            let has_next = result.rows.len() > limit || (result.limited && !result.rows.is_empty());
+            let more = result.rows.len() > limit || (result.limited && !result.rows.is_empty());
             result.rows.truncate(limit);
-            let definition = if can_write {
-                self.session.grid_definition(relation.table.ok_or(Kind::Stale)?).map(Some)?
-            } else { None };
+            if reverse {
+                result.rows.reverse();
+            }
+            let width = plan.columns.len();
+            let boundary = |row: Option<&Vec<Value>>| {
+                row.filter(|_| plan.keyset).map(|row| row[width..].to_vec())
+            };
+            let first = boundary(result.rows.first());
+            let last = boundary(result.rows.last());
+            for row in &mut result.rows {
+                row.truncate(width);
+            }
+            let (has_next, has_previous) = match window {
+                Window::Offset(offset) => (more, *offset > 0),
+                Window::After(_) => (more, true),
+                Window::From(_) => (more, true),
+                Window::Before(_) => (true, more),
+                Window::Last => (false, more),
+                Window::Key(_) => (more, true),
+            };
+            let definition = if plan.can_write {
+                self.session
+                    .grid_definition(plan.table.ok_or(Kind::Stale)?)
+                    .map(Some)?
+            } else {
+                None
+            };
             Ok(Page {
-                columns: fields,
-                column_options,
-                key_columns: keys,
+                columns: plan.fields,
+                column_options: plan.column_options,
+                key_columns: plan.keys,
                 rows: result.rows,
                 has_next,
-                limited: relation.limited || result.limited,
-                can_write,
+                has_previous,
+                limited: plan.limited || result.limited,
+                can_write: plan.can_write,
                 definition,
+                keyset: plan.keyset,
+                first,
+                last,
             })
         });
         self.session.status()?;
         result
+    }
+
+    /// The order values of the row at this zero-based position, or None past the end.
+    fn locate(&self, engine: &Engine, plan: &Plan, skip: u64) -> Result<Option<Vec<Value>>> {
+        let inner = plan
+            .order
+            .iter()
+            .map(|p| {
+                if p.expr == p.outer {
+                    p.expr.clone()
+                } else {
+                    format!("{} AS {}", p.expr, p.outer)
+                }
+            })
+            .collect::<Vec<_>>();
+        let where_clause = if plan.filter.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", plan.filter)
+        };
+        let sql = format!(
+            "SELECT {} FROM (SELECT {} FROM {}{where_clause} ORDER BY {} LIMIT 1 OFFSET {skip}) AS position",
+            plan.order
+                .iter()
+                .map(|p| format!("CAST({} AS VARCHAR)", p.outer))
+                .collect::<Vec<_>>()
+                .join(", "),
+            inner.join(", "),
+            plan.relation_from,
+            plan.order
+                .iter()
+                .map(|p| p.clause(false))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let (rows, limited) =
+            engine.bound_strings(&sql, &plan.filter_bindings, plan.order.len(), 1, 256 * 1024)?;
+        if limited && rows.is_empty() {
+            return Err(Kind::Limit.into());
+        }
+        Ok(rows.into_iter().next().map(|row| {
+            row.into_iter()
+                .map(|v| v.map_or(Value::Null, Value::Text))
+                .collect()
+        }))
+    }
+
+    /// The order values of the row with this primary key, within the current filter.
+    fn key_boundary(
+        &self,
+        engine: &Engine,
+        plan: &Plan,
+        values: &[Value],
+    ) -> Result<Option<Vec<Value>>> {
+        let mut bindings = plan.filter_bindings.clone();
+        let mut predicates = Vec::new();
+        if !plan.filter.is_empty() {
+            predicates.push(plan.filter.clone());
+        }
+        for (&i, value) in plan.keys.iter().zip(values) {
+            let field = get(&plan.columns, i)?;
+            let cast = cast_type(&field.native_type).ok_or(Kind::Invalid)?;
+            if matches!(value, Value::Null | Value::NativeBinary(_)) {
+                return Err(Kind::Invalid.into());
+            }
+            predicates.push(format!("{} = CAST(? AS {cast})", identifier(&field.name)));
+            bindings.push(value.clone());
+        }
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {} LIMIT 2",
+            plan.order
+                .iter()
+                .map(|p| format!("CAST({} AS VARCHAR)", p.expr))
+                .collect::<Vec<_>>()
+                .join(", "),
+            plan.relation_from,
+            predicates.join(" AND ")
+        );
+        let (rows, limited) =
+            engine.bound_strings(&sql, &bindings, plan.order.len(), 1, 256 * 1024)?;
+        if limited && rows.is_empty() {
+            return Err(Kind::Limit.into());
+        }
+        Ok(rows.into_iter().next().map(|row| {
+            row.into_iter()
+                .map(|v| v.map_or(Value::Null, Value::Text))
+                .collect()
+        }))
     }
 
     pub fn count(
@@ -234,36 +698,89 @@ impl Data {
         }
         self.session.status()?;
         let engine = &self.session.engine;
-        let result = engine.read(|| {
-            engine.interruptible(cancel, || {
-                if cancel.load(Ordering::Acquire) {
-                    return Err(Kind::Unavailable.into());
-                }
-                let relation = self.session.resolve_relation_bounded(
-                    engine,
-                    self.table.as_ref(),
-                    preview::DATA_CATALOG_COLUMNS,
-                )?;
-                let keys = relation
-                    .table
-                    .map(|table| primary_key(engine, table, &relation.columns))
-                    .transpose()?
-                    .unwrap_or_default();
-                let (columns, _) = project_columns(relation.columns, keys, selection)?;
-                let (predicate, bindings) = filter_clause(&columns, query)?;
-                let sql = format!("SELECT COUNT(*)::VARCHAR FROM {}{predicate}", relation.from);
-                let (rows, limited) = engine.bound_strings(&sql, &bindings, 1, 1, 32)?;
-                if limited {
-                    return Err(Kind::Limit.into());
-                }
-                rows.first()
-                    .and_then(|row| row[0].as_deref())
-                    .and_then(|count| count.parse().ok())
-                    .ok_or_else(|| Kind::Unavailable.into())
-            })
+        let result = engine.read_cancellable(cancel, || {
+            if cancel.load(Ordering::Acquire) {
+                return Err(Kind::Unavailable.into());
+            }
+            let relation = self.session.resolve_relation_bounded(
+                engine,
+                self.table.as_ref(),
+                preview::DATA_CATALOG_COLUMNS,
+            )?;
+            let keys = relation
+                .table
+                .map(|table| primary_key(engine, table, &relation.columns))
+                .transpose()?
+                .unwrap_or_default();
+            let (columns, _) = project_columns(relation.columns, keys, selection)?;
+            let (predicate, bindings) = filter_clause(&columns, query)?;
+            let sql = if predicate.is_empty() && relation.table.is_none() {
+                // A Parquet footer records the exact rows of every row group.
+                let path = self.session.native_path.path.to_str().ok_or(Kind::Invalid)?;
+                format!(
+                    "SELECT COALESCE(SUM(num_rows), 0)::VARCHAR FROM system.main.parquet_file_metadata({})",
+                    crate::literal(path)
+                )
+            } else {
+                format!("SELECT COUNT(*)::VARCHAR FROM {}{predicate}", relation.from)
+            };
+            let (rows, limited) = engine.bound_strings(&sql, &bindings, 1, 1, 32)?;
+            if limited {
+                return Err(Kind::Limit.into());
+            }
+            rows.first()
+                .and_then(|row| row[0].as_deref())
+                .and_then(|count| count.parse().ok())
+                .ok_or_else(|| Kind::Unavailable.into())
         });
         self.session.status()?;
         result
+    }
+}
+
+impl Data {
+    /// An approximate row count from DuckDB's table statistics, without a filter.
+    /// Parquet files report their exact rows from the footer instead.
+    pub fn estimate(&self) -> Result<Option<u64>> {
+        self.session.status()?;
+        let engine = &self.session.engine;
+        let result = engine.read(|| {
+            let sql = match self.table.as_ref() {
+                Some(token) => {
+                    let table = self
+                        .session
+                        .tables
+                        .iter()
+                        .chain(&self.session.data_tables)
+                        .find(|t| t.id == token.id && t.schema == token.schema && t.name == token.name)
+                        .ok_or(Kind::Stale)?;
+                    format!(
+                        "SELECT estimated_size::VARCHAR FROM system.main.duckdb_tables() WHERE database_oid={} AND schema_oid={} AND table_oid={}",
+                        table.database_id, table.schema_id, table.id
+                    )
+                }
+                None => {
+                    self.session.selection.file.check_parquet()?;
+                    let path = self.session.native_path.path.to_str().ok_or(Kind::Invalid)?;
+                    format!(
+                        "SELECT COALESCE(SUM(num_rows), 0)::VARCHAR FROM system.main.parquet_file_metadata({})",
+                        crate::literal(path)
+                    )
+                }
+            };
+            let (rows, _) = engine.strings(&sql, 1, 1, 64)?;
+            Ok(rows
+                .first()
+                .and_then(|row| row[0].as_deref())
+                .and_then(|count| count.parse().ok()))
+        });
+        self.session.status()?;
+        result
+    }
+
+    /// Whether `estimate` is an exact count of the unfiltered rows.
+    pub fn estimate_is_exact(&self) -> bool {
+        self.table.is_none()
     }
 }
 

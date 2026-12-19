@@ -1186,9 +1186,29 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+rowStart?: number,
+/**
+ * Approximate unfiltered rows from DuckDB's table statistics, shown as "about".
+ * Never used for page arithmetic. Absent while a filter applies.
+ */
+estimate?: string,
+/**
+ * The page was read backwards from the end and its position is unknown.
+ */
+fromEnd: boolean,
+/**
+ * The order ends in a primary key or DuckDB row identifier: Last, Previous and
+ * going to a key read by key at any depth, without a count.
+ */
+keyedPaging: boolean, sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
+export type DuckdbDataDirection = "first" | "last" | "next" | "previous" | "refresh" | { "seek": number } | { "key": Array<Value> } | "count";
+
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
+/**
+ * Identifies this read for `Cancel`.
+ */
+token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 

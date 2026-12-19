@@ -90,10 +90,11 @@ pub struct Workbench {
     sealed: std::sync::atomic::AtomicBool,
 }
 
+/// The one DuckDB Table Data read or count that is running, so Cancel can reach it
+/// without waiting for the source lock the read holds.
 struct DuckdbCount {
     session: String,
     tab: Uuid,
-    version: u32,
     token: Uuid,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 }

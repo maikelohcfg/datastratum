@@ -55,9 +55,9 @@ use datastratum_core::{
     PrivateDraftErrorKind, PrivateDraftSummary,
 };
 use datastratum_core::{
-    DuckdbDataCommand, DuckdbDataPage, DuckdbDataRelation, DuckdbSourceChoice, DuckdbSourceError,
-    DuckdbSourceErrorKind, DuckdbSourceKind, DuckdbSourcePreview, DuckdbSourceReceipt,
-    DuckdbSourceTable,
+    DuckdbDataCommand, DuckdbDataDirection, DuckdbDataPage, DuckdbDataRelation, DuckdbSourceChoice,
+    DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind, DuckdbSourcePreview,
+    DuckdbSourceReceipt, DuckdbSourceTable,
 };
 use datastratum_core::{
     DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState,
@@ -540,6 +540,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         DuckdbSourceReceipt::decl(&config),
         DuckdbSourcePreview::decl(&config),
         DuckdbDataPage::decl(&config),
+        DuckdbDataDirection::decl(&config),
         DuckdbDataCommand::decl(&config),
         DuckdbSourceErrorKind::decl(&config),
         DuckdbSourceError::decl(&config),

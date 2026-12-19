@@ -42,7 +42,7 @@ impl Drop for Config {
         unsafe { ffi::duckdb_destroy_config(&mut self.0) }
     }
 }
-struct Database(ffi::Handle);
+struct Database(ffi::Handle, Option<std::path::PathBuf>);
 // DuckDB supports distinct connections sharing one database instance. The final
 // Arc closes the database only after every connection has disconnected.
 unsafe impl Send for Database {}
@@ -50,6 +50,11 @@ unsafe impl Sync for Database {}
 impl Drop for Database {
     fn drop(&mut self) {
         unsafe { ffi::duckdb_close(&mut self.0) }
+        // DuckDB removes its own spill files on close; this also removes the folder
+        // and anything an interrupted query left behind.
+        if let Some(spill) = self.1.take() {
+            let _ = std::fs::remove_dir_all(spill);
+        }
     }
 }
 
@@ -123,19 +128,53 @@ impl Engine {
     }
 
     pub(super) fn open_mode(path: Option<&str>, writable: bool) -> Result<Self> {
+        Self::open_with(path, writable, None)
+    }
+
+    /// Opens a selected source with this process's browsing resources.
+    pub(super) fn open_source(path: Option<&str>, writable: bool) -> Result<Self> {
+        Self::open_with(path, writable, Some(crate::resources::browsing()))
+    }
+
+    fn open_with(
+        path: Option<&str>,
+        writable: bool,
+        resources: Option<crate::resources::Resources>,
+    ) -> Result<Self> {
         datastratum_duckdb_native_sys::ensure_linked();
         let mut config = Config(ptr::null_mut());
-        let mut db = Database(ptr::null_mut());
+        let mut db = Database(ptr::null_mut(), None);
+        let spill = resources
+            .as_ref()
+            .and_then(|r| r.spill.as_ref())
+            .map(crate::resources::Spill::reserve)
+            .transpose()?;
+        let memory = CString::new(
+            resources
+                .as_ref()
+                .map_or("64MB".to_owned(), |r| format!("{}B", r.memory_bytes)),
+        )
+        .map_err(|_| Kind::Invalid)?;
+        let threads = CString::new(resources.as_ref().map_or(1, |r| r.threads).to_string())
+            .map_err(|_| Kind::Invalid)?;
+        let (temp, temp_size) = match &spill {
+            Some((dir, budget)) => (
+                CString::new(dir.to_str().ok_or(Kind::Invalid)?).map_err(|_| Kind::Invalid)?,
+                CString::new(format!("{budget}B")).map_err(|_| Kind::Invalid)?,
+            ),
+            None => (c"".to_owned(), c"0B".to_owned()),
+        };
+        db.1 = spill.map(|(dir, _)| dir);
         // All config keys and values below are static and valid for the pinned DuckDB runtime.
         unsafe {
             if ffi::duckdb_create_config(&mut config.0) != 0 {
                 return Err(Kind::Unavailable.into());
             }
             for (name, value) in [
-                (c"threads", c"1"),
-                (c"memory_limit", c"64MB"),
-                (c"temp_directory", c""),
-                (c"max_temp_directory_size", c"0B"),
+                (c"threads", threads.as_c_str()),
+                (c"memory_limit", memory.as_c_str()),
+                (c"temp_directory", temp.as_c_str()),
+                (c"max_temp_directory_size", temp_size.as_c_str()),
                 (c"allow_unsigned_extensions", c"false"),
                 (c"allow_community_extensions", c"false"),
                 (c"autoload_known_extensions", c"false"),
@@ -185,6 +224,10 @@ impl Engine {
             });
         }
         Self::connect(Arc::new(db))
+    }
+    #[cfg(test)]
+    pub(crate) fn spill_dir(&self) -> Option<&std::path::Path> {
+        self.database.1.as_deref()
     }
     pub fn sibling(&self) -> Result<Self> {
         Ok(Self::connect(self.database.clone())?.with_file_lease(self.file_lease.clone()))
@@ -258,6 +301,20 @@ impl Engine {
         self.execute("BEGIN TRANSACTION READ ONLY")?;
         let result = self.timed_for(deadline, operation);
         // Release the pinned catalog snapshot even if an interrupt stopped the query.
+        self.execute("ROLLBACK")?;
+        result
+    }
+    /// A read-only transaction with no deadline. Setting `cancel` interrupts DuckDB.
+    pub(crate) fn read_cancellable<T>(
+        &self,
+        cancel: &std::sync::atomic::AtomicBool,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(native_error(29));
+        }
+        self.execute("BEGIN TRANSACTION READ ONLY")?;
+        let result = self.interruptible(cancel, operation);
         self.execute("ROLLBACK")?;
         result
     }

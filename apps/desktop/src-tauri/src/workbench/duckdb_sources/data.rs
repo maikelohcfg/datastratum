@@ -1,7 +1,7 @@
 use super::*;
 use crate::workbench::DuckdbCount;
 use datastratum_core::{
-    DiagramObjectRef, DuckdbDataCommand, DuckdbDataPage, SqliteTableDirection as Direction,
+    DiagramObjectRef, DuckdbDataCommand, DuckdbDataDirection as Direction, DuckdbDataPage,
     TableApplyState, TableDraft, TableQuery,
 };
 mod edit;
@@ -34,47 +34,80 @@ impl Reader {
     }
 }
 
+/// Unfiltered tables up to this many estimated rows are counted exactly on opening.
+const AUTO_COUNT_ROWS: u64 = 100_000;
+
 pub(super) struct Tab {
     client: Reader,
     activity: ReadActivity,
     connection: Uuid,
     view: DuckdbDataPage,
     column_selection: Option<Vec<String>>,
-    offsets: Vec<usize>,
+    /// Zero-based position of the current page, when known.
+    start: Option<u64>,
+    /// Order values of the current page's first and last rows, for keyed paging.
+    first: Option<Vec<driver::Value>>,
+    last: Option<Vec<driver::Value>>,
     plan: Option<driver::data::write::Plan>,
     baseline: Option<String>,
+}
+
+fn cancelled(error: &Error, cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Acquire) && matches!(error.kind, Kind::Limit | Kind::Unavailable)
 }
 
 impl Tab {
     async fn read(
         &mut self,
         query: TableQuery,
-        offset: usize,
+        window: driver::data::Window,
         columns: Option<Vec<String>>,
-        keyed_seek: bool,
+        cancel: Arc<AtomicBool>,
     ) -> Result<driver::data::Page> {
         self.activity
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
         let client = self.client.clone();
+        let signal = cancel.clone();
         let read = tokio::task::spawn_blocking(move || {
-            let limit = usize::from(query.limit);
-            let remaining = limit - offset.checked_rem(limit).unwrap_or(0);
-            client.run(|data| {
-                data.read_window(&query, offset, columns.as_deref(), remaining, keyed_seek)
-            })
+            client.run(|data| data.read_page(&query, &window, columns.as_deref(), &signal))
         })
         .await
         .map_err(|_| worker())
         .and_then(|result| result);
-        let state = if read.is_ok() {
-            OperationState::Completed
-        } else {
-            OperationState::Failed
+        let state = match &read {
+            Ok(_) => OperationState::Completed,
+            Err(e) if cancelled(e, &cancel) => OperationState::Cancelled,
+            Err(_) => OperationState::Failed,
         };
         let logged = self.activity.finish(state).await;
         read.and_then(|page| logged.map(|()| page).map_err(|_| journal_error()))
+    }
+
+    /// Reads the estimate, and counts exactly when the table is small.
+    async fn measure(&mut self, cancel: Arc<AtomicBool>) -> Result<()> {
+        let client = self.client.clone();
+        let estimate = tokio::task::spawn_blocking(move || {
+            client.run(|data| Ok((data.estimate()?, data.estimate_is_exact())))
+        })
+        .await
+        .map_err(|_| worker())
+        .and_then(|result| result);
+        // The estimate is a hint: a failure leaves it absent rather than failing the page.
+        let Ok((Some(estimate), exact)) = estimate else {
+            self.view.estimate = None;
+            return Ok(());
+        };
+        let unfiltered = self.view.query.filters.is_empty();
+        self.view.estimate = unfiltered.then(|| estimate.to_string());
+        if unfiltered && exact {
+            self.view.row_count = Some(estimate.to_string());
+        } else if estimate <= AUTO_COUNT_ROWS && self.view.row_count.is_none() {
+            self.count(cancel).await?;
+        }
+        self.place();
+        Ok(())
     }
 
     async fn count(&mut self, cancel: Arc<AtomicBool>) -> Result<DuckdbDataPage> {
@@ -100,11 +133,8 @@ impl Tab {
         .await
         .map_err(|_| worker())
         .and_then(|result| result);
-        let cancelled = cancel.load(Ordering::Acquire)
-            && count
-                .as_ref()
-                .is_err_and(|e| matches!(e.kind, Kind::Limit | Kind::Unavailable));
-        let terminal = if cancelled {
+        let stopped = count.as_ref().is_err_and(|e| cancelled(e, &cancel));
+        let terminal = if stopped {
             OperationState::Cancelled
         } else if count.is_ok() {
             OperationState::Completed
@@ -115,10 +145,35 @@ impl Tab {
             .finish(terminal)
             .await
             .map_err(|_| journal_error())?;
-        if !cancelled {
+        if !stopped {
             self.view.row_count = Some(count?.to_string());
+            self.place();
         }
         Ok(self.view.clone())
+    }
+
+    /// A page read backwards from the end gets its position once the count is known.
+    fn place(&mut self) {
+        let Some(count) = self
+            .view
+            .row_count
+            .as_deref()
+            .and_then(|c| c.parse::<u64>().ok())
+        else {
+            return;
+        };
+        if self.view.from_end && !self.view.has_next {
+            let start = count.saturating_sub(self.view.rows.len() as u64);
+            self.start = Some(start);
+            self.number(start);
+        }
+    }
+
+    fn number(&mut self, start: u64) {
+        let limit = u64::from(self.view.query.limit.max(1));
+        self.view.from_end = false;
+        self.view.row_start = u32::try_from(start).ok();
+        self.view.page = u32::try_from(start / limit + 1).unwrap_or(u32::MAX);
     }
 
     async fn page(
@@ -126,7 +181,8 @@ impl Tab {
         direction: Direction,
         replacement: Option<TableQuery>,
     ) -> Result<DuckdbDataPage> {
-        self.page_projected(direction, replacement, None).await
+        self.page_projected(direction, replacement, None, Default::default())
+            .await
     }
 
     async fn page_projected(
@@ -134,7 +190,9 @@ impl Tab {
         direction: Direction,
         replacement: Option<TableQuery>,
         columns: Option<Vec<String>>,
+        cancel: Arc<AtomicBool>,
     ) -> Result<DuckdbDataPage> {
+        use driver::data::Window;
         let query = replacement.as_ref().unwrap_or(&self.view.query).clone();
         if self
             .view
@@ -148,41 +206,89 @@ impl Tab {
             ));
         }
         let reset = replacement.is_some() || direction == Direction::First;
-        let offset = if reset {
-            0
-        } else {
-            let current = self.offsets[self.offsets.len() - 1];
-            match direction {
-                Direction::Refresh => current,
-                Direction::Seek(start) if start <= 500_000 && !self.view.key_columns.is_empty() => {
-                    start as usize
+        let keyed = self.view.keyed_paging && !reset;
+        let limit = u64::from(query.limit.max(1));
+        let count = self
+            .view
+            .row_count
+            .as_deref()
+            .and_then(|c| c.parse::<u64>().ok());
+        let rows = self.view.rows.len() as u64;
+        // The new page's position: Some(start), or None when it is not known.
+        let (window, start) = match &direction {
+            _ if reset => (Window::Offset(0), Some(0)),
+            Direction::Refresh => match (&self.first, self.start) {
+                (Some(first), start) if keyed => (Window::From(first.clone()), start),
+                (_, Some(start)) => (Window::Offset(start), Some(start)),
+                _ if self.view.from_end && keyed => (Window::Last, None),
+                _ => (Window::Offset(0), Some(0)),
+            },
+            // Deep positions are slow reads that can be cancelled, not refused.
+            Direction::Seek(start) => (Window::Offset(u64::from(*start)), Some(u64::from(*start))),
+            Direction::Next if self.view.has_next => match (&self.last, self.start) {
+                (Some(last), start) if keyed => {
+                    (Window::After(last.clone()), start.map(|s| s + rows))
                 }
-                Direction::Seek(_) => {
+                (_, Some(start)) => (Window::Offset(start + rows), Some(start + rows)),
+                _ => return Err(stale()),
+            },
+            Direction::Previous if self.view.has_previous => match (&self.first, self.start) {
+                (Some(first), start) if keyed => (Window::Before(first.clone()), start),
+                (_, Some(start)) => {
+                    let from = start.saturating_sub(limit);
+                    (Window::Offset(from), Some(from))
+                }
+                _ => return Err(stale()),
+            },
+            Direction::Last if keyed => (Window::Last, None),
+            Direction::Last => match count {
+                Some(count) => {
+                    let from = count.saturating_sub(1) / limit * limit;
+                    (Window::Offset(from), Some(from))
+                }
+                None => {
                     return Err(error(
                         Kind::Limit,
-                        "This page requires a stable key and a starting position of at most 500,001.",
+                        "Count the matching rows first: this table has no key to read from the end.",
                     ));
                 }
-                Direction::Previous if self.offsets.len() > 1 => {
-                    self.offsets[self.offsets.len() - 2]
-                }
-                Direction::Previous if self.view.has_previous => {
-                    let limit = usize::from(query.limit);
-                    ((current / limit).saturating_sub(1)) * limit
-                }
-                Direction::Next if self.view.has_next => current + self.view.rows.len(),
-                _ => return Err(stale()),
+            },
+            Direction::Key(values) if keyed && !self.view.key_columns.is_empty() => {
+                (Window::Key(values.clone()), None)
             }
+            Direction::Key(_) => {
+                return Err(error(
+                    Kind::Invalid,
+                    "Going to a key value requires a primary key.",
+                ));
+            }
+            _ => return Err(stale()),
         };
-        let page = self
+        let backwards = matches!(window, Window::Before(_) | Window::Last);
+        let page = match self
             .read(
                 query.clone(),
-                offset,
+                window,
                 columns.clone().or_else(|| self.column_selection.clone()),
-                matches!(direction, Direction::Seek(_)),
+                cancel.clone(),
             )
-            .await?;
-        if matches!(direction, Direction::Seek(_)) && offset > 0 && page.rows.is_empty() {
+            .await
+        {
+            Ok(page) => page,
+            // A cancelled read leaves the current page as it was.
+            Err(e) if cancelled(&e, &cancel) => return Ok(self.view.clone()),
+            Err(e) if e.native_type.as_deref() == Some(driver::data::KEY_NOT_FOUND) => {
+                return Err(error(
+                    Kind::Invalid,
+                    "No row with that key matches the current filter.",
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        if matches!(direction, Direction::Seek(_))
+            && start.is_some_and(|s| s > 0)
+            && page.rows.is_empty()
+        {
             return Err(error(
                 Kind::Limit,
                 "That page is outside the current table rows. Refresh to check its current size.",
@@ -194,20 +300,19 @@ impl Tab {
                 "The captured table definition changed. Discard the staged changes and reopen Table Data.",
             ));
         }
-        if reset {
-            self.offsets = vec![0];
-        } else if matches!(direction, Direction::Seek(_))
-            || direction == Direction::Previous && self.offsets.len() == 1
-        {
-            self.offsets = vec![offset];
-        } else if direction == Direction::Previous {
-            self.offsets.pop();
-        } else if direction == Direction::Next {
-            self.offsets.push(offset);
+        // Reading backwards from a known position: the page ends where the old one began.
+        let start = match (&direction, start) {
+            (Direction::Previous, Some(old)) if backwards => {
+                Some(old.saturating_sub(page.rows.len() as u64))
+            }
+            _ if backwards && !page.has_previous => Some(0),
+            (_, start) => start,
+        };
+        // Previous past the first row: show the first page instead of an empty one.
+        if backwards && page.rows.is_empty() && direction == Direction::Previous {
+            return Box::pin(self.page_projected(Direction::First, None, columns, cancel)).await;
         }
         self.view.version += 1;
-        self.view.page = (offset / usize::from(query.limit)) as u32 + 1;
-        self.view.row_start = Some(offset as u32);
         if replacement.is_some() || direction == Direction::Refresh {
             self.view.row_count = None;
         }
@@ -223,25 +328,43 @@ impl Tab {
             .map(|_| Uuid::new_v4().to_string())
             .collect();
         self.view.can_write = page.can_write;
+        self.view.keyed_paging = page.keyset;
         self.baseline = page.definition;
-        self.view.has_previous =
-            self.offsets.len() > 1 || (offset > 0 && !self.view.key_columns.is_empty());
-        self.view.has_next =
-            page.has_next && self.offsets.len() < 4096 && offset + self.view.rows.len() <= 500_000;
-        self.view.limited = page.limited || (page.has_next && !self.view.has_next);
-        let end = offset as u64 + self.view.rows.len() as u64;
-        if self
-            .view
-            .row_count
-            .as_deref()
-            .and_then(|count| count.parse::<u64>().ok())
-            .is_some_and(|count| {
-                end > count
-                    || (end == count && page.has_next)
-                    || (end < count && !page.has_next && !page.limited)
-            })
-        {
-            self.view.row_count = None;
+        self.first = page.first;
+        self.last = page.last;
+        self.view.has_previous = page.has_previous;
+        self.view.has_next = page.has_next;
+        self.view.limited = page.limited;
+        self.start = start;
+        match start {
+            Some(start) => self.number(start),
+            None => {
+                self.view.row_start = None;
+                self.view.from_end = matches!(direction, Direction::Last);
+                if !self.view.from_end {
+                    self.view.page = 1;
+                }
+            }
+        }
+        if let (Some(start), Some(count)) = (
+            self.start,
+            self.view
+                .row_count
+                .as_deref()
+                .and_then(|count| count.parse::<u64>().ok()),
+        ) {
+            let end = start + self.view.rows.len() as u64;
+            if end > count
+                || (end == count && self.view.has_next)
+                || (end < count && !self.view.has_next && !self.view.limited)
+            {
+                self.view.row_count = None;
+            }
+        }
+        if reset || direction == Direction::Refresh {
+            self.measure(cancel).await?;
+        } else {
+            self.place();
         }
         Ok(self.view.clone())
     }
@@ -260,6 +383,7 @@ impl LocalSource {
         profiles: &Profiles,
         id: Uuid,
         command: DuckdbDataCommand,
+        cancel: Arc<AtomicBool>,
     ) -> Result<Option<DuckdbDataPage>> {
         match command {
             DuckdbDataCommand::Open { table_id } => {
@@ -304,7 +428,9 @@ impl LocalSource {
                     client,
                     activity,
                     connection,
-                    offsets: vec![0],
+                    start: Some(0),
+                    first: None,
+                    last: None,
                     column_selection: None,
                     plan: None,
                     baseline: None,
@@ -316,6 +442,9 @@ impl LocalSource {
                         page: 1,
                         row_start: Some(0),
                         row_count: None,
+                        estimate: None,
+                        from_end: false,
+                        keyed_paging: false,
                         query: TableQuery::default(),
                         columns: vec![],
                         column_options: vec![],
@@ -353,22 +482,32 @@ impl LocalSource {
                 }
                 Ok(None)
             }
-            DuckdbDataCommand::Page { version, direction } => {
+            DuckdbDataCommand::Page {
+                version, direction, ..
+            } => {
                 let tab = self
                     .data
                     .get_mut(&id)
                     .filter(|t| t.view.version == version)
                     .ok_or_else(stale)?;
-                tab.page(direction, None).await.map(Some)
+                if direction == Direction::Count {
+                    return tab.count(cancel).await.map(Some);
+                }
+                tab.page_projected(direction, None, None, cancel)
+                    .await
+                    .map(Some)
             }
-            DuckdbDataCommand::Query { version, query } => {
+            DuckdbDataCommand::Query { version, query, .. } => {
                 let tab = self
                     .data
                     .get_mut(&id)
                     .filter(|t| t.view.version == version)
                     .ok_or_else(stale)?;
-                tab.page(Direction::Refresh, Some(query)).await.map(Some)
+                tab.page_projected(Direction::Refresh, Some(query), None, cancel)
+                    .await
+                    .map(Some)
             }
+            DuckdbDataCommand::Cancel { .. } => Ok(None),
             DuckdbDataCommand::Columns {
                 version,
                 columns,
@@ -385,7 +524,7 @@ impl LocalSource {
                         "Discard or save staged changes before changing columns.",
                     ));
                 }
-                tab.page_projected(Direction::Refresh, Some(query), Some(columns))
+                tab.page_projected(Direction::Refresh, Some(query), Some(columns), cancel)
                     .await
                     .map(Some)
             }
@@ -407,21 +546,26 @@ pub(crate) async fn duckdb_source_data(
     command: DuckdbDataCommand,
 ) -> Result<Option<DuckdbDataPage>> {
     let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
-    let counts = workbench.duckdb_count.clone();
-    if let DuckdbDataCommand::Page {
-        version,
-        direction: Direction::CancelCount(token),
-    } = &command
-    {
+    let reads = workbench.duckdb_count.clone();
+    if let DuckdbDataCommand::Cancel { token } = &command {
+        // Cancel reaches the running native read without waiting for the source lock.
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
-        let running = counts.lock().map_err(|_| worker())?;
-        if let Some(count) = running.as_ref().filter(|c| {
-            c.session == session_id && c.tab == id && c.version == *version && c.token == token
-        }) {
-            count.cancel.store(true, Ordering::Release);
+        let running = reads.lock().map_err(|_| worker())?;
+        if let Some(read) = running
+            .as_ref()
+            .filter(|r| r.session == session_id && r.tab == id && r.token == token)
+        {
+            read.cancel.store(true, Ordering::Release);
         }
         return Ok(None);
     }
+    let token = match &command {
+        DuckdbDataCommand::Page { token, .. } | DuckdbDataCommand::Query { token, .. } => token
+            .as_deref()
+            .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
+            .transpose()?,
+        _ => None,
+    };
     let state = workbench.state.clone();
     let profiles = profiles.inner().clone();
     tokio::spawn(async move {
@@ -432,31 +576,19 @@ pub(crate) async fn duckdb_source_data(
         if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
             return Err(stale());
         }
-        let result = if let DuckdbDataCommand::Page {
-            version,
-            direction: Direction::Count(token),
-        } = command
-        {
-            let token = Uuid::parse_str(&token).map_err(|_| stale())?;
-            let tab = source
-                .data
-                .get_mut(&id)
-                .filter(|tab| tab.view.version == version)
-                .ok_or_else(stale)?;
-            let cancel = Arc::new(AtomicBool::new(false));
-            *counts.lock().map_err(|_| worker())? = Some(DuckdbCount {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(token) = token {
+            *reads.lock().map_err(|_| worker())? = Some(DuckdbCount {
                 session: session_id,
                 tab: id,
-                version,
                 token,
                 cancel: cancel.clone(),
             });
-            let result = tab.count(cancel).await.map(Some);
-            *counts.lock().map_err(|_| worker())? = None;
-            result
-        } else {
-            source.data_command(&profiles, id, command).await
-        };
+        }
+        let result = source.data_command(&profiles, id, command, cancel).await;
+        if token.is_some() {
+            *reads.lock().map_err(|_| worker())? = None;
+        }
         if let Err(e) = &result
             && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
         {

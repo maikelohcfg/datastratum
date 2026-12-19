@@ -1,6 +1,6 @@
 import { useDocumentTabId, useLocalFileName } from "./workspace-documents";
 import {useEffect, useLayoutEffect, useRef, useState} from "react";
-import type {DuckdbDataCommand, DuckdbDataPage, DuckdbSourceReceipt, SqliteTableDirection, TableEditRequest} from "../../../packages/contracts/src/index";
+import type {DuckdbDataCommand, DuckdbDataDirection, DuckdbDataPage, DuckdbSourceReceipt, TableEditRequest, Value} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {sourceProblem} from "./duckdb-source-native";
 import {gridValueKind,useGridSelection} from "./grid-edit-controls";
@@ -15,13 +15,22 @@ import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
 import {SqliteBatchDialog,SqliteInsertDialog} from "./sqlite-grid-edit";
 import {postgresInput,textLabel} from "./table-values";
 import {TableRowGrid, type Position} from "./table-row-grid";
-import {TableCellEditor,TableDataPager} from "./table-data-controls";
+import {TableCellEditor,TableDataPager,type SlowRead} from "./table-data-controls";
 import "./table-workspace.css";
 import "./mysql-table.css";
 import "./sqlite-table.css";
 
 export function duckdbDataCommand(sessionId: string, dataId: string, command: DuckdbDataCommand, workspace?: string | null) {
   return invoke<DuckdbDataPage | null>("duckdb_source_data", {sessionId, dataId, command}, {workspace});
+}
+
+/** A read or count shows Keep waiting and Cancel after this long. */
+export const DUCKDB_READ_BUDGET_MS = 5000;
+
+/** The typed key for one key column, or for a composite key its comma-separated parts. DuckDB parses each part. */
+export function duckdbKeyValues(text:string, parts:number):Value[]|null {
+  const values = parts===1 ? [text] : text.split(",").map(part=>part.trim());
+  return values.length===parts && values.every(part=>part.length>0 && part.length<=1024) ? values.map(value=>({kind:"text",value})) : null;
 }
 
 export function checkedDuckdbData(page: DuckdbDataPage|null, sessionId:string, dataId:string, tableId:string|null) {
@@ -33,6 +42,8 @@ export function checkedDuckdbData(page: DuckdbDataPage|null, sessionId:string, d
     new Set(page.rowIds).size!==page.rowIds.length || page.columns.some((column,i)=>column.number!==i) ||
     !Array.isArray(page.keyColumns) || page.keyColumns.some(i=>!Number.isInteger(i) || i<0 || i>=page.columns.length) ||
     new Set(page.keyColumns).size!==page.keyColumns.length || !Array.isArray(page.batch?.changes) ||
+    typeof page.fromEnd!=="boolean" || typeof page.keyedPaging!=="boolean" ||
+    page.estimate!=null && !/^\d+$/.test(page.estimate) ||
     page.batchReview && (page.batchReview.tabId!==dataId || page.batchReview.version!==page.batch.version)){
     throw new Error("Could not confirm the native Table Data page.");
   }
@@ -46,7 +57,10 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   const documentTabId = useDocumentTabId();
   const [page,setPage]=useState(initial),[position,setPosition]=useState<Position>({row:0,column:0});
   const [pending,setPending]=useState(false),[problem,setProblem]=useState(""),[uncertain,setUncertain]=useState(false);
-  const [counting,setCounting]=useState<string|null>(null);
+  const [reading,setReading]=useState<{token:string;startedAt:number;label:string}|null>(null);
+  const [slowAfter,setSlowAfter]=useState(DUCKDB_READ_BUDGET_MS),[clock,setClock]=useState(()=>Date.now());
+  const readingToken=useRef<string|null>(null), cancelled=useRef<string|null>(null);
+  const counting=reading?.label==="Counting rows" ? reading.token : null;
   const [modal,setModal]=useState<"inspect"|"insert"|"batch"|"columns"|null>(null);
   const [inline,setInline]=useState<{point:Position;rowId:string;version:number;text:string;isNull:boolean}|null>(null);
   const [submitted,setSubmitted]=useState("");
@@ -54,7 +68,15 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   const activation=useRef(0),isVisible=useRef(shown && available);isVisible.current=shown && available;
   const selection=useGridSelection();
   const alive=useRef(true), busy=useRef(false), root=useRef<HTMLElement>(null);
-  useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
+  useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;
+    // A read still running when the tab closes is cancelled on the server.
+    if(readingToken.current)void duckdbDataCommand(initial.sessionId,initial.dataId,{kind:"cancel",token:readingToken.current}).catch(()=>{});};},[]);
+  useEffect(()=>{
+    if(!reading)return;
+    setClock(Date.now());
+    const timer=setInterval(()=>setClock(Date.now()),500);
+    return ()=>clearInterval(timer);
+  },[reading]);
   useLayoutEffect(()=>{activation.current++;if(!shown || !available)setModal(null);},[shown,available]);
   useLayoutEffect(()=>{editState(page.dataId,!!inline || modal==="insert" || uncertain,pending);},[editState,page.dataId,inline,modal,uncertain,pending]);
   const {query, columns, rows, keyColumns, batch, batchReceipt}=page;
@@ -79,14 +101,23 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   async function run(command: DuckdbDataCommand, after?:(result:DuckdbDataPage)=>void,
     transaction?:()=>Promise<DuckdbDataPage>) {
     if(busy.current || !isVisible.current)return;
-    const count=command.kind==="page" && typeof command.direction==="object" && "count" in command.direction;
+    const count=command.kind==="page" && command.direction==="count";
+    const token=command.kind==="page" || command.kind==="query" ? command.token : undefined;
     const issued=activation.current;
     busy.current=true;setPending(true);setProblem("");
+    if(token){
+      readingToken.current=token;cancelled.current=null;
+      setReading({token,startedAt:Date.now(),label:count?"Counting rows":"Reading rows"});setSlowAfter(DUCKDB_READ_BUDGET_MS);
+    }
     try {
       const response=await (transaction?.() ?? send(command));
       if(!alive.current)return;
       if(response.version<page.version)throw new Error("An earlier native page was returned.");
       setPage(response);update(response);setUncertain(false);
+      if(token && cancelled.current===token){
+        setProblem(count?"The count was cancelled.":"The read was cancelled. The previous page is still shown.");
+        return;
+      }
       if(command.kind==="query" || command.kind==="columns" || command.kind==="open" || command.kind==="page" && !count && !keyColumns.length)selection.clear();
       if(!count && ["query","open","page"].includes(command.kind))setPosition(point=>({...point,row:0}));
       if(isVisible.current && issued===activation.current)after?.(response);
@@ -101,23 +132,33 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     } finally {
       if(alive.current)setPending(false);
       busy.current=false;
+      if(token && readingToken.current===token){
+        readingToken.current=null;
+        if(alive.current)setReading(null);
+      }
     }
   }
 
-  function turn(direction:SqliteTableDirection) {
+  function turn(direction:DuckdbDataDirection) {
     if(inline || awaitingReceipt || direction==="next"&&!page.hasNext || direction==="previous"&&!page.hasPrevious)return;
-    void run({kind:"page",version:page.version,direction});
+    void run({kind:"page",version:page.version,direction,token:crypto.randomUUID()});
   }
   function countRows() {
     if(busy.current || !isVisible.current)return;
-    const token=crypto.randomUUID();
-    setCounting(token);
-    void run({kind:"page",version:page.version,direction:{count:token}}).finally(()=>setCounting(null));
+    void run({kind:"page",version:page.version,direction:"count",token:crypto.randomUUID()});
   }
-  function cancelCount(token:string) {
-    void duckdbDataCommand(page.sessionId,page.dataId,{kind:"page",version:page.version,direction:{cancel_count:token}})
+  function cancelRead(token:string) {
+    cancelled.current=token;
+    void duckdbDataCommand(page.sessionId,page.dataId,{kind:"cancel",token})
       .catch(cause=>setProblem(sourceProblem(cause,receipt.kind).message));
   }
+  function goToKey(text:string) {
+    const values=duckdbKeyValues(text,keyColumns.length);
+    if(!values){setProblem(keyColumns.length>1?"Enter one value per key column, separated by commas.":"Enter a key value.");return;}
+    turn({key:values});
+  }
+  const slow:SlowRead|null=reading && clock-reading.startedAt>=slowAfter ? {startedAt:reading.startedAt,label:reading.label,
+    keepWaiting:()=>setSlowAfter(Date.now()-reading.startedAt+DUCKDB_READ_BUDGET_MS),cancel:()=>cancelRead(reading.token)} : null;
   const display=(row:number,column:number,full=false)=>sqlValueText(rows[row][column],full,false);
   function captured(row:number) {
     return batch.changes.find(change=>change.original && JSON.stringify(keyColumns.map(i=>change.original![i]))===keys[row]);
@@ -217,7 +258,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   function resizePage(limit:number){
     if(!isOpen || pending || inline || batch.changes.length || awaitingReceipt)return;
     const key=keyColumns.length ? keys[point.row] : undefined;
-    void run({kind:"query",version:page.version,query:{...query,limit}},result=>{
+    void run({kind:"query",version:page.version,query:{...query,limit},token:crypto.randomUUID()},result=>{
       if(result.query.limit===limit)rememberTablePageSize(gridSource,limit);
       const row=key ? result.rows.findIndex(candidate=>JSON.stringify(result.keyColumns.map(index=>candidate[index]))===key) : -1;
       setPosition({...point,row:Math.max(0,row)});
@@ -238,7 +279,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     contains:c.nativeType==="VARCHAR",between:c.comparable && !["BLOB","BOOLEAN"].includes(c.nativeType)})),
     keyColumns, query, active:shown && isOpen, disabled:pending || !!inline || awaitingReceipt,
     parseValue:(column,text)=>localFilterValue(column,text),
-    submit:next=>{void run({kind:"query",version:page.version,query:next});},
+    submit:next=>{void run({kind:"query",version:page.version,query:next,token:crypto.randomUUID()});},
   });
   const readOnlyReason=receipt.kind==="parquet"?"Parquet files are read-only in Table Data."
     : !keyColumns.length?"A supported primary key could not be verified. Row changes are disabled."
@@ -301,10 +342,12 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     <TableDataPager page={page.page} rowCount={rows.length} pageSize={query.limit} disabled={!isOpen || pending || !!inline || awaitingReceipt}
       pageSizeDisabled={!!batch.changes.length} canPrevious={page.hasPrevious} canNext={page.hasNext}
       rowStart={page.rowStart} total={page.rowCount} count={countRows} counting={!!counting}
-      cancelCount={counting ? ()=>cancelCount(counting) : undefined} first={()=>turn("first")}
-      seek={keyColumns.length ? offset=>turn({seek:offset}) : undefined} seekLimit={500_000}
-      previous={()=>turn("previous")} next={()=>turn("next")} onPageSize={resizePage}>
-      {query.order.length?"Custom sort":!keyColumns.length?<BestEffortPaging/>:null}
+      cancelCount={counting ? ()=>cancelRead(counting) : undefined} first={()=>turn("first")}
+      seek={offset=>turn({seek:offset})} seekLimit={4_294_967_295}
+      last={page.keyedPaging ? ()=>turn("last") : undefined} fromEnd={page.fromEnd} estimate={page.estimate}
+      goToKey={page.keyedPaging && keyColumns.length ? {label:keyColumns.map(i=>catalogText(columns[i].name).text).join(", "),go:goToKey} : undefined}
+      slow={slow} previous={()=>turn("previous")} next={()=>turn("next")} onPageSize={resizePage}>
+      {query.order.length?"Custom sort":!page.keyedPaging?<BestEffortPaging/>:!keyColumns.length?<span title="Rows without a primary key are paged in DuckDB's row identifier order.">Row order</span>:null}
     </TableDataPager>
     {!!batch.changes.length && <div className="mt-tools" aria-label="Change actions">
       <button className="sc-button primary" disabled={!available || pending || !!inline || awaitingReceipt} onClick={review}>
