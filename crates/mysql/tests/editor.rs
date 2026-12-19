@@ -660,6 +660,54 @@ async fn cancel_ends_a_prepare_waiting_on_a_metadata_lock() {
     other.disconnect().await.unwrap();
 }
 
+/// A time limit reached while a prepare waits on a metadata lock ends it on
+/// the server before the lock is released, and keeps the session.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn the_time_limit_ends_a_prepare_waiting_on_a_metadata_lock() {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let table = format!("ds_mdl_limit_{}", Uuid::new_v4().simple());
+    other
+        .query_drop(format!("CREATE TABLE {table} (id int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("LOCK TABLES {table} WRITE"))
+        .await
+        .unwrap();
+    editor.set_time_limit(Some(Duration::from_secs(1)));
+    let started = std::time::Instant::now();
+    let out = step(&mut editor, &format!("SELECT * FROM {table}")).await;
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let error = out.error.unwrap();
+    assert_eq!(
+        (error.kind, error.code),
+        (EditorFailure::TimeLimit, Some(1317)),
+        "{error:?}"
+    );
+    assert!(out.state.is_some(), "the session was not kept");
+    // Still under the lock: nothing of the editor waits for it on the server.
+    let waiting: Option<u64> = other
+        .query_first(format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '%FROM {table}%' AND INFO NOT LIKE '%PROCESSLIST%'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(waiting, Some(0));
+    other.query_drop("UNLOCK TABLES").await.unwrap();
+    editor.set_time_limit(None);
+    success(&mut editor, &format!("SELECT COUNT(*) FROM {table}")).await;
+    other
+        .query_drop(format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
 /// A KILL QUERY that reaches a session between statements does not interrupt
 /// the session's next statement.
 #[tokio::test]
@@ -683,26 +731,192 @@ async fn a_kill_query_on_an_idle_session_does_not_reach_its_next_statement() {
     other.disconnect().await.unwrap();
 }
 
-/// A chosen time limit ends a statement; with no limit it runs to its end.
+/// A chosen time limit ends a statement on the server, as Cancel does, and
+/// keeps the session; with no limit a statement runs to its end.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
 async fn the_time_limit_ends_a_statement_and_no_limit_waits() {
-    let Some((mut editor, other)) = root_sessions().await else {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
         return;
     };
-    other.disconnect().await.unwrap();
     let started = std::time::Instant::now();
     let unlimited = step(&mut editor, "SELECT SLEEP(3)").await;
     assert!(unlimited.error.is_none(), "{:?}", unlimited.error);
-    assert!(started.elapsed() >= Duration::from_secs(3));
+    let slept = started.elapsed();
+    // SLEEP returns 1 when something interrupted it (a KILL) and 0 when the
+    // wait ended by itself, so an early return can be told apart.
+    let value = unlimited.sets[0].value(0, 0);
+    assert!(
+        slept >= Duration::from_secs(3) && matches!(&value, Value::Int64(v) if v == "0"),
+        "SLEEP(3) ended after {slept:?} with {value:?}"
+    );
+    editor.set_time_limit(Some(Duration::from_secs(1)));
+    let marker = format!("ds_limit_{}", Uuid::new_v4().simple());
+    // MySQL ends a statement that only calls SLEEP with SLEEP's 1 and no error
+    // when it is interrupted; a statement that also reads a table reports the
+    // interruption (1317), as every other statement does.
+    other
+        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("INSERT INTO {marker} VALUES (1)"))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let limited = step(
+        &mut editor,
+        &format!("SELECT id AS {marker} FROM {marker} WHERE SLEEP(30) = 0"),
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let error = limited.error.unwrap();
+    assert_eq!(
+        (error.kind, error.code),
+        (EditorFailure::TimeLimit, Some(1317))
+    );
+    // The server stopped the statement: it is gone from the process list.
+    let running: Option<u64> = other
+        .query_first(format!(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '%AS {marker} FROM%' AND INFO NOT LIKE '%PROCESSLIST%'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(running, Some(0));
+    // As after Cancel, the session's state was confirmed and it is reused.
+    assert!(limited.state.is_some());
+    let next = step(&mut editor, "SELECT 1").await;
+    assert!(next.error.is_none(), "{:?}", next.error);
+    other
+        .query_drop(format!("DROP TABLE {marker}"))
+        .await
+        .unwrap();
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
+/// A statement that ends just after its limit, while the KILL QUERY is being
+/// prepared, is still read: it keeps its own answer (or, if the KILL lands
+/// first, reports the limit), its session is kept, and nothing waits for the
+/// KILL's 10 s deadline. The statements end 1 to 50 ms after the limit.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_statement_that_ends_just_after_its_limit_keeps_its_answer() {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let marker = format!("ds_late_{}", Uuid::new_v4().simple());
+    other
+        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("INSERT INTO {marker} VALUES (7)"))
+        .await
+        .unwrap();
+    editor.set_time_limit(Some(Duration::from_secs(1)));
+    let mut answered = 0;
+    for late_by in ["0.001", "0.005", "0.010", "0.020", "0.050"] {
+        let started = std::time::Instant::now();
+        let late = step(
+            &mut editor,
+            &format!(
+                "SELECT id FROM {marker} WHERE SLEEP(1{}) = 0",
+                &late_by[1..]
+            ),
+        )
+        .await;
+        let took = started.elapsed();
+        println!(
+            "{late_by} s late, ended after {took:?}: {:?}",
+            late.error.as_ref().map(|e| (e.kind, e.code))
+        );
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        assert!(late.state.is_some(), "the session was retired");
+        match &late.error {
+            None => {
+                assert!(matches!(late.sets[0].value(0, 0), Value::Int64(v) if v == "7"));
+                answered += 1;
+            }
+            Some(error) => assert_eq!(
+                (error.kind, error.code),
+                (EditorFailure::TimeLimit, Some(1317))
+            ),
+        }
+    }
+    println!("{answered} of 5 kept their own answer");
+    let next = step(&mut editor, "SELECT 1").await;
+    assert!(next.error.is_none(), "{:?}", next.error);
+    other
+        .query_drop(format!("DROP TABLE {marker}"))
+        .await
+        .unwrap();
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
+/// A procedure that sleeps and then writes, under a 1 s limit: what the editor
+/// reports must agree with what the server did. Inside a CALL the process
+/// list shows the body's current statement, not the marked CALL, so the KILL
+/// is not sent: the outcome is Unknown, the session is retired, and the body
+/// runs on to its INSERT. Printed for the report.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_procedure_cut_at_its_limit_reports_what_the_server_did() {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let marker = format!("ds_proc_{}", Uuid::new_v4().simple());
+    other
+        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!(
+            "CREATE PROCEDURE {marker}_p() BEGIN DO SLEEP(30); INSERT INTO {marker} VALUES (1); END"
+        ))
+        .await
+        .unwrap();
     editor.set_time_limit(Some(Duration::from_secs(1)));
     let started = std::time::Instant::now();
-    let limited = step(&mut editor, "SELECT SLEEP(30)").await;
-    assert!(started.elapsed() < Duration::from_secs(5));
-    assert_eq!(limited.error.unwrap().kind, EditorFailure::Unknown);
-    // The connection was closed, so its outcome is unknown and it is not reused.
-    assert!(limited.state.is_none());
-    let _ = editor.close().await;
+    let cut = step(&mut editor, &format!("CALL {marker}_p()")).await;
+    let took = started.elapsed();
+    let report = cut.error.as_ref().map(|e| (e.kind, e.code));
+    // The session is retired as the desktop does, then the body has time to end.
+    editor.close().await.unwrap();
+    let mut rows = None;
+    while started.elapsed() < Duration::from_secs(40) {
+        rows = other
+            .query_first(format!("SELECT COUNT(*) FROM {marker}"))
+            .await
+            .unwrap();
+        if rows == Some(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    println!(
+        "CALL answered after {took:?} with {report:?}; rows: {rows:?} after {:?}",
+        started.elapsed()
+    );
+    match (report, rows) {
+        // Finished means the write happened; stopped on the server means it did not.
+        (None, Some(1)) | (Some((EditorFailure::TimeLimit, _)), Some(0)) => {}
+        (Some((EditorFailure::Unknown, _)), _) => {}
+        other => panic!("the report does not match the server: {other:?}"),
+    }
+    other
+        .query_drop(format!("DROP PROCEDURE {marker}_p"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("DROP TABLE {marker}"))
+        .await
+        .unwrap();
+    other.disconnect().await.unwrap();
 }
 
 /// A plain read is stopped on the server at the display cap only outside a

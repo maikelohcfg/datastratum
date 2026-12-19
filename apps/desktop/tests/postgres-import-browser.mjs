@@ -123,6 +123,7 @@ function installBridge() {
         }
         if (state.mode === "stuck-pick") {
           state.mode = "";
+          state.stopping = "file";
           await new Promise((stop) => (state.stop = stop));
           throw problem("Reading the file was stopped.");
         }
@@ -236,6 +237,7 @@ function installBridge() {
         return structuredClone(j);
       }
       if (command === "import_stop") {
+        if (args.kind !== state.stopping) throw Error("Wrong stop kind " + args.kind);
         state.stop?.();
         state.stop = null;
         return;
@@ -244,6 +246,7 @@ function installBridge() {
         const j = job(args.jobId);
         if (state.mode === "stuck-verify") {
           state.mode = "";
+          state.stopping = "verification";
           await new Promise((stop) => (state.stop = stop));
           j.phase = "verification_pending";
           j.problem = problem("The verification was stopped. Verify again to finish it.");

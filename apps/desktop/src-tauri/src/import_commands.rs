@@ -58,7 +58,9 @@ fn decode_problem(p: DecodeProblem) -> Problem {
 }
 fn target_problem(e: TableError) -> Problem {
     // Native error detail can contain row contents. The SQLSTATE remains actionable.
-    let mut issue = if matches!(e, TableError::Native(_)) {
+    let mut issue = if datastratum_postgres::table::import::lock_refused(&e) {
+        problem(datastratum_postgres::table::import::LOCKED)
+    } else if matches!(e, TableError::Native(_)) {
         problem("PostgreSQL could not inspect the reviewed target.")
     } else {
         problem(&e.to_string())
@@ -171,8 +173,17 @@ impl Stop {
         }
     }
 }
+/// What a person can stop from a tab's import view, each with its own button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reading {
+    /// Choosing a file and reviewing it.
+    File,
+    /// Verifying an import after a lost acknowledgement.
+    Verification,
+}
 /// The running reads of each tab, forgotten once they end.
-type Stops = Arc<Mutex<Vec<(Owner, Weak<Stop>)>>>;
+type Stops = Arc<Mutex<Vec<(Owner, Reading, Weak<Stop>)>>>;
 #[derive(Clone)]
 pub struct Imports {
     store: Result<Ledger>,
@@ -193,27 +204,27 @@ impl Imports {
             stops: Default::default(),
         }
     }
-    /// Register a read for `owner` that [`Self::stop_reads`] can stop.
-    fn reading(&self, owner: Owner) -> Result<Arc<Stop>> {
+    /// Register a read of `kind` for `owner` that [`Self::stop_reads`] can stop.
+    fn reading(&self, owner: Owner, kind: Reading) -> Result<Arc<Stop>> {
         let stop = Arc::new(Stop::default());
         let mut stops = self
             .stops
             .lock()
             .map_err(|_| "The import reads are unavailable.")?;
-        stops.retain(|(_, s)| s.strong_count() > 0);
-        stops.push((owner, Arc::downgrade(&stop)));
+        stops.retain(|(_, _, s)| s.strong_count() > 0);
+        stops.push((owner, kind, Arc::downgrade(&stop)));
         Ok(stop)
     }
-    /// Stop every file read and verification running for `owner`.
-    fn stop_reads(&self, owner: Owner) -> Result<()> {
+    /// Stop the reads of `kind` running for `owner`.
+    fn stop_reads(&self, owner: Owner, kind: Reading) -> Result<()> {
         let stops = self
             .stops
             .lock()
             .map_err(|_| "The import reads are unavailable.")?;
         for stop in stops
             .iter()
-            .filter(|(o, _)| *o == owner)
-            .filter_map(|(_, s)| s.upgrade())
+            .filter(|(o, k, _)| *o == owner && *k == kind)
+            .filter_map(|(_, _, s)| s.upgrade())
         {
             stop.stop();
         }
@@ -267,7 +278,7 @@ impl Imports {
             .reads
             .try_acquire()
             .map_err(|_| "Three import previews are active. Try again when one finishes.")?;
-        let stop = self.reading(owner)?;
+        let stop = self.reading(owner, Reading::File)?;
         let source = capture(w, owner).await?;
         let directory = self.directory.clone();
         let hashing = stop.clone();
@@ -407,7 +418,7 @@ pub async fn import_review(
 ) -> Result<ImportReview> {
     let owner = owner(&session_id, &tab_id)?;
     let token = id(&token)?;
-    let stop = imports.reading(owner)?;
+    let stop = imports.reading(owner, Reading::File)?;
     let stamp = Uuid::new_v4();
     let chosen = {
         let mut r = imports.registry()?;
@@ -659,9 +670,20 @@ pub async fn import_verify(
         .transpose()?;
     worker::verify(&imports, owner, source, id(&job_id)?, chosen).await
 }
-/// Stop the file reads and verifications of this tab's import view: choosing a
-/// file, reviewing it, and verifying an import. An append has its own Cancel.
+/// Stop the file reads (choosing and reviewing a file) or the verification of
+/// this tab's import view. An append has its own Cancel. Only a tab of the
+/// calling window's workspace can be stopped, as for Cancel.
 #[tauri::command]
-pub fn import_stop(imports: State<'_, Imports>, session_id: String, tab_id: String) -> Result<()> {
-    imports.stop_reads(owner(&session_id, &tab_id)?)
+pub fn import_stop(
+    imports: State<'_, Imports>,
+    workbench: crate::workspaces::Scoped<Workbench>,
+    session_id: String,
+    tab_id: String,
+    kind: Reading,
+) -> Result<()> {
+    let owner = owner(&session_id, &tab_id)?;
+    // The tab must be one of this window's workspace. The lookup takes no
+    // workbench lock and opens no connection, so a stop never waits.
+    workbench.attached_table(owner.0, owner.1)?;
+    imports.stop_reads(owner, kind)
 }
