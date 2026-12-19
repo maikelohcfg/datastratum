@@ -295,16 +295,23 @@ impl Data {
         {
             origin = Origin::First;
             place = Place::Start(0);
-            read = Self::window(
-                client,
-                obj,
-                &requested,
-                &origin,
-                selection.as_deref(),
-                aligned(place),
-                cancel,
-            )
-            .await;
+            // The first read settled its cancel slot. Arm it again with the same
+            // token, so Cancel still reaches this read and its marker exists.
+            let rearmed = cancel.is_none_or(|(handle, token)| handle.arm(token).is_ok());
+            read = if rearmed {
+                Self::window(
+                    client,
+                    obj,
+                    &requested,
+                    &origin,
+                    selection.as_deref(),
+                    aligned(place),
+                    cancel,
+                )
+                .await
+            } else {
+                Err(TableFailure::Invalid.into())
+            };
         }
         let cancelled = read
             .as_ref()
@@ -366,9 +373,14 @@ impl Data {
                     (Direction::Next, Place::End(end)) => {
                         end.checked_sub(new_rows).map_or(Place::Unknown, Place::End)
                     }
-                    (Direction::Previous, Place::Start(start)) => start
-                        .checked_sub(new_rows)
-                        .map_or(Place::Unknown, Place::Start),
+                    // A Previous that reached the start was read again as the first page.
+                    (Direction::Previous, Place::Start(start))
+                        if !matches!(origin, Origin::First) =>
+                    {
+                        start
+                            .checked_sub(new_rows)
+                            .map_or(Place::Unknown, Place::Start)
+                    }
                     (Direction::Previous, Place::End(end)) => Place::End(end + current_rows),
                     (_, place) => place,
                 };

@@ -4,6 +4,8 @@ mod big;
 mod data;
 pub(crate) mod edit;
 pub(crate) mod grid_edit;
+#[cfg(test)]
+mod reads;
 use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
 use crate::{activity::journal, profiles::Profiles};
 use data::Data;
