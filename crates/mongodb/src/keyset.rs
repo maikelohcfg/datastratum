@@ -348,7 +348,10 @@ impl Grid {
             return Ok(());
         }
         running(cancelled)?;
-        if self.index_rules_out_arrays(database, name, comment).await {
+        if self
+            .index_rules_out_arrays(database, name, comment, stop)
+            .await
+        {
             self.no_arrays.store(true, Ordering::Release);
             return Ok(());
         }
@@ -380,11 +383,33 @@ impl Grid {
     /// every document (not partial, not sparse, not hidden) qualifies when the explain of
     /// a query hinted to it reports no multikey path for the field. Anything else, an
     /// error included, leaves the decision to the probe.
-    async fn index_rules_out_arrays(&self, database: &Database, name: &str, comment: &str) -> bool {
-        let Ok(listed) = database
-            .run_command(doc! { "listIndexes": &self.collection, "comment": comment })
-            .await
-        else {
+    async fn index_rules_out_arrays(
+        &self,
+        database: &Database,
+        name: &str,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> bool {
+        // Each command has the server time limit and waits no longer than it here, goes
+        // where the page read goes (the database's read preference), and does not start
+        // once the read is cancelled; Cancel stops a running one by `comment`. Any
+        // failure, a timeout included, only means the probe runs.
+        let run = |mut command: BsonDocument| {
+            command.insert("comment", comment);
+            command.insert("maxTimeMS", SERVER_TIME.as_millis() as i64);
+            let mut run = database.run_command(command);
+            if let Some(criteria) = database.selection_criteria() {
+                run = run.selection_criteria(criteria.clone());
+            }
+            let cancelled = stop.flag().load(Ordering::Acquire);
+            async move {
+                if cancelled {
+                    return None;
+                }
+                tokio::time::timeout(SERVER_TIME, run).await.ok()?.ok()
+            }
+        };
+        let Some(listed) = run(doc! { "listIndexes": &self.collection }).await else {
             return false;
         };
         let Ok(indexes) = listed
@@ -401,19 +426,17 @@ impl Grid {
             else {
                 continue;
             };
-            let explained = database
-                .run_command(doc! {
-                    "explain": {
-                        "find": &self.collection,
-                        "filter": {},
-                        "hint": index_name,
-                        "limit": 1,
-                    },
-                    "verbosity": "queryPlanner",
-                    "comment": comment,
-                })
-                .await;
-            if let Ok(explained) = explained
+            let explained = run(doc! {
+                "explain": {
+                    "find": &self.collection,
+                    "filter": {},
+                    "hint": index_name,
+                    "limit": 1,
+                },
+                "verbosity": "queryPlanner",
+            })
+            .await;
+            if let Some(explained) = explained
                 && explain_rules_out_arrays(&explained, index_name, name)
             {
                 return true;
