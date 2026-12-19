@@ -44,14 +44,41 @@ pub struct Space {
     pub used: u64,
     pub budget: u64,
     pub free: Option<u64>,
+    /// The workspace's memory limit: at most this much of a copy is held in memory,
+    /// where the folder does not count it yet, and written at once.
+    pub memory: u64,
+    /// Bytes in the spill folder, which the folder already counts.
+    pub spill: u64,
+    /// What DuckDB holds in memory now, up to the memory limit: a running copy, and a
+    /// copy that is committed but still only in the log.
+    pub held: u64,
 }
 impl Space {
-    /// The budget left, and no more than the free disk less the reserve.
-    pub fn available(&self) -> u64 {
+    /// The budget left, and no more than the free disk less the reserve. A join's
+    /// temporary files may use all of it.
+    pub fn left(&self) -> u64 {
         let left = self.budget.saturating_sub(self.used);
         self.free.map_or(left, |free| {
             left.min(free.saturating_sub(DISK_RESERVE_BYTES))
         })
+    }
+    /// The largest copy that fits by the copy's own rule, [`pending`]. A copy of `n`
+    /// bytes holds up to the smaller of `n` and the memory limit in memory and spills
+    /// the rest, which the folder counts; at COMMIT both are written to the log once
+    /// more.
+    ///
+    /// What DuckDB already holds counts as part of the copy, since the copy's checks
+    /// count all of it: the largest total `t` that fits, less what is held now.
+    pub fn available(&self) -> u64 {
+        let room = self.left().saturating_sub(pending(self.spill));
+        let memory = self.memory;
+        // t <= memory: pending(t) <= room. t > memory: (t - memory) + pending(t) <= room.
+        let total = if room <= pending(memory) {
+            room / 9 * 8
+        } else {
+            room.saturating_add(memory) / 17 * 8
+        };
+        total.saturating_sub(self.held)
     }
 }
 #[derive(Clone, Debug)]
@@ -77,8 +104,11 @@ pub struct Joined {
 /// Why the last copy or join stopped with `Kind::Limit`, when DataStratum stopped it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The workspace reached its disk budget, or free disk reached the reserve.
-    Space,
+    /// The workspace reached its disk budget.
+    Budget,
+    /// Free disk would fall under the reserve. `needed` is the free disk the copy or
+    /// join needed: the reserve, and what DuckDB could still write.
+    FreeDisk { needed: u64 },
     /// The chart has more than 1,000 groups or 512 KiB of data.
     ChartSize,
     /// A chart value is too large to show.
@@ -93,8 +123,10 @@ struct Disk {
 }
 
 pub struct Workspace {
-    engine: Engine,
+    pub(crate) engine: Engine,
     datasets: Vec<Dataset>,
+    /// The copies committed but not yet written into the database file.
+    in_log: Vec<usize>,
     disk: Option<Disk>,
     copied: Arc<AtomicU64>,
     refusal: Cell<Option<Refusal>>,
@@ -102,6 +134,34 @@ pub struct Workspace {
     pub(crate) checkpoint: &'static str,
     #[cfg(test)]
     pub(crate) after_chunk: Option<Box<dyn Fn() + Send>>,
+    /// Test builds only: the free disk the workspace sees, in place of the real figure.
+    #[cfg(test)]
+    pub(crate) free_disk: Option<u64>,
+    /// Test builds only: the statement that ends a copy's transaction.
+    #[cfg(test)]
+    pub(crate) commit: &'static str,
+    /// Test builds only: when set, every check records in `reserved` the most it let
+    /// the folder reach: the folder, what DuckDB holds and the spilled bytes.
+    #[cfg(test)]
+    pub(crate) record_reserved: bool,
+    #[cfg(test)]
+    pub(crate) reserved: Cell<u64>,
+    /// Test builds only: the folder and log size the last checkpoint decision saw.
+    #[cfg(test)]
+    pub(crate) checkpoint_reserved: Cell<u64>,
+}
+
+/// The workspace log's size.
+fn log_bytes(dir: &Path) -> u64 {
+    std::fs::symlink_metadata(dir.join("workspace.duckdb.wal")).map_or(0, |m| m.len())
+}
+
+/// What DuckDB can still write for a copy that holds `held` bytes in memory and the
+/// spill folder: the log COMMIT writes. On 1 KiB text rows the log was measured at about
+/// 1% above the buffers it serializes; an eighth is allowed. That is a margin on one
+/// measured shape, not a proof.
+fn pending(held: u64) -> u64 {
+    held.saturating_add(held / 8)
 }
 
 // The type declaration is inserted into generated DDL. Only canonical built-in scalar
@@ -284,9 +344,16 @@ impl Workspace {
         // configuration stays unlocked so each join can set its own spill limit; only
         // SQL generated here runs in the workspace.
         engine.execute("SET enable_external_access=false")?;
+        // Only the copy's own checkpoint runs, after it checks the room for it: DuckDB's
+        // automatic one could write a large log into the file at any COMMIT.
+        engine.execute("SET checkpoint_threshold='1000TB'")?;
+        // Closing would otherwise write a copy left in the log into the file, unchecked;
+        // the folder is removed at close, so that write is only cost.
+        engine.execute("PRAGMA disable_checkpoint_on_shutdown")?;
         Ok(Self {
             engine,
             datasets: vec![],
+            in_log: vec![],
             disk,
             copied: Arc::default(),
             refusal: Cell::new(None),
@@ -294,6 +361,16 @@ impl Workspace {
             checkpoint: "CHECKPOINT",
             #[cfg(test)]
             after_chunk: None,
+            #[cfg(test)]
+            free_disk: None,
+            #[cfg(test)]
+            commit: "COMMIT",
+            #[cfg(test)]
+            record_reserved: false,
+            #[cfg(test)]
+            reserved: Cell::new(0),
+            #[cfg(test)]
+            checkpoint_reserved: Cell::new(0),
         })
     }
     pub fn version(&self) -> &str {
@@ -315,11 +392,95 @@ impl Workspace {
     /// Disk used and allowed, for an on-disk workspace: every file in its folder. A
     /// discarded copy's blocks stay in the database file until the workspace closes.
     pub fn space(&self) -> Option<Space> {
-        self.disk.as_ref().map(|disk| Space {
-            used: resources::folder_bytes(&disk.dir),
-            budget: disk.budget,
-            free: resources::free_disk_bytes(&disk.dir),
+        self.disk.as_ref().map(|disk| {
+            #[cfg(not(test))]
+            let free = resources::free_disk_bytes(&disk.dir);
+            #[cfg(test)]
+            let free = self
+                .free_disk
+                .or_else(|| resources::free_disk_bytes(&disk.dir));
+            Space {
+                used: resources::folder_bytes(&disk.dir),
+                budget: disk.budget,
+                free,
+                memory: disk.memory,
+                spill: resources::folder_bytes(&disk.dir.join("spill")),
+                // Unreadable counts as the whole limit, the cautious figure.
+                held: self.buffered().map_or(disk.memory, |b| b.min(disk.memory)),
+            }
         })
+    }
+    /// Whether the folder can take a checkpoint: it writes up to the log's size into the
+    /// database file before it removes the log.
+    fn checkpoint_fits(&self) -> bool {
+        let (Some(disk), Some(space)) = (&self.disk, self.space()) else {
+            return false;
+        };
+        let log = log_bytes(&disk.dir);
+        let needed = space.used.saturating_add(log);
+        #[cfg(test)]
+        self.checkpoint_reserved.set(needed);
+        needed <= space.budget
+            && space
+                .free
+                .is_none_or(|free| free >= DISK_RESERVE_BYTES.saturating_add(log))
+    }
+    /// Runs the checkpoint for the copies still only in the log, when the folder can
+    /// take it. It writes them into the file before it removes the log, so each copy's
+    /// stored size becomes its log bytes plus its share of the folder's change.
+    fn checkpoint_kept(&mut self) {
+        if self.in_log.is_empty() || !self.checkpoint_fits() {
+            return;
+        }
+        let Some(before) = self.space().map(|s| s.used) else {
+            return;
+        };
+        #[cfg(not(test))]
+        let checkpoint = "CHECKPOINT";
+        #[cfg(test)]
+        let checkpoint = self.checkpoint;
+        let _ = self.engine.execute(checkpoint);
+        let (Some(disk), Some(after)) = (&self.disk, self.space().map(|s| s.used)) else {
+            return;
+        };
+        if log_bytes(&disk.dir) > 0 {
+            // The checkpoint failed or did not run: the copies stay in the log.
+            return;
+        }
+        let change = i128::from(after) - i128::from(before);
+        let kept: Vec<usize> = std::mem::take(&mut self.in_log);
+        let logged: i128 = kept
+            .iter()
+            .filter_map(|&i| self.datasets[i].stored_bytes)
+            .map(i128::from)
+            .sum();
+        for i in kept {
+            if let Some(bytes) = self.datasets[i].stored_bytes.as_mut()
+                && logged > 0
+            {
+                let own = i128::from(*bytes);
+                *bytes = u64::try_from((own + change * own / logged).max(0)).unwrap_or(0);
+            }
+        }
+    }
+    /// The copies made so far, with their stored size as of now: a later checkpoint
+    /// corrects the size of a copy that had stayed in the log.
+    pub fn datasets(&self) -> &[Dataset] {
+        &self.datasets
+    }
+    /// What DuckDB's buffer manager holds now, which includes what a running copy has
+    /// appended and not yet written to the file.
+    pub(crate) fn buffered(&self) -> Result<u64> {
+        let (rows, _) = self.engine.strings(
+            "SELECT COALESCE(SUM(memory_usage_bytes), 0)::UBIGINT::VARCHAR FROM system.main.duckdb_memory()",
+            1,
+            1,
+            32,
+        )?;
+        rows.first()
+            .and_then(|row| row.first().cloned().flatten())
+            .and_then(|text| text.parse().ok())
+            .ok_or(Kind::Invalid.into())
     }
     /// Rows the running or last copy has appended. Readable from any thread.
     pub fn copied_rows(&self) -> Arc<AtomicU64> {
@@ -329,23 +490,41 @@ impl Workspace {
     /// in one step once it is full, and at COMMIT. What it writes is buffered in memory,
     /// within the memory limit, and in the spill folder, which the folder already
     /// counts: while the spilled copy still exists, the folder can briefly hold both.
-    /// So the folder plus the memory limit plus the spilled bytes must stay within the
-    /// budget, and free disk less the same amount above the reserve.
+    /// At COMMIT it writes the whole copy into the log while the spilled blocks remain.
+    /// So the folder plus what DuckDB holds in memory plus the spilled bytes, and an
+    /// eighth more ([`pending`]), must stay within the budget, and free disk less the
+    /// same amount above the reserve. What
+    /// DuckDB holds is at most the memory limit; only when that much would not fit is
+    /// the buffer manager asked, so a small copy is not refused for a limit it never uses.
     fn within_budget(&self) -> Result<()> {
-        let (Some(disk), Some(space)) = (&self.disk, self.space()) else {
+        let Some(space) = self.space() else {
             return Ok(());
         };
-        let next = disk
-            .memory
-            .saturating_add(resources::folder_bytes(&disk.dir.join("spill")));
-        let pending = space.used.saturating_add(next);
-        let short = space
-            .free
-            .is_some_and(|free| free < DISK_RESERVE_BYTES.saturating_add(next));
-        if pending > space.budget || short {
-            return Err(self.refuse(Refusal::Space));
+        let refusal = |held: u64| {
+            let next = pending(held.saturating_add(space.spill));
+            if space.used.saturating_add(next) > space.budget {
+                return Some(Refusal::Budget);
+            }
+            let needed = DISK_RESERVE_BYTES.saturating_add(next);
+            space
+                .free
+                .filter(|free| *free < needed)
+                .map(|_| Refusal::FreeDisk { needed })
+        };
+        #[cfg(test)]
+        if self.record_reserved {
+            let reserved = space
+                .used
+                .saturating_add(pending(space.held.saturating_add(space.spill)));
+            self.reserved.set(self.reserved.get().max(reserved));
         }
-        Ok(())
+        let Some(_) = refusal(space.memory) else {
+            return Ok(());
+        };
+        match refusal(space.held) {
+            Some(refused) => Err(self.refuse(refused)),
+            None => Ok(()),
+        }
     }
     /// Limits DuckDB's temporary files for the next statements to the space the
     /// workspace has left: its budget less what it uses, and no more than free disk less
@@ -354,9 +533,15 @@ impl Workspace {
         let Some(space) = self.space() else {
             return Ok(());
         };
-        let left = space.available();
+        let left = space.left();
         if left == 0 {
-            return Err(self.refuse(Refusal::Space));
+            return Err(self.refuse(if space.used >= space.budget {
+                Refusal::Budget
+            } else {
+                Refusal::FreeDisk {
+                    needed: DISK_RESERVE_BYTES,
+                }
+            }));
         }
         self.engine
             .execute(&format!("SET max_temp_directory_size='{left}B'"))
@@ -394,6 +579,9 @@ impl Workspace {
         self.refusal.set(None);
         active(cancel)?;
         source.analytics_status()?;
+        // An earlier copy left in the log is written into the file now if that fits, so
+        // the memory it holds does not count against this copy.
+        self.checkpoint_kept();
         self.within_budget()?;
         self.limit_spill()?;
         self.copied.store(0, Ordering::Release);
@@ -441,32 +629,42 @@ impl Workspace {
         let staged = self.engine.interruptible(cancel, read);
         // The source's read transaction and both interrupt monitors have settled before
         // COMMIT. A late cancellation cannot turn a completed copy into an interrupted one.
+        let committing = Cell::new(false);
         let published = staged.and_then(|dataset| {
             check()?;
             self.within_budget()?;
-            self.engine.execute("COMMIT")?;
+            committing.set(true);
+            #[cfg(not(test))]
+            let commit = "COMMIT";
+            #[cfg(test)]
+            let commit = self.commit;
+            self.engine.execute(commit)?;
             Ok(dataset)
         });
         match published {
             Ok(mut dataset) => {
-                // The copy is committed. A checkpoint moves it from the log into the
-                // database file, so the measured size is the size the copy keeps; if the
-                // checkpoint fails, the log holds it and the dataset is kept all the same.
-                if self.disk.is_some() {
-                    #[cfg(not(test))]
-                    let checkpoint = "CHECKPOINT";
-                    #[cfg(test)]
-                    let checkpoint = self.checkpoint;
-                    let _ = self.engine.execute(checkpoint);
-                }
+                // The copy is committed, and its growth so far is its log. A checkpoint
+                // moves it into the database file, so the measured size becomes the size
+                // the copy keeps; if the checkpoint does not fit or fails, the log holds
+                // it and the dataset is kept all the same.
                 dataset.stored_bytes = before
                     .zip(self.space())
                     .map(|(before, after)| after.used.saturating_sub(before));
-                self.datasets.push(dataset.clone());
-                Ok(dataset)
+                self.datasets.push(dataset);
+                if self.disk.is_some() {
+                    self.in_log.push(self.datasets.len() - 1);
+                }
+                self.checkpoint_kept();
+                Ok(self.datasets.last().expect("the copy just kept").clone())
             }
             Err(error) => {
-                self.rollback()?;
+                // A COMMIT that fails, on a full disk for example, can end the
+                // transaction itself; the ROLLBACK then finds none. Report the COMMIT's
+                // error, not that one.
+                let rolled_back = self.rollback();
+                if !committing.get() {
+                    rolled_back?;
+                }
                 source.analytics_status()?;
                 Err(error)
             }

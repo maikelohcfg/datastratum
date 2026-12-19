@@ -203,6 +203,7 @@ fn live_changed_during_denied_read() {
                 None,
                 1,
                 None,
+                None,
             )
         };
         let original = denied(1).await.unwrap_err();
@@ -277,6 +278,7 @@ fn live_revision_changed_while_aggregation_waited_for_admission() {
             None,
             None,
             100,
+            None,
             None,
         )
         .await

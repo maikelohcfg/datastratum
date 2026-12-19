@@ -51,7 +51,7 @@ DuckDB Table Data also has no ceiling on how far you can browse.
 - A table with a primary key pages by that key, and a table without one pages by DuckDB's row identifier; the footer then says **Row order**. **Last**, **Previous** and **Next** read by key at any depth without counting. A Parquet file pages by position, so deep pages read more slowly; its row count comes from the file's footer.
 - **Go to** jumps to a primary key value. For a key of several columns, type one value per column, separated by commas. Text values are used exactly as typed, spaces included.
 - The footer shows **about N rows** from DuckDB's table statistics. Tables of 100,000 rows or fewer are counted exactly when they open.
-- A read or count that takes longer than 5 seconds offers **Keep waiting** and **Cancel**. **Cancel** stops DuckDB and keeps the rows you were viewing.
+- A read or count that takes longer than 5 seconds offers **Keep waiting** and **Cancel**. **Cancel** stops DuckDB and keeps the rows you were viewing. Opening a table and changing its columns offer the same; a cancelled open opens no tab, and you can open the table again. The refresh after a save cannot be cancelled and stops after 5 seconds. When it stops, the save is kept and the grid says so: the rows could not be read again within 5 seconds, and **Refresh rows** reads them. Discarding changes after a conflict does the same.
 - Typing a page number goes to any row up to the 4,294,967,295th.
 - Each open source gets its own memory limit and its own folder for sorts that do not fit in memory. [Known limits](../verification/limits.md#query-editors-and-results) gives the sizes.
 

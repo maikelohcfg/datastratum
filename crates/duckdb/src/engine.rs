@@ -349,6 +349,17 @@ impl Engine {
         self.execute("ROLLBACK")?;
         result
     }
+    /// A read-only transaction that `stop` ends: a flag a person can set, or a deadline.
+    pub(crate) fn read_until<T>(
+        &self,
+        stop: crate::data::Stop<'_>,
+        operation: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        match stop {
+            crate::data::Stop::Cancel(cancel) => self.read_cancellable(cancel, operation),
+            crate::data::Stop::After(deadline) => self.read_for(deadline, operation),
+        }
+    }
     /// A read-only transaction with no deadline. Setting `cancel` interrupts DuckDB.
     pub(crate) fn read_cancellable<T>(
         &self,

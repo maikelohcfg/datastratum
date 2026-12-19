@@ -15,6 +15,33 @@ use mongodb::{
     options::Collation,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How a read ends if it runs long.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop<'a> {
+    /// No time limit. `cancel` stops the server operations tagged with the read's
+    /// comment, and no server call starts once the flag is set.
+    Cancel(&'a AtomicBool),
+    /// A read nobody can cancel. Each server call has the 8 s server time limit and the
+    /// whole read the 10 s client limit that browsing had before reads could be cancelled.
+    Bounded,
+}
+
+/// The flag of a bounded read, which nothing sets.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+impl<'a> Stop<'a> {
+    pub fn flag(&self) -> &'a AtomicBool {
+        match self {
+            Stop::Cancel(flag) => flag,
+            Stop::Bounded => &NEVER,
+        }
+    }
+    fn max_time(&self) -> Option<Duration> {
+        matches!(self, Stop::Bounded).then_some(SERVER_TIME)
+    }
+}
 
 /// The order values of one document: the sort field (missing as null) and `_id`.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +95,47 @@ fn field(name: &str) -> Bson {
         Bson::String(format!("${name}"))
     };
     Bson::Document(doc! { "$ifNull": [value, Bson::Null] })
+}
+
+/// Test builds only: decides, from the collection's name, which page reads also wait a
+/// second per document on the server, so a test can hold a read past its bound and stop
+/// it through the real cancel and time limits. Nothing is slowed until a test installs it.
+#[cfg(feature = "test-hooks")]
+static SLOW_READ: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Test builds only: installs the slow-read hook for this process. Only the first
+/// installation counts.
+#[cfg(feature = "test-hooks")]
+pub fn install_slow_read(slow: fn(&str) -> bool) {
+    let _ = SLOW_READ.set(slow);
+}
+
+/// Refuses a name that is a view or a time series collection. The grid pages by `_id`,
+/// which only a plain collection keeps unique: a view can repeat it (`$unwind`), and
+/// pages would then skip the documents that tie at a page edge. A name the role cannot
+/// list, or that does not exist, is left to the read itself.
+pub async fn refuse_views(database: &Database, collection: &str) -> Result<(), Error> {
+    crate::bounded(async {
+        let command = doc! {
+            "listCollections": 1, "nameOnly": true, "authorizedCollections": true,
+            "filter": { "name": collection }, "cursor": { "batchSize": 1 },
+            "maxTimeMS": crate::SERVER_TIME.as_millis() as i64,
+        };
+        let mut cursor = database
+            .run_cursor_command(command)
+            .await?
+            .with_type::<mongodb::bson::RawDocumentBuf>();
+        if cursor.advance().await?
+            && cursor
+                .current()
+                .get_str("type")
+                .is_ok_and(|kind| kind != "collection")
+        {
+            return Err(Error::NotCollection);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Refuses a server call once the read has been cancelled.
@@ -200,8 +268,9 @@ impl Grid {
         &self,
         database: &Database,
         comment: &str,
-        cancelled: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<(), Error> {
+        let cancelled = stop.flag();
         let Some((name, _)) = &self.sort else {
             return Ok(());
         };
@@ -211,13 +280,16 @@ impl Grid {
         running(cancelled)?;
         let mut probe = BsonDocument::new();
         probe.insert(name.clone(), doc! { "$type": "array" });
-        let mut cursor = database
-            .collection::<mongodb::bson::RawDocumentBuf>(&self.collection)
+        let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
+        let mut find = collection
             .find(self.filter(Some(probe)))
             .projection(doc! { "_id": 1 })
             .limit(1)
-            .comment(Bson::String(comment.to_owned()))
-            .await?;
+            .comment(Bson::String(comment.to_owned()));
+        if let Some(time) = stop.max_time() {
+            find = find.max_time(time);
+        }
+        let mut cursor = find.await?;
         if cursor.advance().await? {
             return Err(Error::SortArray);
         }
@@ -235,10 +307,40 @@ impl Grid {
         comment: &str,
         cancelled: &AtomicBool,
     ) -> Result<Page, Error> {
+        self.read_until(database, window, limit, comment, Stop::Cancel(cancelled))
+            .await
+    }
+
+    /// Reads one page until `stop` ends it.
+    pub async fn read_until(
+        &self,
+        database: &Database,
+        window: &Window,
+        limit: u16,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<Page, Error> {
+        match stop {
+            Stop::Bounded => {
+                crate::bounded(self.read_page(database, window, limit, comment, stop)).await
+            }
+            Stop::Cancel(_) => self.read_page(database, window, limit, comment, stop).await,
+        }
+    }
+
+    async fn read_page(
+        &self,
+        database: &Database,
+        window: &Window,
+        limit: u16,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<Page, Error> {
+        let cancelled = stop.flag();
         if !(1..=MONGO_MAX_PAGE_ROWS).contains(&limit) {
             return Err(Error::PageLimit);
         }
-        self.refuse_arrays(database, comment, cancelled).await?;
+        self.refuse_arrays(database, comment, stop).await?;
         let reverse = matches!(window, Window::Before(_) | Window::Last);
         let extra = match window {
             Window::First | Window::Last => None,
@@ -249,22 +351,33 @@ impl Grid {
             Window::Key(id) => {
                 running(cancelled)?;
                 let found = self
-                    .find_one(database, doc! { "_id": id.clone() }, comment)
+                    .find_one(database, doc! { "_id": id.clone() }, comment, stop)
                     .await?;
                 Some(self.keyset(&found.ok_or(Error::KeyNotFound)?, false, true))
             }
         };
         running(cancelled)?;
-        let cursor = database
-            .collection::<mongodb::bson::RawDocumentBuf>(&self.collection)
-            .find(self.filter(extra))
+        #[allow(unused_mut)]
+        let mut filter = self.filter(extra);
+        #[cfg(feature = "test-hooks")]
+        if SLOW_READ.get().is_some_and(|slow| slow(&self.collection)) {
+            filter = doc! { "$and": [filter, {
+                "$where": "function() { sleep(1000); return false; }"
+            }] };
+        }
+        let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
+        let mut find = collection
+            .find(filter)
             .sort(self.ordering(reverse))
             .collation(Collation::builder().locale("simple").build())
             .limit(i64::from(limit) + 1)
             .batch_size(u32::from(limit) + 1)
             .allow_disk_use(false)
-            .comment(Bson::String(comment.to_owned()))
-            .await?;
+            .comment(Bson::String(comment.to_owned()));
+        if let Some(time) = stop.max_time() {
+            find = find.max_time(time);
+        }
+        let cursor = find.await?;
         let (mut documents, end) = Pages::new(cursor)
             .read_unbounded(limit, document::project)
             .await?;
@@ -313,14 +426,18 @@ impl Grid {
         database: &Database,
         key: BsonDocument,
         comment: &str,
+        stop: Stop<'_>,
     ) -> Result<Option<Bound>, Error> {
-        let mut cursor = database
-            .collection::<mongodb::bson::RawDocumentBuf>(&self.collection)
+        let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
+        let mut find = collection
             .find(self.filter(Some(key)))
             .collation(Collation::builder().locale("simple").build())
             .limit(1)
-            .comment(Bson::String(comment.to_owned()))
-            .await?;
+            .comment(Bson::String(comment.to_owned()));
+        if let Some(time) = stop.max_time() {
+            find = find.max_time(time);
+        }
+        let mut cursor = find.await?;
         if !cursor.advance().await? {
             return Ok(None);
         }
@@ -334,13 +451,30 @@ impl Grid {
         comment: &str,
         cancelled: &AtomicBool,
     ) -> Result<u64, Error> {
-        running(cancelled)?;
-        Ok(database
-            .collection::<BsonDocument>(&self.collection)
+        self.count_until(database, comment, Stop::Cancel(cancelled))
+            .await
+    }
+
+    /// The exact number of matching documents, until `stop` ends the count.
+    pub async fn count_until(
+        &self,
+        database: &Database,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<u64, Error> {
+        running(stop.flag())?;
+        let collection = database.collection::<BsonDocument>(&self.collection);
+        let mut count = collection
             .count_documents(self.predicate.clone())
             .collation(Collation::builder().locale("simple").build())
-            .comment(Bson::String(comment.to_owned()))
-            .await?)
+            .comment(Bson::String(comment.to_owned()));
+        match stop.max_time() {
+            Some(time) => {
+                count = count.max_time(time);
+                crate::bounded(async { Ok(count.await?) }).await
+            }
+            None => Ok(count.await?),
+        }
     }
 
     /// The collection's document count from its metadata, without a filter.

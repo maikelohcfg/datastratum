@@ -20,7 +20,7 @@ AUTH_DATABASE = "ds_identity_proof"
 READER = "ds_find_only"
 HIDDEN = "private_collection_sentinel"
 MARKER = "synthetic-collection-value-λ"
-VISIBLE = {"activity", "bounded", "counts_only", "empty_collection", "multi_batch", "oversized", "wire_oversized"}
+VISIBLE = {"activity", "bounded", "counts_only", "empty_collection", "multi_batch", "oversized", "slow_reads", "wire_oversized"}
 
 SEED = """
 const admin = db.getSiblingDB("admin");
@@ -52,7 +52,12 @@ target.createCollection("empty_collection");
 target.counts_only.insertOne({_id: id(1)});
 target.getCollection(config.hidden).insertOne({_id: id(1), marker: "private-document-sentinel"});
 target.createView("view_should_stay_hidden", "activity", []);
-const privileges = ["activity","bounded","empty_collection","multi_batch","oversized","wire_oversized","view_should_stay_hidden"].map(
+// A plain collection the desktop tests hold a read on: with their test-only hook
+// installed, each document waits a second on the server and matches nothing, so a read
+// scans all 40 for about 40 s. Without the hook it reads normally.
+target.slow_reads.insertMany(Array.from({length:40}, (_,i) => ({_id:id(i+1),row:i+1})));
+const privileges = ["activity","bounded","empty_collection","multi_batch","oversized","wire_oversized","view_should_stay_hidden",
+    "slow_reads"].map(
     collection => ({resource:{db:config.database,collection},actions:["find"]}));
 privileges.push({resource:{db:config.database,collection:"counts_only"}, actions:["collStats"]});
 target.createRole({role:"conformance_reader",privileges,roles:[]});

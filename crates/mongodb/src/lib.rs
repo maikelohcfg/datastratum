@@ -47,6 +47,10 @@ pub enum Error {
     #[error("The collection is unavailable for this database and role.")]
     Unavailable,
     #[error(
+        "Table Data opens MongoDB collections only. This name is a view or a time series collection, which need not keep _id unique, so its pages could skip documents."
+    )]
+    NotCollection,
+    #[error(
         "The MongoDB equality filter requires one literal field and a supported canonical Extended JSON scalar."
     )]
     Filter,
