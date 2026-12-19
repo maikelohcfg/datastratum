@@ -1052,9 +1052,11 @@ fn a_replaced_pages_open_read_and_write_are_refused() {
         source: source.clone(),
         snapshot: invoke_as(&main, Some(&old), "mysql_table_open", open_args(&object)).unwrap(),
     };
+    // `Tab::call` sends the window's current number, which is still the old page's.
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
     tab.stage(STAGED);
     let review = tab.review();
-    let read = tab.args(json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}));
+    let read = tab.args(json!({"direction":"refresh"}));
 
     // The window loads a new page. The old page's Apply, page read, catalog read and open
     // arrive after that.
@@ -1095,8 +1097,7 @@ fn a_replaced_pages_open_read_and_write_are_refused() {
         source: source.clone(),
         snapshot: invoke_as(&main, Some(&new), "mysql_table_open", open_args(&object)).unwrap(),
     };
-    let read = tab.args(json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}));
-    invoke_as(&main, Some(&new), "mysql_table_page", read).unwrap();
+    tab.call("mysql_table_page", json!({"direction":"refresh"}));
     tab.stage(STAGED);
     let review = tab.review();
     tab.call("mysql_table_apply", json!({"reviewId":review}));
