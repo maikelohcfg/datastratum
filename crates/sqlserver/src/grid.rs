@@ -57,8 +57,10 @@ pub struct GridPage {
     pub has_next: bool,
     pub has_previous: bool,
     pub limited: bool,
-    pub row_start: usize,
-    /// The page was read backwards from the end and its position is unknown.
+    /// The page's first row number, when known. A page reached from the end or by
+    /// going to a key value has none.
+    pub row_start: Option<usize>,
+    /// The page was reached from the end of the table.
     pub from_end: bool,
     /// The table's row count from partition statistics, shown as "about".
     #[serde(skip_serializing_if = "Option::is_none")]

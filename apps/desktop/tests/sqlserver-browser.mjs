@@ -232,7 +232,8 @@ function host(){
         }
         // Last reads backwards from the end and has no position until a count places it.
         if(a.direction==="last")return gridShown={...sample(200),rowStart:0,fromEnd:true};
-        if(a.direction==="key")return gridShown=sample(a.key?.[0]?.value==="9007199254740996"?3:0);
+        // A page reached by key has no known position.
+        if(a.direction==="key")return gridShown={...sample(a.key?.[0]?.value==="9007199254740996"?3:0),rowStart:null};
         return gridShown=sample(a.direction==="seek"?a.offset:a.direction==="next"?3:0);
       }
       if(cmd==="sqlserver_grid_count"){
@@ -371,6 +372,8 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Go to key value").click();
     await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
     assert.deepEqual((await calls("sqlserver_grid_page")).at(-1).key,[{kind:"int64",value:"9007199254740996"}]);
+    assert.equal(await pageNumber.inputValue(),"","a page reached by key shows no page number");
+    assert.equal(await b("Last row page").isEnabled(),true,"Last stays available after going to a key");
     await b("First row page").click();
     await p.getByText("1–3 of 204",{exact:true}).waitFor();
     // A slow page read offers Keep waiting, then Cancel stops it and keeps the page.

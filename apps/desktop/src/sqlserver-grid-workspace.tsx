@@ -32,6 +32,7 @@ function countMatchesPage(count: string, page: SqlServerGridPage) {
   const total = BigInt(count);
   // A page read from the end has no position until the count places it.
   if (page.fromEnd) return page.hasNext ? total > BigInt(page.rows.length) : total >= BigInt(page.rows.length);
+  if (page.rowStart === null) return total >= BigInt(page.rows.length);
   const end = BigInt(page.rowStart + page.rows.length);
   return page.hasNext ? total > end : page.limited ? total >= end : total === end;
 }
@@ -61,7 +62,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   // The final page read from the end is placed once a count is known.
   const placed = page.fromEnd && !page.hasNext && total !== null ? Number(BigInt(total) - BigInt(page.rows.length)) : null;
   const rowStart = placed ?? page.rowStart;
-  const pageNumber = Math.floor(rowStart / query.limit) + 1;
+  const pageNumber = rowStart === null ? null : Math.floor(rowStart / query.limit) + 1;
   const [cell, select] = useState<Position>({ row: 0, column: 0 });
   const [panel, setPanel] = useState<Panel | null>(null), [form, setForm] = useState<EditFormState | null>(null);
   const [changes, setChanges] = useState<TableStagedChange[]>([]), [review, setReview] = useState<TableChangeReview | null>(null);
@@ -135,7 +136,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       }
       if (!Number.isSafeInteger(result.version) || result.version<=page.version || !Array.isArray(result.rows) ||
           typeof result.fromEnd !== "boolean" || result.estimate != null && !/^\d+$/.test(result.estimate) ||
-          !Number.isSafeInteger(result.rowStart) || result.rowStart < 0 ||
+          result.rowStart !== null && (!Number.isSafeInteger(result.rowStart) || result.rowStart < 0) ||
           result.seekLimit !== null && (!Number.isSafeInteger(result.seekLimit) || result.seekLimit < 0) ||
           result.rows.length>1000 || result.rows.some(row=>row.values.length!==(result.table?.columns.length??table.columns.length))) {
         throw new Error("The returned SQL Server page was incomplete or outdated.");
@@ -451,7 +452,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <TableRowGrid columns={table.columns.map(field => ({ name: text(field.name), number: field.number, key: table.keyColumns.includes(field.number),
         declaration: field.nativeType + (field.identity ? " · identity" : field.generated && field.nativeType !== "rowversion" ? " · generated" : "") }))}
         rowKeys={page.rows.map(item => item.rowId)} position={position} select={select} editing={inline?.point}
-        rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String(page.rowStart + r + 1)}
+        rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String((page.rowStart ?? 0) + r + 1)}
         label={(r, c) => {
           const item = page.rows[r], change = staged.get(item.rowId), field = change?.fields.find(f => f.column === table.columns[c].number);
           return `${table.columns[c].name} · ${valueLabel(item.values[c])}` +

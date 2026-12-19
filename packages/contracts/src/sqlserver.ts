@@ -29,9 +29,14 @@ export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, 
 
 export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous" | "seek" | "last" | "key";
 
-export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, rowStart: number, 
+export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, 
 /**
- * The page was read backwards from the end and its position is unknown.
+ * The page's first row number, when known. A page reached from the end or by
+ * going to a key value has none.
+ */
+rowStart: number | null, 
+/**
+ * The page was reached from the end of the table.
  */
 fromEnd: boolean, 
 /**

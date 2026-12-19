@@ -339,7 +339,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
         }] : []}}
       selection={page.canWrite ? {keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">Rows withdrawn.</div>}
-    <TableDataPager page={page.page} rowCount={rows.length} pageSize={query.limit} disabled={!isOpen || pending || !!inline || awaitingReceipt}
+    <TableDataPager page={page.rowStart == null && !page.fromEnd ? null : page.page} rowCount={rows.length} pageSize={query.limit} disabled={!isOpen || pending || !!inline || awaitingReceipt}
       pageSizeDisabled={!!batch.changes.length} canPrevious={page.hasPrevious} canNext={page.hasNext}
       rowStart={page.rowStart} total={page.rowCount} count={countRows} counting={!!counting}
       cancelCount={counting ? ()=>cancelRead(counting) : undefined} first={()=>turn("first")}

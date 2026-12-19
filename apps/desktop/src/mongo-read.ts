@@ -34,7 +34,7 @@ type Owner = { sessionId: string; slot: MongoSlot; generation: number; limit: nu
   reading?: string; cancelled?: string };
 /** A collection read or count that is running, so the screen can offer Keep waiting and Cancel. */
 export type MongoReading = { token: string; startedAt: number; label: string };
-type Read = { page: MongoDesktopPage | null; number: number; before: number; busy: boolean; error: MongoDesktopError | null;
+type Read = { page: MongoDesktopPage | null; number: number | null; before: number; busy: boolean; error: MongoDesktopError | null;
   reading: MongoReading | null; problem: string };
 const initial: Read = { page: null, number: 0, before: 0, busy: false, error: null, reading: null, problem: "" };
 const count = (page: MongoDesktopPage) => page.data.kind === "catalog" ? page.data.collections.length : page.data.documents.length;
@@ -141,7 +141,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       if (active.current !== owner || owner.page !== previous) return;
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not continue this collection read." };
       owner.page = page;
-      setRead(current => ({ ...current, page, number: current.number + 1, before: current.before + count(previous), busy: false, error: null }));
+      setRead(current => ({ ...current, page, number: (current.number ?? 0) + 1, before: current.before + count(previous), busy: false, error: null }));
     } catch (reason) {
       if (active.current !== owner) return;
       active.current = null;
@@ -170,7 +170,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       const cancelled = owner.cancelled === token;
       const start = rowStart(page);
       setRead(current => ({ ...current, page, busy: false, error: null, reading: null,
-        number: start === null ? current.number : Math.floor(start / owner.limit) + 1, before: start ?? 0,
+        number: start === null ? null : Math.floor(start / owner.limit) + 1, before: start ?? 0,
         problem: !cancelled ? "" : turn === "count" ? "The count was cancelled." : "The read was cancelled. The previous page is still shown." }));
     } catch (reason) {
       if (active.current !== owner) return;

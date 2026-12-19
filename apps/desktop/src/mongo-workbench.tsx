@@ -268,7 +268,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           : <><div className="mg-catalog-list" aria-label="Visible collections">{names.map(collection => <button className="mg-catalog-row" key={collection}
             aria-label={"Open " + collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" />
             <strong>{collection}</strong><span>Open collection</span><Icon name="chevron" /></button>)}</div>
-          {(data.hasMore || catalog.number > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
+          {(data.hasMore || (catalog.number ?? 1) > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
       {name !== null && <MongoCollection key={"collection-" + name} target={target} name={name}

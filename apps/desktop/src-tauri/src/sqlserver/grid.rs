@@ -90,6 +90,8 @@ struct GridTab {
     next: Option<GridCursor>,
     /// The page last returned, shown again when a read is cancelled.
     shown: Option<GridPage>,
+    /// The pages since the last jump were reached from the end of the table.
+    from_end: bool,
     estimate: Option<u64>,
     review: Option<(Uuid, GridPlan)>,
     receipt: Option<GridReceipt>,
@@ -293,6 +295,11 @@ impl GridTab {
         if let Some(query) = changed {
             self.query = query;
         }
+        match &pending {
+            PageStart::Last => self.from_end = true,
+            PageStart::First | PageStart::Seek(_) | PageStart::Key(_) => self.from_end = false,
+            PageStart::Cursor(_) => {}
+        }
         self.current = pending;
         self.version = version;
         self.next = result.next;
@@ -320,8 +327,8 @@ impl GridTab {
             has_next: self.next.is_some(),
             has_previous: result.has_previous,
             limited: result.limited,
-            row_start: result.row_start.unwrap_or(0),
-            from_end: result.row_start.is_none(),
+            row_start: result.row_start,
+            from_end: result.row_start.is_none() && self.from_end,
             estimate: self
                 .estimate
                 .filter(|_| self.query.filters.is_empty())
@@ -524,6 +531,7 @@ pub(crate) async fn sqlserver_grid_open(
         previous: None,
         next: None,
         shown: None,
+        from_end: false,
         estimate: None,
         review: None,
         receipt: None,
