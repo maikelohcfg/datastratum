@@ -479,10 +479,29 @@ fn table_data_is_a_native_grant_with_exact_filtering_and_a_read_only_boundary() 
         assert_eq!(page["tableId"], table);
         assert_eq!(page["canWrite"], false);
         assert!(!page["rows"].as_array().unwrap().is_empty());
-        let count = run(json!({"kind":"page","version":page["version"],"direction":{"count":Uuid::new_v4().to_string()}})).unwrap();
+        let count = run(json!({"kind":"page","version":page["version"],"direction":"count","token":Uuid::new_v4().to_string()})).unwrap();
         assert_eq!(count["version"], page["version"]);
         assert_eq!(count["rows"], page["rows"]);
         assert!(count["rowCount"].as_str().unwrap().parse::<u64>().unwrap() > 0);
+        assert_eq!(count["stopped"], false);
+        // A cancel that arrives before its read, as when the read still waits for the
+        // source lock, stops that read: the shown page comes back marked as stopped.
+        let token = Uuid::new_v4().to_string();
+        assert!(
+            run(json!({"kind":"cancel","token":token}))
+                .unwrap()
+                .is_null()
+        );
+        let stopped = run(
+            json!({"kind":"page","version":page["version"],"direction":"refresh","token":token}),
+        )
+        .unwrap();
+        assert_eq!(stopped["stopped"], true);
+        assert_eq!(stopped["rows"], page["rows"]);
+        // The early cancel belongs to that read only.
+        let next = run(json!({"kind":"page","version":page["version"],"direction":"refresh","token":Uuid::new_v4().to_string()})).unwrap();
+        assert_eq!(next["stopped"], false);
+        let page = next;
         let decimals = page["columns"]
             .as_array()
             .unwrap()

@@ -79,15 +79,14 @@ pub(crate) fn configure_resources(state: &std::path::Path) {
     });
     let threads =
         std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4) as u32);
-    // Leave most of the disk to everything else: at most a quarter of what is free.
-    let budget_bytes = resources::free_disk_bytes(state)
-        .map_or(SOURCE_SPILL_BUDGET_BYTES, |free| {
-            SOURCE_SPILL_BUDGET_BYTES.min(free / 4)
-        });
+    // Each source reads the free disk space again when it opens and keeps to a quarter.
     resources::configure_browsing(resources::Resources {
         memory_bytes,
         threads,
-        spill: Some(resources::Spill { root, budget_bytes }),
+        spill: Some(resources::Spill {
+            root,
+            budget_bytes: SOURCE_SPILL_BUDGET_BYTES,
+        }),
     });
 }
 

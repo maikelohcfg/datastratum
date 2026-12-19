@@ -74,7 +74,7 @@ pub struct Workbench {
     file_choices: Mutex<sqlite_files::Choices>,
     sqlite_sample_opens: Mutex<HashSet<Uuid>>,
     duck_choices: Mutex<duckdb_sources::Choices>,
-    duckdb_count: Arc<std::sync::Mutex<Option<DuckdbCount>>>,
+    duckdb_count: Arc<std::sync::Mutex<Vec<DuckdbCount>>>,
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
@@ -90,13 +90,15 @@ pub struct Workbench {
     sealed: std::sync::atomic::AtomicBool,
 }
 
-/// The one DuckDB Table Data read or count that is running, so Cancel can reach it
-/// without waiting for the source lock the read holds.
+/// A DuckDB Table Data read or count, registered before it waits for the source lock so
+/// Cancel can reach it at any point. A cancel that arrives before its read is kept, with
+/// `waiting` false, so the read starts already cancelled.
 struct DuckdbCount {
     session: String,
     tab: Uuid,
     token: Uuid,
     cancel: Arc<std::sync::atomic::AtomicBool>,
+    waiting: bool,
 }
 
 enum State {

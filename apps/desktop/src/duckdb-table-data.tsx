@@ -28,8 +28,11 @@ export function duckdbDataCommand(sessionId: string, dataId: string, command: Du
 export const DUCKDB_READ_BUDGET_MS = 5000;
 
 /** The typed key for one key column, or for a composite key its comma-separated parts. DuckDB parses each part. */
-export function duckdbKeyValues(text:string, parts:number):Value[]|null {
-  const values = parts===1 ? [text] : text.split(",").map(part=>part.trim());
+/** One value per key column. Text parts keep their spaces; other types drop the space around the commas. */
+export function duckdbKeyValues(text:string, types:string[]):Value[]|null {
+  const parts=types.length;
+  const isText=(type:string)=>/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)\b/i.test(type);
+  const values = parts===1 ? [text] : text.split(",").map((part,i)=>types[i]!==undefined && isText(types[i]) ? part : part.trim());
   return values.length===parts && values.every(part=>part.length>0 && part.length<=1024) ? values.map(value=>({kind:"text",value})) : null;
 }
 
@@ -114,7 +117,8 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       if(!alive.current)return;
       if(response.version<page.version)throw new Error("An earlier native page was returned.");
       setPage(response);update(response);setUncertain(false);
-      if(token && cancelled.current===token){
+      // Only a read the cancel stopped keeps the previous page; a read that finished first shows its page.
+      if(token && cancelled.current===token && response.stopped){
         setProblem(count?"The count was cancelled.":"The read was cancelled. The previous page is still shown.");
         return;
       }
@@ -153,7 +157,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       .catch(cause=>setProblem(sourceProblem(cause,receipt.kind).message));
   }
   function goToKey(text:string) {
-    const values=duckdbKeyValues(text,keyColumns.length);
+    const values=duckdbKeyValues(text,keyColumns.map(i=>columns[i].nativeType));
     if(!values){setProblem(keyColumns.length>1?"Enter one value per key column, separated by commas.":"Enter a key value.");return;}
     turn({key:values});
   }

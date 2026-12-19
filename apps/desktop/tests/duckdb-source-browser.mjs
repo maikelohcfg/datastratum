@@ -84,7 +84,8 @@ export function sourceHost() {
           state.pageToken=command.token;
           await new Promise(resolve=>{state.resumePage=resolve;});
           state.holdPage=false;
-          if(state.cancelled!==command.token)grid.version++;
+          if(state.cancelled!==command.token || state.lateCancel)grid.version++;
+          else return {...structuredClone(grid),stopped:true};
         }else throw "Wrong grid request";
         return structuredClone(grid);
       }
@@ -182,6 +183,14 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     const cancel=(await calls("duckdb_source_data")).find(a=>a.command.kind==="cancel");
     assert.equal(cancel.command.token,await page.evaluate(()=>window.duck.pageToken));
     await parq.getByRole("gridcell",{name:"amount, row 1, DECIMAL(30,8) · -0.00000001",exact:true}).waitFor();
+    // A cancel that reaches the read after it finished shows the new page without a cancel message.
+    await set({holdPage:true,cancelled:null,lateCancel:true});
+    await parq.getByRole("button",{name:"Refresh rows",exact:true}).click();
+    await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).click({timeout:9000});
+    await page.waitForFunction(()=>!window.duck.holdPage);
+    await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).waitFor({state:"detached"});
+    assert.equal(await parq.getByText("The read was cancelled. The previous page is still shown.").count(),0);
+    await set({lateCancel:false});
     await button("Close Table Data · samples.parquet").click();
     await set({limited:true});await button("Refresh preview").click();await receipt.getByText(/Preview limit reached/).waitFor();
     await set({held:"status"});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");

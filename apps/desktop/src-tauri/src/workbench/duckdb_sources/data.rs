@@ -36,6 +36,22 @@ impl Reader {
 
 /// Unfiltered tables up to this many estimated rows are counted exactly on opening.
 const AUTO_COUNT_ROWS: u64 = 100_000;
+/// Cancels kept for reads that have not arrived yet.
+const EARLY_CANCELS: usize = 8;
+
+/// Removes a read from the cancel registry when it ends, however it ends.
+struct Registered {
+    reads: Arc<std::sync::Mutex<Vec<DuckdbCount>>>,
+    read: Option<(Uuid, Uuid)>,
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        if let (Some((tab, token)), Ok(mut reads)) = (self.read, self.reads.lock()) {
+            reads.retain(|r| !(r.waiting && r.tab == tab && r.token == token));
+        }
+    }
+}
 
 pub(super) struct Tab {
     client: Reader,
@@ -145,10 +161,14 @@ impl Tab {
             .finish(terminal)
             .await
             .map_err(|_| journal_error())?;
-        if !stopped {
-            self.view.row_count = Some(count?.to_string());
-            self.place();
+        if stopped {
+            return Ok(DuckdbDataPage {
+                stopped: true,
+                ..self.view.clone()
+            });
         }
+        self.view.row_count = Some(count?.to_string());
+        self.place();
         Ok(self.view.clone())
     }
 
@@ -276,7 +296,12 @@ impl Tab {
         {
             Ok(page) => page,
             // A cancelled read leaves the current page as it was.
-            Err(e) if cancelled(&e, &cancel) => return Ok(self.view.clone()),
+            Err(e) if cancelled(&e, &cancel) => {
+                return Ok(DuckdbDataPage {
+                    stopped: true,
+                    ..self.view.clone()
+                });
+            }
             Err(e) if e.native_type.as_deref() == Some(driver::data::KEY_NOT_FOUND) => {
                 return Err(error(
                     Kind::Invalid,
@@ -444,6 +469,7 @@ impl LocalSource {
                         row_count: None,
                         estimate: None,
                         from_end: false,
+                        stopped: false,
                         keyed_paging: false,
                         query: TableQuery::default(),
                         columns: vec![],
@@ -548,14 +574,31 @@ pub(crate) async fn duckdb_source_data(
     let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
     let reads = workbench.duckdb_count.clone();
     if let DuckdbDataCommand::Cancel { token } = &command {
-        // Cancel reaches the running native read without waiting for the source lock.
+        // Cancel reaches the read without waiting for the source lock, whether the read
+        // is running or still waiting for the lock. A cancel that arrives first is kept.
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
-        let running = reads.lock().map_err(|_| worker())?;
-        if let Some(read) = running
-            .as_ref()
-            .filter(|r| r.session == session_id && r.tab == id && r.token == token)
+        let mut reads = reads.lock().map_err(|_| worker())?;
+        match reads
+            .iter()
+            .find(|r| r.session == session_id && r.tab == id && r.token == token)
         {
-            read.cancel.store(true, Ordering::Release);
+            Some(read) => read.cancel.store(true, Ordering::Release),
+            None => {
+                // Keep only the latest few early cancels; a finished read never claims one.
+                let early = reads.iter().filter(|r| !r.waiting).count();
+                if early >= EARLY_CANCELS
+                    && let Some(oldest) = reads.iter().position(|r| !r.waiting)
+                {
+                    reads.remove(oldest);
+                }
+                reads.push(DuckdbCount {
+                    session: session_id,
+                    tab: id,
+                    token,
+                    cancel: Arc::new(AtomicBool::new(true)),
+                    waiting: false,
+                });
+            }
         }
         return Ok(None);
     }
@@ -566,9 +609,41 @@ pub(crate) async fn duckdb_source_data(
             .transpose()?,
         _ => None,
     };
+    // Registered before the source lock, so a Cancel while this read waits is not lost.
+    let cancel = match token {
+        Some(token) => {
+            let mut reads = reads.lock().map_err(|_| worker())?;
+            let early = reads.iter().position(|r| {
+                !r.waiting && r.session == session_id && r.tab == id && r.token == token
+            });
+            match early {
+                Some(index) => {
+                    reads[index].waiting = true;
+                    reads[index].cancel.clone()
+                }
+                None => {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    reads.push(DuckdbCount {
+                        session: session_id.clone(),
+                        tab: id,
+                        token,
+                        cancel: cancel.clone(),
+                        waiting: true,
+                    });
+                    cancel
+                }
+            }
+        }
+        None => Arc::new(AtomicBool::new(false)),
+    };
     let state = workbench.state.clone();
     let profiles = profiles.inner().clone();
+    let registered = Registered {
+        reads: reads.clone(),
+        read: token.map(|token| (id, token)),
+    };
     tokio::spawn(async move {
+        let _registered = registered;
         let mut state = state.lock().await;
         let State::Duckdb(source) = &mut *state else {
             return Err(stale());
@@ -576,19 +651,7 @@ pub(crate) async fn duckdb_source_data(
         if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
             return Err(stale());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(token) = token {
-            *reads.lock().map_err(|_| worker())? = Some(DuckdbCount {
-                session: session_id,
-                tab: id,
-                token,
-                cancel: cancel.clone(),
-            });
-        }
         let result = source.data_command(&profiles, id, command, cancel).await;
-        if token.is_some() {
-            *reads.lock().map_err(|_| worker())? = None;
-        }
         if let Err(e) = &result
             && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
         {

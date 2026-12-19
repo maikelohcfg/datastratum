@@ -20,7 +20,8 @@ pub const DEFAULT_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
 pub struct Spill {
     /// A private folder for spill files. Each source gets its own subfolder.
     pub root: PathBuf,
-    /// The most spill space one source may use.
+    /// The most spill space one source may use. Each open source has its own budget,
+    /// further limited to a quarter of the disk space free when it opens.
     pub budget_bytes: u64,
 }
 
@@ -60,7 +61,8 @@ pub(crate) fn browsing() -> Resources {
 }
 
 impl Spill {
-    /// Creates a fresh private subfolder for one database instance.
+    /// Creates a fresh private subfolder for one database instance, with a spill budget
+    /// read against the disk space free now.
     pub(crate) fn reserve(&self) -> Result<(PathBuf, u64)> {
         let name = format!(
             "{PREFIX}{}-{}",
@@ -70,7 +72,10 @@ impl Spill {
         let dir = self.root.join(name);
         private_dir(&self.root)?;
         private_dir(&dir)?;
-        Ok((dir, self.budget_bytes))
+        // Leave most of the disk to everything else: at most a quarter of what is free.
+        let budget = free_disk_bytes(&self.root)
+            .map_or(self.budget_bytes, |free| self.budget_bytes.min(free / 4));
+        Ok((dir, budget))
     }
 }
 
@@ -93,6 +98,8 @@ fn private_dir(dir: &Path) -> Result<()> {
 
 /// Removes spill folders left by earlier processes that ended without closing their
 /// sources. Call once at startup, before any source opens. Returns how many it removed.
+/// Only Unix can tell whether the process that made a folder still runs, so nothing is
+/// removed elsewhere.
 pub fn remove_leftover_spill(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -126,9 +133,10 @@ fn running(pid: u32) -> bool {
             || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         return alive;
     }
-    // Elsewhere an open spill file cannot be removed, so a running process keeps its files.
+    // Elsewhere the process cannot be checked, so every folder is treated as in use:
+    // removing one could delete the closed spill files of another running DataStratum.
     #[allow(unreachable_code)]
-    false
+    true
 }
 
 /// Physical memory of this machine, when the platform reports it.

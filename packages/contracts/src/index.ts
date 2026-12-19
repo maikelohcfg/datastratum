@@ -1197,6 +1197,10 @@ estimate?: string,
  */
 fromEnd: boolean,
 /**
+ * A cancel stopped the read or count, and this is the page that was already shown.
+ */
+stopped: boolean,
+/**
  * The order ends in a primary key or DuckDB row identifier: Last, Previous and
  * going to a key read by key at any depth, without a count.
  */

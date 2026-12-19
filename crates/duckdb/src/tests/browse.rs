@@ -304,6 +304,39 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
         },
     );
     drop(data);
+    // A window over 4 million strings needs a sort far larger than 64 MiB, so DuckDB
+    // writes it to the folder. Watch the folder while it runs.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let largest = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut largest = 0;
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let bytes: u64 = fs::read_dir(&folder)
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter_map(|e| e.metadata().ok())
+                            .map(|m| m.len())
+                            .sum()
+                    })
+                    .unwrap_or(0);
+                largest = largest.max(bytes);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            largest
+        });
+        source
+            .engine
+            .execute(
+                "SELECT max(r) FROM (SELECT row_number() OVER (ORDER BY s) AS r \
+                 FROM (SELECT md5(range::VARCHAR) || md5((range * 7)::VARCHAR) AS s \
+                 FROM range(4000000)))",
+            )
+            .unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(largest > 1 << 20, "spilled {largest} bytes");
     drop(source);
     assert!(!folder.exists());
     // No process has the largest id; the current process keeps its own folders.

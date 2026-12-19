@@ -108,6 +108,8 @@ pub struct DuckdbDataPage {
     pub estimate: Option<String>,
     /// The page was read backwards from the end and its position is unknown.
     pub from_end: bool,
+    /// A cancel stopped the read or count, and this is the page that was already shown.
+    pub stopped: bool,
     /// The order ends in a primary key or DuckDB row identifier: Last, Previous and
     /// going to a key read by key at any depth, without a count.
     pub keyed_paging: bool,
