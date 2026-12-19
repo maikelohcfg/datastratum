@@ -211,17 +211,6 @@ pub struct Session {
     /// Set while a read-only transaction of a Data tab read is open: an operation abandoned
     /// in it also gets a cancel request before its settle.
     pub(crate) cancel_abandoned: bool,
-    /// The one host and port of a direct TLS session, used to send a stop whose
-    /// receipt by the server can be confirmed.
-    cancel_address: Option<Arc<CancelAddress>>,
-}
-
-/// Where a direct TLS session can be reached again: the name its certificate
-/// was verified for, and the address and port it connected to.
-struct CancelAddress {
-    name: String,
-    address: String,
-    port: u16,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -311,7 +300,6 @@ impl Session {
             .get_connect_timeout()
             .copied()
             .unwrap_or(Duration::from_secs(10));
-        let mut cancel_address = None;
         let (client, connection, transport) = if let Some(route) = route {
             let [Host::Tcp(host)] = config.get_hosts() else {
                 return Err(Error::MissingTlsHost);
@@ -336,24 +324,6 @@ impl Session {
                 .await
                 .map_err(|_| Error::Connection)?
                 .map_err(|e| Error::native(e, false))?;
-            cancel_address = match (
-                config.get_hosts(),
-                config.get_ports(),
-                config.get_hostaddrs(),
-            ) {
-                ([Host::Tcp(host)], ports, addresses)
-                    if ports.len() <= 1 && addresses.len() <= 1 =>
-                {
-                    Some(Arc::new(CancelAddress {
-                        name: host.clone(),
-                        address: addresses
-                            .first()
-                            .map_or_else(|| host.clone(), ToString::to_string),
-                        port: ports.first().copied().unwrap_or(5432),
-                    }))
-                }
-                _ => None,
-            };
             (
                 client,
                 tokio::spawn(drive_connection(connection)),
@@ -368,7 +338,6 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
-            cancel_address,
         })
     }
 
@@ -438,7 +407,6 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
-            cancel_address: None,
         })
     }
 
@@ -481,8 +449,6 @@ impl Session {
             state: Arc::new(AtomicU8::new(QUEUED)),
             wakeup: Arc::new(Notify::new()),
             stop: Arc::default(),
-            stop_received: Arc::default(),
-            verified_address: self.cancel_address.clone(),
         };
         Ok(Operation {
             session: self,
@@ -794,12 +760,6 @@ pub struct Cancellation {
     /// Set by [`Cancellation::request_stop`]. The server's acknowledgement of
     /// that interrupt proves it was consumed, so the session stays usable.
     stop: Arc<std::sync::atomic::AtomicBool>,
-    /// Set once the server closed the connection that carried the stop: it has
-    /// then signalled the backend, so the interrupt can no longer reach a
-    /// statement sent after this one finished.
-    stop_received: Arc<std::sync::atomic::AtomicBool>,
-    /// The one host and port of a TLS session, to reach it again for a stop.
-    verified_address: Option<Arc<CancelAddress>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -817,12 +777,10 @@ impl Cancellation {
     /// already sent. Unlike [`Self::request`], a consumer that is still
     /// accepting pages is not woken with an unknown outcome: the statement ends
     /// with the server's own cancellation error, or with its normal completion
-    /// if it finished first. In that second case the session stays usable only
-    /// when this call returned `Requested`: the server then closed the cancel
-    /// connection, so it had already signalled the backend, and PostgreSQL
-    /// ignores an interrupt that reaches a backend waiting for its next
-    /// command. Otherwise the session is retired, because the interrupt could
-    /// reach a later statement.
+    /// if it finished first. In that second case the session is retired, as
+    /// after any cancel that raced completion: the client cannot know when the
+    /// interrupt reaches the backend (a pooler or proxy may forward it later),
+    /// so it could otherwise reach a later statement.
     pub async fn request_stop(&self) -> Result<CancelDispatch, Error> {
         self.stop.store(true, Ordering::Release);
         match self
@@ -830,15 +788,7 @@ impl Cancellation {
             .compare_exchange(RUNNING, REQUESTED, Ordering::AcqRel, Ordering::Acquire)
         {
             Ok(_) => {
-                if cancel_backend_received(
-                    &self.token,
-                    &self.transport,
-                    self.verified_address.as_deref(),
-                )
-                .await?
-                {
-                    self.stop_received.store(true, Ordering::Release);
-                }
+                cancel_backend(&self.token, &self.transport).await?;
                 Ok(CancelDispatch::Requested)
             }
             Err(REQUESTED) => Ok(CancelDispatch::AlreadyRequested),
@@ -922,67 +872,6 @@ async fn cancel_backend(token: &CancelToken, transport: &Transport) -> Result<()
     })
     .await
     .map_err(|_| Error::OutcomeUnknown)?
-}
-
-/// Send a cancel request and wait until the server closes its connection.
-/// PostgreSQL signals the backend before it closes that connection, so a
-/// `true` answer means the interrupt is already with the backend. `false`
-/// means the request was sent on a route that cannot show this.
-async fn cancel_backend_received(
-    token: &CancelToken,
-    transport: &Transport,
-    verified_address: Option<&CancelAddress>,
-) -> Result<bool, Error> {
-    let tls = match (transport, verified_address) {
-        // The SSH routes already wait for the server to close the channel.
-        (Transport::Ssh(..) | Transport::PlainSsh(_), _) => {
-            return cancel_backend(token, transport).await.map(|()| true);
-        }
-        (Transport::Verified(tls), Some(target)) => Some(tls.handshake(&target.name)),
-        (Transport::Plain(_), _) => None,
-        (Transport::Verified(_), None) => {
-            return cancel_backend(token, transport).await.map(|()| false);
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let socket = match (transport, verified_address) {
-            (Transport::Plain(address), _) => tokio::net::TcpStream::connect(address).await,
-            (_, Some(target)) => {
-                tokio::net::TcpStream::connect((target.address.as_str(), target.port)).await
-            }
-            _ => return Err(Error::OutcomeUnknown),
-        }
-        .map_err(|_| Error::OutcomeUnknown)?;
-        let (read, write) = tokio::io::split(socket);
-        let read = Arc::new(std::sync::Mutex::new(read));
-        let stream = tokio::io::join(SharedRead(read.clone()), write);
-        match tls {
-            Some(handshake) => token.cancel_query_raw(stream, handshake).await,
-            None => token.cancel_query_raw(stream, tokio_postgres::NoTls).await,
-        }
-        .map_err(|_| Error::OutcomeUnknown)?;
-        tokio::io::copy(&mut SharedRead(read), &mut tokio::io::sink())
-            .await
-            .map_err(|_| Error::OutcomeUnknown)?;
-        Ok(true)
-    })
-    .await
-    .map_err(|_| Error::OutcomeUnknown)?
-}
-
-/// The read half of a cancel connection, kept to read the server's close
-/// after the request has consumed the stream.
-struct SharedRead<R>(Arc<std::sync::Mutex<R>>);
-
-impl<R: AsyncRead + Unpin> AsyncRead for SharedRead<R> {
-    fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        let mut read = self.0.lock().expect("cancel connection");
-        std::pin::Pin::new(&mut *read).poll_read(cx, buf)
-    }
 }
 
 fn acknowledged_user_cancel(error: &NativeError) -> bool {
@@ -1288,9 +1177,7 @@ impl Operation<'_> {
         };
         // ReadyForQuery has been consumed. Local delivery has its own outcome
         // and cannot revoke a committed write or implicitly end an open transaction.
-        if self.cancel.state.swap(DELIVERING, Ordering::AcqRel) == REQUESTED
-            && !self.cancel.stop_received.load(Ordering::Acquire)
-        {
+        if self.cancel.state.swap(DELIVERING, Ordering::AcqRel) == REQUESTED {
             self.session.retire();
         }
         self.retire_on_drop = false;
@@ -1388,7 +1275,7 @@ impl Drop for Operation<'_> {
             // sent their own cancel; a local refusal of a result sends none.
             let cancel = !self.returned && self.session.cancel_abandoned;
             self.session.settle(cancel);
-        } else if previous == REQUESTED && !self.cancel.stop_received.load(Ordering::Acquire) {
+        } else if previous == REQUESTED {
             self.session.retire();
         }
     }

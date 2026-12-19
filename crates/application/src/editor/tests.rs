@@ -654,27 +654,35 @@ async fn preview_quota_keeps_the_prefix_and_waits_for_postgres_completion() {
     )
     .await;
     let batch = snapshot.batch.unwrap();
-    let completed = &batch.statements[0];
-    assert_eq!(completed.state, EditorState::Completed);
-    assert_eq!(completed.retained_rows.as_deref(), Some("500"));
-    // The plain read is asked to stop at the cap. A short result can finish
-    // before the interrupt arrives; either way the next statement runs on the
-    // same session.
-    if completed.message.is_some() {
-        assert_eq!(completed.message.as_deref(), Some(worker::STOPPED_AT_CAP));
-        assert_eq!(completed.rows, "500");
+    let first_statement = &batch.statements[0];
+    assert_eq!(first_statement.retained_rows.as_deref(), Some("500"));
+    // The plain read is asked to stop at the cap. The server either stops it,
+    // which stops the batch, or finishes first; a finish that raced the stop
+    // retires the session before the next statement, and one that came before
+    // the stop was sent runs it.
+    if first_statement.state == EditorState::Cancelled {
+        assert_eq!(
+            first_statement.message.as_deref(),
+            Some(worker::STOPPED_AT_CAP)
+        );
+        assert_eq!(first_statement.rows, "500");
+        assert_eq!(batch.statements[1].state, EditorState::NotRun);
     } else {
-        assert_eq!(completed.rows, "1200");
+        assert_eq!(first_statement.state, EditorState::Completed);
+        assert_eq!(first_statement.rows, "1200");
+        if batch.statements[1].state == EditorState::Completed {
+            assert_eq!(
+                editor.page(id, 1, 0).await.unwrap().page.rows[0],
+                [Value::Int64("8".into())]
+            );
+        } else {
+            assert_eq!(batch.statements[1].state, EditorState::NotRun);
+        }
     }
-    assert_eq!(batch.statements[1].state, EditorState::Completed);
     let first = editor.page(id, 0, 0).await.unwrap();
     assert_eq!(
         first.page.rows.first().unwrap()[0],
         Value::Int64("1".into())
-    );
-    assert_eq!(
-        editor.page(id, 1, 0).await.unwrap().page.rows[0],
-        [Value::Int64("8".into())]
     );
     editor.close().await.unwrap();
 }
@@ -1532,7 +1540,7 @@ async fn a_plain_read_stops_on_the_server_at_the_display_cap() {
     .await;
     assert!(started.elapsed() < Duration::from_secs(8));
     let statement = &done.batch.as_ref().unwrap().statements[0];
-    assert_eq!(statement.state, EditorState::Completed);
+    assert_eq!(statement.state, EditorState::Cancelled);
     assert_eq!(statement.message.as_deref(), Some(worker::STOPPED_AT_CAP));
     let retained = statement.retained_rows.clone().unwrap();
     assert!(retained.parse::<u64>().unwrap() > 0);
@@ -1719,24 +1727,24 @@ async fn measure_large_select() {
 
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
-async fn a_stop_that_races_completion_keeps_the_session() {
+async fn a_stop_that_races_completion_retires_the_session() {
     let mut fixture = Fixture::new();
     small_results(&mut fixture);
-    let editor = fixture.editor(None).await;
-    let (_, created) = run(
-        &editor,
-        "CREATE TEMP TABLE ds_stop_race (n int); INSERT INTO ds_stop_race VALUES (1);",
-    )
-    .await;
-    assert_eq!(
-        created.batch.unwrap().statements[1].state,
-        EditorState::Completed
-    );
-    let (mut stopped, mut finished) = (0, 0);
+    let mut editor = fixture.editor(None).await;
+    let (mut stopped, mut finished, mut raced) = (0, 0, 0);
     // From results that end with the page that crosses the cap to results the
     // server is still producing when the stop arrives.
     let sizes = (0..40).map(|step| 1_000 * (1u64 << (step / 4)) + 250 * (step % 4));
     for size in sizes {
+        let (_, created) = run(
+            &editor,
+            "CREATE TEMP TABLE IF NOT EXISTS ds_stop_race (n int)",
+        )
+        .await;
+        assert_eq!(
+            created.batch.unwrap().statements[0].state,
+            EditorState::Completed
+        );
         let (_, done) = run(
             &editor,
             &format!(
@@ -1745,20 +1753,45 @@ async fn a_stop_that_races_completion_keeps_the_session() {
         )
         .await;
         let batch = done.batch.unwrap();
-        let first = &batch.statements[0];
-        assert_eq!(first.state, EditorState::Completed, "{size}: {first:?}");
-        if first.message.is_some() {
+        let (first, second) = (&batch.statements[0], &batch.statements[1]);
+        if first.state == EditorState::Cancelled {
+            // The server acknowledged the stop: the batch stops there and the
+            // session, with its temporary table, stays usable.
             stopped += 1;
-        } else {
+            assert_eq!(first.message.as_deref(), Some(worker::STOPPED_AT_CAP));
+            assert_eq!(second.state, EditorState::NotRun, "{size}: {second:?}");
+            let (_, next) = run(&editor, "SELECT n FROM ds_stop_race").await;
+            assert_eq!(
+                next.batch.unwrap().statements[0].state,
+                EditorState::Completed
+            );
+        } else if second.state == EditorState::Completed {
+            // The result ended before the stop was sent; nothing was cancelled.
             finished += 1;
+            assert_eq!(first.state, EditorState::Completed);
+            assert_eq!(first.rows, size.to_string());
+        } else {
+            // The stop raced completion. The interrupt might still reach a later
+            // statement, so the session is retired before anything else runs.
+            raced += 1;
+            assert_eq!(first.state, EditorState::Completed, "{size}: {first:?}");
+            assert_eq!(first.rows, size.to_string());
+            assert_eq!(second.state, EditorState::NotRun, "{size}: {second:?}");
+            let next = editor
+                .start(
+                    current(&editor),
+                    Uuid::new_v4(),
+                    "SELECT 1".into(),
+                    0,
+                    0,
+                    EditorScope::All,
+                )
+                .await;
+            assert!(matches!(next, Err(EditorError::Closed)), "{next:?}");
+            editor = fixture.editor(None).await;
         }
-        // The temporary table proves the same physical session ran the second statement.
-        assert_eq!(
-            batch.statements[1].state,
-            EditorState::Completed,
-            "{size}: {:?}",
-            batch.statements[1]
-        );
     }
-    println!("stopped={stopped} finished={finished}");
+    println!("stopped={stopped} finished={finished} raced={raced}");
+    assert!(stopped > 0, "no result was stopped at the cap");
+    assert!(raced > 0, "no stop raced completion");
 }

@@ -498,7 +498,7 @@ async fn execute_batch(
             .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
         let stopped_at_cap = capped.load(std::sync::atomic::Ordering::Acquire)
             && matches!(&result, Err(PgError::Database { sqlstate, .. }) if sqlstate == "57014");
-        let mut should_stop = result.is_err();
+        let should_stop = result.is_err();
         let (affected, cancelling, streamed, verified_not_dispatched) = {
             let mut live = shared.lock();
             live.native_cancel = None;
@@ -508,10 +508,11 @@ async fn execute_batch(
             let view = &mut batch.view.statements[index];
             let affected = if stopped_at_cap {
                 // The server ended the statement because DataStratum asked it to,
-                // once the retained result reached the display cap. The batch goes
-                // on unless the operator also asked it to stop.
-                should_stop = batch.view.cancel_requested;
-                view.state = EditorState::Completed;
+                // once the retained result reached the display cap. It is reported
+                // as cancelled, as in the journal, with the rows that were kept, and
+                // the batch stops: the statement did not run to its end, so the
+                // statements after it might depend on work it did not do.
+                view.state = EditorState::Cancelled;
                 view.rows = retained_rows.to_string();
                 view.retained_rows = Some(view.rows.clone());
                 view.message = Some(STOPPED_AT_CAP.into());
@@ -597,8 +598,7 @@ async fn execute_batch(
 }
 
 /// The message on a result whose statement DataStratum stopped at the display cap.
-pub const STOPPED_AT_CAP: &str =
-    "DataStratum stopped this statement on the server when its result reached the display limit.";
+pub const STOPPED_AT_CAP: &str = "DataStratum stopped this statement on the server when its result reached the display limit, and did not run the statements after it. The rows shown are the start of the result. Changes the statement made through functions were rolled back; effects PostgreSQL cannot roll back, such as sequence values, remain.";
 
 /// What to do when a result reaches the display cap.
 struct Cap {
@@ -648,12 +648,14 @@ async fn receive_event(
                     return Err(error);
                 }
                 preview.store(false, Ordering::Relaxed);
+                // A stop that failed after it may have been sent stays marked:
+                // a cancellation error that follows can only be this stop.
                 if matches!(error, EditorError::RetentionQuota)
                     && let Some(stop) = &cap.stop
                     && !cap.capped.swap(true, Ordering::AcqRel)
-                    && !matches!(
+                    && matches!(
                         stop.request_stop().await,
-                        Ok(datastratum_postgres::CancelDispatch::Requested)
+                        Ok(dispatch) if dispatch != datastratum_postgres::CancelDispatch::Requested
                     )
                 {
                     cap.capped.store(false, Ordering::Release);

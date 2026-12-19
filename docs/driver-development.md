@@ -87,7 +87,7 @@ Cancellation must reach the server through the engine's out-of-band mechanism, a
 
 | Engine | Mechanism |
 |---|---|
-| PostgreSQL | `CancelToken` over an independent connection; `CancelDispatch` records whether the request was prevented, sent, already sent, inactive or raced completion. A race retires the session, except after a stop at the display limit (`Cancellation::request_stop`) whose cancel connection the server closed: PostgreSQL had then already signalled the backend, which ignores the signal while it waits for its next command. |
+| PostgreSQL | `CancelToken` over an independent connection; `CancelDispatch` records whether the request was prevented, sent, already sent, inactive or raced completion. A race retires the session, also after a stop at the display limit (`Cancellation::request_stop`) and on SSH routes: the client cannot know when a pooler or proxy delivers the interrupt, which could cancel the next statement. A 57014 that answers the request proves the interrupt was consumed, and the session is kept. |
 | SQL Server | TDS ATTENTION on request or at the operator's time limit, then a two-second wait for acknowledgement; otherwise `OutcomeUnknown` and the connection is retired. |
 | MySQL and MariaDB | `KILL QUERY <thread>` on a control connection; an unconfirmed kill reports `StateUnavailable` and retires the socket. |
 | SQLite | `sqlite3_interrupt` through the interrupt handle. |
