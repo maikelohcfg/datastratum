@@ -384,6 +384,7 @@ function TableDocument({
                   ? "Changes rejected before completion."
                   : null;
   const query = controller.navigation.query;
+  const keyLabel = table.columns.find(column => column.number === table.keyColumns[0])?.name;
 
   const gridQuery = useGridQuery({
     columns: table.columns.map(column => ({ ...column, kind: column.enumOptions ? "enum" : undefined, options: column.enumOptions,
@@ -707,10 +708,14 @@ function TableDocument({
             first={controller.firstPage} seek={table.keyColumns.length ? controller.seek : undefined} seekLimit={controller.seekLimit}
             previous={controller.previous} next={controller.next}
             canPrevious={controller.canPrevious} canNext={!!page?.nextCursor}
+            last={controller.canLast ? controller.last : undefined} fromEnd={controller.navigation.fromEnd}
+            estimate={controller.estimate} slow={controller.slow}
+            goToKey={keyLabel ? { label: keyLabel, go: controller.goToKey } : undefined}
             disabled={!dataVisible || !!inline || busy || locked}>
             <div className="td-paging-context">
-              {!table.keyColumns.length && <BestEffortPaging/>}
-              {!table.keyColumns.length && page?.hasMore && !page.nextCursor && <span>Browse limit reached</span>}
+              {page?.paging === "row_id" && <span title={"This table has no key. Rows are ordered by their physical location (ctid). "
+                + "A row that is updated between pages can repeat or be missed."}>Ordered by row location</span>}
+              {!table.keyColumns.length && page?.paging !== "row_id" && <BestEffortPaging/>}
               <button disabled={!value || !!inline} onClick={() => setPanel("inspect")}>Inspect value</button>
             </div>
           </TableDataPager>

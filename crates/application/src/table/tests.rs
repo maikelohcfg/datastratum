@@ -686,3 +686,59 @@ async fn dropping_a_blocked_verification_caller_preserves_its_terminal_read_audi
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn a_count_waiting_on_a_lock_ends_soon_after_cancel_and_retires_its_session() {
+    fixture(|fixture| async move {
+        let target = format!("{}.notes", fixture.schema);
+        let mut observer = direct().await;
+        rows(
+            &mut observer,
+            &format!("CREATE TABLE {target} (id int PRIMARY KEY)"),
+        )
+        .await;
+        let tab = fixture.tab("notes").await;
+        // Another session holds a lock that the count must wait for.
+        rows(&mut observer, "BEGIN").await;
+        rows(
+            &mut observer,
+            &format!("LOCK TABLE {target} IN ACCESS EXCLUSIVE MODE"),
+        )
+        .await;
+        let request = Uuid::new_v4();
+        let counting = tokio::spawn({
+            let tab = tab.clone();
+            async move {
+                let query = TableQuery {
+                    limit: 100,
+                    ..TableQuery::default()
+                };
+                tab.count(request, query).await
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            !counting.is_finished(),
+            "the count did not wait for the lock"
+        );
+        let sent = tokio::time::Instant::now();
+        tab.cancel(request).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(20), counting)
+            .await
+            .expect("the count returned after Cancel")
+            .unwrap();
+        let waited = sent.elapsed();
+        assert!(
+            matches!(result, Err(TableDataError::Interrupted)),
+            "{:?}",
+            result.err().map(|error| error.to_string())
+        );
+        assert!(waited < Duration::from_secs(15), "{waited:?}");
+        // The abandoned session is never reused.
+        assert!(!tab.available().await);
+        rows(&mut observer, "ROLLBACK").await;
+        observer.close().await.unwrap();
+    })
+    .await;
+}

@@ -45,6 +45,7 @@ import {verifyCustomerTransfer} from "../tests/customer-transfer-browser.mjs";
 import {verifyDataMovement} from "../tests/data-movement-browser.mjs";
 import {verifyPostgresImport} from "../tests/postgres-import-browser.mjs";
 import { verifyTableData } from "./table-data-browser.mjs";
+import { verifyTablePager } from "../tests/table-pager-browser.mjs";
 import { verifyExports } from "./export-browser.mjs";
 import { verifyQueryBuilder } from "./query-builder-browser.mjs";
 import { verifyMysqlEditorCaret, verifySqlEditorDev, verifySqlWorkspace } from "./sql-workspace-browser.mjs";
@@ -84,7 +85,7 @@ const suites = [
   verifySqliteCatalog, verifySqliteSql, verifySqliteTable, verifyMysqlCatalog, verifyMysqlSql,
   verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev, verifyMysqlEditorCaret,
   verifySqlParameters, verifySqlEstimate, verifyQueryHistory, verifyPrivateDrafts,
-  verifyTableData, verifyPostgresImport, verifyCustomerTransfer, verifyDataMovement, verifyCustomerComparison,
+  verifyTableData, verifyTablePager, verifyPostgresImport, verifyCustomerTransfer, verifyDataMovement, verifyCustomerComparison,
   verifyPostgresBackup, verifySchemaSnapshots, verifyPhysicalEr, verifyLiveDiagram, verifyLiveDiagramSchema, verifyPostgresAdmin,
   verifyPrivateFixture, verifyAiContext, verifyAiDraft, verifyAiStream, verifyAiExplore, verifyAiProviders, verifyIndexProposal, verifyAiAccess, verifyAiDatabaseSets, verifyAiNativeChoices, verifyAssistantInbox, verifyAssistantEngines, verifyAssistantRequestNotices, verifyAssistantRequestWindows, verifyAssistantRequestClose, verifyAssistantRequestReview, verifyAssistantDashboard, verifyAssistantSignIn, verifyTrustedAssistants, verifyMcpClients,
   verifyMcpComparison, verifyMcpRows, verifyMcpQuery, verifyMcpChange, verifyMcpSql,

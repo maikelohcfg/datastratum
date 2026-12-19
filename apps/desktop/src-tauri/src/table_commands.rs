@@ -106,7 +106,11 @@ pub async fn table_page(
     seek: Option<usize>,
     remaining: Option<u16>,
     count: Option<bool>,
+    before: Option<String>,
+    last: Option<bool>,
+    key: Option<String>,
 ) -> Result<TableDataPage, datastratum_core::TableReadError> {
+    use datastratum_application::table::PageMove;
     use datastratum_core::TableReadError::{ReadFailed, SessionClosed};
     let invalid = |message| ReadFailed { message };
     let (catalog, tab) = reference(&session_id, &tab_id).map_err(invalid)?;
@@ -115,22 +119,38 @@ pub async fn table_page(
         .await
         .map_err(|message| SessionClosed { message })?;
     let request = id(&request_id).map_err(invalid)?;
+    let last = last.unwrap_or(false);
+    let positions = [
+        after.is_some(),
+        before.is_some(),
+        seek.is_some(),
+        last,
+        key.is_some(),
+    ];
+    if positions.iter().filter(|set| **set).count() > 1 {
+        return Err(invalid("A page read takes one position.".into()));
+    }
     let result = if count.unwrap_or(false) {
-        if after.is_some() || seek.is_some() || remaining.is_some() {
+        if positions.contains(&true) || remaining.is_some() {
             return Err(invalid("A count cannot include a page position.".into()));
         }
         service.count(request, query).await
     } else {
         let remaining = remaining.unwrap_or(query.limit);
-        service
-            .page_window(
-                request,
-                query,
-                after.as_deref().map(id).transpose().map_err(invalid)?,
-                seek,
-                remaining,
-            )
-            .await
+        let movement = if let Some(after) = after {
+            PageMove::Next(id(&after).map_err(invalid)?)
+        } else if let Some(before) = before {
+            PageMove::Previous(id(&before).map_err(invalid)?)
+        } else if let Some(offset) = seek {
+            PageMove::Seek(offset)
+        } else if last {
+            PageMove::Last
+        } else if let Some(key) = key {
+            PageMove::Key(key)
+        } else {
+            PageMove::First
+        };
+        service.browse(request, query, movement, remaining).await
     };
     match result {
         Ok(page) => Ok(page),
