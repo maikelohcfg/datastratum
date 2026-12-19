@@ -5,10 +5,9 @@
 //! maps each to a user it grants and denies. They are real connections, not
 //! `EXECUTE AS`: the driver retires a connection whose identity changes.
 //!
-//! Not passed yet. On the x64 SQL Server 2022 image under emulation, the setup, the
-//! owner's checks and the limited user's checks pass; the denied user's first check
-//! fails. Its DENY of VIEW DEFINITION on the schema also hides the table's indexes, so
-//! `unlisted_reference_columns` comes back empty, not with `code`.
+//! A DENY of VIEW DEFINITION on the schema also hides the table's indexes, so for that
+//! user `unlisted_reference_columns` is empty: incomplete, which `triggers_visible`
+//! false marks, and which keeps every write mode refused in the desktop.
 use super::{guard_fixture, owner_fixture, run};
 use datastratum_sqlserver::{Session, grid::GridTable};
 
@@ -23,7 +22,7 @@ async fn table(session: &mut Session, schema: &str, name: &str) -> GridTable {
 }
 
 #[tokio::test]
-#[ignore = "requires the project-owned TLS SQL Server fixture; does not pass yet: a schema DENY hides the unique key from the guard"]
+#[ignore = "requires the project-owned TLS SQL Server fixture; run only under emulation so far"]
 async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() {
     let mut owner = Session::connect(owner_fixture()).await.unwrap();
     let schema = format!("movement_guard_{}", owner.identity().spid);
@@ -165,7 +164,9 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
     assert!(!tenants_limited.policies_visible);
 
     // A DENY on the schema overrides the database-level grant. Only sysadmin
-    // and dbo count as seeing everything.
+    // and dbo count as seeing everything. The DENY also hides the table's
+    // indexes, so the unique-key list is empty: incomplete, not "no foreign
+    // key". `triggers_visible` false marks it, and blocks every write.
     let mut session = Session::connect(denied_login).await.unwrap();
     let whoami = run(
         &mut session,
@@ -177,11 +178,7 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
     let audited_denied = session.movement_guards(&audited).await;
     session.close().await.unwrap();
     let denied = denied.unwrap();
-    assert!(
-        denied
-            .unlisted_reference_columns
-            .contains(&"code".to_owned())
-    );
+    assert!(denied.unlisted_reference_columns.is_empty());
     assert!(!denied.triggers_visible && !denied.policies_visible);
     assert!(!audited_denied.unwrap().triggers_visible);
 

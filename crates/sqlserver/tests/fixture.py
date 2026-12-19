@@ -178,18 +178,24 @@ def qualify(directory, major, desktop):
                                 case, "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
     finally:
         try:
-            if created:
-                sql(f"DROP DATABASE [{DATABASE}];\nGO\n")
-            if login_created:
-                sql(f"DROP LOGIN [{login}];\nGO\n")
-            if readonly_created:
-                sql(f"DROP LOGIN [{readonly}];\nGO\n")
-            if owner_created:
-                sql(f"DROP LOGIN [{owner}];\nGO\n")
-            if guard_created:
-                sql(f"DROP LOGIN [{guard}];\nGO\n")
-            if denied_created:
-                sql(f"DROP LOGIN [{denied}];\nGO\n")
+            # Each drop runs on its own, so one that fails does not leave the rest; the
+            # first failure is raised once all have been tried.
+            failures = []
+            for done, statement in (
+                (created, f"DROP DATABASE [{DATABASE}];"),
+                (login_created, f"DROP LOGIN [{login}];"),
+                (readonly_created, f"DROP LOGIN [{readonly}];"),
+                (owner_created, f"DROP LOGIN [{owner}];"),
+                (guard_created, f"DROP LOGIN [{guard}];"),
+                (denied_created, f"DROP LOGIN [{denied}];"),
+            ):
+                if done:
+                    try:
+                        sql(statement + "\nGO\n")
+                    except (RuntimeError, subprocess.SubprocessError) as error:
+                        failures.append(error)
+            if failures:
+                raise failures[0]
         finally:
             if backup_ready and changed:
                 root("bash", "-ec", f'if [ -f "{STAGING}/previous.conf" ]; then cp -p "{STAGING}/previous.conf" "{CONFIG}"; '

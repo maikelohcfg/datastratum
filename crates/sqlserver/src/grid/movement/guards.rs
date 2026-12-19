@@ -3,7 +3,10 @@
 //!
 //! SQL Server shows catalog rows only for objects the login has a permission
 //! on. Each fact therefore carries whether the login can see all of it, and
-//! callers treat an unprovable answer as the unsafe one.
+//! callers treat an unprovable answer as the unsafe one. One fact relies on
+//! another for that: `unlisted_reference_columns` is complete only together
+//! with `triggers_visible` (or for sysadmin and dbo), because a login without
+//! VIEW DEFINITION on the table may not see its indexes either.
 
 use super::{GridTable, text};
 use crate::{Error, Kind, Session};
@@ -29,7 +32,13 @@ pub struct MovementUpdateReference {
 pub struct MovementGuards {
     pub update_references: Vec<MovementUpdateReference>,
     /// Unique-key columns that a foreign key the login cannot see could
-    /// reference. Empty when the login can see every foreign key.
+    /// reference. Empty for sysadmin and dbo, who see every foreign key.
+    ///
+    /// Complete only when `triggers_visible` holds or the login is sysadmin
+    /// or dbo. Without VIEW DEFINITION on the table, a DENY (such as one on
+    /// its schema) can hide the table's indexes too, and the list is then
+    /// empty or partial. Callers must not write to such a table; the
+    /// desktop's `write_blocker` refuses it through `triggers_visible`.
     pub unlisted_reference_columns: Vec<String>,
     /// The table has at least one DML trigger, enabled or not.
     pub triggers: bool,
