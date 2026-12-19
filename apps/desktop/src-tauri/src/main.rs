@@ -71,6 +71,8 @@ mod mysql_profile_tests;
 #[cfg(test)]
 mod mysql_sql_ipc_tests;
 #[cfg(test)]
+mod mysql_table_exit_tests;
+#[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
 mod plugins;
@@ -911,7 +913,7 @@ fn main() {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
-                } if app.state::<Workspaces>().is_last_window(label)
+                } if workbench_windows::changes::last_window(app, label)
                     && app.state::<schedules::Schedules>().closing_request() =>
                 {
                     api.prevent_close();

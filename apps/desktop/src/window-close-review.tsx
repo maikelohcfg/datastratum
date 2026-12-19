@@ -5,7 +5,23 @@ import { invoke } from "./native";
 import { CloseReview } from "./workbench";
 import { useUnfinishedWork } from "./window-work";
 
-type Review = { ticket: string; quit: boolean; windows: number };
+// `exports`, `backups`: running table exports, and backups and restores, in scope.
+// `edits`: other unfinished work in scope.
+type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; edits?: boolean; last?: boolean };
+
+// The native fallback question says the same.
+function backgroundNote(quit: boolean, exports: number, backups: number) {
+  const notes = [];
+  if (exports) notes.push(quit
+    ? (exports === 1 ? "Quitting stops the running table export. Its file is not saved unless it is already being saved." : "Quitting stops the running table exports. Their files are not saved unless they are already being saved.")
+    : (exports === 1 ? "A table export started in this window keeps running and saves its file after the window closes."
+      : "The table exports started in this window keep running and save their files after the window closes."));
+  if (backups) notes.push(quit
+    ? "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish."
+    : (backups === 1 ? "A backup or restore started in this window keeps running after the window closes."
+      : "The backups and restores started in this window keep running after the window closes."));
+  return notes.join(" ");
+}
 
 export function WindowCloseReview() {
   const pending = useUnfinishedWork();
@@ -74,12 +90,20 @@ export function WindowCloseReview() {
   }
 
   if (review) {
+    // Closing the last workbench window quits DataStratum, so it is asked as a quit.
+    const quit = review.quit || review.last === true;
     const scope = review.quit
       ? (review.windows === 1 ? "one window" : review.windows + " windows")
       : "this window";
-    return <CloseReview title={review.quit ? "Quit DataStratum?" : "Close this window?"}
-      body={`You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`}
-      action={review.quit ? "Discard and quit" : "Discard and close"}
+    // Without the counts, the question covers unfinished work only.
+    const edits = review.edits ?? true;
+    const work = edits
+      ? `You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`
+      : "";
+    return <CloseReview title={quit ? "Quit DataStratum?" : "Close this window?"}
+      body={[review.last ? "Closing the last window quits DataStratum." : "", work, backgroundNote(quit, review.exports ?? 0, review.backups ?? 0)].filter(Boolean).join(" ")}
+      action={edits ? (quit ? "Discard and quit" : "Discard and close") : (quit ? "Stop and quit" : "Close window")}
+      keep={edits ? undefined : (quit ? "Keep running" : "Keep window open")}
       note={unconfirmed === review ? "DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog." : undefined}
       dismiss={() => void decide(false)} apply={() => void decide(true)}/>;
   }
