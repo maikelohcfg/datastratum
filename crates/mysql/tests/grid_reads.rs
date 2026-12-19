@@ -603,3 +603,74 @@ async fn cancels_a_read_and_a_count_waiting_for_a_metadata_lock() {
     let page = read(&mut client, &object, &q, TableGridRead::First).await;
     assert_eq!(page.rows.len(), 10);
 }
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture"]
+async fn a_cancel_between_two_reads_of_one_operation_stops_the_second() {
+    let fixture = Fixture::from_env();
+    let _serial = SERIAL.lock().await;
+    setup(&fixture).await;
+    let mut client = fixture.client().await;
+    let cancel = client.table_cancel_handle();
+    let object = table("grid_num");
+    let q = query(10, &[], vec![]);
+    // The first read of the operation finishes and settles its slot.
+    let operation = uuid::Uuid::new_v4();
+    cancel.arm(operation).unwrap();
+    let first = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, operation)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.rows.len(), 10);
+    // Cancel arrives while nothing is armed: nothing is sent to the server,
+    // but the request is kept for this operation.
+    assert!(!cancel.request(operation).await.unwrap());
+    assert!(cancel.was_requested(operation));
+    // The same operation armed again is refused before it reaches the server,
+    // for a read and for a count.
+    cancel.arm(operation).unwrap();
+    let Err(error) = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, operation)),
+        )
+        .await
+    else {
+        panic!("the read ran after Cancel");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    cancel.arm(operation).unwrap();
+    let Err(error) = client
+        .table_grid_count(&object, &q, None, Some((&cancel, operation)))
+        .await
+    else {
+        panic!("the count ran after Cancel");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    // A new operation on the same handle and session reads normally.
+    let next = uuid::Uuid::new_v4();
+    cancel.arm(next).unwrap();
+    let page = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, next)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.rows.len(), 10);
+}

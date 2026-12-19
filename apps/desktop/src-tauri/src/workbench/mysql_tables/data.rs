@@ -296,9 +296,15 @@ impl Data {
             origin = Origin::First;
             place = Place::Start(0);
             // The first read settled its cancel slot. Arm it again with the same
-            // token, so Cancel still reaches this read and its marker exists.
-            let rearmed = cancel.is_none_or(|(handle, token)| handle.arm(token).is_ok());
-            read = if rearmed {
+            // token, so Cancel still reaches this read and its marker exists. A
+            // Cancel that arrived between the two reads stops here; one that
+            // arrives later is refused when the read is dispatched.
+            let stopped = cancel.is_some_and(|(handle, token)| handle.was_requested(token));
+            let rearmed =
+                !stopped && cancel.is_none_or(|(handle, token)| handle.arm(token).is_ok());
+            read = if stopped {
+                Err(TableFailure::Cancelled.into())
+            } else if rearmed {
                 Self::window(
                     client,
                     obj,
