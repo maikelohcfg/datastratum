@@ -709,7 +709,8 @@ async fn the_time_limit_ends_a_prepare_waiting_on_a_metadata_lock() {
 }
 
 /// A KILL QUERY that reaches a session between statements does not interrupt
-/// the session's next statement.
+/// the session's next statement. MySQL ends an interrupted SLEEP with 1 and no
+/// error, so the next statement's SLEEP must also have returned 0.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
 async fn a_kill_query_on_an_idle_session_does_not_reach_its_next_statement() {
@@ -727,6 +728,7 @@ async fn a_kill_query_on_an_idle_session_does_not_reach_its_next_statement() {
         .unwrap();
     let next = step(&mut editor, "SELECT SLEEP(0.2)").await;
     assert!(next.error.is_none(), "{:?}", next.error);
+    assert_eq!(next.sets[0].value(0, 0), Value::Int64("0".into()));
     editor.close().await.unwrap();
     other.disconnect().await.unwrap();
 }
@@ -857,129 +859,718 @@ async fn a_statement_that_ends_just_after_its_limit_keeps_its_answer() {
     other.disconnect().await.unwrap();
 }
 
-/// Cancel on a CALL, with no time limit: the KILL check cannot find the marked
-/// CALL, so Cancel reports that it could not stop it after its 10 s deadline,
-/// and the editor keeps waiting for the procedure's own answer on its open
-/// connection. The procedure runs on to its INSERT. Printed for the report.
-#[tokio::test]
-#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
-async fn cancel_on_a_procedure_waits_for_its_own_answer() {
-    use mysql_async::prelude::Queryable;
-    let Some((mut editor, mut other)) = root_sessions().await else {
-        return;
+fn root_opts() -> Option<(mysql_async::OptsBuilder, Family, u16, String)> {
+    let (Ok(port), Ok(file)) = (
+        env::var("DS_MYSQL_ROOT_PORT"),
+        env::var("DS_MYSQL_ROOT_PASSWORD_FILE"),
+    ) else {
+        return None;
     };
-    let marker = format!("ds_proc_cancel_{}", Uuid::new_v4().simple());
-    other
-        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
-        .await
-        .unwrap();
-    other
-        .query_drop(format!(
-            "CREATE PROCEDURE {marker}_p() BEGIN DO SLEEP(15); INSERT INTO {marker} VALUES (1); END"
-        ))
-        .await
-        .unwrap();
+    let family = if env::var("DS_MYSQL_ROOT_FAMILY").as_deref() == Ok("mariadb") {
+        Family::Mariadb
+    } else {
+        Family::Mysql
+    };
+    let pass = fs::read_to_string(file).unwrap().trim_end().to_owned();
+    let port: u16 = port.parse().unwrap();
+    let opts = mysql_async::OptsBuilder::default()
+        .ip_or_hostname("127.0.0.1")
+        .tcp_port(port)
+        .user(Some("root"))
+        .pass(Some(pass.clone()))
+        .db_name(Some("datastratum_fixture"));
+    Some((opts, family, port, pass))
+}
+
+/// Disposable tables and stored programs for the CALL stop tests. Each writes
+/// numbered rows to `{n}_w`, and waits where noted on the row lock of
+/// `{n}_lock`, which `hold` takes from another session. A row lock wait ends
+/// with 1317 on KILL QUERY, as most long statements do; `SLEEP()` does not.
+struct Lab {
+    n: String,
+}
+impl Lab {
+    async fn new(other: &mut mysql_async::Conn) -> Self {
+        use mysql_async::prelude::Queryable;
+        let n = format!("ds_call_{}", Uuid::new_v4().simple());
+        let wait = format!("SELECT id INTO v FROM {n}_lock WHERE id=1 FOR UPDATE");
+        for sql in [
+            format!("CREATE TABLE {n}_w (id int PRIMARY KEY)"),
+            format!("CREATE TABLE {n}_lock (id int PRIMARY KEY)"),
+            format!("INSERT INTO {n}_lock VALUES (1)"),
+            format!("CREATE TABLE {n}_trig (id int PRIMARY KEY)"),
+            format!(
+                "CREATE PROCEDURE {n}_wait() BEGIN DECLARE v int; INSERT INTO {n}_w VALUES (1); {wait}; INSERT INTO {n}_w VALUES (2); END"
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_invoker() SQL SECURITY INVOKER BEGIN DECLARE v int; INSERT INTO {n}_w VALUES (1); {wait}; INSERT INTO {n}_w VALUES (2); END"
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_sleep() BEGIN INSERT INTO {n}_w VALUES (1); DO SLEEP(15); INSERT INTO {n}_w VALUES (2); END"
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_continue() BEGIN DECLARE v int; DECLARE CONTINUE HANDLER FOR SQLEXCEPTION INSERT INTO {n}_w VALUES (8); INSERT INTO {n}_w VALUES (1); {wait}; INSERT INTO {n}_w VALUES (2); END"
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_exit() BEGIN DECLARE v int; DECLARE EXIT HANDLER FOR SQLEXCEPTION INSERT INTO {n}_w VALUES (9); INSERT INTO {n}_w VALUES (1); {wait}; INSERT INTO {n}_w VALUES (2); END"
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_outer() BEGIN INSERT INTO {n}_w VALUES (10); CALL {n}_wait(); INSERT INTO {n}_w VALUES (11); END"
+            ),
+            // A join of k times ten thousand rows: work that ends with 1317 when stopped.
+            format!("CREATE TABLE {n}_seq (id int PRIMARY KEY)"),
+            format!(
+                "INSERT INTO {n}_seq VALUES {}",
+                (0..1000)
+                    .map(|i| format!("({i})"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            format!(
+                "CREATE PROCEDURE {n}_busy(k int) BEGIN DECLARE v int; SELECT COUNT(*) INTO v FROM {n}_seq a, {n}_seq b, {n}_seq c WHERE a.id < k AND c.id < 10 AND a.id <> b.id; END"
+            ),
+            // DETERMINISTIC only so that a server with binary logging accepts it.
+            format!(
+                "CREATE FUNCTION {n}_f() RETURNS int DETERMINISTIC MODIFIES SQL DATA BEGIN DECLARE v int; INSERT INTO {n}_w VALUES (1); {wait}; INSERT INTO {n}_w VALUES (2); RETURN v; END"
+            ),
+            format!(
+                "CREATE TRIGGER {n}_t BEFORE INSERT ON {n}_trig FOR EACH ROW BEGIN DECLARE v int; INSERT INTO {n}_w VALUES (1); {wait}; END"
+            ),
+        ] {
+            other.query_drop(sql).await.unwrap();
+        }
+        Self { n }
+    }
+
+    /// Another session holding the lock row until it is dropped or rolled back.
+    async fn hold(&self) -> mysql_async::Conn {
+        use mysql_async::prelude::Queryable;
+        let mut holder = mysql_async::Conn::new(root_opts().unwrap().0)
+            .await
+            .unwrap();
+        holder.query_drop("BEGIN").await.unwrap();
+        holder
+            .query_drop(format!(
+                "SELECT id FROM {}_lock WHERE id=1 FOR UPDATE",
+                self.n
+            ))
+            .await
+            .unwrap();
+        holder
+    }
+
+    async fn rows(&self, other: &mut mysql_async::Conn) -> Vec<i32> {
+        use mysql_async::prelude::Queryable;
+        other
+            .query(format!("SELECT id FROM {}_w ORDER BY id", self.n))
+            .await
+            .unwrap()
+    }
+
+    async fn clear(&self, other: &mut mysql_async::Conn) {
+        use mysql_async::prelude::Queryable;
+        other
+            .query_drop(format!("DELETE FROM {}_w", self.n))
+            .await
+            .unwrap();
+    }
+
+    async fn drop(self, other: &mut mysql_async::Conn) {
+        use mysql_async::prelude::Queryable;
+        let n = &self.n;
+        for sql in [
+            format!("DROP TRIGGER {n}_t"),
+            format!("DROP FUNCTION {n}_f"),
+            format!("DROP PROCEDURE {n}_busy"),
+            format!("DROP PROCEDURE {n}_outer"),
+            format!("DROP PROCEDURE {n}_exit"),
+            format!("DROP PROCEDURE {n}_continue"),
+            format!("DROP PROCEDURE {n}_sleep"),
+            format!("DROP PROCEDURE {n}_invoker"),
+            format!("DROP PROCEDURE {n}_wait"),
+            format!("DROP TABLE {n}_seq, {n}_trig, {n}_lock, {n}_w"),
+        ] {
+            other.query_drop(sql).await.unwrap();
+        }
+    }
+}
+
+/// Run `sql`, press Cancel after `after`, and return the outcome, how long the
+/// Cancel took to answer and what it answered, and when the statement ended.
+async fn cancel_after(
+    editor: &mut MysqlEditor,
+    sql: &str,
+    after: Duration,
+) -> (
+    StatementOutcome,
+    Result<bool, EditorFailure>,
+    Duration,
+    Duration,
+) {
     let id = Uuid::new_v4();
     let cancel = editor.cancel_handle();
     cancel.arm(id).unwrap();
     let started = std::time::Instant::now();
-    let sql = format!("CALL {marker}_p()");
-    let (out, requested) = tokio::join!(editor.execute(id, &sql), async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let requested = cancel.request(id).await;
+    let (out, (requested, answered)) = tokio::join!(editor.execute(id, sql), async {
+        tokio::time::sleep(after).await;
+        let requested = cancel.request(id).await.map_err(|e| e.kind);
         (requested, started.elapsed())
     });
-    let ended = started.elapsed();
-    let (requested, answered) = requested;
-    let rows: Option<u64> = other
-        .query_first(format!("SELECT COUNT(*) FROM {marker}"))
-        .await
-        .unwrap();
+    (out, requested, answered, started.elapsed())
+}
+
+fn stopped(out: &StatementOutcome, kind: EditorFailure) -> bool {
+    out.error
+        .as_ref()
+        .is_some_and(|e| e.kind == kind && e.code == Some(1317))
+}
+
+/// Cancel on a CALL stops it on the server within a fraction of a second: the
+/// statement it was waiting in ends with 1317, the procedure ends there, and
+/// what it had already committed stays, as the message says. The session is
+/// kept. Negative control: once the editor session no longer holds its
+/// identity lock, the canceller does not stop the CALL, which the process list
+/// shows only by its current inner statement; Cancel then answers Control
+/// after its 10 s deadline, as before this change.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn cancel_stops_a_procedure_and_keeps_what_it_finished() {
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let lab = Lab::new(&mut other).await;
+    let call = format!("CALL {}_wait()", lab.n);
+    // The person's own named locks leave the editor's in place.
+    success(&mut editor, "SELECT GET_LOCK('ds_user_lock', 0)").await;
+    success(&mut editor, "SELECT RELEASE_LOCK('ds_user_lock')").await;
+    let holder = lab.hold().await;
+    let (out, requested, answered, ended) =
+        cancel_after(&mut editor, &call, Duration::from_secs(1)).await;
+    let rows = lab.rows(&mut other).await;
     println!(
-        "Cancel answered after {answered:?} with {:?}; CALL ended after {ended:?} with {:?}; session kept: {}; rows: {rows:?}",
-        requested.as_ref().map_err(|e| e.kind),
+        "Cancel answered after {answered:?} with {requested:?}; CALL ended after {ended:?} with {:?}; session kept: {}; rows: {rows:?}",
         out.error.as_ref().map(|e| (e.kind, e.code)),
         out.state.is_some()
     );
-    let refused = requested.unwrap_err();
-    assert_eq!(refused.kind, EditorFailure::Control);
-    assert!(answered < Duration::from_secs(13), "{answered:?}");
-    // The procedure's own answer, on the same connection, after its body ran.
-    assert!(out.error.is_none(), "{:?}", out.error);
-    assert!(ended >= Duration::from_secs(15), "{ended:?}");
+    assert_eq!(requested, Ok(true));
+    assert!(answered < Duration::from_secs(2), "{answered:?}");
+    assert!(ended < Duration::from_secs(2), "{ended:?}");
+    assert!(stopped(&out, EditorFailure::Interrupted), "{:?}", out.error);
+    assert!(
+        out.error
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains("had already finished keep their changes")
+    );
     assert!(out.state.is_some(), "the session was not kept");
-    assert_eq!(rows, Some(1));
-    other
-        .query_drop(format!("DROP PROCEDURE {marker}_p"))
-        .await
-        .unwrap();
-    other
-        .query_drop(format!("DROP TABLE {marker}"))
-        .await
-        .unwrap();
+    assert_eq!(rows, [1]);
+    success(&mut editor, "SELECT 1").await;
+
+    // Negative control.
+    lab.clear(&mut other).await;
+    success(&mut editor, "SELECT RELEASE_ALL_LOCKS()").await;
+    let (out, requested, answered, ended) = tokio::join!(
+        cancel_after(&mut editor, &call, Duration::from_secs(1)),
+        async {
+            // The holder lets the CALL go once Cancel has had its 10 s.
+            tokio::time::sleep(Duration::from_secs(13)).await;
+            drop(holder);
+        }
+    )
+    .0;
+    let rows = lab.rows(&mut other).await;
+    println!(
+        "Without the identity lock: Cancel answered after {answered:?} with {requested:?}; CALL ended after {ended:?} with {:?}; rows: {rows:?}",
+        out.error.as_ref().map(|e| (e.kind, e.code)),
+    );
+    assert_eq!(requested, Err(EditorFailure::Control));
+    assert!(answered >= Duration::from_secs(10), "{answered:?}");
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(rows, [1, 2]);
+    lab.drop(&mut other).await;
     editor.close().await.unwrap();
     other.disconnect().await.unwrap();
 }
 
-/// A procedure that sleeps and then writes, under a 1 s limit: what the editor
-/// reports must agree with what the server did. Inside a CALL the process
-/// list shows the body's current statement, not the marked CALL, so the KILL
-/// is not sent: the outcome is Unknown, the session is retired, and the body
-/// runs on to its INSERT. Printed for the report.
+/// A time limit on a CALL stops it on the server, as Cancel does, and the
+/// editor reports the limit and keeps the session. Negative control: with no
+/// limit the same CALL waits until the lock is released and runs to its end.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
-async fn a_procedure_cut_at_its_limit_reports_what_the_server_did() {
+async fn the_time_limit_stops_a_procedure_and_keeps_what_it_finished() {
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let lab = Lab::new(&mut other).await;
+    let call = format!("CALL {}_wait()", lab.n);
+    let holder = lab.hold().await;
+    editor.set_time_limit(Some(Duration::from_secs(1)));
+    let started = std::time::Instant::now();
+    let out = step(&mut editor, &call).await;
+    let took = started.elapsed();
+    let rows = lab.rows(&mut other).await;
+    println!(
+        "CALL under a 1 s limit answered after {took:?} with {:?}; session kept: {}; rows: {rows:?}",
+        out.error.as_ref().map(|e| (e.kind, e.code)),
+        out.state.is_some()
+    );
+    assert!(stopped(&out, EditorFailure::TimeLimit), "{:?}", out.error);
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    assert!(out.state.is_some(), "the session was not kept");
+    assert_eq!(rows, [1]);
+
+    // Negative control.
+    lab.clear(&mut other).await;
+    editor.set_time_limit(None);
+    let started = std::time::Instant::now();
+    let (out, ()) = tokio::join!(step(&mut editor, &call), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        drop(holder);
+    });
+    let took = started.elapsed();
+    let rows = lab.rows(&mut other).await;
+    println!("With no limit the CALL answered after {took:?}; rows: {rows:?}");
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(took >= Duration::from_secs(3), "{took:?}");
+    assert_eq!(rows, [1, 2]);
+    lab.drop(&mut other).await;
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
+/// What the desktop does on Close: Cancel, then at most 2 s for the statement's
+/// answer, then close the session. On a running CALL the whole close now
+/// takes a fraction of a second, and the procedure does not run on. Negative
+/// control: a plain marked statement closes the same way, as before.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn close_on_a_running_procedure_stops_it() {
+    let Some((_, mut other)) = root_sessions().await else {
+        return;
+    };
+    let lab = Lab::new(&mut other).await;
+    for sql in [
+        format!("CALL {}_wait()", lab.n),
+        format!("SELECT id FROM {}_lock WHERE id=1 FOR UPDATE", lab.n),
+    ] {
+        let mut editor = root_sessions().await.unwrap().0;
+        lab.clear(&mut other).await;
+        let holder = lab.hold().await;
+        let expected: &[i32] = if sql.starts_with("CALL") { &[1] } else { &[] };
+        let id = Uuid::new_v4();
+        let cancel = editor.cancel_handle();
+        cancel.arm(id).unwrap();
+        let task = tokio::spawn(async move {
+            let out = editor.execute(id, &sql).await;
+            (editor, out)
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let started = std::time::Instant::now();
+        let requested = cancel.request(id).await.map_err(|e| e.kind);
+        let (editor, out) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the statement did not end within 2 s of the stop")
+            .unwrap();
+        editor.close().await.unwrap();
+        let closed = started.elapsed();
+        drop(holder);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let rows = lab.rows(&mut other).await;
+        println!(
+            "Close: stop answered {requested:?}, statement ended with {:?}, session closed after {closed:?}; rows: {rows:?}",
+            out.error.as_ref().map(|e| (e.kind, e.code))
+        );
+        assert_eq!(requested, Ok(true));
+        assert!(closed < Duration::from_secs(2), "{closed:?}");
+        assert!(stopped(&out, EditorFailure::Interrupted), "{:?}", out.error);
+        assert_eq!(rows, expected);
+    }
+    lab.drop(&mut other).await;
+    other.disconnect().await.unwrap();
+}
+
+/// Cancel on each kind of stored program, against what the server then did.
+/// The KILL QUERY reaches the statement the program is running; whether the
+/// program ends there depends on the server and the program, and the editor
+/// reports what the server answered.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn stopping_a_stored_program_reports_what_the_server_did() {
     use mysql_async::prelude::Queryable;
     let Some((mut editor, mut other)) = root_sessions().await else {
         return;
     };
-    let marker = format!("ds_proc_{}", Uuid::new_v4().simple());
-    other
-        .query_drop(format!("CREATE TABLE {marker} (id int PRIMARY KEY)"))
-        .await
-        .unwrap();
-    other
-        .query_drop(format!(
-            "CREATE PROCEDURE {marker}_p() BEGIN DO SLEEP(30); INSERT INTO {marker} VALUES (1); END"
-        ))
-        .await
-        .unwrap();
-    editor.set_time_limit(Some(Duration::from_secs(1)));
-    let started = std::time::Instant::now();
-    let cut = step(&mut editor, &format!("CALL {marker}_p()")).await;
-    let took = started.elapsed();
-    let report = cut.error.as_ref().map(|e| (e.kind, e.code));
-    // The session is retired as the desktop does, then the body has time to end.
-    editor.close().await.unwrap();
-    let mut rows = None;
-    while started.elapsed() < Duration::from_secs(40) {
-        rows = other
-            .query_first(format!("SELECT COUNT(*) FROM {marker}"))
+    let mariadb = env::var("DS_MYSQL_ROOT_FAMILY").as_deref() == Ok("mariadb");
+    let lab = Lab::new(&mut other).await;
+    let n = &lab.n;
+    // (statement, needs the lock held, expected stop, expected rows)
+    let cases: [(String, bool, Option<EditorFailure>, &[i32]); 6] = [
+        // SLEEP() returns early on KILL QUERY and the procedure goes on.
+        (format!("CALL {n}_sleep()"), false, None, &[1, 2]),
+        // A handler for SQLEXCEPTION catches the interruption on MariaDB only.
+        (
+            format!("CALL {n}_continue()"),
+            true,
+            (!mariadb).then_some(EditorFailure::Interrupted),
+            if mariadb { &[1, 2, 8] } else { &[1] },
+        ),
+        (
+            format!("CALL {n}_exit()"),
+            true,
+            (!mariadb).then_some(EditorFailure::Interrupted),
+            if mariadb { &[1, 9] } else { &[1] },
+        ),
+        // The outer procedure ends too.
+        (
+            format!("CALL {n}_outer()"),
+            true,
+            Some(EditorFailure::Interrupted),
+            &[1, 10],
+        ),
+        // A function or trigger is part of one statement, which is rolled back.
+        (
+            format!("SELECT {n}_f()"),
+            true,
+            Some(EditorFailure::Interrupted),
+            &[],
+        ),
+        (
+            format!("INSERT INTO {n}_trig VALUES (1)"),
+            true,
+            Some(EditorFailure::Interrupted),
+            &[],
+        ),
+    ];
+    for (sql, lock, expected, expected_rows) in cases {
+        lab.clear(&mut other).await;
+        let holder = if lock { Some(lab.hold().await) } else { None };
+        let (out, requested, answered, ended) =
+            cancel_after(&mut editor, &sql, Duration::from_secs(1)).await;
+        drop(holder);
+        let rows = lab.rows(&mut other).await;
+        let triggered: Option<i64> = other
+            .query_first(format!("SELECT COUNT(*) FROM {n}_trig"))
             .await
             .unwrap();
-        if rows == Some(1) {
-            break;
+        println!(
+            "{}: Cancel answered after {answered:?} with {requested:?}; ended after {ended:?} with {:?}; rows: {rows:?}",
+            sql.replace(n.as_str(), "p"),
+            out.error.as_ref().map(|e| (e.kind, e.code)),
+        );
+        assert_eq!(requested, Ok(true), "{sql}");
+        assert!(ended < Duration::from_secs(2), "{sql}: {ended:?}");
+        match expected {
+            None => assert!(out.error.is_none(), "{sql}: {:?}", out.error),
+            Some(kind) => assert!(stopped(&out, kind), "{sql}: {:?}", out.error),
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(out.state.is_some(), "{sql}: the session was not kept");
+        assert_eq!(rows, expected_rows, "{sql}");
+        assert_eq!(triggered, Some(0), "{sql}");
     }
+    // The editor prepares every statement on the server, so each CALL above
+    // was a prepared CALL; SQL-level PREPARE cannot itself be prepared.
+    let prepare = step(&mut editor, &format!("PREPARE s FROM 'CALL {n}_wait()'")).await;
     println!(
-        "CALL answered after {took:?} with {report:?}; rows: {rows:?} after {:?}",
-        started.elapsed()
+        "PREPARE in the editor: {:?}",
+        prepare.error.as_ref().map(|e| (e.kind, e.code))
     );
-    match (report, rows) {
-        // Finished means the write happened; stopped on the server means it did not.
-        (None, Some(1)) | (Some((EditorFailure::TimeLimit, _)), Some(0)) => {}
-        (Some((EditorFailure::Unknown, _)), _) => {}
-        other => panic!("the report does not match the server: {other:?}"),
+    assert_eq!(prepare.error.as_ref().and_then(|e| e.code), Some(1295));
+    lab.drop(&mut other).await;
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
+/// A stop that meets the end of a CALL: the KILL QUERY can reach only the
+/// editor session while it is still in that statement or idle after it, never
+/// the session's next statement, which the editor sends only after the KILL
+/// has been answered. Each CALL is followed by another statement that must
+/// succeed.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_stop_at_the_end_of_a_procedure_never_reaches_the_next_statement() {
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let lab = Lab::new(&mut other).await;
+    // Two runs: 60 stops spread over twice a longer CALL, then 400 stops packed
+    // more finely over twice a shorter one, so that some process-list reads
+    // see the CALL just before its answer and their KILL arrives after it ended.
+    for (k, rounds, spread) in [(300, 60u32, 15u32), (100, 400, 40)] {
+        let call = format!("CALL {}_busy({k})", lab.n);
+        let started = std::time::Instant::now();
+        success(&mut editor, &call).await;
+        let length = started.elapsed();
+        let (mut finished, mut interrupted, mut late) = (0, 0, 0);
+        for round in 0..rounds {
+            let after = length * (round % (2 * spread)) / spread;
+            let (out, requested, ..) = cancel_after(&mut editor, &call, after).await;
+            assert!(requested.is_ok(), "{requested:?}");
+            // The join ends with 1317 when a KILL reaches it, so a KILL that was
+            // sent while the CALL then ended without an error arrived after it
+            // ended: the window this test is about.
+            late += u32::from(requested == Ok(true) && out.error.is_none());
+            match &out.error {
+                None => finished += 1,
+                // Stopped in the CALL, or before it was sent.
+                Some(error) if error.kind == EditorFailure::Interrupted => interrupted += 1,
+                Some(error) => panic!("round {round}: {error:?}"),
+            }
+            assert!(
+                out.state.is_some(),
+                "round {round}: the session was not kept"
+            );
+            // MySQL ends an interrupted SLEEP with 1 and no error, so the value
+            // shows whether the KILL reached this statement.
+            let next = step(&mut editor, "SELECT SLEEP(0.01)").await;
+            assert!(next.error.is_none(), "round {round}: {:?}", next.error);
+            assert_eq!(
+                next.sets[0].value(0, 0),
+                Value::Int64("0".into()),
+                "round {round}: the next statement was interrupted"
+            );
+        }
+        println!(
+            "CALL of {length:?}, {rounds} stops: {finished} finished first ({late} of them after the KILL was sent) and {interrupted} were stopped; every next SLEEP returned 0"
+        );
+    }
+    lab.drop(&mut other).await;
+    editor.close().await.unwrap();
+    other.disconnect().await.unwrap();
+}
+
+/// An account with no administrative privilege stops its own CALL of a
+/// procedure that runs with the caller's rights: KILL QUERY on its own thread,
+/// its own rows in the process list and a named lock need none.
+///
+/// A procedure that runs with its definer's rights (the default) runs under
+/// the definer's account. The server then shows the thread with the definer's
+/// name and refuses the caller a KILL of it (1095), unless the caller may see
+/// and stop other accounts' work. Cancel then answers Control after its 10 s
+/// deadline, as before, and the CALL goes on. Negative control: when the
+/// control connection cannot log in, Cancel answers Control at once and the
+/// CALL goes on to its end.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_plain_account_stops_its_own_procedure() {
+    use mysql_async::prelude::Queryable;
+    let Some((_, family, port, _)) = root_opts() else {
+        return;
+    };
+    let (_, mut other) = root_sessions().await.unwrap();
+    let lab = Lab::new(&mut other).await;
+    let user = format!("ds_cs_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let pass = format!("{}-Aa1", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{pass}'"),
+        format!("GRANT SELECT, INSERT, UPDATE, EXECUTE ON datastratum_fixture.* TO '{user}'@'%'"),
+    ] {
+        other.query_drop(sql).await.unwrap();
+    }
+    let mut editor = MysqlConnection::connect_saved(
+        family,
+        "127.0.0.1",
+        port,
+        "datastratum_fixture",
+        &user,
+        Some(pass.as_bytes()),
+        false,
+        None,
+        None,
+        Packets::EditorQuery,
+    )
+    .await
+    .unwrap()
+    .into_editor()
+    .await
+    .unwrap();
+    // (procedure, lock the account first, Cancel stops it)
+    for (procedure, locked, stops) in [
+        ("invoker", false, true),
+        ("wait", false, false),
+        ("invoker", true, false),
+    ] {
+        lab.clear(&mut other).await;
+        if locked {
+            other
+                .query_drop(format!("ALTER USER '{user}'@'%' ACCOUNT LOCK"))
+                .await
+                .unwrap();
+        }
+        let call = format!("CALL {}_{procedure}()", lab.n);
+        let holder = Mutex::new(Some(lab.hold().await));
+        // A CALL that is not stopped waits on the lock until then.
+        let release = if stops {
+            0
+        } else if locked {
+            4
+        } else {
+            13
+        };
+        let (out, requested, answered, ended) = tokio::join!(
+            cancel_after(&mut editor, &call, Duration::from_secs(1)),
+            async {
+                if !stops {
+                    tokio::time::sleep(Duration::from_secs(release)).await;
+                    holder.lock().unwrap().take();
+                }
+            }
+        )
+        .0;
+        holder.lock().unwrap().take();
+        let rows = lab.rows(&mut other).await;
+        println!(
+            "Plain account, {procedure}{}: Cancel answered after {answered:?} with {requested:?}; CALL ended after {ended:?} with {:?}; rows: {rows:?}",
+            if locked {
+                ", control login refused"
+            } else {
+                ""
+            },
+            out.error.as_ref().map(|e| (e.kind, e.code))
+        );
+        if stops {
+            assert_eq!(requested, Ok(true));
+            assert!(stopped(&out, EditorFailure::Interrupted), "{:?}", out.error);
+            assert_eq!(rows, [1]);
+        } else {
+            assert_eq!(requested, Err(EditorFailure::Control));
+            if locked {
+                assert!(answered < Duration::from_secs(3), "{answered:?}");
+            } else {
+                assert!(answered >= Duration::from_secs(10), "{answered:?}");
+            }
+            assert!(out.error.is_none(), "{:?}", out.error);
+            assert_eq!(rows, [1, 2]);
+        }
+    }
+    editor.close().await.unwrap();
+    other
+        .query_drop(format!("DROP USER '{user}'@'%'"))
+        .await
+        .unwrap();
+    lab.drop(&mut other).await;
+    other.disconnect().await.unwrap();
+}
+
+/// An account with PROCESS but no right to stop other accounts' statements
+/// sees a definer-rights CALL under the definer's name, and the server refuses
+/// its KILL QUERY (1095) at once: Cancel answers Control with 1095 within a
+/// second, not after the 10 s deadline, and the CALL goes on. At a time limit
+/// the editor cannot tell what happened, reports Unknown and retires the
+/// session at once. Negative control: the same account without PROCESS cannot
+/// see the CALL, and Cancel answers Control only after its deadline.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn an_account_that_sees_but_cannot_stop_a_definer_call() {
+    use mysql_async::prelude::Queryable;
+    let Some((_, family, port, _)) = root_opts() else {
+        return;
+    };
+    let (_, mut other) = root_sessions().await.unwrap();
+    let lab = Lab::new(&mut other).await;
+    let user = format!("ds_cs_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let pass = format!("{}-Aa1", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{pass}'"),
+        format!("GRANT SELECT, INSERT, UPDATE, EXECUTE ON datastratum_fixture.* TO '{user}'@'%'"),
+    ] {
+        other.query_drop(sql).await.unwrap();
+    }
+    let open = || async {
+        MysqlConnection::connect_saved(
+            family,
+            "127.0.0.1",
+            port,
+            "datastratum_fixture",
+            &user,
+            Some(pass.as_bytes()),
+            false,
+            None,
+            None,
+            Packets::EditorQuery,
+        )
+        .await
+        .unwrap()
+        .into_editor()
+        .await
+        .unwrap()
+    };
+    let call = format!("CALL {}_wait()", lab.n);
+    // (PROCESS granted, a 1 s time limit instead of Cancel)
+    for (process, limited) in [(false, false), (true, false), (true, true)] {
+        if process {
+            other
+                .query_drop(format!("GRANT PROCESS ON *.* TO '{user}'@'%'"))
+                .await
+                .unwrap();
+        }
+        lab.clear(&mut other).await;
+        let mut editor = open().await;
+        let holder = Mutex::new(Some(lab.hold().await));
+        let id = Uuid::new_v4();
+        let cancel = editor.cancel_handle();
+        cancel.arm(id).unwrap();
+        editor.set_time_limit(limited.then(|| Duration::from_secs(1)));
+        let started = std::time::Instant::now();
+        let ((out, ended), requested) = tokio::join!(
+            async {
+                let out = editor.execute(id, &call).await;
+                (out, started.elapsed())
+            },
+            async {
+                let requested = if limited {
+                    None
+                } else {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let r = cancel.request(id).await.map_err(|e| (e.kind, e.code));
+                    Some((r, started.elapsed()))
+                };
+                // Let the CALL go on for a while, then let it end.
+                tokio::time::sleep(Duration::from_secs(13).saturating_sub(started.elapsed())).await;
+                holder.lock().unwrap().take();
+                requested
+            }
+        );
+        holder.lock().unwrap().take();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let rows = lab.rows(&mut other).await;
+        println!(
+            "PROCESS {process}, {}: {requested:?}; the editor answered after {ended:?} with {:?}; session kept: {}; rows: {rows:?}",
+            if limited { "1 s limit" } else { "Cancel" },
+            out.error.as_ref().map(|e| (e.kind, e.code)),
+            out.state.is_some()
+        );
+        match (process, limited) {
+            (false, _) => {
+                let (r, answered) = requested.unwrap();
+                assert_eq!(r.map_err(|e| e.0), Err(EditorFailure::Control));
+                assert!(answered >= Duration::from_secs(10), "{answered:?}");
+                assert!(out.error.is_none(), "{:?}", out.error);
+            }
+            (true, false) => {
+                let (r, answered) = requested.unwrap();
+                assert_eq!(r, Err((EditorFailure::Control, Some(1095))));
+                assert!(answered < Duration::from_secs(2), "{answered:?}");
+                assert!(out.error.is_none(), "{:?}", out.error);
+            }
+            (true, true) => {
+                assert_eq!(
+                    out.error.as_ref().map(|e| e.kind),
+                    Some(EditorFailure::Unknown)
+                );
+                assert!(out.state.is_none(), "the session was kept");
+                assert!(ended < Duration::from_secs(3), "{ended:?}");
+            }
+        }
+        // The CALL went on to its end in every case.
+        assert_eq!(rows, [1, 2]);
+        let _ = editor.close().await;
     }
     other
-        .query_drop(format!("DROP PROCEDURE {marker}_p"))
+        .query_drop(format!("DROP USER '{user}'@'%'"))
         .await
         .unwrap();
-    other
-        .query_drop(format!("DROP TABLE {marker}"))
-        .await
-        .unwrap();
+    lab.drop(&mut other).await;
     other.disconnect().await.unwrap();
 }
 
@@ -1211,4 +1802,142 @@ async fn the_first_result_set_is_sent_when_it_ends_not_after_later_sets() {
     // end of the statement after 6 s.
     assert!(arrivals[0].0 < Duration::from_millis(1_500), "{arrivals:?}");
     editor.close().await.unwrap();
+}
+
+/// What the relay below does to an editor connection, to stand in for a
+/// server or proxy this suite cannot run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Relay {
+    /// Pass everything through.
+    Plain,
+    /// Stop forwarding once the client asks for the editor's lock: a server
+    /// that stops answering.
+    Freeze,
+    /// Rename `GET_LOCK` so that the server answers with an error.
+    Misname,
+    /// Add one to the connection ID in the server's handshake: a proxy that
+    /// reports another ID than the server.
+    ShiftId,
+}
+
+/// A loopback relay to the fixture that applies `mode` to every connection.
+async fn relay(port: u16, mode: Relay) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let (mut client_in, mut client_out) = client.into_split();
+            let (mut server_in, mut server_out) = server.into_split();
+            tokio::spawn(async move {
+                let mut buf = vec![0; 64 * 1024];
+                let mut first = true;
+                while let Ok(n) = server_in.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    // The handshake: header, protocol 10, version, NUL, then the
+                    // connection ID as four little-endian bytes.
+                    if first && mode == Relay::ShiftId && n > 5 && buf[4] == 10 {
+                        let end = 5 + buf[5..n].iter().position(|b| *b == 0).unwrap();
+                        let at = end + 1..end + 5;
+                        let id = u32::from_le_bytes(buf[at.clone()].try_into().unwrap());
+                        buf[at].copy_from_slice(&(id + 1).to_le_bytes());
+                    }
+                    first = false;
+                    if client_out.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let mut buf = vec![0; 64 * 1024];
+                while let Ok(n) = client_in.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let asks = buf[..n].windows(9).position(|w| w == b"GET_LOCK(");
+                    match (mode, asks) {
+                        (Relay::Freeze, Some(_)) => {
+                            // Keep both sockets open and silent.
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                        }
+                        (Relay::Misname, Some(at)) => buf[at + 6] = b'X',
+                        _ => {}
+                    }
+                    if server_out.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    local
+}
+
+/// The editor's lock at open, through a relay that stands in for a server or
+/// proxy: a lock query the server does not answer fails the open at once,
+/// within one I/O timeout and not two; a server error leaves the session
+/// usable without the lock; and a lock taken under another connection ID than
+/// the handshake's is released, not kept. `RELEASE_ALL_LOCKS()` in the session
+/// counts the locks it still held. Negative control: through a plain relay the
+/// session holds its lock.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn the_editor_lock_at_open_through_a_relay() {
+    let Some((_, family, port, pass)) = root_opts() else {
+        return;
+    };
+    let open = |port: u16| {
+        let pass = pass.clone();
+        async move {
+            MysqlConnection::connect_saved(
+                family,
+                "127.0.0.1",
+                port,
+                "datastratum_fixture",
+                "root",
+                Some(pass.as_bytes()),
+                false,
+                None,
+                None,
+                Packets::EditorQuery,
+            )
+            .await
+            .unwrap()
+            .into_editor()
+            .await
+        }
+    };
+    for mode in [Relay::Plain, Relay::Misname, Relay::ShiftId, Relay::Freeze] {
+        let started = std::time::Instant::now();
+        let opened = open(relay(port, mode).await).await;
+        let took = started.elapsed();
+        match opened {
+            Ok(mut editor) => {
+                let held = success(&mut editor, "SELECT RELEASE_ALL_LOCKS()")
+                    .await
+                    .sets[0]
+                    .value(0, 0);
+                println!("{mode:?}: opened after {took:?}; locks it held: {held:?}");
+                let held = match held {
+                    Value::Int64(n) | Value::UInt64(n) => n,
+                    other => panic!("{mode:?}: RELEASE_ALL_LOCKS() gave {other:?}"),
+                };
+                let expected = if mode == Relay::Plain { "1" } else { "0" };
+                assert_eq!(held, expected, "{mode:?}");
+                assert_ne!(mode, Relay::Freeze);
+                editor.close().await.unwrap();
+            }
+            Err(error) => {
+                println!("{mode:?}: open failed after {took:?} with {:?}", error.kind);
+                assert_eq!(mode, Relay::Freeze);
+                assert_eq!(error.kind, EditorFailure::StateUnavailable);
+                assert!(took < Duration::from_secs(13), "{took:?}");
+            }
+        }
+    }
 }
