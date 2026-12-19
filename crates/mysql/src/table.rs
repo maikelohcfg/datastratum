@@ -7,12 +7,12 @@ mod rows;
 mod schema;
 
 use super::{
-    CatalogObject, EditorCancel, EditorFailure, Error, Failure, Family, IO_TIMEOUT,
+    CatalogObject, EditorCancel, EditorError, EditorFailure, Error, Failure, Family, IO_TIMEOUT,
     MysqlConnection, Report,
 };
 pub use batch::{TableGridApply, TableGridBatch, TableGridEvidence};
 use datastratum_core::{MysqlTableEditKind, TableQuery, Value};
-pub use grid::{TABLE_GRID_SEEK_LIMIT, TableGridCursor};
+pub use grid::{TableGridCursor, TableGridRead};
 pub use movement::{
     HIDDEN_TRIGGERS, INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey,
     MovementIndex, MovementTable, MovementUpdateReference, MovementWrite,
@@ -176,7 +176,10 @@ pub struct TablePage {
     pub key: Option<usize>,
     pub next: Option<Value>,
     pub read_only: Option<String>,
+    /// Present when rows follow this page.
     pub grid_next: Option<TableGridCursor>,
+    /// Present when rows precede this page.
+    pub grid_previous: Option<TableGridCursor>,
     shape: Shape,
     source: Source,
 }
@@ -368,6 +371,7 @@ impl MysqlConnection {
                 next: data.next,
                 read_only: shape.read_only(),
                 grid_next: None,
+                grid_previous: None,
                 shape,
                 source,
             })
@@ -402,28 +406,29 @@ impl MysqlConnection {
         object: &CatalogObject,
         query: &TableQuery,
         columns: Option<&[String]>,
-        cancellation: Option<(&EditorCancel, uuid::Uuid)>,
+        cancellation: Option<(&TableCancel, uuid::Uuid)>,
     ) -> Res<u64> {
         if columns.is_some_and(|columns| columns.len() > TABLE_GRID_COLUMN_LIMIT) {
             return Err(TableFailure::Invalid.into());
         }
         let db = self.table_database()?.to_owned();
+        let marker = cancellation
+            .map(|(cancel, operation)| cancel.server.marker(operation).ok_or(TableFailure::Invalid))
+            .transpose()?;
         self.table_begin(false).await?;
         let mut prepared = None;
-        let result = bounded(async {
+        let work = async {
+            // Dispatch before the metadata lock, whose wait behind pending DDL
+            // only a marked statement lets Cancel reach.
+            if let (Some((cancel, operation)), Some(marker)) = (cancellation, &marker) {
+                cancel.dispatch(operation)?;
+                Shape::lock(&mut self.conn, &db, object, marker).await?;
+            }
             let (shape, _) =
                 Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
             let (sql, parameters) = grid::count_statement(&shape, query)?;
-            if let Some((cancel, operation)) = cancellation {
-                let marker = cancel.marker(operation).ok_or(TableFailure::Invalid)?;
+            if let Some(marker) = &marker {
                 prepared = Some(self.conn.prep(format!("{marker}{sql}")).await?);
-                cancel.dispatch(operation).map_err(|err| {
-                    if err.kind == EditorFailure::Interrupted {
-                        TableFailure::Cancelled
-                    } else {
-                        TableFailure::Invalid
-                    }
-                })?;
             }
             let value = if let Some(statement) = prepared.as_ref() {
                 self.conn.exec_first(statement, parameters).await?
@@ -431,19 +436,18 @@ impl MysqlConnection {
                 self.conn.exec_first(sql, parameters).await?
             };
             value.ok_or_else(|| TableFailure::Unavailable.into())
-        })
-        .await;
-        let (unconfirmed, cancelled) = if let Some((cancel, operation)) = cancellation {
-            cancel.settle(operation).await
-        } else {
-            (false, false)
         };
+        let result = run_read(work, cancellation).await;
+        let (unconfirmed, cancelled) = settle(cancellation).await;
         if unconfirmed
             || result
                 .as_ref()
                 .is_err_and(|err| err.kind == TableFailure::Connection)
         {
-            return Err(TableFailure::Connection.into());
+            return Err(result
+                .err()
+                .filter(|err| err.read_deadline)
+                .unwrap_or(TableFailure::Connection.into()));
         }
         if let Some(statement) = prepared {
             bounded(async { self.conn.close(statement).await.map_err(Into::into) }).await?;
@@ -452,16 +456,72 @@ impl MysqlConnection {
             err.kind = TableFailure::Connection;
             err
         })?;
-        result.map_err(|mut err| {
-            if cancelled && err.code == Some(1317) {
-                err.kind = TableFailure::Cancelled;
-            }
-            err
-        })
+        result.map_err(|err| interrupted(err, cancelled))
     }
 
-    pub fn table_count_cancel_handle(&self) -> EditorCancel {
-        EditorCancel::for_connection(self)
+    /// A handle that cancels this connection's Table Data read or count from another task.
+    pub fn table_cancel_handle(&self) -> TableCancel {
+        TableCancel {
+            server: EditorCancel::for_connection(self),
+            abandon: Default::default(),
+        }
+    }
+
+    /// The approximate row count the server keeps for a base table. InnoDB
+    /// samples it, so it can be far from the exact count.
+    pub async fn table_grid_estimate(&mut self, object: &CatalogObject) -> Res<Option<u64>> {
+        if object.object_type != "BASE TABLE" {
+            return Ok(None);
+        }
+        let db = self.table_database()?.to_owned();
+        if !self.usable {
+            return Err(TableFailure::Connection.into());
+        }
+        self.usable = false;
+        let mysql = self.report.family == Some(Family::Mysql);
+        let conn = &mut self.conn;
+        let estimate = bounded(async {
+            if mysql {
+                // MySQL 8 otherwise serves statistics cached for up to a day,
+                // which can predate a large load. Older servers lack the variable.
+                let _ = conn
+                    .query_drop("SET SESSION information_schema_stats_expiry = 0")
+                    .await;
+            }
+            // The server stops a slow statistics read itself, well within the
+            // client bound, so the session stays usable without an estimate.
+            let limit = if mysql {
+                "SELECT /*+ MAX_EXECUTION_TIME(3000) */"
+            } else {
+                "SET STATEMENT max_statement_time=3 FOR SELECT"
+            };
+            let rows: Option<Option<u64>> = conn
+                .exec_first(
+                    format!(
+                        "{limit} TABLE_ROWS FROM information_schema.TABLES
+                     WHERE TABLE_SCHEMA=? AND BINARY TABLE_SCHEMA=BINARY ?
+                       AND TABLE_NAME=? AND BINARY TABLE_NAME=BINARY ?
+                       AND TABLE_TYPE='BASE TABLE' LIMIT 1"
+                    ),
+                    (&db, &db, &object.name, &object.name),
+                )
+                .await?;
+            Ok(rows.flatten())
+        })
+        .await;
+        match estimate {
+            Ok(rows) => {
+                self.usable = true;
+                Ok(rows)
+            }
+            // The server answered with an error, so the protocol is in step:
+            // keep the session and show no estimate.
+            Err(error) if error.kind != TableFailure::Connection => {
+                self.usable = true;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn table_grid_window(
@@ -473,51 +533,85 @@ impl MysqlConnection {
         columns: Option<&[String]>,
         remaining_rows: usize,
     ) -> Res<TablePage> {
+        if seek.is_some() && after.is_some() {
+            return Err(TableFailure::Invalid.into());
+        }
+        let read = match (after, seek) {
+            (Some(after), _) => TableGridRead::After(after),
+            (None, Some(skip)) => TableGridRead::Seek(skip),
+            (None, None) => TableGridRead::First,
+        };
+        self.table_grid_read(object, query, read, columns, remaining_rows, None)
+            .await
+    }
+
+    /// Read one bounded page in either direction. With a cancellation handle
+    /// the read has no deadline: it ends when it completes or is cancelled.
+    pub async fn table_grid_read(
+        &mut self,
+        object: &CatalogObject,
+        query: &TableQuery,
+        read: TableGridRead<'_>,
+        columns: Option<&[String]>,
+        remaining_rows: usize,
+        cancellation: Option<(&TableCancel, uuid::Uuid)>,
+    ) -> Res<TablePage> {
         if columns.is_some_and(|columns| columns.len() > TABLE_GRID_COLUMN_LIMIT)
             || remaining_rows == 0
             || remaining_rows > usize::from(query.limit)
-            || (seek.is_some() && after.is_some())
         {
             return Err(TableFailure::Invalid.into());
         }
         let db = self.table_database()?.to_owned();
         let source = self.table_source();
+        let marker = match cancellation {
+            Some((cancel, operation)) => cancel
+                .server
+                .marker(operation)
+                .ok_or(TableFailure::Invalid)?,
+            None => String::new(),
+        };
         self.table_begin_with_snapshot(false, object.engine.as_deref() == Some("InnoDB"))
             .await?;
-        let result = timeout(IO_TIMEOUT, async {
+        let work = async {
+            // Dispatch before the metadata lock, whose wait behind pending DDL
+            // only a marked statement lets Cancel reach.
+            if let Some((cancel, operation)) = cancellation {
+                cancel.dispatch(operation)?;
+                Shape::lock(&mut self.conn, &db, object, &marker).await?;
+            }
             let (shape, column_options) =
                 Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
-            let (rows, grid_next) = grid::page(
+            let page = grid::page(
                 &mut self.conn,
                 &source,
                 &shape,
                 query,
-                after,
-                seek,
+                read,
                 remaining_rows,
+                &marker,
             )
             .await?;
             Ok(TablePage {
                 columns: shape.grid_columns(),
                 column_options,
                 key: shape.key,
-                rows,
+                rows: page.rows,
                 next: None,
                 read_only: shape.grid_read_only(),
-                grid_next,
+                grid_next: page.next,
+                grid_previous: page.previous,
                 shape,
                 source,
             })
-        })
-        .await
-        .unwrap_or_else(|_| {
-            Err(TableError {
-                read_deadline: true,
-                ..TableFailure::Connection.into()
-            })
-        });
+        };
+        let result = run_read(work, cancellation).await;
+        let (unconfirmed, cancelled) = settle(cancellation).await;
         // A dropped request can leave a response pending on the wire. Do not
         // send another command on a socket whose protocol state is uncertain.
+        if unconfirmed {
+            return Err(TableFailure::Connection.into());
+        }
         if result
             .as_ref()
             .is_err_and(|error| error.kind == TableFailure::Connection)
@@ -532,7 +626,7 @@ impl MysqlConnection {
             error.kind = TableFailure::Connection;
             return Err(error);
         }
-        result
+        result.map_err(|err| interrupted(err, cancelled))
     }
 
     pub async fn table_verify(&mut self, review: &TableReview) -> Res<Option<Vec<Option<Value>>>> {
@@ -663,6 +757,80 @@ impl MysqlConnection {
             Err(error) => Ok(TableApply::Unknown(error)),
         }
     }
+}
+
+/// Cancels one Table Data read or count. The server stops the statement
+/// through `KILL QUERY` on a separate verified connection. When the server
+/// cannot be reached to cancel, the read is abandoned and its session is
+/// closed; the statement can keep running on the server until it finishes.
+#[derive(Clone)]
+pub struct TableCancel {
+    server: EditorCancel,
+    abandon: std::sync::Arc<tokio::sync::watch::Sender<Option<uuid::Uuid>>>,
+}
+
+impl TableCancel {
+    pub fn arm(&self, operation: uuid::Uuid) -> Result<(), EditorError> {
+        self.server.arm(operation)
+    }
+
+    /// Ask the server to stop the operation. Returns whether a stop was sent.
+    pub async fn request(&self, operation: uuid::Uuid) -> Result<bool, EditorError> {
+        let result = self.server.request(operation).await;
+        if result.is_err() {
+            self.abandon.send_replace(Some(operation));
+        }
+        result
+    }
+
+    fn dispatch(&self, operation: uuid::Uuid) -> Res<()> {
+        self.server.dispatch(operation).map_err(|err| {
+            if err.kind == EditorFailure::Interrupted {
+                TableFailure::Cancelled.into()
+            } else {
+                TableFailure::Invalid.into()
+            }
+        })
+    }
+
+    async fn abandoned(&self, operation: uuid::Uuid) {
+        let mut abandoned = self.abandon.subscribe();
+        // The sender lives as long as this handle, so this waits for a matching value.
+        let _ = abandoned.wait_for(|value| *value == Some(operation)).await;
+    }
+}
+
+/// Run a read with a fixed deadline, or with no deadline when it can be cancelled.
+async fn run_read<T>(
+    work: impl Future<Output = Res<T>>,
+    cancellation: Option<(&TableCancel, uuid::Uuid)>,
+) -> Res<T> {
+    match cancellation {
+        Some((cancel, operation)) => tokio::select! {
+            result = work => result,
+            () = cancel.abandoned(operation) => Err(TableFailure::Connection.into()),
+        },
+        None => timeout(IO_TIMEOUT, work).await.unwrap_or_else(|_| {
+            Err(TableError {
+                read_deadline: true,
+                ..TableFailure::Connection.into()
+            })
+        }),
+    }
+}
+
+async fn settle(cancellation: Option<(&TableCancel, uuid::Uuid)>) -> (bool, bool) {
+    match cancellation {
+        Some((cancel, operation)) => cancel.server.settle(operation).await,
+        None => (false, false),
+    }
+}
+
+fn interrupted(mut err: TableError, cancelled: bool) -> TableError {
+    if cancelled && (err.code == Some(1317) || err.kind == TableFailure::Cancelled) {
+        err.kind = TableFailure::Cancelled;
+    }
+    err
 }
 
 async fn command(conn: &mut Conn, sql: &str) -> Res<()> {

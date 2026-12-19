@@ -17,6 +17,7 @@ import {SqliteBatchDialog,SqliteInsertDialog,sqliteSelectionKey} from "./sqlite-
 import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
 import {useDocumentTabId} from "./workspace-documents";
 import {TableCellEditor, TableDataPager} from "./table-data-controls";
+import {useSlowRead} from "./table-slow-read";
 import "./table-workspace.css";
 import "./mysql-table.css";
 import "./sqlite-table.css";
@@ -28,6 +29,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
   const tabId=useDocumentTabId()("sqlite-data-tab-"+s.dataId);
   const [sheet,setSheet]=useState<TableSheet|null>(null),[working,setWorking]=useState(false);
   const [counting,setCounting]=useState<string|null>(null);
+  const slowRead=useSlowRead(reason=>setError(tableError(reason)));
   const [checking,setChecking]=useState(false);
   const [inline,setInline]=useState<{point:Position;rowId:string;text:string;isNull:boolean;version:number}|null>(null);
   const [gridDialog,setGridDialog]=useState<"insert"|"batch"|"columns"|null>(null);
@@ -128,8 +130,15 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
         text:kind==="boolean" && ["0","1"].includes(text) ? String(text==="1") : text,isNull:original.kind==="null"});
     }else if(!locked && !editReason(p)){select(p);setSheet({kind:"edit",position:p});}
   }
+  // A read can be cancelled with its token, also while it holds the tab busy.
+  function cancellable(read:(token:string)=>Promise<SqliteTableSnapshot>) {
+    const version=versioned;
+    return ()=>slowRead.run("Reading rows",token=>sqliteTable.page(version,{cancel_count:token}),read);
+  }
   function grid(command:SqliteGridCommand,after?:(v:SqliteTableSnapshot)=>void) {
-    return request(()=>sqliteTable.grid(versioned,command),after,command.kind!=="apply" && command.kind!=="verify");
+    const reads=command.kind==="query" || command.kind==="columns";
+    return request(reads ? cancellable(token=>sqliteTable.grid(versioned,command,token)) : ()=>sqliteTable.grid(versioned,command),
+      after,command.kind!=="apply" && command.kind!=="verify");
   }
   function stageGrid(changes:TableEditRequest[],after?:()=>void){
     if(canChange && !inline)void grid({kind:"stage",changes},after);
@@ -237,10 +246,26 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
   function turn(direction:SqliteTableDirection){
     if(locked || unknown || conflict || pendingBatch || inline || direction!=="refresh" && !readable ||
       direction==="next" && !s.hasNext || direction==="previous" && !s.hasPrevious)return;
-    void request(()=>sqliteTable.page(versioned,direction),()=>{
+    void request(cancellable(token=>sqliteTable.page(versioned,direction,token)),()=>{
       select(prev=>({...prev,row:0}));
     },true);
   }
+  const keyField=s.keyColumns.length===1 ? s.columns[s.keyColumns[0]] : undefined;
+  const goToKey=keyField ? {label:keyField.name, go:(text:string)=>{
+    const integer=/^integer$/i.test(keyField.declaredType);
+    if(integer && !/^-?\d{1,19}$/.test(text.trim())){setError(`Enter a whole number for ${keyField.name}.`);return;}
+    turn({go_to_key:[integer ? {kind:"int64",value:BigInt(text.trim()).toString()} : {kind:"text",value:text}]});
+  }} : undefined;
+  // Count automatically only when ANALYZE statistics say the table is small.
+  const autoCounted=useRef("");
+  useEffect(()=>{
+    const estimate=s.estimate && /^\d+$/.test(s.estimate) ? Number(s.estimate) : null;
+    const key=s.dataId+"\u0000"+JSON.stringify(s.query);
+    // No statistics, or none yet (0), say nothing about the size: no automatic count.
+    if(estimate===null || estimate<=0 || estimate>100_000 || s.rowCount!=null || counting || locked || !readable || !useBatch || autoCounted.current===key)return;
+    autoCounted.current=key;
+    countRows();
+  });
   function countRows(){
     if(locked || !readable || gate.current)return;
     const token=crypto.randomUUID();
@@ -370,11 +395,12 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
         } }}
       selection={useBatch && s.keyColumns.length ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":"Rows withdrawn."}</div>}
-    {useBatch ? <TableDataPager page={s.page} rowCount={s.rows.length} pageSize={s.query.limit}
+    {useBatch ? <TableDataPager page={s.page} positionUnknown={s.rowStart==null && !s.fromEnd} rowCount={s.rows.length} pageSize={s.query.limit}
       disabled={locked || !readable || !!inline || batchConflict || pendingBatch} pageSizeDisabled={!!stagedCount}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}
       cancelCount={counting ? ()=>void sqliteTable.page(versioned,{cancel_count:counting}).catch(reason=>setError(tableError(reason))) : undefined}
-      first={()=>turn("first")} seek={keys ? offset=>turn({seek:offset}) : undefined} seekLimit={500_000}
+      first={()=>turn("first")} seek={offset=>turn({seek:offset})} seekLimit={4_294_967_295}
+      last={()=>turn("last")} fromEnd={s.fromEnd} estimate={s.estimate} slow={slowRead.slow} goToKey={goToKey}
       canPrevious={s.hasPrevious} canNext={s.hasNext} previous={()=>turn("previous")} next={()=>turn("next")} onPageSize={resizePage}>
       {s.query.order.length ? "Custom sort" : !keys ? <BestEffortPaging/> : null}
     </TableDataPager> : <div className="mt-pager" role="group" aria-label="Row pages">

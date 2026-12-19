@@ -24,7 +24,7 @@ function tableHost(){
       if(f.bytesKey)db[0][0]={kind:"native_binary",value:[255,0]};
       const s={
         sessionId:a.sessionId,requestId:a.requestId,dataId:"data-"+ ++seq,objectName:view?"summary":"orders",objectKind:view?"view":"table",
-        schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,
+        schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,rowStart:0,
         columns,keyColumns:view?[]:[0,1],rows:rows(db,1),hasNext:!view,hasPrevious:false,limited:false,readOnlyReason:view?"Views expose an unordered sample.":null,
         readError:null,draft:null,receipt:null};
       if(f.rich)Object.assign(s,{query:{filters:[],order:[],limit:100},columnOptions:columns.map(c=>c.name),columnLimit:64,
@@ -53,20 +53,38 @@ function tableHost(){
           }
           s.rowCount="255";return copy(s);
         }
-        if(d.cancel_count){f.stopCount?.(d.cancel_count);return copy(s);}
+        if(d.cancel_count){f.stopCount?.(d.cancel_count);f.stopRead?.(d.cancel_count);return copy(s);}
+        if(f.holdRead){
+          f.holdRead=false;
+          await new Promise(resolve=>{f.stopRead=token=>{if(token===a.readToken)resolve();};});
+          f.stopRead=null;
+          throw {kind:"unavailable",message:"The read was cancelled."};
+        }
         const size=s.query.limit;
+        const at=(start,known)=>{
+          s.hasPrevious=start>0;s.hasNext=start+size<255;
+          s.rows=Array.from({length:Math.min(size,255-start)},(_,index)=>({rowId:"pager-"+ ++seq,values:[t("north"),i64(start+index+1),i64(start+index+1),nil,nil]}));
+          if(known){s.rowStart=start;s.page=1+Math.floor(start/size);}else{delete s.rowStart;s.page=1;}
+          s.fromEnd=!known && start+size>=255;
+          s.version++;return copy(s);
+        };
+        // Last reads from the end: its position is known only with a count.
+        if(d==="last")return at(250,!!s.rowCount);
+        if(d==="previous" && s.rowStart===undefined)return at(0,true);
+        if(d.go_to_key)return at(Number(d.go_to_key[0].value)-1,false);
+        s.fromEnd=false;
         const start=d.seek??(d==="next"?s.rowStart+s.rows.length:d==="previous"?Math.max(0,s.rowStart-size):0);
         s.rowStart=start;s.page=1+Math.floor(start/size);s.hasPrevious=start>0;s.hasNext=start+size<255;
         s.rows=Array.from({length:Math.min(size,255-start)},(_,index)=>({rowId:"pager-"+ ++seq,values:[t("north"),i64(start+index+1),i64(start+index+1),nil,nil]}));
         if(d==="refresh")delete s.rowCount;
         s.version++;return copy(s);
       }
-      s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rows=rows(db,s.page);
+      s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rowStart=(s.page-1)*(s.query?.limit??25);s.rows=rows(db,s.page);
       s.hasNext=s.page===1 && !!s.keyColumns.length;s.hasPrevious=s.page===2;
     }else if(op==="grid"){
       const cmd=a.command;
       if(cmd.kind==="query"){
-        s.query=cmd.query;s.page=1;s.rows=rows(db,1);s.hasNext=true;s.hasPrevious=false;
+        s.query=cmd.query;s.page=1;s.rowStart=0;s.rows=rows(db,1);s.hasNext=true;s.hasPrevious=false;
       }else if(cmd.kind==="stage"){
         const edit=cmd.changes[0],record=s.rows.find(row=>row.rowId===edit.rowId);
         s.batch={version:s.batch.version+1,changes:[{id:"row-change",action:edit.kind,fields:edit.fields??[],
@@ -281,16 +299,31 @@ export async function verifySqliteTable(browser,origin,watch){
     await page.waitForFunction(()=>document.querySelector(".table-data-pager select")?.value==="250");
     await b("Close Table Data").click();await set({pager:true,holdCount:true});await b("Browse data").click();
     await cell("warehouse").waitFor();
+    const pager=page.getByRole("group",{name:"Table pagination",exact:true});
+    // Last reads from the end without a count; Previous continues from it.
+    assert.ok(await b("Last row page").isEnabled());
+    await b("Last row page").click();await pager.getByText("Last 5 rows",{exact:true}).waitFor();
+    await b("Previous row page").click();await pager.getByText("1–250",{exact:true}).waitFor();
+    // A read past its time budget offers Keep waiting and Cancel.
+    await set({holdRead:true});await b("Next row page").click();
+    const timer=pager.getByRole("timer");
+    await timer.waitFor({timeout:10_000});
+    await pager.getByRole("button",{name:"Keep waiting",exact:true}).click();await timer.waitFor({state:"hidden"});
+    await timer.waitFor({timeout:10_000});
+    await pager.getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"The read was cancelled."}).waitFor();await timer.waitFor({state:"hidden"});
+    const reads=await calls("page");
+    assert.equal(reads.findLast(c=>c.direction.cancel_count).direction.cancel_count,reads.findLast(c=>c.direction==="next").readToken);
     await b("Count matching rows").click();await b("Cancel count").click();
     await b("Count matching rows").waitFor();
-    assert.ok(await b("Last row page").isDisabled());
     await b("Count matching rows").click();
-    const pager=page.getByRole("group",{name:"Table pagination",exact:true});
     await pager.getByText("of 2",{exact:true}).waitFor();
     const number=pager.getByRole("textbox",{name:"Page number",exact:true});
     await number.fill("2");await number.press("Enter");
     await pager.getByText("251–255 of 255",{exact:true}).waitFor();
     assert.ok(await b("Last row page").isDisabled());
+    // A composite key offers no single-value Go to.
+    assert.equal(await pager.getByRole("textbox",{name:/^Go to /}).count(),0);
     await b("First row page").click();await pager.getByText("1–250 of 255",{exact:true}).waitFor();
     await b("Last row page").click();await pager.getByText("251–255 of 255",{exact:true}).waitFor();
     console.log("SQLite Table Data passed · catalog entry, native cell classes, seven layouts, remembered page sizes, direct exact saves, conflict, rollback, lost receipt, fresh verification and read-only files.");

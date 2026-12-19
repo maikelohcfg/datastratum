@@ -1,4 +1,6 @@
 //! An opaque catalog grant opens a Data tab with its own SQLite connection.
+#[cfg(test)]
+mod big;
 mod data;
 mod edit;
 mod grid;
@@ -106,6 +108,25 @@ struct Tab {
     lose_commit: AtomicBool,
 }
 impl Tab {
+    /// Register a cancel flag for a read the frontend can cancel with this
+    /// token. A read without a token gets no flag, and keeps the Data read
+    /// budget, because nothing could stop it.
+    fn cancellable(&self, token: Option<&str>, version: u32) -> Result<Option<Arc<AtomicBool>>> {
+        let Some(token) = token else {
+            return Ok(None);
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = Uuid::parse_str(token).map_err(|_| stale())?;
+        *self.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+        Ok(Some(cancel))
+    }
+    fn settle(&self, token: Option<&str>) {
+        if token.is_some()
+            && let Ok(mut running) = self.count.lock()
+        {
+            *running = None;
+        }
+    }
     fn active(&self) -> Result<()> {
         if self.retired.load(Ordering::Acquire) {
             Err(closed())
@@ -271,6 +292,8 @@ impl Workbench {
             rows: vec![],
             page: 1,
             row_start: Some(0),
+            from_end: false,
+            estimate: None,
             row_count: None,
             has_next: false,
             has_previous: false,
@@ -369,9 +392,11 @@ pub(crate) async fn sqlite_table_page(
     data_id: String,
     version: u32,
     direction: Direction,
+    read_token: Option<String>,
 ) -> Result<Snapshot> {
     let tab = workbench.sqlite_data(&session_id, &data_id).await?;
     if let Direction::CancelCount(token) = &direction {
+        // Cancels the running count or read with this token.
         tab.active()?;
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
         let running = tab.count.lock().map_err(|_| worker_error())?;
@@ -395,7 +420,12 @@ pub(crate) async fn sqlite_table_page(
             result?;
         }
         Direction::CancelCount(_) => {}
-        direction => data.read(direction).await?,
+        direction => {
+            let cancel = tab.cancellable(read_token.as_deref(), version)?;
+            let result = data.read_query(direction, None, cancel).await;
+            tab.settle(read_token.as_deref());
+            result?
+        }
     }
     Ok(data.snapshot.clone())
 }

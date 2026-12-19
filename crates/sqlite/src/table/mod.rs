@@ -132,7 +132,24 @@ pub struct Cursor {
     owner: Arc<Owner>,
     values: Vec<Value>,
     query: Option<datastratum_core::TableQuery>,
+    /// Without a unique order, a boundary this many rows from the start, or
+    /// from the end when `end` is set.
     offset: Option<usize>,
+    end: bool,
+}
+
+/// Where a Table Data read starts. Reads from the end and before a cursor run
+/// the inverted order, so no page needs a count or a list of earlier pages.
+#[derive(Clone, Copy)]
+pub enum Read<'a> {
+    First,
+    /// Skip this many rows of the filtered order. Deep offsets are slow but cancellable.
+    Seek(usize),
+    After(&'a Cursor),
+    Before(&'a Cursor),
+    Last,
+    /// Start at the row with these declared key values, or this rowid.
+    Key(&'a [Value]),
 }
 #[derive(Clone)]
 pub struct Page {
@@ -140,7 +157,10 @@ pub struct Page {
     pub column_options: Vec<String>,
     pub rows: Vec<Vec<Option<Value>>>,
     pub key: Vec<usize>,
+    /// Present when rows follow this page.
     pub next: Option<Cursor>,
+    /// Present when rows precede this page.
+    pub previous: Option<Cursor>,
     pub read_only: Option<String>,
     pub limited: bool,
     owner: Arc<Owner>,
@@ -353,6 +373,85 @@ fn rollback(db: &Connection) -> Result<()> {
 fn read<T>(file: &mut Session, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     cancellable_read(file, None, op)
 }
+/// SQLite memory in the whole desktop process, counting every open SQLite
+/// file and query, beyond which a cancellable Table Data read stops. Sorts
+/// stay in memory (`temp_store=MEMORY`), and a deep page in an unindexed
+/// order keeps every row before it.
+const READ_MEMORY: i64 = 512 * 1024 * 1024;
+const READ_MEMORY_DETAIL: &str = "SQLite memory in the whole desktop process passed 512 MiB during this read. Sort by an indexed column, add a filter, or go to an earlier page.";
+
+#[cfg(test)]
+thread_local! {
+    /// A lower bound for the reads of one test thread, so a test can reach it
+    /// without other tests' reads, which keep the product bound.
+    pub(crate) static TEST_READ_MEMORY: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A Table Data read or count. With a cancel flag the operator can stop, it
+/// has no step or time budget: it ends when it completes, when `cancel` is
+/// set, or when SQLite's memory use passes `READ_MEMORY`. Without one, it
+/// keeps the step and time budget of every other Data read.
+fn page_read<T>(
+    file: &mut Session,
+    cancel: Option<Arc<AtomicBool>>,
+    op: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    match cancel {
+        Some(cancel) => unbounded_read(file, cancel, op),
+        None => cancellable_read(file, None, op),
+    }
+}
+
+fn unbounded_read<T>(
+    file: &mut Session,
+    cancel: Arc<AtomicBool>,
+    op: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    file.status()?;
+    if !file.db.is_autocommit() {
+        return Err(Failure::Unavailable.into());
+    }
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let over = exceeded.clone();
+    #[cfg(test)]
+    let bound = TEST_READ_MEMORY
+        .with(|bound| bound.get())
+        .unwrap_or(READ_MEMORY);
+    #[cfg(not(test))]
+    let bound = READ_MEMORY;
+    file.db.progress_handler(
+        1000,
+        Some(move || {
+            if cancel.load(Ordering::Acquire) {
+                return true;
+            }
+            // SAFETY: sqlite3_memory_used only reads SQLite's own counter.
+            let used = unsafe { ffi::sqlite3_memory_used() };
+            if used > bound {
+                over.store(true, Ordering::Release);
+                return true;
+            }
+            false
+        }),
+    )?;
+    let result = (|| {
+        file.db.execute_batch("BEGIN")?;
+        op(&file.db)
+    })();
+    let cleanup = clear(&mut file.db);
+    rollback(&file.db)?;
+    cleanup?;
+    file.status()?;
+    if result.is_err() && exceeded.load(Ordering::Acquire) {
+        return Err(Error {
+            kind: Failure::Limit,
+            code: None,
+            detail: Some(READ_MEMORY_DETAIL),
+        });
+    }
+    result
+}
 fn cancellable_read<T>(
     file: &mut Session,
     cancel: Option<Arc<AtomicBool>>,
@@ -438,17 +537,20 @@ impl Table {
         query: &datastratum_core::TableQuery,
         names: &[String],
     ) -> Result<Page> {
-        let page = self.preview_projection(query, names)?;
+        let page = self.preview_projection(query, names, None)?;
         self.use_projection(&page)?;
         Ok(page)
     }
+    /// Read the first page of a column selection without adopting it. Like
+    /// every page read, it has no budget only when it can be cancelled.
     pub fn preview_projection(
         &mut self,
         query: &datastratum_core::TableQuery,
         names: &[String],
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Page> {
         self.active()?;
-        read(&mut self.file, |db| {
+        page_read(&mut self.file, cancel, |db| {
             let shape = self.owner.shape.select(db, names)?;
             let owner = Arc::new(Owner {
                 loc: self.owner.loc.clone(),
@@ -456,7 +558,7 @@ impl Table {
                 shape,
                 access: self.owner.access,
             });
-            rows::page(db, &owner, Some(query), None, None, None)
+            rows::window(db, &owner, query, Read::First, query.limit.into())
         })
     }
     pub fn use_projection(&mut self, page: &Page) -> Result<()> {
@@ -476,7 +578,17 @@ impl Table {
         query: Option<&datastratum_core::TableQuery>,
         after: Option<&Cursor>,
     ) -> Result<Page> {
-        self.read_window(query, after, None, None)
+        self.active()?;
+        read(&mut self.file, |db| {
+            self.owner.shape.validate(db)?;
+            match query {
+                Some(query) => {
+                    let read = after.map_or(Read::First, Read::After);
+                    rows::window(db, &self.owner, query, read, query.limit.into())
+                }
+                None => rows::page(db, &self.owner, after),
+            }
+        })
     }
     pub fn page_window(
         &mut self,
@@ -485,37 +597,48 @@ impl Table {
         seek: Option<usize>,
         remaining: usize,
     ) -> Result<Page> {
+        let read = match (after, seek) {
+            (Some(_), Some(_)) => return Err(Failure::Invalid.into()),
+            (Some(after), None) => Read::After(after),
+            (None, Some(skip)) => Read::Seek(skip),
+            (None, None) => Read::First,
+        };
+        self.read(query, read, remaining, None)
+    }
+    /// Read one bounded page in either direction. With a cancel flag the read
+    /// has no time or step budget: it ends when it completes or when `cancel`
+    /// is set. Without one it keeps the Data read budget.
+    pub fn read(
+        &mut self,
+        query: &datastratum_core::TableQuery,
+        read: Read<'_>,
+        remaining: usize,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<Page> {
+        self.active()?;
         if remaining == 0 || remaining > usize::from(query.limit) {
             return Err(Failure::Invalid.into());
         }
-        self.read_window(Some(query), after, seek, Some(remaining))
+        page_read(&mut self.file, cancel, |db| {
+            self.owner.shape.validate(db)?;
+            rows::window(db, &self.owner, query, read, remaining)
+        })
     }
     pub fn count(
         &mut self,
         query: &datastratum_core::TableQuery,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<u64> {
         self.active()?;
-        cancellable_read(&mut self.file, Some(cancel), |db| {
+        page_read(&mut self.file, cancel, |db| {
             self.owner.shape.validate(db)?;
             rows::count(db, &self.owner.shape, query)
         })
     }
-    fn read_window(
-        &mut self,
-        query: Option<&datastratum_core::TableQuery>,
-        after: Option<&Cursor>,
-        seek: Option<usize>,
-        remaining: Option<usize>,
-    ) -> Result<Page> {
+    /// The row count recorded by ANALYZE in `sqlite_stat1`, if any. It can be stale.
+    pub fn estimate(&mut self) -> Result<Option<u64>> {
         self.active()?;
-        if after.is_some_and(|c| !Arc::ptr_eq(&self.owner, &c.owner) || c.query.as_ref() != query) {
-            return Err(Failure::Invalid.into());
-        }
-        read(&mut self.file, |db| {
-            self.owner.shape.validate(db)?;
-            rows::page(db, &self.owner, query, after, seek, remaining)
-        })
+        read(&mut self.file, |db| rows::estimate(db, &self.owner.shape))
     }
     pub fn close(self) -> Result<()> {
         self.file.close()?;
@@ -632,3 +755,5 @@ fn update(db: &mut Connection, review: &Review) -> Result<()> {
 }
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_reads;

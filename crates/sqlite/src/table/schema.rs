@@ -21,6 +21,9 @@ pub(super) struct Shape {
     pub columns: Vec<Column>,
     pub column_options: Vec<String>,
     pub key: Vec<usize>,
+    /// The accessible rowid name of a table without a usable declared key.
+    /// Browsing orders by it; it never authorizes an edit.
+    pub rowid: Option<&'static str>,
     pub read_only: Option<String>,
     pub encoding: Encoding,
     pub can_delete: bool,
@@ -284,6 +287,17 @@ impl Shape {
             .iter()
             .map(|field| field.column.name.clone())
             .collect();
+        // A column of the same name hides each rowid alias.
+        let rowid =
+            (kind == catalog::ObjectKind::Table && !expected.without_rowid && key.is_empty())
+                .then(|| {
+                    ["rowid", "_rowid_", "oid"].into_iter().find(|alias| {
+                        !fields
+                            .iter()
+                            .any(|field| field.column.name.eq_ignore_ascii_case(alias))
+                    })
+                })
+                .flatten();
         let required: HashSet<_> = key.iter().copied().collect();
         let included = if let Some(names) = selection {
             let names_set: HashSet<_> = names.iter().map(String::as_str).collect();
@@ -373,6 +387,7 @@ impl Shape {
             columns,
             column_options,
             key,
+            rowid,
             read_only: read_only.map(str::to_owned),
             can_delete,
             encoding,

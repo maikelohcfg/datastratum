@@ -113,3 +113,8 @@
   .mt-sheet footer { flex-wrap:wrap; }
   .mt-pairs>div { grid-template-columns:1fr; gap:1px; }
 }
+
+/* Go to key needs its own pager line on narrow panes; keep the rows visible there instead. */
+@container (max-width: 760px) {
+  .table-data-pager .table-page-key {display:none}
+}

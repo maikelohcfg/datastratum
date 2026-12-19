@@ -1136,9 +1136,19 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+rowStart?: number,
+/**
+ * The page was read from the end and is the final page; its distance
+ * from the start is unknown until a count.
+ */
+fromEnd: boolean,
+/**
+ * Approximate total from the database's statistics. Shown as "about",
+ * never used for page arithmetic.
+ */
+estimate?: string, sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type SqliteTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
+export type SqliteTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous" | "last" | { "go_to_key": Array<Value> };
 
 export type SqliteTableResolution = "discard" | "rebase";
 
@@ -1444,13 +1454,23 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
+rowStart?: number,
+/**
+ * The page was read from the end and is the final page; its distance
+ * from the start is unknown until a count.
+ */
+fromEnd: boolean,
+/**
+ * Approximate total from the database's statistics. Shown as "about",
+ * never used for page arithmetic.
+ */
+estimate?: string, source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
 /**
  * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
  */
 rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, keyColumns: Array<number>, canInsert: boolean, canDelete: boolean, query: TableQuery, batch: MysqlGridBatch | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
 
-export type MysqlTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
+export type MysqlTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous" | "last" | { "go_to_key": Array<Value> };
 
 export type MysqlTableResolution = "discard" | "discard_conflict" | "rebase" | "archive" | "resume";
 
