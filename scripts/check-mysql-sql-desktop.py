@@ -45,6 +45,16 @@ def exercise(binary, search, fixture, forwarding):
         f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account};\n"
         f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_long_write TO {account}"
     )
+    # A procedure that runs with its caller's rights: the editor's KILL QUERY can
+    # stop it. Its UPDATE waits for a row lock another tab holds.
+    fixture._admin(
+        f"USE {DATABASE};\nCREATE TABLE editor_invoker (id INT PRIMARY KEY, n INT NOT NULL) ENGINE=InnoDB;\n"
+        "INSERT INTO editor_invoker VALUES (1,0);\nDELIMITER //\n"
+        "CREATE PROCEDURE editor_invoker_write() SQL SECURITY INVOKER "
+        "BEGIN UPDATE editor_invoker SET n=n+1 WHERE id=1; END//\n"
+        f"DELIMITER ;\nGRANT UPDATE ON {DATABASE}.editor_invoker TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_invoker_write TO {account}"
+    )
     # A table only the reload's kept-for-export case writes to.
     fixture._admin(
         f"CREATE TABLE {DATABASE}.editor_kept (id INT PRIMARY KEY, n INT NOT NULL) ENGINE=InnoDB;\n"
@@ -79,6 +89,8 @@ def exercise(binary, search, fixture, forwarding):
                 "close-unlocked",
                 "call-running",
                 "call-closed",
+                "invoker-running",
+                "invoker-closed",
                 "revise",
                 "revision-saved",
                 "long-running",
@@ -196,6 +208,29 @@ def exercise(binary, search, fixture, forwarding):
                         ),
                         "the procedure's sleep",
                     )
+                elif checkpoint == "invoker-running":
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                "SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+                                "WHERE INFO LIKE 'UPDATE editor_invoker SET n=n+1%'"
+                            )
+                            == ["1"]
+                        ),
+                        "the invoker-rights procedure's lock wait",
+                    )
+                elif checkpoint == "invoker-closed":
+                    # The close stopped the procedure: its UPDATE left the server and
+                    # never ran, after the lock's holder rolled back.
+                    waiting = fixture._admin(
+                        "SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+                        "WHERE INFO LIKE 'UPDATE editor_invoker SET n=n+1%'"
+                    )
+                    value = fixture._admin(f"SELECT n FROM {DATABASE}.editor_invoker WHERE id=1")
+                    print(f"invoker-closed: still running {waiting}, n {value}", flush=True)
+                    assert waiting == ["0"], "the invoker-rights CALL still runs"
+                    assert value == ["0"], "the invoker-rights CALL wrote"
                 elif checkpoint == "long-running":
                     wait_for(
                         child,

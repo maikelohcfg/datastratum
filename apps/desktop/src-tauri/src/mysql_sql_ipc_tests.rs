@@ -758,6 +758,32 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     println!("after the CALL ended: {family} opened one more tab");
     freed.call("mysql_editor_close", json!({})).unwrap();
     close_tabs(held);
+    // Close on a running CALL of a procedure that runs with the caller's rights: the
+    // KILL QUERY finds it through the session's lock and stops it, so the close
+    // answers at once. Its UPDATE waits for a row lock another tab holds, and is
+    // interrupted with an error, so the procedure ends without writing.
+    let mut holder = start_fresh();
+    holder.all("START TRANSACTION; UPDATE editor_invoker SET n=n WHERE id=1");
+    let invoker = start_fresh();
+    invoker
+        .call(
+            "mysql_editor_run",
+            json!({"sql":"CALL editor_invoker_write()","scope":"all","start":0,"end":0,
+                "previousRunId":invoker.last}),
+        )
+        .unwrap();
+    checkpoint(&dir, "invoker-running");
+    let closing = Instant::now();
+    let closed = invoker.call("mysql_editor_close", json!({}));
+    let took = closing.elapsed();
+    println!(
+        "close on a running invoker-rights CALL: {family} answered after {took:?}: {closed:?}"
+    );
+    assert!(closed.is_ok(), "{closed:?}");
+    assert!(took < Duration::from_secs(3), "the close took {took:?}");
+    holder.all("ROLLBACK");
+    checkpoint(&dir, "invoker-closed");
+    holder.call("mysql_editor_close", json!({})).unwrap();
     let mut second = start_fresh();
     second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "revise");
@@ -782,8 +808,9 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    // Two of these sessions are the tabs kept for their export after the reload.
-    assert_eq!(counts, (10, 0));
+    // Two of these sessions are the tabs kept for their export after the reload, and
+    // two the invoker-rights CALL and the tab holding its row lock.
+    assert_eq!(counts, (12, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     // Review N1, as decided: Disconnect returns while a closed tab's statement runs
