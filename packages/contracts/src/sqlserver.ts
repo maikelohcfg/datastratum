@@ -27,22 +27,9 @@ export type SqlServerExecution = { runId: string, sets: Array<SqlServerSetSummar
 
 export type SqlServerOpened = { sessionId: string, identity: SqlServerIdentity, };
 
-export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous" | "seek" | "last" | "key";
+export type SqlServerGridDirection = "first" | "refresh" | "next" | "previous" | "seek";
 
-export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, 
-/**
- * The page's first row number, when known. A page reached from the end or by
- * going to a key value has none.
- */
-rowStart: number | null, 
-/**
- * The page was reached from the end of the table.
- */
-fromEnd: boolean, 
-/**
- * The table's row count from partition statistics, shown as "about".
- */
-estimate?: string, seekLimit: number | null, table?: TableDataInfo, valueTypes?: Array<string>, };
+export type SqlServerGridPage = { version: number, rows: Array<TableDataRow>, hasNext: boolean, hasPrevious: boolean, limited: boolean, rowStart: number, seekLimit: number | null, table?: TableDataInfo, valueTypes?: Array<string>, };
 
 export type SqlServerGridOpened = { table: TableDataInfo, identity: SqlServerIdentity, page: SqlServerGridPage, valueTypes: Array<string>, columnOptions: Array<string>, columnLimit: number, };
 

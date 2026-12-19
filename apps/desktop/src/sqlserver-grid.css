@@ -4,7 +4,3 @@
 .tds-grid-stage .mt-draft + .mt-draft { margin-top:4px; }
 .tds-grid-workspace .tds-grid-reason { padding:6px 15px; border-bottom:1px solid var(--line); color:var(--sub); font-size:12px; }
 .tds-grid-workspace .mt-grid-clip td:has(.mt-inline-editor) { overflow:visible; }
-/* Short windows keep the row range and its estimate on one line so two rows stay visible. */
-@media (max-height: 560px) {
-  .tds-grid-workspace .table-page-limit { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; }
-}

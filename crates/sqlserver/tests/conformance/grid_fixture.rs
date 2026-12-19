@@ -7,11 +7,6 @@ use datastratum_sqlserver::{Kind, Session, grid::GridPlan};
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::{mpsc, watch};
 
-/// A cancel signal that is never sent.
-fn live() -> watch::Receiver<bool> {
-    watch::channel(false).1
-}
-
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
 async fn sqlserver_transfer_counts_binary_pages_by_decoded_bytes() {
@@ -64,7 +59,6 @@ async fn sqlserver_transfer_counts_binary_pages_by_decoded_bytes() {
                 ..TableQuery::default()
             },
             None,
-            live(),
         )
         .await
         .unwrap();
@@ -298,7 +292,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         limit: 1,
         ..Default::default()
     };
-    let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
+    let first = grid.grid_page(&table, &query, None).await.unwrap();
     assert_eq!(first.rows[0][299], Value::Int64("9007199254740993".into()));
     assert!(first.next.is_some());
     let plan = GridPlan::new(
@@ -326,10 +320,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         .await
         .unwrap();
     assert!(selected.same_catalog(&table));
-    let first = grid
-        .grid_page(&selected, &query, None, live())
-        .await
-        .unwrap();
+    let first = grid.grid_page(&selected, &query, None).await.unwrap();
     assert_eq!(
         first.rows[0],
         [
@@ -338,7 +329,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         ]
     );
     let second = grid
-        .grid_page(&selected, &query, first.next.as_ref(), live())
+        .grid_page(&selected, &query, first.next.as_ref())
         .await
         .unwrap();
     assert_eq!(
@@ -379,10 +370,10 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
             limit,
             ..Default::default()
         };
-        let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
+        let first = grid.grid_page(&table, &query, None).await.unwrap();
         assert_eq!(first.rows.len(), usize::from(limit));
         let next = grid
-            .grid_page(&table, &query, first.next.as_ref(), live())
+            .grid_page(&table, &query, first.next.as_ref())
             .await
             .unwrap();
         assert_eq!(next.rows[0][0], Value::Int64((limit + 1).to_string()));
@@ -402,7 +393,7 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
         limit: 1000,
         ..Default::default()
     };
-    let mut page = grid.grid_page(&table, &query, None, live()).await.unwrap();
+    let mut page = grid.grid_page(&table, &query, None).await.unwrap();
     assert!(page.rows.len() > 1 && page.rows.len() < 1000);
     let mut seen = 0;
     loop {
@@ -412,14 +403,11 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
             assert_eq!(row[0], Value::Int64(seen.to_string()));
         }
         let Some(cursor) = page.next else { break };
-        assert_eq!(cursor.row_start(), Some(seen));
-        page = grid
-            .grid_page(&table, &query, Some(&cursor), live())
-            .await
-            .unwrap();
+        assert_eq!(cursor.row_start(), seen);
+        page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
     }
     assert_eq!(seen, 1105);
-    let last = grid.grid_seek(&table, &query, 1000, live()).await.unwrap();
+    let last = grid.grid_seek(&table, &query, 1000).await.unwrap();
     assert_eq!(last.rows[0][0], Value::Int64("1001".into()));
     run(&mut setup, &format!("DROP TABLE dbo.{name}")).await;
 }
@@ -468,22 +456,16 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
     );
     for (descending, expected) in [(false, [11, 22, 33, 44, 55]), (true, [33, 44, 11, 22, 55])] {
         query.order[0].descending = descending;
-        let mut page = grid.grid_page(&table, &query, None, live()).await.unwrap();
+        let mut page = grid.grid_page(&table, &query, None).await.unwrap();
         for offset in [0, 2, 4] {
-            let seek = grid
-                .grid_seek(&table, &query, offset, live())
-                .await
-                .unwrap();
+            let seek = grid.grid_seek(&table, &query, offset).await.unwrap();
             assert_eq!(page.rows, seek.rows);
             for (row, id) in page.rows.iter().zip(&expected[offset..]) {
                 assert_eq!(row[0], Value::Int64(id.to_string()));
             }
             if let Some(cursor) = page.next {
-                assert_eq!(cursor.row_start(), Some(offset + 2));
-                page = grid
-                    .grid_page(&table, &query, Some(&cursor), live())
-                    .await
-                    .unwrap();
+                assert_eq!(cursor.row_start(), offset + 2);
+                page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
             } else {
                 assert_eq!(offset, 4);
                 assert_eq!(page.rows.len(), 1);
@@ -492,16 +474,11 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
         }
     }
     assert_eq!(
-        grid.grid_seek(&table, &query, 1, live())
-            .await
-            .err()
-            .unwrap()
-            .kind,
+        grid.grid_seek(&table, &query, 1).await.err().unwrap().kind,
         Kind::Invalid
     );
     assert_eq!(
-        // Keyed tables seek up to u32::MAX rows; Next, Previous and Last need no offset.
-        grid.grid_seek(&table, &query, 4_294_967_296, live())
+        grid.grid_seek(&table, &query, 500_002)
             .await
             .err()
             .unwrap()
@@ -559,7 +536,7 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
         "4"
     );
     assert!(
-        grid.grid_seek(&table, &query, 4, live())
+        grid.grid_seek(&table, &query, 4)
             .await
             .unwrap()
             .rows
@@ -616,13 +593,13 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         }],
         limit: 2,
     };
-    let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
+    let first = grid.grid_page(&table, &query, None).await.unwrap();
     assert_eq!(first.rows[0][0], Value::Int64("9007199254740993".into()));
     assert_eq!(first.rows[1][0], Value::Int64("9007199254740994".into()));
     assert_eq!(first.rows[0][7], Value::Decimal("0.0001".into()));
     assert!(matches!(&first.rows[0][5], Value::Bytes(bytes) if bytes.len() == 8));
     let second = grid
-        .grid_page(&table, &query, first.next.as_ref(), live())
+        .grid_page(&table, &query, first.next.as_ref())
         .await
         .unwrap();
     assert_eq!(second.rows[0][2], Value::Decimal("20.0000".into()));
@@ -702,7 +679,6 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
                 ..TableQuery::default()
             },
             None,
-            live(),
         )
         .await
         .unwrap();
@@ -751,7 +727,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
     assert_eq!(receipt.state, TableApplyState::RolledBack);
     assert_eq!(receipt.error.unwrap().number, Some(547));
     let after = grid
-        .grid_page(&table, &TableQuery::default(), None, live())
+        .grid_page(&table, &TableQuery::default(), None)
         .await
         .unwrap();
     assert_eq!(after.rows.len(), 4);
@@ -786,10 +762,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         }],
         limit: 2,
     };
-    let first = grid
-        .grid_page(&keyless_table, &query, None, live())
-        .await
-        .unwrap();
+    let first = grid.grid_page(&keyless_table, &query, None).await.unwrap();
     assert_eq!(
         first.rows,
         [
@@ -799,20 +772,15 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
     );
     assert!(!first.limited && first.next.is_some());
     let second = grid
-        .grid_page(&keyless_table, &query, first.next.as_ref(), live())
+        .grid_page(&keyless_table, &query, first.next.as_ref())
         .await
         .unwrap();
     assert_eq!(second.rows, [first.rows[1].clone()]);
     assert!(second.next.is_none());
     assert!(
-        grid.grid_page(
-            &keyless_table,
-            &TableQuery::default(),
-            first.next.as_ref(),
-            live()
-        )
-        .await
-        .is_err()
+        grid.grid_page(&keyless_table, &TableQuery::default(), first.next.as_ref())
+            .await
+            .is_err()
     );
     assert!(!info.can_insert && !info.can_update && !info.can_delete);
     assert!(

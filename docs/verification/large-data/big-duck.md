@@ -1,13 +1,12 @@
-# Large tables on DuckDB, MongoDB and SQL Server (big-duck, stage 1)
+# Large tables on DuckDB and MongoDB (big-duck, stage 1)
 
-This records how Table Data in DuckDB files and Parquet, the MongoDB document browser and the SQL Server grid behave on tables of 10 million rows after key paging in both directions was added. Branch `claude/big-duck-bb89ae`, 19 December 2026.
+This records how Table Data in DuckDB files and Parquet, and the MongoDB document browser behave on tables of 10 million rows after key paging in both directions was added. Branch `claude/big-duck-bb89ae`, 19 December 2026.
 
 ## Machine and versions
 
 - macOS on Apple M2 Max (arm64), Darwin 27.3.0, 12 cores, 32 GiB memory.
 - DuckDB 1.4.2 (the pinned native runtime). Release build of `datastratum-duckdb`.
 - MongoDB 8.0.20 in the project fixture container (`mongo:8.0`), reached at 127.0.0.1 through the fixture owner account. Release build of `datastratum-mongodb`, Rust driver as pinned in `Cargo.lock`.
-- SQL Server: **nothing ran against a real server.** The SQL Server grid changes are covered by unit tests of the generated statements and by the desktop browser test with a mocked host. The conformance suite in `crates/sqlserver/tests/conformance/` compiles but was not run.
 
 ## Data
 
@@ -31,7 +30,7 @@ The timings come from release-build harnesses that call the same native page rea
 - DuckDB: `python3 scripts/fixtures/big/duckdb.py measure`, which runs `tests::big_fixture::big_browsing_measure` with the resources the desktop configures (memory = machine/16 clamped to 256 MiB–2 GiB, threads = cores/4 clamped to 1–4, spill folder with an 8 GiB budget). Page size 100.
 - MongoDB: `cargo test --release -p datastratum-mongodb --test big -- --ignored --nocapture` with `DS_BIG_MONGO_URI` set from the fixture owner password file. Page size 25.
 
-The desktop entry points were exercised separately with the small fixtures: the DuckDB, MongoDB and SQL Server desktop browser tests (`pnpm desktop:test`) and the MongoDB desktop IPC tests against the live fixture (`python3 scripts/check-mongo-browse.py --desktop-ipc`). Those do not time anything.
+The desktop entry points were exercised separately with the small fixtures: the DuckDB and MongoDB desktop browser tests (`pnpm desktop:test`) and the MongoDB desktop IPC tests against the live fixture (`python3 scripts/check-mongo-browse.py --desktop-ipc`). Those do not time anything.
 
 "Peak memory" in the DuckDB table is the process's maximum resident size so far, so it only grows down the table: it shows the largest footprint reached by any earlier step, not the cost of that step.
 
@@ -199,7 +198,3 @@ Notes:
 - A sort on an unindexed field (`label` descending) is a full collection scan and sort on the server: 5–10 s per page. The browser shows Keep waiting and Cancel after 5 s.
 - Cancel finds the read by its `comment` tag through `$currentOp` with `$ownOps` and stops it with `killOp`. A sorted Last on `uuid_key` cancelled after 500 ms ended 35 ms later with one operation stopped.
 - The filtered walks use `flag = true` (3,333,333 matches). The filtered exact count ran only on `numeric_key` (8.9 s).
-
-## SQL Server
-
-Not measured. No SQL Server ran during this work. Unit tests in `crates/sqlserver/src/grid/tests.rs` check the generated statements for forward and reverse key reads, empty values in both directions, composite keys with mixed directions, go to key, and offset paging for tables without a key; the desktop test `sqlserver-browser.mjs` checks Last before a count, the estimate, go to key, and Keep waiting and Cancel against a mocked host.
