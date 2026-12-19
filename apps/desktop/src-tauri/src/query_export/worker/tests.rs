@@ -213,19 +213,60 @@ async fn file_cleanup_does_not_claim_database_cancellation_was_confirmed() {
 }
 
 #[test]
-fn only_rows_that_stopped_arriving_count_as_stalled() {
-    use super::stalled;
-    use std::time::Duration;
-    let limit = Duration::from_secs(300);
-    // Before the first row the server may still be computing: never stalled.
-    assert!(!stalled(None, Duration::from_secs(3600), limit));
-    assert!(!stalled(Some((0, 512)), Duration::from_secs(3600), limit));
-    assert!(!stalled(Some((10, 512)), Duration::from_secs(299), limit));
-    // A row can be counted up to the page wait after it arrived.
-    assert!(!stalled(Some((10, 512)), limit, limit));
-    assert!(stalled(
-        Some((10, 512)),
-        limit + datastratum_core::EXPORT_PAGE_WAIT,
-        limit
-    ));
+fn the_idle_notice_starts_at_its_threshold_and_names_the_time() {
+    use super::{IDLE_NOTICE, idle_notice, span};
+    assert_eq!(IDLE_NOTICE, Duration::from_secs(30));
+    assert_eq!(idle_notice(Duration::from_secs(29), IDLE_NOTICE), None);
+    let notice = idle_notice(Duration::from_secs(30), IDLE_NOTICE).unwrap();
+    assert!(notice.starts_with("No rows written for 30 s."), "{notice}");
+    assert!(notice.contains("may still be working"), "{notice}");
+    assert_eq!(span(Duration::from_secs(65)), "1 min 05 s");
+    assert_eq!(span(Duration::from_secs(3_720)), "1 h 02 min");
+}
+
+/// Rows far apart, or none for a long time, never stop an export: its progress
+/// says how long none were written and the operator decides.
+#[tokio::test]
+async fn a_long_silence_is_reported_and_does_not_stop_the_export() {
+    let directory = tempfile::tempdir().unwrap();
+    let (store, id, run, _path, _origin) = fixture(directory.path(), ExportFormat::Csv);
+    let _file = run.start_file(Uuid::new_v4()).unwrap();
+    run.record_written(1, 10);
+    let (signal, mut cancelled) = tokio::sync::watch::channel(false);
+    let after = Duration::from_millis(300);
+    let monitor = tokio::spawn(super::monitor_within(Arc::clone(&run), signal, after));
+    let message = || store.get(id).unwrap().unwrap().message;
+    let mut first = None;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Some(notice) = message() {
+            first = Some(notice);
+            break;
+        }
+    }
+    let first = first.expect("an idle notice");
+    assert!(first.starts_with("No rows written for "), "{first}");
+    assert!(first.contains("may still be working"), "{first}");
+    // The silence goes on well past the notice: nothing stops the export.
+    let silence = tokio::time::timeout(Duration::from_millis(2_500), cancelled.changed()).await;
+    assert!(silence.is_err(), "the export was stopped: {silence:?}");
+    assert!(!monitor.is_finished());
+    let job = store.get(id).unwrap().unwrap();
+    assert_eq!(job.phase, ExportPhase::Streaming);
+    assert_eq!(job.rows, "1");
+    let later = job.message.unwrap();
+    assert!(later.starts_with("No rows written for 2 s."), "{later}");
+    // The next written row clears the notice.
+    run.record_written(2, 20);
+    let mut cleared = false;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let job = store.get(id).unwrap().unwrap();
+        if job.rows == "2" && job.message.is_none() {
+            cleared = true;
+            break;
+        }
+    }
+    assert!(cleared, "{:?}", store.get(id).unwrap().unwrap().message);
+    monitor.abort();
 }
