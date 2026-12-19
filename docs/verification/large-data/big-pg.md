@@ -1,6 +1,6 @@
-# Large PostgreSQL tables: browsing
+# Large PostgreSQL tables
 
-This records how PostgreSQL Table Data behaves on tables of 10 and 50 million rows. It was run on 18 December 2026.
+This records how PostgreSQL Table Data behaves on tables of 10 and 50 million rows, run on 18 December 2026, and how a PostgreSQL backup and restore behave on 30 million rows, run on 19 December 2026 ([below](#backup-and-restore)).
 
 ## What ran
 
@@ -46,6 +46,104 @@ The whole run over all four tables took 112 s. Its maximum resident set size was
 
 The times are wall-clock milliseconds measured in the client. "First" is the first value of the first column on the page.
 
+| Table | Order and filter | Step | ms | Result |
+|---|---|---|---:|---|
+| numeric_key | default order | first page | 48 | 100 rows, first 1, estimate 50004500, paging Key |
+| numeric_key | default order | Last | 43 | 100 rows, first 49999901, paging Key |
+| numeric_key | default order | Previous from the end | 41 | 100 rows, first 49999801, paging Key |
+| numeric_key | default order | Previous again | 63 | 100 rows, first 49999701, paging Key |
+| numeric_key | default order | Next deep in the table | 48 | 100 rows, first 49999801, paging Key |
+| numeric_key | default order | Next from the first page | 52 | 100 rows, first 101, paging Key |
+| numeric_key | default order | go to key deep in the table | 52 | 100 rows, first 49990000, paging Key |
+| numeric_key | default order | Next after go to key | 64 | 100 rows, first 49990100, paging Key |
+| numeric_key | default order | exact count | 4526 | 50000000 |
+| numeric_key | filter amount > 999 | first page | 555 | 100 rows, first 99901, estimate 49024, paging Key |
+| numeric_key | filter amount > 999 | Last | 263 | 100 rows, first 49899999, paging Key |
+| numeric_key | filter amount > 999 | Previous from the end | 275 | 100 rows, first 49799998, paging Key |
+| numeric_key | filter amount > 999 | Previous again | 233 | 100 rows, first 49699997, paging Key |
+| numeric_key | filter amount > 999 | Next deep in the table | 47 | 100 rows, first 49799998, paging Key |
+| numeric_key | filter amount > 999 | Next from the first page | 96 | 100 rows, first 199902, paging Key |
+| numeric_key | filter amount > 999 | go to key deep in the table | 36 | 99 rows, first 49999901, paging Key |
+| numeric_key | filter amount > 999 | exact count | 3158 | 49500 |
+| numeric_key | sort descending, unindexed | cancel after 1 s | 1056 | returned 52 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| uuid_key | default order | first page | 241 | 100 rows, first 00000115-0ed8-de71-32b1-d196fb7043d8, estimate 9998739, paging Key |
+| uuid_key | default order | Last | 148 | 100 rows, first ffff6df0-286d-71cb-80f5-2d8b59b6617b, paging Key |
+| uuid_key | default order | Previous from the end | 71 | 100 rows, first fffed2c8-7f26-2704-f9a8-5d4753fda89f, paging Key |
+| uuid_key | default order | Previous again | 65 | 100 rows, first fffe350e-1821-826b-3fea-70b614721caf, paging Key |
+| uuid_key | default order | Next deep in the table | 31 | 100 rows, first fffed2c8-7f26-2704-f9a8-5d4753fda89f, paging Key |
+| uuid_key | default order | Next from the first page | 87 | 100 rows, first 000096d1-e4d8-679e-9add-b4762210ea33, paging Key |
+| uuid_key | default order | go to key deep in the table | 90 | 100 rows, first f000001e-625a-9e4a-c2c6-2bbfc7288065, paging Key |
+| uuid_key | default order | Next after go to key | 76 | 100 rows, first f000a073-08e0-18f4-5a90-29fab1eadd6c, paging Key |
+| uuid_key | default order | exact count | 964 | 10000000 |
+| uuid_key | sort descending, unindexed | first page | 4861 | 100 rows, first 0004ae66-32ee-00e6-81be-046c34ffa79c, estimate 9998739, paging Key |
+| uuid_key | sort descending, unindexed | Last | 4787 | 100 rows, first fd2cb858-4d84-7da1-ce4b-6b2fb8f09ef8, paging Key |
+| uuid_key | sort descending, unindexed | Previous from the end | 4280 | 100 rows, first fab9a001-b350-53cc-cfc9-d52082ec345a, paging Key |
+| uuid_key | sort descending, unindexed | Previous again | 4112 | 100 rows, first f8523940-7e7d-427c-1aed-ff2a2a5425be, paging Key |
+| uuid_key | sort descending, unindexed | Next deep in the table | 1077 | 100 rows, first fab9a001-b350-53cc-cfc9-d52082ec345a, paging Key |
+| uuid_key | sort descending, unindexed | Next from the first page | 3633 | 100 rows, first 0251575e-b8e0-0152-2092-b5549231e8e2, paging Key |
+| uuid_key | sort descending, unindexed | go to key deep in the table | 37 | 0 rows, first (none), paging Key |
+| uuid_key | sort descending, unindexed | exact count | 1026 | 10000000 |
+| uuid_key | filter amount > 999 | first page | 6818 | 100 rows, first 00104848-f79f-30dd-0666-52353748e4ac, estimate 10635, paging Key |
+| uuid_key | filter amount > 999 | Last | 2241 | 100 rows, first fd2fce72-d47e-e5d5-3e4c-345614c3ebbc, paging Key |
+| uuid_key | filter amount > 999 | Previous from the end | 1905 | 100 rows, first faca1734-7ebd-087e-f15f-bc6f713c2f53, paging Key |
+| uuid_key | filter amount > 999 | Previous again | 2097 | 100 rows, first f8934165-680e-f145-ff30-56856fb3a5e0, paging Key |
+| uuid_key | filter amount > 999 | Next deep in the table | 500 | 100 rows, first faca1734-7ebd-087e-f15f-bc6f713c2f53, paging Key |
+| uuid_key | filter amount > 999 | Next from the first page | 2815 | 100 rows, first 02d8195d-bf13-549d-c9d2-6f18d81f5576, paging Key |
+| uuid_key | filter amount > 999 | go to key deep in the table | 7458 | 100 rows, first f001014d-ca1a-c4f2-c0ef-e32804801e6a, paging Key |
+| uuid_key | filter amount > 999 | Next after go to key | 2669 | 100 rows, first f2973caa-f450-be5a-d2c9-ed44b385dae7, paging Key |
+| uuid_key | filter amount > 999 | exact count | 475 | 9900 |
+| uuid_key | sort descending, unindexed | cancel after 1 s | 1039 | returned 37 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| composite_key | default order | first page | 44 | 100 rows, first central, estimate 9999834, paging Key |
+| composite_key | default order | Last | 21 | 100 rows, first west, paging Key |
+| composite_key | default order | Previous from the end | 20 | 100 rows, first west, paging Key |
+| composite_key | default order | Previous again | 17 | 100 rows, first west, paging Key |
+| composite_key | default order | Next deep in the table | 15 | 100 rows, first west, paging Key |
+| composite_key | default order | Next from the first page | 16 | 100 rows, first central, paging Key |
+| composite_key | default order | go to key deep in the table | 16 | 100 rows, first west, paging Key |
+| composite_key | default order | Next after go to key | 16 | 100 rows, first west, paging Key |
+| composite_key | default order | exact count | 440 | 10000000 |
+| composite_key | sort descending, unindexed | first page | 2269 | 100 rows, first central, estimate 9999834, paging Key |
+| composite_key | sort descending, unindexed | Last | 2425 | 100 rows, first north, paging Key |
+| composite_key | sort descending, unindexed | Previous from the end | 2533 | 100 rows, first south, paging Key |
+| composite_key | sort descending, unindexed | Previous again | 2180 | 100 rows, first east, paging Key |
+| composite_key | sort descending, unindexed | Next deep in the table | 758 | 100 rows, first south, paging Key |
+| composite_key | sort descending, unindexed | Next from the first page | 2413 | 100 rows, first west, paging Key |
+| composite_key | sort descending, unindexed | go to key deep in the table | 4189 | 100 rows, first west, paging Key |
+| composite_key | sort descending, unindexed | Next after go to key | 2421 | 100 rows, first east, paging Key |
+| composite_key | sort descending, unindexed | exact count | 328 | 10000000 |
+| composite_key | filter amount > 999 | first page | 2317 | 100 rows, first central, estimate 9406, paging Key |
+| composite_key | filter amount > 999 | Last | 54 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Previous from the end | 31 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Previous again | 34 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next deep in the table | 72 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next from the first page | 73 | 100 rows, first central, paging Key |
+| composite_key | filter amount > 999 | go to key deep in the table | 2307 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next after go to key | 36 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | exact count | 449 | 9900 |
+| composite_key | sort descending, unindexed | cancel after 1 s | 1019 | returned 16 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| no_key | default order | first page | 51 | 100 rows, first 1, estimate 9997604, paging RowId |
+| no_key | default order | Last | 45 | 100 rows, first 2499901, paging RowId |
+| no_key | default order | Previous from the end | 29 | 100 rows, first 2499801, paging RowId |
+| no_key | default order | Previous again | 27 | 100 rows, first 2499701, paging RowId |
+| no_key | default order | Next deep in the table | 18 | 100 rows, first 2499801, paging RowId |
+| no_key | default order | Next from the first page | 26 | 100 rows, first 101, paging RowId |
+| no_key | default order | exact count | 705 | 10000000 |
+| no_key | sort descending, unindexed | first page | 1854 | 100 rows, first 999, estimate 9997604, paging RowId |
+| no_key | sort descending, unindexed | Last | 1723 | 100 rows, first 2401000, paging RowId |
+| no_key | sort descending, unindexed | Previous from the end | 3040 | 100 rows, first 2301000, paging RowId |
+| no_key | sort descending, unindexed | Previous again | 3499 | 100 rows, first 2201000, paging RowId |
+| no_key | sort descending, unindexed | Next deep in the table | 1447 | 100 rows, first 2301000, paging RowId |
+| no_key | sort descending, unindexed | Next from the first page | 2684 | 100 rows, first 100999, paging RowId |
+| no_key | sort descending, unindexed | exact count | 743 | 10000000 |
+| no_key | filter amount > 999 | first page | 248 | 100 rows, first 99901, estimate 9498, paging RowId |
+| no_key | filter amount > 999 | Last | 226 | 100 rows, first 2399999, paging RowId |
+| no_key | filter amount > 999 | Previous from the end | 283 | 100 rows, first 2299998, paging RowId |
+| no_key | filter amount > 999 | Previous again | 385 | 100 rows, first 2199997, paging RowId |
+| no_key | filter amount > 999 | Next deep in the table | 198 | 100 rows, first 2299998, paging RowId |
+| no_key | filter amount > 999 | Next from the first page | 382 | 100 rows, first 199902, paging RowId |
+| no_key | filter amount > 999 | exact count | 1123 | 9900 |
+| no_key | sort descending, unindexed | cancel after 1 s | 1085 | returned 82 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+
 
 ## What the results show
 
@@ -64,3 +162,50 @@ The times are wall-clock milliseconds measured in the client. "First" is the fir
 - The release build, and other operating systems and architectures.
 - The desktop window on these tables. Its controls were tested only in the browser groups against a fake bridge.
 - Tables larger than 50 million rows, or larger than the server's memory. The 4.6 GB table fits in the container's page cache after the first read, so later reads may be faster than a cold read.
+
+## Backup and restore
+
+This measures the streamed backup and restore of [ADR-016 revision 2](../../adr/0016-postgres-native-utilities.md#revision-2-a-streamed-archive) on the same machine, server and debug client as above.
+
+- **Entry point.** The ignored test `big_database_round_trip` in `crates/postgres/tests/backup_stream.rs`. It calls `dump_with`, `prepare`, `restore_with` and `verify`, which are the driver calls that the desktop's backup worker makes. The desktop window was not driven on this database.
+- **Data.** The fixture database `datastratum_fixture` with the three 10-million-row tables `uuid_key`, `composite_key` and `no_key` (2.7 GB on disk). `numeric_key` was dropped first to save disk space.
+- **Utilities.** `pg_dump` and `pg_restore` 16.16 from Homebrew, over loopback TCP.
+- **Target.** A new, empty database on the same server. The restore runs in one transaction, and `verify` then compares definitions, row counts and sampled rows from a fresh session.
+
+| | Run 1 | Run 2 |
+|---|---:|---:|
+| Custom archive | 515 MiB | 515 MiB |
+| Decoded SQL, checked twice and applied once | 1,812 MiB in 24 statements | 1,812 MiB in 24 statements |
+| Backup: `pg_dump`, then a check of every statement | 63.7 s | 62.2 s |
+| Restore: copy and fingerprint, check every statement, apply in one transaction, compare | 177.1 s | 191.6 s |
+| Verification from a fresh session | match | match |
+| Largest resident set of any client process | 10.8 MB | 10.9 MB |
+
+Both runs restored all 30,000,000 rows. The resident set is the `/usr/bin/time -l` maximum over the test process, `pg_dump` and both `pg_restore` runs. The server's memory is not included.
+
+What the results show:
+
+- **No size limit.** Revision 1 refused archives over 1 GiB and decoded SQL over 64 MiB. This database decodes to 28 times that SQL limit. Memory stays at about 11 MB because table data passes through in pieces of at most 64 KiB, and the longest statement is the largest thing held.
+- **Two checks before any change.** The backup checks its archive before giving it a name. The restore checks the whole archive again before it applies anything, and then checks every statement a second time as it applies it. Each pass decodes all 1,812 MiB.
+- **Progress.** Each step reports its bytes and statements about once a second while data flows, every 5 seconds while it waits, and its total when it ends. The table above was printed from those reports.
+
+Repeat it with:
+
+```sh
+python3 scripts/fixtures/manage.py exec -- python3 scripts/fixtures/big/postgres.py create --table uuid_key --table composite_key --table no_key
+CARGO_PROFILE_TEST_DEBUG=0 cargo test -p datastratum-postgres --features fixtures --test backup_stream --no-run
+PATH=/opt/homebrew/opt/postgresql@16/bin:$PATH python3 scripts/fixtures/manage.py exec -- \
+  /usr/bin/time -l target/debug/deps/backup_stream-<hash> big_database_round_trip --ignored --nocapture
+python3 scripts/fixtures/manage.py exec -- python3 scripts/fixtures/big/postgres.py drop
+```
+
+Set `DS_BACKUP_BIG_DIR` to write the archive somewhere other than the temporary folder.
+
+Not covered:
+
+- The 50-million-row table, and archives larger than 515 MiB.
+- A utility that goes quiet for 2 minutes. Only the wording of that report is tested.
+- A disk that fills up during a backup. Only the refusal before and between writes is tested.
+- TLS or SSH connections on this database, restore to another server, and any PostgreSQL version other than 16.
+- The release build, and other operating systems and architectures.
+
