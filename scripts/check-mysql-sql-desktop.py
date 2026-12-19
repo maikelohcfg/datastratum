@@ -41,6 +41,8 @@ def exercise(binary, fixture, forwarding):
                 "sleeping",
                 "interrupt",
                 "commit",
+                "reload",
+                "reloaded",
                 "revise",
                 "revision-saved",
                 "closed",
@@ -55,10 +57,11 @@ def exercise(binary, fixture, forwarding):
                     assert fixture._admin(
                         "SELECT COUNT(*) FROM mysql.general_log WHERE " + common
                     ) == ["0"]
-                elif checkpoint in ("sleeping", "interrupt", "revise"):
+                elif checkpoint in ("sleeping", "interrupt", "reload", "revise"):
                     statement = {
                         "sleeping": "SELECT SLEEP(10)",
                         "interrupt": "WHERE SLEEP(10)=0",
+                        "reload": "SELECT SLEEP(30)",
                         "revise": "SELECT SLEEP(3.1)",
                     }[checkpoint]
                     wait_for(
@@ -75,6 +78,14 @@ def exercise(binary, fixture, forwarding):
                     if checkpoint == "revise":
                         forwarding.reply_held.clear()
                         forwarding.allow_replies.clear()
+                elif checkpoint == "reloaded":
+                    assert fixture._admin(
+                        f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                        "AND INFO LIKE '%SELECT SLEEP(30)%'"
+                    ) == ["0"], "the replaced page's statement still runs"
+                    assert fixture._admin(
+                        f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=1"
+                    ) == ["7"], "the replaced page's transaction was not rolled back"
                 elif checkpoint == "revision-saved":
                     wait_for(
                         child, forwarding.reply_held.is_set, "stale encrypted result"

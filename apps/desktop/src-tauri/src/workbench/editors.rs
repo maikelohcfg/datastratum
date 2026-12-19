@@ -134,6 +134,18 @@ impl OpenEditor {
     }
 }
 
+impl super::page_editors::PageEditor for OpenEditor {
+    fn begin_close(&self) {
+        self.service.begin_close();
+    }
+
+    fn close_rest(self: Arc<Self>) -> super::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
+    }
+}
+
 pub(super) struct EditorRegistry {
     lazy: HashMap<Uuid, Arc<lazy::Request>>,
     pub(super) source: EditorSource,
@@ -209,6 +221,16 @@ impl EditorHandles {
             .expect("editor handles")
             .get(&(catalog, id))
             .cloned()
+    }
+
+    /// Take every editor a page adopted, from every catalog. A hand-off that no page
+    /// has adopted yet stays.
+    pub(super) fn take_adopted(&self) -> Vec<(Uuid, Arc<dyn super::page_editors::PageEditor>)> {
+        let mut handles = self.0.lock().expect("editor handles");
+        handles
+            .extract_if(|_, editor| editor.adopted.load(Ordering::Acquire))
+            .map(|((_, id), editor)| (id, editor as Arc<dyn super::page_editors::PageEditor>))
+            .collect()
     }
 
     pub(super) async fn close_all(&self, catalog: Uuid) -> Result<(), String> {

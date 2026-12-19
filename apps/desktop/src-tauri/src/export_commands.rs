@@ -27,10 +27,34 @@ struct Grant {
     created: Instant,
 }
 
+/// The destination the native save dialog would grant for a table export.
+#[cfg(all(test, feature = "fixtures"))]
+pub(crate) fn grant_table_for_test(
+    exports: &Exports,
+    catalog: Uuid,
+    tab: Uuid,
+    format: ExportFormat,
+    path: &Path,
+) -> Uuid {
+    let token = Uuid::new_v4();
+    exports.grants.lock().unwrap().insert(
+        token,
+        Grant {
+            catalog,
+            tab,
+            format,
+            chosen: Destination::capture(path, format).unwrap(),
+            created: Instant::now(),
+        },
+    );
+    token
+}
+
 pub struct Exports {
     store: Result<Store, String>,
     grants: Mutex<HashMap<Uuid, Grant>>,
     pub(crate) query_grants: Mutex<HashMap<Uuid, crate::query_export::Grant>>,
+    pub(crate) editors: crate::query_export::ExportingEditors,
     // Job history on disk records column names and operators. Filter literals
     // are only shown during the desktop session that started the job.
     scopes: Mutex<VecDeque<(String, String)>>,
@@ -41,6 +65,7 @@ impl Exports {
             store: Store::open(directory),
             grants: Mutex::default(),
             query_grants: Mutex::default(),
+            editors: Default::default(),
             scopes: Mutex::default(),
         }
     }
