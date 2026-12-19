@@ -1009,6 +1009,8 @@ pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
 #[cfg(all(test, feature = "fixtures"))]
+mod page_gate_proof;
+#[cfg(all(test, feature = "fixtures"))]
 mod table_reload_proof;
 #[cfg(test)]
 pub(crate) mod tests;

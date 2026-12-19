@@ -103,7 +103,10 @@ fn every_command_on_the_page_gate_stop_list_is_registered() {
     let stops = crate::workbench_windows::page::STOPS;
     let mut seen = BTreeSet::new();
     for name in stops {
-        assert!(registered.contains(*name), "{name} is not a registered command");
+        assert!(
+            registered.contains(*name),
+            "{name} is not a registered command"
+        );
         assert!(seen.insert(*name), "{name} is listed twice");
     }
     assert!(!stops.contains(&"workbench_page"));

@@ -969,3 +969,142 @@ fn closing_stops_a_data_tab_read() {
         ]
     );
 }
+
+/// A replaced page's Table Data open, page read, catalog read and Apply are refused when
+/// they arrive after the reload; the same requests from the current page are carried out.
+/// The script counts rows holding the staged value on the server at each checkpoint.
+#[test]
+#[ignore = "requires scripts/check-mysql-table-desktop.py"]
+fn a_replaced_pages_open_read_and_write_are_refused() {
+    use crate::workbench_windows::page::tests::{invoke_as, refused};
+    use crate::workspaces::MAIN_WINDOW;
+    const STAGED: &str = "12345678901234567890.123456789012345677";
+    let dir = std::path::PathBuf::from(std::env::var_os("DS_MYSQL_TABLE_IPC").unwrap());
+    let engine = if fs::read_to_string(dir.join("family")).unwrap() == "mysql" {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(Profiles::new(private.path().into()))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
+        .manage(crate::workbench_windows::WorkbenchWindows::default())
+        .invoke_handler(crate::workbench_windows::authorize(
+            tauri::generate_handler![
+                crate::workbench_windows::page::workbench_page,
+                profile_commands::profile_save,
+                profile_commands::profile_connect,
+                catalog::mysql_catalog_objects,
+                t::mysql_table_open,
+                t::mysql_table_page,
+                edit::mysql_table_stage,
+                edit::mysql_table_review,
+                edit::mysql_table_apply,
+            ],
+        ))
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let load = || {
+        crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
+        invoke_as(&main, None, "workbench_page", json!({}))
+            .unwrap()
+            .to_string()
+    };
+    let old = load();
+    // `invoke` sends the window's current page number, as the current page does.
+    let d = block_on(draft_as(&app, &dir, engine, false, "ds_table_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let target = invoke(&main, "profile_connect", args).unwrap()["target"].clone();
+    let source = json!({"connectionId":target["connectionId"],"connectionRevision":target["connectionRevision"],"sessionId":target["sessionId"],"database":target["database"]});
+    let listing = |page: Option<&str>| {
+        let mut after = Value::Null;
+        loop {
+            let listing = invoke_as(
+                &main,
+                page,
+                "mysql_catalog_objects",
+                json!({"source":source,"after":after}),
+            )?;
+            if let Some(object) = listing["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|object| object["name"] == "fixture_type_samples")
+            {
+                return Ok::<_, Value>((object["name"].clone(), listing["pageId"].clone()));
+            }
+            after = listing["nextAfter"].clone();
+            assert!(!after.is_null());
+        }
+    };
+    let open_args = |(name, page): &(Value, Value)| json!({"source":source,"objectName":name,"pageId":page,"requestId":Uuid::new_v4().to_string()});
+    let object = listing(Some(&old)).unwrap();
+    let mut tab = Tab {
+        view: &main,
+        source: source.clone(),
+        snapshot: invoke_as(&main, Some(&old), "mysql_table_open", open_args(&object)).unwrap(),
+    };
+    tab.stage(STAGED);
+    let review = tab.review();
+    let read = tab.args(json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}));
+
+    // The window loads a new page. The old page's Apply, page read, catalog read and open
+    // arrive after that.
+    let new = load();
+    assert_ne!(old, new);
+    assert_eq!(
+        invoke_as(
+            &main,
+            Some(&old),
+            "mysql_table_apply",
+            tab.args(json!({"reviewId":review}))
+        ),
+        Err(refused("mysql_table_apply", MAIN_WINDOW)),
+        "write"
+    );
+    assert_eq!(
+        invoke_as(&main, Some(&old), "mysql_table_page", read),
+        Err(refused("mysql_table_page", MAIN_WINDOW)),
+        "read"
+    );
+    assert_eq!(
+        listing(Some(&old)),
+        Err(refused("mysql_catalog_objects", MAIN_WINDOW)),
+        "catalog read"
+    );
+    assert_eq!(
+        invoke_as(&main, Some(&old), "mysql_table_open", open_args(&object)),
+        Err(refused("mysql_table_open", MAIN_WINDOW)),
+        "open"
+    );
+    // The script finds no row with the staged value.
+    checkpoint(&dir, "gate_refused");
+
+    // Negative control: the same open, read and write from the current page.
+    let object = listing(Some(&new)).unwrap();
+    let mut tab = Tab {
+        view: &main,
+        source: source.clone(),
+        snapshot: invoke_as(&main, Some(&new), "mysql_table_open", open_args(&object)).unwrap(),
+    };
+    let read = tab.args(json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}));
+    invoke_as(&main, Some(&new), "mysql_table_page", read).unwrap();
+    tab.stage(STAGED);
+    let review = tab.review();
+    tab.call("mysql_table_apply", json!({"reviewId":review}));
+    assert_eq!(
+        tab.snapshot["receipt"]["state"], "committed",
+        "{}",
+        tab.snapshot
+    );
+    // The script finds the row with the staged value.
+    checkpoint(&dir, "gate_applied");
+}

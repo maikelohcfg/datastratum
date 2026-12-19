@@ -4,7 +4,8 @@
 //! would.
 use super::{HEADER, Page, STOPS};
 use crate::{
-    MongoBrowser, Workbench, desktop_context, profiles::Profiles,
+    MongoBrowser, Workbench, desktop_context,
+    profiles::Profiles,
     workbench_windows::{WorkbenchWindows, authorize, destroyed, page_loaded},
     workspaces::{MAIN_WINDOW, Workspaces},
 };
@@ -76,7 +77,8 @@ pub(crate) fn refused(command: &str, window: &str) -> Value {
     json!(super::refusal(command, window))
 }
 
-fn current(window: &Window) -> String {
+/// The window's current page number, as its page sends it.
+pub(crate) fn current(window: &Window) -> String {
     window
         .state::<WorkbenchWindows>()
         .pages
@@ -258,10 +260,7 @@ fn a_stop_from_a_replaced_page_is_carried_out() {
 fn two_windows_keep_separate_numbers_and_a_destroyed_window_loses_its_own() {
     let d = desktop();
     let label = "workbench-page-gate-second";
-    d.app
-        .state::<Workspaces>()
-        .register_window(label)
-        .unwrap();
+    d.app.state::<Workspaces>().register_window(label).unwrap();
     let second = WebviewWindowBuilder::new(&d.app, label, Default::default())
         .build()
         .unwrap();
@@ -466,12 +465,20 @@ fn duckdb_open_read_and_write_from_a_replaced_page_are_refused() {
         )
         .unwrap();
         assert_eq!(opened["canWrite"], true, "{opened}");
-        let staged = data_call(page, id, json!({"kind": "stage", "version": opened["version"],
+        let staged = data_call(
+            page,
+            id,
+            json!({"kind": "stage", "version": opened["version"],
             "changes": [{"kind": "update", "rowId": opened["rowIds"][0],
-                "fields": [{"column": 1, "value": value}]}]}))
+                "fields": [{"column": 1, "value": value}]}]}),
+        )
         .unwrap();
-        data_call(page, id, json!({"kind": "review", "version": staged["version"]})).unwrap()
-            ["batchReview"]["id"]
+        data_call(
+            page,
+            id,
+            json!({"kind": "review", "version": staged["version"]}),
+        )
+        .unwrap()["batchReview"]["id"]
             .clone()
     };
     let read = |page: &str| {
@@ -504,7 +511,8 @@ fn duckdb_open_read_and_write_from_a_replaced_page_are_refused() {
         Err(refusal),
         "open"
     );
-    let editor = json!({"sessionId": session, "requestId": Uuid::new_v4().to_string(), "tableId": table});
+    let editor =
+        json!({"sessionId": session, "requestId": Uuid::new_v4().to_string(), "tableId": table});
     assert_eq!(
         invoke_as(&main, Some(&old), "duckdb_editor_open", editor.clone()),
         Err(refused("duckdb_editor_open", MAIN_WINDOW)),
@@ -512,7 +520,10 @@ fn duckdb_open_read_and_write_from_a_replaced_page_are_refused() {
     );
     // The value is unchanged: the refused Apply wrote nothing.
     let before = read(&new);
-    assert!(before.contains("\"10\"") && !before.contains("\"11\""), "{before}");
+    assert!(
+        before.contains("\"10\"") && !before.contains("\"11\""),
+        "{before}"
+    );
     // A stop from the old page is still carried out: the editor answers for itself.
     let cancel = invoke_as(
         &main,

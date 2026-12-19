@@ -14,7 +14,7 @@
 //! that a replaced page sent, and that arrives after the reload began, from acting on the
 //! connections the new page shows. The window and capability checks stay what they were.
 
-use super::{REFUSED, WorkbenchWindows, WindowOwner, is_workbench, registered};
+use super::{REFUSED, WindowOwner, WorkbenchWindows, is_workbench, registered};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -159,7 +159,12 @@ pub(super) fn admit<R: Runtime>(invoke: &Invoke<R>) -> Result<(), String> {
         .and_then(|windows| windows.pages.current(label));
     match (current, sent(invoke.message.headers())) {
         (Some(current), Some(sent)) if current == sent => Ok(()),
-        _ => Err(refusal(command, label)),
+        _ => {
+            let refusal = refusal(command, label);
+            // The diagnostic names the command and the window only, as the refusal does.
+            eprintln!("{refusal}");
+            Err(refusal)
+        }
     }
 }
 
@@ -186,7 +191,12 @@ pub(crate) fn workbench_page(
     windows: State<'_, WorkbenchWindows>,
     caller: WindowOwner,
 ) -> Result<u64, String> {
-    windows.pages.give(caller.label())
+    windows.pages.give(caller.label()).inspect_err(|_| {
+        eprintln!(
+            "workbench_page was refused for window {}: its page already has its number or has not started.",
+            caller.label()
+        );
+    })
 }
 
 /// The page that sent a command, for a check made when the command registers what it
@@ -225,7 +235,9 @@ impl<'de, R: Runtime> CommandArg<'de, R> for Page {
         }
         let label = webview.label();
         let refused = || InvokeError::from(refusal(item.message.command(), label));
-        let windows = webview.try_state::<WorkbenchWindows>().ok_or_else(refused)?;
+        let windows = webview
+            .try_state::<WorkbenchWindows>()
+            .ok_or_else(refused)?;
         let number = sent(item.message.headers()).ok_or_else(refused)?;
         Ok(Self {
             label: label.to_owned(),

@@ -140,7 +140,9 @@ function pageHost() {
         const headers = options?.headers;
         const sent = headers instanceof Headers ? headers.get("datastratum-page") : headers?.["datastratum-page"];
         // Plugin commands (events, windows) go to Tauri's plugins, not through `authorize`.
-        if (!command.startsWith("plugin:") && sent !== String(host.number)) console.error(`datastratum-page-header: ${command} carried ${sent}`);
+        // A call without options is a suite's mock handing a command on to the mock it
+        // replaced; the page's own call, with its options, was checked on the way in.
+        if (options !== undefined && !command.startsWith("plugin:") && sent !== String(host.number)) console.error(`datastratum-page-header: ${command} carried ${sent}`);
         return current.call(inner, command, args, options);
       };
     },

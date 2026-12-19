@@ -42,6 +42,13 @@ export function closeReviewHost() {
     internals.closeReviewBridge = true;
     return internals;
   };
+  const owner = Object.getOwnPropertyDescriptor(window, "__TAURI_INTERNALS__");
+  if (owner?.get && owner.set) {
+    // A host registered earlier (the harness's page host) owns the property: hand it each
+    // bridged object instead of replacing it.
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, get: owner.get, set: next => owner.set(wrap(next)) });
+    return;
+  }
   let current = wrap(window.__TAURI_INTERNALS__);
   Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, get: () => current, set: next => { current = wrap(next); } });
 }
