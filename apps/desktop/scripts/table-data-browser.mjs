@@ -284,13 +284,17 @@ export async function verifyTableData(browser, origin, watch) {
     assert.equal(await exportClose.locator("p").first().innerText(), "A table export started in this window keeps running and saves its file after the window closes.");
     await exportClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
     await exportClose.getByRole("button", { name: "Keep window open", exact: true }).click();
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, edits: true }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "backup-close", quit: false, windows: 1, exports: 0, backups: 1, edits: false }));
+    const backupClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
+    assert.equal(await backupClose.locator("p").first().innerText(), "A backup or restore started in this window keeps running after the window closes.");
+    await backupClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
     const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
-    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops 2 running table exports\. Their files are not saved\.$/);
+    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running table exports\. Their files are not saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
     await exportQuit.getByRole("button", { name: "Discard and quit", exact: true }).waitFor();
     await exportQuit.getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
-      { ticket: "export-close", discard: false }, { ticket: "export-quit", discard: false }]);
+      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false }, { ticket: "export-quit", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");

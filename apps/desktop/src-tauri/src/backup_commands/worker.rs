@@ -6,6 +6,7 @@ pub(super) async fn launch(
     app: &Backups,
     profiles: &Profiles,
     jobs: &crate::background_jobs::Jobs,
+    window: &str,
     id: Uuid,
     mut r: Record,
     lease: File,
@@ -67,6 +68,9 @@ pub(super) async fn launch(
         .lock()
         .map_err(|_| "The backup service stopped.")?
         .insert(id, stop.clone());
+    if let Ok(mut windows) = app.windows.lock() {
+        windows.insert(id, window.to_owned());
+    }
     let app = app.clone();
     let profiles = profiles.clone();
     let progress = app.progress.clone();
@@ -132,6 +136,9 @@ pub(super) async fn launch(
         }
         // A failure to persist the terminal outcome leaves the durable intent available to recovery.
         let _ = app.ledger().and_then(|s| s.save(&mut r));
+        if let Ok(mut windows) = app.windows.lock() {
+            windows.remove(&id);
+        }
         if let Ok(mut running) = app.running.lock() {
             running.remove(&id);
         }

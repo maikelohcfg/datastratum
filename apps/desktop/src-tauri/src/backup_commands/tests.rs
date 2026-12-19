@@ -22,6 +22,8 @@ impl Desktop {
                 fs::read(env::var("DS_TLS_FIXTURE_CA").unwrap()).unwrap(),
             ))
             .manage(Backups::open(dir))
+            .manage(crate::workbench_windows::WorkbenchWindows::default())
+            .manage(crate::schedules::Schedules::new(dir.join("schedules")))
             .manage(crate::workspaces::Workspaces::single_with_mongo(
                 Workbench::new(None),
                 crate::mongo_browser::MongoBrowser::new(None),
@@ -551,6 +553,9 @@ fn live_exit_stops_a_dump_held_behind_a_lock() {
     barrier(&root, "dump-waiting");
     let pid = dump_child().expect("pg_dump runs as this process's child");
     assert!(running(pid));
+    // Quitting asks first: the running backup is counted natively.
+    assert!(crate::workbench_windows::exit_held(app.app.handle()));
+    println!("quitting with pg_dump {pid} waiting asks first");
     let started = Instant::now();
     crate::workbench_windows::exiting(app.app.handle());
     let exited = started.elapsed();

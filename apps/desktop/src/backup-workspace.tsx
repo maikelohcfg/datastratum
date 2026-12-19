@@ -4,7 +4,6 @@ import type { Target } from "./native";
 import { inProgress, sameEndpoint } from "./backup-native";
 import { Approval, Archive, Button, Detail, Fact, Flow, Notice, Panel, Proof, Utility, VerifyThrough, bytes, label } from "./backup-panels";
 import { useBackup } from "./use-backup";
-import { useWindowWork } from "./window-work";
 import "./schema-snapshot.css";
 import "./backup.css";
 
@@ -39,8 +38,6 @@ export default function BackupWorkspace({target, overview, opened, active, open,
 }) {
   const model = useBackup(target,opened,active);
   const {s,entry,selecting,busy,error,uncertain,destination} = model;
-  // A running backup or restore is unfinished work: closing the window or quitting asks first.
-  useWindowWork(!!s && inProgress(s));
   const [decision,setDecision] = useState<BackupStatus | null>(null);
   const [through,setThrough] = useState<BackupStatus | null>(null);
   const canAct = !busy && !uncertain && active;

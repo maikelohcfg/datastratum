@@ -30,6 +30,8 @@ struct Review {
     /// Running table exports in the question's scope: the window's own when it
     /// closes, every one when DataStratum quits.
     exports: usize,
+    /// Running backups and restores in the same scope.
+    backups: usize,
     /// Whether a page reported unfinished work in the scope, besides the exports.
     edits: bool,
     #[serde(skip)]
@@ -56,11 +58,12 @@ enum Request {
     Wait,
 }
 
-/// Running table exports, by the window to ask about them.
+/// Running table exports, backups and restores, with the windows to ask about them.
 #[derive(Debug, Default)]
-struct Exporting {
+struct Background {
     owners: BTreeSet<String>,
-    count: usize,
+    exports: usize,
+    backups: usize,
 }
 
 #[derive(Default)]
@@ -98,10 +101,10 @@ impl Unfinished {
 
     #[cfg(test)]
     fn request(&mut self, window: Option<&str>, now: Instant) -> Request {
-        self.ask(window, now, &Exporting::default())
+        self.ask(window, now, &Background::default())
     }
 
-    fn ask(&mut self, window: Option<&str>, now: Instant, exporting: &Exporting) -> Request {
+    fn ask(&mut self, window: Option<&str>, now: Instant, background: &Background) -> Request {
         let edits = match window {
             Some(label) => self.owners.contains(label),
             None => !self.owners.is_empty(),
@@ -109,13 +112,13 @@ impl Unfinished {
         let owners: BTreeSet<&str> = self
             .owners
             .iter()
-            .chain(&exporting.owners)
+            .chain(&background.owners)
             .map(String::as_str)
             .collect();
         let owner = match window {
             Some(label) if owners.contains(label) => label.to_owned(),
             Some(_) => return Request::Pass,
-            None => match self.owners.first().or(exporting.owners.first()) {
+            None => match self.owners.first().or(background.owners.first()) {
                 Some(owner) => owner.clone(),
                 None => return Request::Pass,
             },
@@ -140,7 +143,8 @@ impl Unfinished {
                 if review.native {
                     return Request::Wait;
                 }
-                (review.windows, review.exports, review.edits) = (windows, exporting.count, edits);
+                (review.windows, review.exports, review.backups, review.edits) =
+                    (windows, background.exports, background.backups, edits);
                 if review.acknowledged {
                     // A page can stop listening after it confirmed, so every
                     // re-sent question needs a fresh confirmation.
@@ -157,7 +161,8 @@ impl Unfinished {
             ticket: Uuid::new_v4(),
             quit: window.is_none(),
             windows,
-            exports: exporting.count,
+            exports: background.exports,
+            backups: background.backups,
             edits,
             owner: owner.to_owned(),
             approved: false,
@@ -220,23 +225,33 @@ pub(crate) fn workbench_window_changes<R: Runtime>(
     Ok(())
 }
 
-/// The running table exports a close of `label`, or a quit, asks about. A window
-/// asks about the exports it started. Quitting asks about all of them, in their
-/// windows, or in another open workbench window when theirs has closed.
-fn exporting<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Exporting {
-    let Some(exports) = app.try_state::<crate::export_commands::Exports>() else {
-        return Exporting::default();
+/// The running table exports, backups and restores a close of `label`, or a quit,
+/// asks about. A window asks about the work it started. Quitting asks about all of it,
+/// in the windows that started it, or in another open workbench window when theirs
+/// have closed.
+fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background {
+    let exports = app
+        .try_state::<crate::export_commands::Exports>()
+        .map(|exports| exports.running_owners())
+        .unwrap_or_default();
+    let backups = app
+        .try_state::<crate::backup_commands::Backups>()
+        .map(|backups| backups.running_owners())
+        .unwrap_or_default();
+    let in_scope = |owners: &[String]| {
+        owners
+            .iter()
+            .filter(|owner| label.is_none_or(|label| *owner == label))
+            .count()
     };
-    let running = exports.running_owners();
-    let (count, mut owners) = match label {
-        Some(label) => {
-            let count = running.iter().filter(|owner| *owner == label).count();
-            (count, BTreeSet::from([label.to_owned()]))
-        }
-        None => (running.len(), running.into_iter().collect()),
+    let (export_count, backup_count) = (in_scope(&exports), in_scope(&backups));
+    let mut owners: BTreeSet<String> = match label {
+        Some(label) => BTreeSet::from([label.to_owned()]),
+        None => exports.into_iter().chain(backups).collect(),
     };
     owners.retain(|owner| super::registered(app, owner));
-    if label.is_none() && count > 0 && owners.is_empty() {
+    let running = export_count + backup_count > 0;
+    if label.is_none() && running && owners.is_empty() {
         let windows = app.webview_windows();
         let mut open = windows
             .values()
@@ -249,22 +264,26 @@ fn exporting<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Exporting {
             owners.insert(window.label().to_owned());
         }
     }
-    if count == 0 || owners.is_empty() {
-        // With no workbench window open, nothing can ask: quitting stops them.
-        return Exporting::default();
+    if !running || owners.is_empty() {
+        // With no workbench window open, nothing can ask: quitting stops the work.
+        return Background::default();
     }
-    Exporting { owners, count }
+    Background {
+        owners,
+        exports: export_count,
+        backups: backup_count,
+    }
 }
 
 pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool {
-    let exporting = exporting(app, label);
+    let background = background(app, label);
     let windows = app.state::<WorkbenchWindows>();
     let request =
         windows
             .changes
             .lock()
             .expect("window changes")
-            .ask(label, Instant::now(), &exporting);
+            .ask(label, Instant::now(), &background);
     let (review, native) = match request {
         Request::Pass => return false,
         Request::Wait => return true,
@@ -304,15 +323,37 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
     true
 }
 
-/// What closing or quitting does to running table exports, as the page also says it.
-fn exports_note(quit: bool, exports: usize) -> String {
-    match (quit, exports) {
-        (_, 0) => String::new(),
-        (false, 1) => "A table export started in this window keeps running and saves its file after the window closes.".into(),
-        (false, n) => format!("{n} table exports started in this window keep running and save their files after the window closes."),
-        (true, 1) => "Quitting stops the running table export. Its file is not saved.".into(),
-        (true, n) => format!("Quitting stops {n} running table exports. Their files are not saved."),
-    }
+/// What closing or quitting does to running table exports, backups and restores, as
+/// the page also says it.
+fn background_note(quit: bool, exports: usize, backups: usize) -> String {
+    let exports = match (quit, exports) {
+        (_, 0) => "",
+        (false, 1) => {
+            "A table export started in this window keeps running and saves its file after the window closes."
+        }
+        (false, _) => {
+            "The table exports started in this window keep running and save their files after the window closes."
+        }
+        (true, 1) => "Quitting stops the running table export. Its file is not saved.",
+        (true, _) => "Quitting stops the running table exports. Their files are not saved.",
+    };
+    let backups = match (quit, backups) {
+        (_, 0) => "",
+        (false, 1) => {
+            "A backup or restore started in this window keeps running after the window closes."
+        }
+        (false, _) => {
+            "The backups and restores started in this window keep running after the window closes."
+        }
+        (true, _) => {
+            "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish."
+        }
+    };
+    [exports, backups]
+        .into_iter()
+        .filter(|note| !note.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
@@ -337,7 +378,7 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             } else {
                 String::new()
             },
-            exports_note(review.quit, review.exports),
+            background_note(review.quit, review.exports, review.backups),
         ),
         discard: match (review.quit, review.edits) {
             (true, true) => "Discard and quit",
@@ -433,18 +474,22 @@ mod tests {
     }
 
     #[test]
-    fn running_table_exports_are_asked_about_in_their_scope() {
+    fn running_exports_backups_and_restores_are_asked_about_in_their_scope() {
         let mut state = Unfinished::default();
-        let one = Exporting {
+        let one = Background {
             owners: BTreeSet::from(["one".to_owned()]),
-            count: 2,
+            exports: 2,
+            backups: 1,
         };
         let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one) else {
             panic!("closing the exporting window asks");
         };
-        assert_eq!((close.quit, close.exports, close.edits), (false, 2, false));
+        assert_eq!(
+            (close.quit, close.exports, close.backups, close.edits),
+            (false, 2, 1, false)
+        );
         assert!(matches!(
-            state.ask(Some("two"), Instant::now(), &Exporting::default()),
+            state.ask(Some("two"), Instant::now(), &Background::default()),
             Request::Pass
         ));
         state.report("two", true);
@@ -453,14 +498,18 @@ mod tests {
         };
         assert_eq!((quit.windows, quit.exports, quit.edits), (2, 2, true));
         // The same question again carries the current counts.
-        let fewer = Exporting {
+        let fewer = Background {
             owners: BTreeSet::from(["one".to_owned()]),
-            count: 1,
+            exports: 1,
+            backups: 0,
         };
         let Request::Page(again) = state.ask(None, Instant::now(), &fewer) else {
             panic!("the quit question is asked again");
         };
-        assert_eq!((again.ticket, again.exports), (quit.ticket, 1));
+        assert_eq!(
+            (again.ticket, again.exports, again.backups),
+            (quit.ticket, 1, 0)
+        );
     }
 
     #[test]
