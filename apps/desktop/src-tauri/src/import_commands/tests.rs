@@ -158,3 +158,60 @@ async fn a_queued_job_stops_waiting_for_its_file_when_cancelled() {
     .expect("an unreadable state ends the wait");
     drop(lease);
 }
+
+/// Stop reaches every file read and verification of one tab and no other, and
+/// a scan or review stops at the next row once it is stopped.
+#[tokio::test]
+async fn stop_ends_the_reads_of_its_own_tab_only() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::open(dir.path());
+    let (tab, other) = (
+        (Uuid::new_v4(), Uuid::new_v4()),
+        (Uuid::new_v4(), Uuid::new_v4()),
+    );
+    let (first, second, elsewhere) = (
+        imports.reading(tab).unwrap(),
+        imports.reading(tab).unwrap(),
+        imports.reading(other).unwrap(),
+    );
+    let waiting = tokio::spawn({
+        let first = first.clone();
+        async move { first.wait().await }
+    });
+    tokio::task::yield_now().await;
+    imports.stop_reads(tab).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("Stop ends the wait")
+        .unwrap();
+    assert!(first.stopped() && second.stopped() && !elsewhere.stopped());
+    // A read registered after the stop is not stopped by it.
+    assert!(!imports.reading(tab).unwrap().stopped());
+    // Reads that ended are forgotten when the next one starts: what remains is
+    // the running read of the other tab and the new one.
+    drop((first, second));
+    let _next = imports.reading(other).unwrap();
+    assert_eq!(imports.stops.lock().unwrap().len(), 2);
+
+    let path = dir.path().join("rows.csv");
+    let mut text = String::from("id,note\n");
+    for i in 0..1_000 {
+        text.push_str(&format!("{i},row\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let file = FileGrant::capture(&path, &dir.path().join("private")).unwrap();
+    let read = std::cell::Cell::new(0);
+    let stopped = || {
+        read.set(read.get() + 1);
+        read.get() > 10
+    };
+    let scanned = source::scan(&file, ExportFormat::Csv, dir.path(), &stopped);
+    assert_eq!(
+        scanned.err().map(|p| p.message).as_deref(),
+        Some(crate::import_file::STOPPED)
+    );
+    assert_eq!(read.get(), 11, "the scan stopped at the next row");
+    let whole = source::scan(&file, ExportFormat::Csv, dir.path(), &|| false).unwrap();
+    assert_eq!(whole.rows, 1_000);
+}
