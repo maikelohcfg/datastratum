@@ -62,13 +62,15 @@ The review estimates the snapshot from the source's own statistics, without read
 
 The factor of two leaves room for statistics that overstate a table. InnoDB's `TABLE_ROWS` was 15% high on a 50-million-row table, and a table of mostly NULL values comes close to the minimum. A source between the budget and twice the budget passes review and stops when the snapshot reaches the budget, before any write, as it did before.
 
-- MySQL and MariaDB report `information_schema.TABLES.TABLE_ROWS` for base tables.
+- MySQL and MariaDB report `information_schema.TABLES.TABLE_ROWS` for base tables. The message suggests `ANALYZE TABLE` on the source when its statistics are out of date.
+- A statistics read that does not answer within 5 seconds gives no estimate for that table. Any other failure of the read fails the review.
+- A single-table copy keeps every source column in its snapshot, so its bound counts every source column, not only the mapped ones.
 - The other engines report no estimate yet, so their transfers can still fail at the budget after reading the source.
 
 ## Verification
 
 For the review-time refusal:
-- Host tests run the single-table review and the table-batch review against a fake source that fails if any row is read. They use estimates on both sides of the refusal point.
+- Host tests run the single-table review and the table-batch review against a fake source that fails if any row is read. They use estimates on both sides of the refusal point, a statistics read that never answers, and one that fails.
 - The MySQL and MariaDB estimate is the same `information_schema` read that Table Data shows as its approximate total. It was measured on 50- and 10-million-row tables ([measurements](../verification/large-data/big-mysql.md)).
 - The transfer review itself was not run against a live server.
 

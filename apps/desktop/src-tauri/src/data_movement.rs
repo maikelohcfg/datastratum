@@ -36,6 +36,13 @@ type Result<T> = std::result::Result<T, String>;
 const REVIEW_LIFETIME: Duration = Duration::from_secs(600);
 const ALLOWED_REVIEWS: usize = 32;
 const ALLOWED_RECEIPTS: usize = 128;
+/// How long review waits for one table's statistics. Shorter than the MySQL
+/// driver's 10 second read bound, so a slow read is abandoned here first.
+const ESTIMATE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(5)
+};
 const STALE: &str = "This review expired or belongs to a different workbench window.";
 
 enum Plan {
@@ -382,13 +389,20 @@ async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Tab
 /// transfer that would fit is not refused unless the estimate is more than
 /// double the real count. A source between the two still stops at the limit
 /// while the snapshot is taken, before any write, as before.
+///
+/// A statistics read that does not answer within `ESTIMATE_WAIT` gives no
+/// estimate for that table, so a slow catalog cannot fail the review; the
+/// snapshot limit still bounds the transfer. Any other failure is an error.
 async fn snapshot_issue(
     source: &dyn Relational,
     tables: &[(&adapter::Table, usize)],
 ) -> Result<Option<String>> {
     let (mut rows, mut least) = (0u64, 0u64);
     for &(table, columns) in tables {
-        if let Some(estimate) = source.estimated_rows(table).await? {
+        let estimate = tokio::time::timeout(ESTIMATE_WAIT, source.estimated_rows(table))
+            .await
+            .unwrap_or(Ok(None))?;
+        if let Some(estimate) = estimate {
             rows = rows.saturating_add(estimate);
             least = least.saturating_add(adapter::minimum_snapshot_bytes(estimate, columns));
         }
@@ -396,7 +410,7 @@ async fn snapshot_issue(
     let limit = worker::SNAPSHOT_LIMIT;
     Ok((least > limit.saturating_mul(2)).then(|| {
         format!(
-            "The source's statistics estimate about {} rows. A transfer first saves every source row to a private snapshot of at most {} GiB, and these rows need at least {:.1} GiB. Choose fewer or smaller tables.",
+            "The source's statistics estimate about {} rows. A transfer first saves every source row to a private snapshot of at most {} GiB, and these rows need at least {:.1} GiB. Choose fewer or smaller tables. If the source's statistics are out of date, run ANALYZE TABLE on the source and review again.",
             group(rows),
             limit >> 30,
             least as f64 / f64::from(1u32 << 30)
@@ -507,8 +521,9 @@ async fn review_relational(
                 &mut review.mappings,
                 issues,
             );
+            // A single-table copy spools every source column, mapped or not.
             if let Some(issue) =
-                snapshot_issue(source.as_ref(), &[(&from, mapping.bindings.len())]).await?
+                snapshot_issue(source.as_ref(), &[(&from, from.columns.len())]).await?
             {
                 issues.push(issue);
             }
