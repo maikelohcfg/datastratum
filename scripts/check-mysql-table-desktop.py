@@ -26,7 +26,7 @@ def wait_for(child, predicate, name):
         time.sleep(0.02)
 
 
-def exercise(fixture, binary, forwarding):
+def exercise(fixture, binary, libraries, forwarding):
     seed(fixture)
     root = fixture.root
     (root / "port").write_text(str(forwarding.server_address[1]))
@@ -50,9 +50,17 @@ def exercise(fixture, binary, forwarding):
     def balance():
         return fixture._admin(f"SELECT exact_value FROM {TABLE} WHERE id=1")
 
+    # Run the test binary as `cargo test` would, with the native libraries it
+    # links (the desktop host loads DuckDB as a shared library).
+    search = os.pathsep.join(libraries)
     with subprocess.Popen(
         [binary, TEST, "--ignored", "--exact"],
-        env={**os.environ, "DS_MYSQL_TABLE_IPC": str(root)},
+        env={
+            **os.environ,
+            "DS_MYSQL_TABLE_IPC": str(root),
+            "DYLD_FALLBACK_LIBRARY_PATH": search,
+            "LD_LIBRARY_PATH": search,
+        },
     ) as child:
         try:
             for phase in (
@@ -139,11 +147,17 @@ if __name__ == "__main__":
         stdout=subprocess.PIPE,
         check=True,
     )
+    messages = [json.loads(line) for line in build.stdout.splitlines()]
     [binary] = [
         item["executable"]
-        for line in build.stdout.splitlines()
-        if (item := json.loads(line)).get("executable")
-        and item["target"]["name"] == "datastratum-desktop"
+        for item in messages
+        if item.get("executable") and item["target"]["name"] == "datastratum-desktop"
+    ]
+    libraries = [
+        path.split("=", 1)[-1]
+        for item in messages
+        if item.get("reason") == "build-script-executed"
+        for path in item.get("linked_paths", [])
     ]
     for engine in ("mysql", "mariadb"):
         with (
@@ -151,4 +165,4 @@ if __name__ == "__main__":
             start(Path(tmp), engine) as fixture,
             relay(fixture.port) as sock,
         ):
-            exercise(fixture, binary, sock)
+            exercise(fixture, binary, libraries, sock)
