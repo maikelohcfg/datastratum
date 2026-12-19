@@ -1,10 +1,10 @@
 use super::{LOCK_WAIT_SETTING, Plan, Prepared, Target, bounded, table_problem};
 use crate::table::{
     ReadTransaction, TableError, catalog_rows,
-    changes::{ActiveBatch, ApplyOutcome, MutationError, MutationErrorKind},
+    changes::{ActiveBatch, ApplyOutcome, MutationError},
     command,
 };
-use crate::{BackendCancel, Session, TransactionStatus};
+use crate::{BackendCancel, PageLimits, Session, TransactionStatus};
 use bytes::{BufMut, BytesMut};
 use datastratum_core::Value;
 use datastratum_import::{Problem, Result};
@@ -24,6 +24,8 @@ pub enum SourceRow {
 
 /// How long a cancelled COPY may take to answer before the rollback is sent.
 const CANCEL_ANSWER: Duration = Duration::from_secs(5);
+/// How long a ROLLBACK may take to answer, as for other table changes.
+const ROLLBACK_WAIT: Duration = Duration::from_secs(3);
 
 /// Bytes of COPY data sent to PostgreSQL at a time.
 const COPY_CHUNK: usize = 256 * 1024;
@@ -192,13 +194,51 @@ where
         }
         Err(e) => e,
     };
-    match batch
-        .rollback(MutationError::new(MutationErrorKind::GuardRejected))
-        .await
-    {
-        ApplyOutcome::RolledBack(_) => Outcome::RolledBack(problem),
-        _ => Outcome::Aborted(problem),
+    if roll_back(batch).await {
+        Outcome::RolledBack(problem)
+    } else {
+        Outcome::Aborted(problem)
     }
+}
+
+/// Roll back a load that did not commit. Our server cancel of the COPY travels
+/// on a connection of its own, and on a direct connection the client does not
+/// wait for the server to act on it, so it can land on this ROLLBACK instead of
+/// the COPY. The ROLLBACK then fails with 57014 and the transaction stays open,
+/// so it is sent once more. Any cancel ends with that ROLLBACK, so the retry is
+/// not limited to our own. A session whose ROLLBACK is not acknowledged is
+/// retired.
+async fn roll_back(mut batch: ActiveBatch<'_>) -> bool {
+    for last in [false, true] {
+        let answer = timeout(ROLLBACK_WAIT, async {
+            batch
+                .session
+                .operation()?
+                .run("ROLLBACK", &[], PageLimits::default(), |_| {
+                    std::future::ready(Ok(()))
+                })
+                .await
+        })
+        .await;
+        match answer {
+            Ok(Ok(c))
+                if c.command_tag.as_deref() == Some("ROLLBACK")
+                    && c.transaction == TransactionStatus::Idle =>
+            {
+                batch.settled = true;
+                return true;
+            }
+            Ok(Err(crate::Error::Database { sqlstate, .. }))
+                if !last
+                    && sqlstate == "57014"
+                    && matches!(
+                        batch.session.transaction_status(),
+                        TransactionStatus::Active | TransactionStatus::Failed
+                    ) => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Settings of the job transaction while it reads the catalog.
@@ -279,9 +319,11 @@ where
 }
 
 /// Ask PostgreSQL to cancel the COPY it is working on, so that it stops before
-/// the ROLLBACK queued behind it. It returns once the server has signalled the
-/// backend, while the COPY is still open: the cancel cannot reach a later
-/// statement.
+/// the ROLLBACK queued behind it. On a direct connection the request returns
+/// once it is written, not once the server has acted on it (only the SSH route
+/// reads its answer), so the cancel can still land on the ROLLBACK that follows;
+/// [`roll_back`] sends that ROLLBACK again. It never reaches a later statement:
+/// none is sent after a stopped load.
 async fn cancel_copy(cancel: Option<&BackendCancel>) {
     if let Some(cancel) = cancel {
         let _ = cancel.request().await;
