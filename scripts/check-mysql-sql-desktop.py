@@ -40,7 +40,10 @@ def exercise(binary, fixture, forwarding):
     fixture._admin(
         f"USE {DATABASE};\nDELIMITER //\nCREATE PROCEDURE editor_slow_write() SQL SECURITY DEFINER "
         "BEGIN DO SLEEP(16); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
-        f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account}"
+        "CREATE PROCEDURE editor_long_write() SQL SECURITY DEFINER "
+        "BEGIN DO SLEEP(30); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
+        f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_long_write TO {account}"
     )
     common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
     env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}
@@ -59,6 +62,8 @@ def exercise(binary, fixture, forwarding):
                 "call-closed",
                 "revise",
                 "revision-saved",
+                "long-running",
+                "long-removed",
                 "closed",
             ):
                 wait_for(child, (root / checkpoint).exists, checkpoint)
@@ -155,6 +160,39 @@ def exercise(binary, fixture, forwarding):
                             == ["1"]
                         ),
                         "the procedure's sleep",
+                    )
+                elif checkpoint == "long-running":
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DO SLEEP(30)%'"
+                            )
+                            == ["1"]
+                        ),
+                        "the long procedure's sleep",
+                    )
+                elif checkpoint == "long-removed":
+                    before = fixture._admin(
+                        f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=3"
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DO SLEEP(30)%'"
+                            )
+                            == ["0"]
+                        ),
+                        "the long procedure to end after its profile was removed",
+                    )
+                    after = fixture._admin(
+                        f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=3"
+                    )
+                    print(
+                        f"long CALL after its profile was removed: write {before[0]} at the removal, "
+                        f"{after[0]} when it ended",
+                        flush=True,
                     )
                 elif checkpoint == "call-closed":
                     still = fixture._admin(

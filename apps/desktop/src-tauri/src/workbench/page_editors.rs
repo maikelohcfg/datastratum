@@ -13,9 +13,10 @@
 //! that page is still current. An open the release overtook, one whose page was
 //! replaced while it connected, closes its editor instead: no page can address it.
 use crate::query_export::ExportingEditors;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, atomic::AtomicUsize};
 use uuid::Uuid;
 
 pub(super) type Closing = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -43,6 +44,10 @@ struct Registry {
     /// How many times this workspace's page was replaced.
     page: u64,
     editors: Vec<Registered>,
+    /// Per saved profile, the MySQL and MariaDB statements still running on the
+    /// server after their SQL tab closed. It outlives the profile's session, so a
+    /// reconnect counts them against its tabs too.
+    mysql_orphans: HashMap<Uuid, Arc<AtomicUsize>>,
     #[cfg(test)]
     gate: Option<OpenGate>,
 }
@@ -59,6 +64,13 @@ pub(super) struct PageEditors(Arc<Mutex<Registry>>);
 impl PageEditors {
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The count of `profile`'s MySQL or MariaDB statements whose SQL tab closed while
+    /// they ran on. Each one adds itself when its close gives up waiting, and leaves
+    /// when its session is released or its tab is dropped.
+    pub(super) fn mysql_orphans(&self, profile: Uuid) -> Arc<AtomicUsize> {
+        Arc::clone(self.registry().mysql_orphans.entry(profile).or_default())
     }
 
     /// The page that is current now. An open reads it before anything else.

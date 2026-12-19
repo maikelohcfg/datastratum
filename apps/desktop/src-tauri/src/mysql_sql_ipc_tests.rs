@@ -114,6 +114,8 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         .invoke_handler(tauri::generate_handler![
             profile_commands::profile_save,
             profile_commands::profile_connect,
+            profile_commands::profile_disconnect,
+            profile_commands::profile_remove,
             crate::workbench_context,
             mysql_editors::mysql_editor_open,
             mysql_editors::mysql_editor_preview,
@@ -610,6 +612,9 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     // Review C1: Close on a running CALL. The KILL attempt cannot find a procedure's
     // statement, so it polls to its 10 s deadline before the 2 s wait; the procedure
     // runs on, writes, and is recorded when it ends.
+    // Review N2: the run then panics while holding its view, after recording the
+    // outcome. The unwind still closes the session, so the lease below ends.
+    crate::workbench::mysql_editors::unwind_next_run_after_record();
     let call = start_fresh();
     call.call(
         "mysql_editor_run",
@@ -628,6 +633,41 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         took > Duration::from_secs(9) && took < Duration::from_secs(15),
         "the close took {took:?}"
     );
+    // Review N1: until its session ends, the CALL keeps its tab's place.
+    let fill = |source: &Value| {
+        let mut tabs = Vec::new();
+        let refusal = loop {
+            match invoke(
+                &main,
+                "mysql_editor_open",
+                json!({"source":source,"requestId":Uuid::new_v4().to_string()}),
+            ) {
+                Ok(tab) => tabs.push(Editor {
+                    view: &main,
+                    source: source.clone(),
+                    id: tab["editorId"].clone(),
+                    last: Value::Null,
+                }),
+                Err(error) => break error.to_string(),
+            }
+            assert!(tabs.len() <= 8, "no tab limit");
+        };
+        (tabs, refusal)
+    };
+    let close_tabs = |tabs: Vec<Editor>| {
+        for tab in tabs {
+            tab.call("mysql_editor_close", json!({})).unwrap();
+        }
+    };
+    let (held, refusal) = fill(&source);
+    println!(
+        "while the CALL runs on: {family} opened {} more tabs, then: {refusal}",
+        held.len()
+    );
+    assert!(
+        refusal.contains("closed tabs whose statement is still running"),
+        "{refusal}"
+    );
     checkpoint(&dir, "call-closed");
     let ended = Instant::now();
     while lease(&call.id) {
@@ -644,6 +684,11 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     assert_eq!(recorded.len(), 1, "{recorded:?}");
     assert_eq!(recorded[0].0, "completed", "{recorded:?}");
+    // Its place is free once its run, which unwound, has ended its session.
+    let freed = start_fresh();
+    println!("after the CALL ended: {family} opened one more tab");
+    freed.call("mysql_editor_close", json!({})).unwrap();
+    close_tabs(held);
     let mut second = start_fresh();
     second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "revise");
@@ -671,5 +716,95 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(counts, (8, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
+    // Review N1, as decided: Disconnect returns while a closed tab's statement runs
+    // on and frees the profile, but a reconnect of the profile still counts the
+    // statement against its eight tabs. Removing the profile does not stop the
+    // statement from recording its outcome and ending its session.
+    // A profile of its own: the first one was edited elsewhere above, which leaves
+    // it without the credential this test keeps for the session only.
+    let d = block_on(draft_as(&app, &dir, engine, true, "ds_editor_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let connect = || {
+        let t = invoke(&main, "profile_connect", args.clone()).unwrap()["target"].clone();
+        json!({"connectionId":t["connectionId"],"connectionRevision":t["connectionRevision"],"database":t["database"],"sessionId":t["sessionId"]})
+    };
+    let disconnect = |source: &Value| {
+        let started = Instant::now();
+        let done = invoke(
+            &main,
+            "profile_disconnect",
+            json!({"profileId":source["connectionId"],"sessionId":source["sessionId"]}),
+        );
+        (started.elapsed(), done)
+    };
+    let before = connect();
+    let (mut tabs, _) = fill(&before);
+    let long = tabs.remove(0);
+    close_tabs(tabs);
+    long.call(
+        "mysql_editor_run",
+        json!({"sql":"CALL editor_long_write()","scope":"all","start":0,"end":0,
+            "previousRunId":long.last}),
+    )
+    .unwrap();
+    checkpoint(&dir, "long-running");
+    let closed = long
+        .call("mysql_editor_close", json!({}))
+        .unwrap_err()
+        .to_string();
+    assert!(closed.contains("outcome is unknown"), "{closed}");
+    let (took, done) = disconnect(&before);
+    println!("Disconnect while the CALL runs on: {family} answered after {took:?}: {done:?}");
+    assert!(
+        took < Duration::from_secs(2),
+        "the disconnect waited {took:?}"
+    );
+    let after = connect();
+    let (tabs, refusal) = fill(&after);
+    println!(
+        "after a reconnect: {family} opened {} tabs, then: {refusal}",
+        tabs.len()
+    );
+    assert_eq!(
+        tabs.len(),
+        7,
+        "the running CALL holds one of the eight tabs"
+    );
+    assert!(
+        refusal.contains("closed tabs whose statement is still running"),
+        "{refusal}"
+    );
+    close_tabs(tabs);
+    disconnect(&after).1.unwrap();
+    let removed = invoke(
+        &main,
+        "profile_remove",
+        json!({"profileId":after["connectionId"],"revision":after["connectionRevision"]}),
+    );
+    println!("profile removed while the CALL runs on: {family} {removed:?}");
+    // `false`: no device keychain entry was retired; this credential was session-only.
+    removed.unwrap();
+    let gone = id(after["connectionId"].as_str().unwrap()).unwrap();
+    assert!(
+        block_on(app.state::<Profiles>().run(move |r| r.open(Some(gone)))).is_err(),
+        "the profile was removed"
+    );
+    checkpoint(&dir, "long-removed");
+    let ended = Instant::now();
+    while lease(&long.id) {
+        assert!(
+            ended.elapsed() < Duration::from_secs(45),
+            "the CALL's session did not end after its profile was removed"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let recorded = orphan_entry(&long.id);
+    println!(
+        "the CALL ended after its profile was removed: {family} journal entry {recorded:?}, lease gone {:?} after the server showed the procedure ended",
+        ended.elapsed()
+    );
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].0, "completed", "{recorded:?}");
     checkpoint(&dir, "closed");
 }
