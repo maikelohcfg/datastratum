@@ -397,4 +397,229 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     assert_eq!(phase, "cancelled");
     assert!(!path.exists(), "no file was published");
     println!("table export_cancel: export session closed after {gone:?}; job {phase}");
+
+    // Review note N1: a query export started inside the editor's open transaction.
+    // The reload leaves it to finish; its write is then rolled back with the
+    // transaction when the editor closes. What does the export job record?
+    in_transaction_export(admin, schema, &app, &main, &key, &session, private.path());
+
+    // Review note N2: a statement that completed before the reload keeps its effect,
+    // and only the activity journal records it.
+    completed_before_reload(
+        admin,
+        schema,
+        lock,
+        &app,
+        &main,
+        &key,
+        &session,
+        private.path(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn completed_before_reload(
+    admin: &mut Session,
+    schema: &str,
+    lock: u32,
+    app: &tauri::App<MockRuntime>,
+    main: &Window,
+    key: &str,
+    session: &str,
+    private: &std::path::Path,
+) {
+    let editor = open_editor(main, key, session);
+    let source =
+        format!("INSERT INTO {schema}.source VALUES (200); SELECT count(*) FROM {schema}.gated");
+    call(
+        main,
+        Some(key),
+        "editor_start",
+        json!({"sessionId": session, "editorId": editor, "requestId": Uuid::new_v4().to_string(),
+            "source": source, "start": 0, "end": 0, "scope": "all", "timeLimitSeconds": 0}),
+    )
+    .unwrap();
+    let pid = blocked(admin, lock);
+    crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
+    disconnects(admin, &pid, Duration::from_secs(10));
+    let kept = text(&sql(
+        admin,
+        &format!("SELECT count(*)::text FROM {schema}.source WHERE id = 200"),
+    ));
+    assert_eq!(
+        kept, "1",
+        "the completed autocommit insert keeps its effect"
+    );
+    let context = call(main, Some(key), "workbench_context", json!({})).unwrap();
+    assert!(
+        !context.to_string().contains(&editor),
+        "no window names the editor"
+    );
+    // The journal: every activity.sqlite under the private folder.
+    let mut journals = Vec::new();
+    let mut folders = vec![private.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.file_name().is_some_and(|n| n == "activity.sqlite") {
+                journals.push(path);
+            }
+        }
+    }
+    let mut recorded = Vec::new();
+    for journal in &journals {
+        let log = rusqlite::Connection::open(journal).unwrap();
+        let mut rows = log
+            .prepare(
+                "SELECT o.action, o.state, coalesce(CAST(e.affected_rows AS TEXT), '') FROM operation o \
+                 LEFT JOIN event e ON e.operation_id = o.id AND e.state = o.state \
+                 ORDER BY o.rowid DESC LIMIT 2",
+            )
+            .unwrap();
+        let found: Vec<(String, String, String)> = rows
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        recorded.extend(found);
+    }
+    println!(
+        "completed before the reload: row kept {kept}; journals {}; last two operations, newest first: {recorded:?}",
+        journals.len()
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|(_, state, rows)| state == "completed" && rows == "1"),
+        "the journal records the completed insert: {recorded:?}"
+    );
+}
+
+fn in_transaction_export(
+    admin: &mut Session,
+    schema: &str,
+    app: &tauri::App<MockRuntime>,
+    main: &Window,
+    key: &str,
+    session: &str,
+    private: &std::path::Path,
+) {
+    let lock = 1 + Uuid::new_v4().as_u128() as u32 % 2_000_000_000;
+    sql(
+        admin,
+        &format!(
+            "CREATE VIEW {schema}.gated_write AS SELECT id FROM {schema}.source WHERE \
+             pg_catalog.pg_advisory_xact_lock_shared({lock})::pg_catalog.text IS NOT NULL"
+        ),
+    );
+    sql(
+        admin,
+        &format!("SELECT pg_catalog.pg_advisory_lock({lock})::pg_catalog.text"),
+    );
+    let editor = open_editor(main, key, session);
+    let begin = Uuid::new_v4().to_string();
+    call(
+        main,
+        Some(key),
+        "editor_start",
+        json!({"sessionId": session, "editorId": editor, "requestId": begin,
+            "source": "BEGIN", "start": 0, "end": 5, "scope": "all", "timeLimitSeconds": 0}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let peek = call(
+            main,
+            Some(key),
+            "editor_peek",
+            json!({"sessionId": session, "editorId": editor}),
+        )
+        .unwrap();
+        if peek["batch"]["active"] == json!(false) {
+            assert_eq!(peek["transaction"], json!("active"), "{peek}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "BEGIN did not finish: {peek}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let sql_text = format!(
+        "INSERT INTO {schema}.source SELECT id + 1000 FROM {schema}.gated_write RETURNING id"
+    );
+    let request = QueryExportRequest::Run {
+        source: QueryRunSource {
+            engine: QueryExportEngine::Postgres,
+            session_id: session.to_owned(),
+            editor_id: editor.clone(),
+            previous_run_id: Some(begin),
+            end: sql_text.len() as u32,
+            sql: sql_text,
+            start: 0,
+            bindings: Vec::new(),
+            sequence: None,
+        },
+    };
+    let path = private.join("returning.csv");
+    let token = crate::query_export::grant_for_test(
+        &app.state::<Exports>(),
+        Uuid::parse_str(key).unwrap(),
+        MAIN_WINDOW,
+        &request,
+        QueryExportScope::Entire,
+        ExportFormat::Csv,
+        &path,
+    );
+    let job = Uuid::new_v4().to_string();
+    call(
+        main,
+        Some(key),
+        "query_export_start",
+        json!({"request": request, "scope": "entire", "format": "csv", "jobId": job,
+            "destinationToken": token.to_string()}),
+    )
+    .unwrap();
+    let pid = blocked(admin, lock);
+    crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(
+        waiting(admin, lock),
+        pid,
+        "the export still runs after the reload"
+    );
+    // The export's statement ends: its rows are written and the job settles.
+    sql(
+        admin,
+        &format!("SELECT pg_catalog.pg_advisory_unlock({lock})::pg_catalog.text"),
+    );
+    let phase = settled(main, key, &job);
+    let record = find_job(main, key, &job);
+    // Then the editor, left to its export, closes and rolls its transaction back.
+    let gone = disconnects(admin, &pid, Duration::from_secs(10));
+    let written = text(&sql(
+        admin,
+        &format!("SELECT count(*)::text FROM {schema}.source WHERE id > 1000"),
+    ));
+    let file = std::fs::read_to_string(&path).ok();
+    println!(
+        "in-transaction export: job {phase}, statementCompleted {}, rows {}, message {:?}; \
+         file {}; editor session closed {gone:?} after the export; rows left in the table: {written}",
+        record["statementCompleted"],
+        record["rows"],
+        record["message"],
+        file.as_ref().map_or("absent".to_owned(), |f| format!(
+            "{} lines",
+            f.lines().count()
+        )),
+    );
+    assert_eq!(
+        written, "0",
+        "the transaction, export write included, was rolled back"
+    );
+    // The job record does not say so: it is published, with the rows the write
+    // returned, and no message about the open transaction.
+    assert_eq!(phase, "published");
+    assert_eq!(record["rows"], json!("10"));
+    assert_eq!(record["message"], Value::Null);
+    assert_eq!(file.map(|f| f.lines().count()), Some(11));
 }
