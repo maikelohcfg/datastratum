@@ -768,8 +768,7 @@ fn a_save_whose_refresh_reaches_its_bound_says_so_and_refresh_rows_reads_them() 
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-            .unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let grant = capture(&desktop, &path, Kind::Database);
     let mut request = args(&grant);
