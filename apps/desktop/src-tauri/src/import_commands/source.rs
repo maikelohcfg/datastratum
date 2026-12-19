@@ -184,9 +184,16 @@ pub(super) async fn rows(
                     .expect("the header precedes rows")
                     .map(index, &cells)?;
                 let stopped = || DecodeProblem::new("The import stopped reading the source.");
-                let permit = runtime
-                    .block_on(budget.clone().acquire_many_owned(row_kib(&canonical)))
-                    .map_err(|_| stopped())?;
+                // Take the budget without entering the runtime while it lasts,
+                // which is almost always; wait for it only when it is used up.
+                let kib = row_kib(&canonical);
+                let permit = match budget.clone().try_acquire_many_owned(kib) {
+                    Ok(permit) => permit,
+                    Err(tokio::sync::TryAcquireError::Closed) => return Err(stopped()),
+                    Err(tokio::sync::TryAcquireError::NoPermits) => runtime
+                        .block_on(budget.clone().acquire_many_owned(kib))
+                        .map_err(|_| stopped())?,
+                };
                 send.blocking_send((SourceRow::Row(canonical), Some(permit)))
                     .map_err(|_| stopped())
             },
