@@ -461,8 +461,25 @@ async fn byte_bounded_continuation_and_dropped_read_retires_its_session() {
             .unwrap(),
         30
     );
+    // A seek needs a stop that someone can set.
+    assert!(matches!(
+        table
+            .page_window(&mut s, &filtered, None, Some(25), 3, None)
+            .await,
+        Err(TableError::Unsupported)
+    ));
+    // Nor does a stop whose sender is gone.
+    let (gone, unstoppable) = tokio::sync::watch::channel(false);
+    drop(gone);
+    assert!(matches!(
+        table
+            .page_window(&mut s, &filtered, None, Some(25), 3, Some(unstoppable))
+            .await,
+        Err(TableError::Unsupported)
+    ));
+    let (_stop, receiver) = tokio::sync::watch::channel(false);
     let seek = table
-        .page_window(&mut s, &filtered, None, Some(25), 3)
+        .page_window(&mut s, &filtered, None, Some(25), 3, Some(receiver))
         .await
         .unwrap();
     assert_eq!(
@@ -473,7 +490,7 @@ async fn byte_bounded_continuation_and_dropped_read_retires_its_session() {
         [integer(32), integer(33), integer(34)]
     );
     let continuation = table
-        .page_window(&mut s, &filtered, seek.next.as_ref(), None, 2)
+        .page_window(&mut s, &filtered, seek.next.as_ref(), None, 2, None)
         .await
         .unwrap();
     assert_eq!(
