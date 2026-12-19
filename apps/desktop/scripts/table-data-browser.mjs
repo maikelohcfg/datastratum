@@ -310,7 +310,8 @@ export async function verifyTableData(browser, origin, watch) {
     await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
     await exportLast.getByRole("button", { name: "Keep running", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
-      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false }, { ticket: "export-quit", discard: false },
+      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false },
+      { ticket: "import-close", discard: false }, { ticket: "import-last", discard: false }, { ticket: "export-quit", discard: false },
       { ticket: "export-last", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
