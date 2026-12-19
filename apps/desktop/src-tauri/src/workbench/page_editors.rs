@@ -53,22 +53,31 @@ impl PageEditors {
 /// Stop each editor at call time and return the rest of the closes. An editor
 /// running a query export is left to that export, which keeps its Cancel export
 /// in the export list, and closed once the export ends.
+/// `closed` runs after each editor's own close, so one that waits for its
+/// export does not hold back the others.
 pub(super) fn release(
     editors: Vec<(Uuid, Arc<dyn PageEditor>)>,
     exporting: &ExportingEditors,
+    closed: Arc<dyn Fn(Uuid) -> Closing + Send + Sync>,
 ) -> Closing {
     let mut closes: Vec<Closing> = Vec::with_capacity(editors.len());
     for (id, editor) in editors {
+        let closed = Arc::clone(&closed);
         if exporting.contains(id) {
             let exporting = exporting.clone();
             closes.push(Box::pin(async move {
                 exporting.ended(id).await;
                 editor.begin_close();
                 editor.close_rest().await;
+                closed(id).await;
             }));
         } else {
             editor.begin_close();
-            closes.push(editor.close_rest());
+            let close = editor.close_rest();
+            closes.push(Box::pin(async move {
+                close.await;
+                closed(id).await;
+            }));
         }
     }
     Box::pin(async move {
