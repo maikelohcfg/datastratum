@@ -282,14 +282,65 @@ pub(crate) async fn workbench_window_close<R: Runtime>(
         .map_err(|_| "The workbench window could not be closed.".into())
 }
 
+/// Work that a replaced page started and can no longer reach, ending in the background.
+pub(crate) type Release = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Wrap one engine's release; its result is not needed.
+pub(crate) fn release<T>(work: impl std::future::Future<Output = T> + Send + 'static) -> Release {
+    Box::pin(async move {
+        let _ = work.await;
+    })
+}
+
 /// A window's page was replaced: reloaded, or reloaded after its web content process
-/// ended. The old page's cleanup never ran, so stop the Data tab reads it started, as
-/// closing their tabs would. A first load has no tabs and changes nothing.
+/// ended. The old page's cleanup never ran and the new page cannot name what it opened,
+/// so each engine releases that work here, as closing it would. A first load has nothing
+/// to release.
+///
+/// Each engine adds one line below. A release must:
+/// - stop the work before it returns its future (a stop sent at call time; this is the
+///   main thread, so the future only waits);
+/// - touch only the workspaces (or the work) of `label`, the window that loaded;
+/// - take no workspace state lock and wait for no I/O before it returns;
+/// - take the set it releases at call time, so a tab or editor the new page opens
+///   afterwards is untouched.
 pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let Some(workspaces) = app.try_state::<Workspaces>() else {
         return;
     };
-    tauri::async_runtime::spawn(workspaces.release_window_tables(label));
+    let mut releases: Vec<Release> = Vec::new();
+    for workspace in workspaces.owned_by(label) {
+        // PostgreSQL Data tabs.
+        releases.push(release(workspace.workbench.release_tables()));
+        // Add each engine's release for one of the window's workspaces here.
+    }
+    // Add the release of work kept per window outside the workspaces here.
+    tauri::async_runtime::spawn(async move {
+        let mut running = tokio::task::JoinSet::new();
+        for release in releases {
+            running.spawn(release);
+        }
+        while running.join_next().await.is_some() {}
+    });
+}
+
+/// The app is exiting: stop what is running, then close every workspace. Data tab stops
+/// and backup and restore stops are sent first, so a held workspace state lock cannot
+/// delay them; then the closes and the utilities' ends share one wait of `CLOSE_WAIT`.
+pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
+    let workspaces = app.state::<Workspaces>();
+    workspaces.stop_table_reads();
+    let utilities = app
+        .try_state::<crate::backup_commands::Backups>()
+        .map(|backups| backups.stop_for_exit());
+    tauri::async_runtime::block_on(async {
+        let utilities = async {
+            if let Some(ended) = utilities {
+                let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
+            }
+        };
+        tokio::join!(workspaces.close_all(), utilities);
+    });
 }
 
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {

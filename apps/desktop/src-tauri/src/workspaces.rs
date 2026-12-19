@@ -50,7 +50,7 @@ pub(crate) const EDITOR_SLOTS: usize = 20;
 pub(crate) const MAX_WORKSPACES: usize = 32;
 /// How long `workspace_close` waits for a workspace's sessions to end before it reports
 /// the close as unconfirmed. The close keeps running after that.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
@@ -646,26 +646,19 @@ impl Workspaces {
         removed
     }
 
-    /// Close the PostgreSQL Data tabs of a window whose page was replaced (a reload, or the
-    /// reload after its web content crashed). The new page cannot address them, so nobody
-    /// could cancel their reads. Their requests are told to stop before this returns; the
-    /// future waits for the tabs to close. The connections stay for the new page.
-    pub(crate) fn release_window_tables(
-        &self,
-        owner: &str,
-    ) -> impl Future<Output = ()> + Send + use<> {
-        let closes: Vec<_> = self
-            .all()
-            .iter()
+    /// The workspaces a window owns, including any that are closing.
+    pub(crate) fn owned_by(&self, owner: &str) -> Vec<Arc<Workspace>> {
+        self.all()
+            .into_iter()
             .filter(|w| w.owner() == owner)
-            .map(|workspace| workspace.workbench.release_tables())
-            .collect();
-        async move {
-            let mut closing = tokio::task::JoinSet::new();
-            for close in closes {
-                closing.spawn(close);
-            }
-            while closing.join_next().await.is_some() {}
+            .collect()
+    }
+
+    /// Tell every Data tab's running request to stop, in every workspace. An exit calls
+    /// this before it closes the workspaces, so a held state lock cannot delay the stops.
+    pub(crate) fn stop_table_reads(&self) {
+        for workspace in self.all() {
+            workspace.workbench.stop_tables();
         }
     }
 

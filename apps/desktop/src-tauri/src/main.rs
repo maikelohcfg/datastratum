@@ -934,8 +934,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
-                // Close every open connection workspace concurrently.
-                tauri::async_runtime::block_on(app.state::<Workspaces>().close_all());
+                // Stop running reads, backups and restores, then close every workspace.
+                workbench_windows::exiting(app);
             }
         });
 }
