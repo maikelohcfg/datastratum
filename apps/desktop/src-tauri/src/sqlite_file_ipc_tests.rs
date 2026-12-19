@@ -81,6 +81,7 @@ impl Desktop {
                 crate::workbench::sqlite_tables::sqlite_table_resolve,
                 crate::workbench::sqlite_tables::sqlite_table_verify,
                 crate::workbench::sqlite_tables::sqlite_table_close,
+                crate::workspaces::workspace_close,
                 crate::workbench::sqlite_catalog::sqlite_catalog_objects,
                 crate::workbench::sqlite_catalog::sqlite_catalog_columns,
                 crate::workbench::sqlite_catalog::sqlite_catalog_validate,

@@ -338,6 +338,11 @@ export async function verifySqliteTable(browser,origin,watch){
     // A tab opens without rows and reads them with a read token, so Cancel reaches that read too.
     await b("Close Table Data").click();await set({unread:true,holdRead:true});await b("Browse data").click();
     await timer.waitFor({timeout:10_000});
+    // The tab's × says why it does not close while the read runs.
+    const closes=(await calls("close")).length;
+    await b("Close Table Data").click();
+    await page.getByText("Cancel the running read, or wait for the save to finish, before closing this tab.",{exact:true}).waitFor();
+    assert.equal((await calls("close")).length,closes,"a busy tab is not closed");
     await pager.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByRole("status").filter({hasText:"The read was cancelled."}).waitFor();await timer.waitFor({state:"hidden"});
     const opening=await calls("page"),opened=opening.findLast(c=>c.direction==="refresh");

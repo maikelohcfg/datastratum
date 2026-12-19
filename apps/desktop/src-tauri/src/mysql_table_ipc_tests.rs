@@ -612,3 +612,360 @@ fn a_replaced_page_stops_its_data_tab_reads() {
     assert!(took < Duration::from_secs(10), "{took:?}");
     checkpoint(&dir, "close_stopped");
 }
+
+/// The objects of the catalog session `source` names, with the catalog page each is on.
+fn listed(
+    main: &WebviewWindow<MockRuntime>,
+    source: &Value,
+) -> std::collections::HashMap<String, Value> {
+    let mut pages = std::collections::HashMap::new();
+    let mut after = Value::Null;
+    while !(pages.contains_key("fixture_gated") && pages.contains_key("fixture_type_samples")) {
+        let listing = invoke(
+            main,
+            "mysql_catalog_objects",
+            json!({"source":source,"after":after}),
+        )
+        .unwrap();
+        for object in listing["objects"].as_array().unwrap() {
+            pages.insert(
+                object["name"].as_str().unwrap().to_owned(),
+                listing["pageId"].clone(),
+            );
+        }
+        after = listing["nextAfter"].clone();
+        assert!(!after.is_null() || pages.contains_key("fixture_gated"));
+    }
+    pages
+}
+
+/// Closing a Data tab, disconnecting and closing the workspace stop the tab's running read
+/// at once, rather than wait for a read nobody can cancel any more. A Cancel sent while its
+/// read waits for the tab is kept, and Cancel reaches a read while another tab's close waits
+/// for that tab's save. `fixture_gated` waits for a named lock the script holds.
+#[test]
+#[ignore = "requires scripts/check-mysql-table-desktop.py"]
+fn closing_stops_a_data_tab_read() {
+    let dir = std::path::PathBuf::from(std::env::var_os("DS_MYSQL_TABLE_IPC").unwrap());
+    let family = fs::read_to_string(dir.join("family")).unwrap();
+    let engine = if family == "mysql" {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(Profiles::new(private.path().into()))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
+        .manage(crate::workbench_windows::WorkbenchWindows::default())
+        .invoke_handler(tauri::generate_handler![
+            profile_commands::profile_save,
+            profile_commands::profile_connect,
+            profile_commands::profile_connect_saved,
+            profile_commands::profile_disconnect,
+            crate::workspaces::workspace_close,
+            catalog::mysql_catalog_objects,
+            t::mysql_table_open,
+            t::mysql_table_status,
+            t::mysql_table_page,
+            t::mysql_table_close,
+            edit::mysql_table_stage,
+            edit::mysql_table_review,
+            edit::mysql_table_apply,
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, crate::workspaces::MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let d = block_on(draft_as(&app, &dir, engine, false, "ds_table_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let target = invoke(&main, "profile_connect", args).unwrap()["target"].clone();
+    let at = |target: &Value| json!({"connectionId":target["connectionId"],"connectionRevision":target["connectionRevision"],"sessionId":target["sessionId"],"database":target["database"]});
+    let mut source = at(&target);
+    let mut pages = listed(&main, &source);
+    let token = || Uuid::new_v4().to_string();
+    let open = |source: &Value, pages: &std::collections::HashMap<String, Value>, name: &str| {
+        invoke(
+            &main,
+            "mysql_table_open",
+            json!({"source":source,"objectName":name,"pageId":pages[name],"requestId":token()}),
+        )
+        .unwrap()
+    };
+    let send = |command: &'static str, source: &Value, tab: &Value, extra: Value| {
+        let mut args = json!({"source":source,"dataId":tab["dataId"],"version":tab["version"]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        in_flight(&main, command, args)
+    };
+    let journal = || {
+        rusqlite::Connection::open(private.path().join("activity.sqlite"))
+            .unwrap()
+            .prepare("SELECT action, state FROM operation WHERE action IN ('table_browse','table_apply') ORDER BY rowid")
+            .unwrap()
+            .query_map([], |r| Ok(format!("{} {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    // A cancelled read returns the tab with its read error; a closed tab refuses.
+    let cancelled = |result: &Result<Value, Value>| {
+        result
+            .as_ref()
+            .is_ok_and(|s| s["readError"]["message"] == "The read was cancelled.")
+    };
+    // A gated read is still running a moment after it was sent.
+    let still = |read: &std::sync::mpsc::Receiver<Result<Value, Value>>| {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Ok(ended) = read.try_recv() {
+            panic!("the read ended: {ended:?}");
+        }
+    };
+    let wait = Duration::from_secs(120);
+    let quick = Duration::from_secs(2);
+    checkpoint(&dir, "hold");
+
+    // (a) The tab's close.
+    let tab = open(&source, &pages, "fixture_gated");
+    let read = send(
+        "mysql_table_page",
+        &source,
+        &tab,
+        json!({"direction":"refresh","readToken":token()}),
+    );
+    still(&read);
+    checkpoint(&dir, "close_waiting");
+    let closing = Instant::now();
+    let closed = invoke(
+        &main,
+        "mysql_table_close",
+        json!({"source":source,"dataId":tab["dataId"]}),
+    );
+    let took = closing.elapsed();
+    let result = read.recv_timeout(wait).unwrap();
+    println!("{family} tab close: returned after {took:?} ({closed:?}); the read: {result:?}");
+    assert!(closed.is_ok(), "{closed:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < quick, "{took:?}");
+    checkpoint(&dir, "close_stopped");
+    let repeated = invoke(
+        &main,
+        "mysql_table_close",
+        json!({"source":source,"dataId":tab["dataId"]}),
+    );
+    assert_eq!(repeated, closed);
+
+    // A Cancel sent while its read waits for the tab behind another read.
+    let tab = open(&source, &pages, "fixture_gated");
+    let (first, second) = (token(), token());
+    let running = send(
+        "mysql_table_page",
+        &source,
+        &tab,
+        json!({"direction":"refresh","readToken":first}),
+    );
+    still(&running);
+    checkpoint(&dir, "early_waiting");
+    // The read after it is at the version the first read's end gives the tab, as the
+    // window's next read would be.
+    let next = json!({"dataId":tab["dataId"],"version":tab["version"].as_u64().unwrap() + 1});
+    let waiting = send(
+        "mysql_table_page",
+        &source,
+        &next,
+        json!({"direction":"refresh","readToken":second}),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let early = send(
+        "mysql_table_page",
+        &source,
+        &next,
+        json!({"direction":{"cancel_count":second}}),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let stopping = Instant::now();
+    let stopped = send(
+        "mysql_table_page",
+        &source,
+        &tab,
+        json!({"direction":{"cancel_count":first}}),
+    );
+    let results =
+        [&running, &waiting, &early, &stopped].map(|pending| pending.recv_timeout(wait).unwrap());
+    let took = stopping.elapsed();
+    println!(
+        "{family} early Cancel: both reads ended after {took:?}: {:?}",
+        results.each_ref().map(Result::is_ok)
+    );
+    assert!(
+        cancelled(&results[0]) && cancelled(&results[1]),
+        "{results:?}"
+    );
+    assert!(took < quick, "{took:?}");
+    checkpoint(&dir, "early_stopped");
+    invoke(
+        &main,
+        "mysql_table_close",
+        json!({"source":source,"dataId":tab["dataId"]}),
+    )
+    .unwrap();
+
+    // Cancel reaches a read while another tab's close waits for that tab's save, which
+    // waits for a row lock. The save then rolls back, as on any close during a save.
+    let mut saving = Tab {
+        view: &main,
+        source: source.clone(),
+        snapshot: open(&source, &pages, "fixture_type_samples"),
+    };
+    saving.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","readToken":token()}),
+    );
+    saving.stage("12345678901234567890.123456789012345682");
+    let review = saving.review();
+    let reader = open(&source, &pages, "fixture_gated");
+    let read_token = token();
+    let read = send(
+        "mysql_table_page",
+        &source,
+        &reader,
+        json!({"direction":"refresh","readToken":read_token}),
+    );
+    still(&read);
+    checkpoint(&dir, "pend_read");
+    checkpoint(&dir, "pend_hold");
+    let apply = in_flight(
+        &main,
+        "mysql_table_apply",
+        json!({"source":source,"dataId":saving.snapshot["dataId"],"reviewId":review}),
+    );
+    checkpoint(&dir, "pend_save");
+    let close = in_flight(
+        &main,
+        "mysql_table_close",
+        json!({"source":source,"dataId":saving.snapshot["dataId"]}),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(close.try_recv().is_err(), "the close waits for the save");
+    let cancelling = Instant::now();
+    // The Cancel command itself is then refused as stale: the read's end moved the tab on.
+    send(
+        "mysql_table_page",
+        &source,
+        &reader,
+        json!({"direction":{"cancel_count":read_token}}),
+    )
+    .recv_timeout(wait)
+    .unwrap()
+    .unwrap_err();
+    let took = cancelling.elapsed();
+    let result = read.recv_timeout(wait).unwrap();
+    println!(
+        "{family} Cancel during a pending close: returned after {took:?}; the read cancelled: {}",
+        cancelled(&result)
+    );
+    assert!(cancelled(&result), "{result:?}");
+    assert!(took < quick, "{took:?}");
+    assert!(
+        close.try_recv().is_err(),
+        "the close still waits for the save"
+    );
+    checkpoint(&dir, "pend_cancelled");
+    checkpoint(&dir, "pend_release");
+    let closed = close.recv_timeout(wait).unwrap();
+    let applied = apply.recv_timeout(wait).unwrap();
+    println!("{family} pending close: {closed:?}; the save: {applied:?}");
+    assert!(
+        applied
+            .as_ref()
+            .map_or(true, |s| s["receipt"]["state"] != "committed"),
+        "{applied:?}"
+    );
+    checkpoint(&dir, "pend_closed");
+    invoke(
+        &main,
+        "mysql_table_close",
+        json!({"source":source,"dataId":reader["dataId"]}),
+    )
+    .unwrap();
+
+    // (b) Disconnecting.
+    let tab = open(&source, &pages, "fixture_gated");
+    let read = send(
+        "mysql_table_page",
+        &source,
+        &tab,
+        json!({"direction":"refresh","readToken":token()}),
+    );
+    still(&read);
+    checkpoint(&dir, "disc_waiting");
+    let closing = Instant::now();
+    let disconnected = invoke(
+        &main,
+        "profile_disconnect",
+        json!({"profileId":target["connectionId"],"sessionId":target["sessionId"]}),
+    );
+    let took = closing.elapsed();
+    let result = read.recv_timeout(wait).unwrap();
+    println!(
+        "{family} disconnect: returned after {took:?} ({disconnected:?}); the read: {result:?}"
+    );
+    assert!(disconnected.is_ok(), "{disconnected:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < quick, "{took:?}");
+    checkpoint(&dir, "disc_stopped");
+
+    // (c) Closing the workspace.
+    let target = invoke(
+        &main,
+        "profile_connect_saved",
+        json!({"profileId":target["connectionId"],"revision":target["connectionRevision"]}),
+    )
+    .unwrap()["target"]
+        .clone();
+    source = at(&target);
+    pages = listed(&main, &source);
+    let tab = open(&source, &pages, "fixture_gated");
+    let read = send(
+        "mysql_table_page",
+        &source,
+        &tab,
+        json!({"direction":"refresh","readToken":token()}),
+    );
+    still(&read);
+    checkpoint(&dir, "ws_waiting");
+    let closing = Instant::now();
+    let closed = invoke(&main, "workspace_close", json!({}));
+    let took = closing.elapsed();
+    let result = read.recv_timeout(wait).unwrap();
+    println!(
+        "{family} workspace close: returned after {took:?} ({closed:?}); the read: {result:?}"
+    );
+    assert!(closed.is_ok(), "{closed:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < quick, "{took:?}");
+    checkpoint(&dir, "ws_stopped");
+    let states = journal();
+    println!("{family} journal: {states:?}");
+    // The tab close, the early Cancel's two reads, the read before the save, the read
+    // cancelled during the close, the save, the disconnect and the workspace close.
+    assert_eq!(
+        states,
+        [
+            "table_browse cancelled",
+            "table_browse cancelled",
+            "table_browse cancelled",
+            "table_browse completed",
+            "table_browse cancelled",
+            "table_apply failed",
+            "table_browse cancelled",
+            "table_browse cancelled",
+        ]
+    );
+}

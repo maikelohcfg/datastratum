@@ -3,6 +3,9 @@ import type { EditorCloseError, MysqlCatalogSource, MysqlTableSnapshot } from ".
 import { mysqlObjects, type SourceStatus } from "./mysql-catalog-data";
 import { checkedTable, dataError, mysqlTable } from "./mysql-table-native";
 
+/** A tab with a read or save running is not closed from its × (the window says why). */
+const BUSY_CLOSE = "Cancel the running read, or wait for the save to finish, before closing this tab.";
+
 type Document = { snapshot: MysqlTableSnapshot; atRisk: boolean; busy: boolean };
 type Opening = { id: string; name: string; pageId: string; freshFrom?: string; explorerAfter?: string | null; explorerSearch?:string; exact?:boolean; expectedType?:string; available?:()=>boolean };
 
@@ -93,7 +96,7 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
       : {id:crypto.randomUUID(), name, pageId:"", explorerAfter:after, explorerSearch:search}),
     fresh:(snapshot:MysqlTableSnapshot) => open({id:crypto.randomUUID(), name:snapshot.objectName, pageId:"", freshFrom:snapshot.dataId}),
     retry:retry ? () => open(retry) : null,
-    askClose:(doc:Document) => { if (!inFlight.current && !doc.busy) { if (doc.atRisk) setToClose(doc); else void close(doc); } },
+    askClose:(doc:Document) => { if (doc.busy) setError(BUSY_CLOSE); else if (!inFlight.current) { if (doc.atRisk) setToClose(doc); else void close(doc); } },
     atRisk:busy || documents.some(doc => doc.atRisk),
   };
 }

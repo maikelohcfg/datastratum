@@ -107,6 +107,9 @@ struct Tab {
     retired: AtomicBool,
     data: AsyncMutex<Data>,
     count: Mutex<Option<(Uuid, u32, Arc<AtomicBool>)>>,
+    /// A Cancel that arrived before its read was armed, such as while the read waited
+    /// for the tab. Taken under the `count` lock, so the read sees it or Cancel sees the read.
+    early: Mutex<Option<Uuid>>,
     #[cfg(test)]
     lose_commit: AtomicBool,
 }
@@ -125,11 +128,22 @@ impl Tab {
     }
     /// List a running read or count for Cancel and the page-load release.
     fn arm(&self, token: Uuid, version: u32, cancel: &Arc<AtomicBool>) -> Result<()> {
-        *self.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+        let mut running = self.count.lock().map_err(|_| worker_error())?;
+        *running = Some((token, version, cancel.clone()));
         // A release that retired the tab before the flag was listed did not see it.
         if self.retired.load(Ordering::Acquire) {
-            *self.count.lock().map_err(|_| worker_error())? = None;
+            *running = None;
             return Err(closed());
+        }
+        // A Cancel that came while this read waited for the tab stops it at once.
+        if self
+            .early
+            .lock()
+            .map_err(|_| worker_error())?
+            .take_if(|early| *early == token)
+            .is_some()
+        {
+            cancel.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -191,7 +205,7 @@ struct ClosedTab {
     result: Result<()>,
 }
 impl Tables {
-    /// Record a tab the page-load release closed, as a close from the window would.
+    /// Record a tab closed outside the state lock, as the window's close records it.
     fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
         if !self
             .open
@@ -391,6 +405,7 @@ impl Workbench {
                     retired: Default::default(),
                     data: AsyncMutex::new(data),
                     count: Mutex::new(None),
+                    early: Mutex::new(None),
                     #[cfg(test)]
                     lose_commit: Default::default(),
                 });
@@ -471,6 +486,9 @@ pub(crate) async fn sqlite_table_page(
             .filter(|(id, active_version, _)| *id == token && *active_version == version)
         {
             cancel.store(true, Ordering::Release);
+        } else {
+            // The read has not been armed yet: it may still wait for the tab.
+            *tab.early.lock().map_err(|_| worker_error())? = Some(token);
         }
     }
     let mut data = tab.data.lock().await;
@@ -592,28 +610,29 @@ pub(crate) async fn sqlite_table_close(
     let unconfirmed = |e: Error| EditorCloseError::Unconfirmed { message: e.message };
     let released = |e: Error| EditorCloseError::Released { message: e.message };
     let key = id(&data_id).map_err(unconfirmed)?;
+    let tab = {
+        let mut state = workbench.state.lock().await;
+        let file = source(&mut state, &session_id).await.map_err(unconfirmed)?;
+        if let Some(r) = file.tables.closed.iter().find(|r| r.id == key) {
+            return r.result.clone().map_err(released);
+        }
+        let tab = file
+            .tables
+            .open
+            .get(&key)
+            .cloned()
+            .ok_or_else(closed)
+            .map_err(unconfirmed)?;
+        // Stop a running read or count before waiting for the tab.
+        tab.retire();
+        tab
+    };
+    // The state lock is free while the tab's request ends, so other commands, and the
+    // Cancel of another tab, are not held behind it.
+    let result = tab.close().await;
     let mut state = workbench.state.lock().await;
-    let file = source(&mut state, &session_id).await.map_err(unconfirmed)?;
-    if let Some(r) = file.tables.closed.iter().find(|r| r.id == key) {
-        return r.result.clone().map_err(released);
+    if let Ok(file) = source(&mut state, &session_id).await {
+        file.tables.released(key, &tab, result.clone());
     }
-    let tab = file
-        .tables
-        .open
-        .get(&key)
-        .cloned()
-        .ok_or_else(closed)
-        .map_err(unconfirmed)?;
-    tab.retired.store(true, Ordering::Release);
-    let result = tab.data.lock().await.close().await;
-    file.tables.open.remove(&key);
-    if file.tables.closed.len() == 512 {
-        file.tables.closed.pop_front();
-    }
-    file.tables.closed.push_back(ClosedTab {
-        id: key,
-        opening: tab.opening,
-        result: result.clone(),
-    });
     result.map_err(released)
 }

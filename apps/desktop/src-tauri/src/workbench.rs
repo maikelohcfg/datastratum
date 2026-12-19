@@ -641,6 +641,9 @@ impl Workbench {
     /// Stop this workspace's PostgreSQL Data tab requests at once, before an exit closes it.
     pub(crate) fn stop_tables(&self) {
         self.tables.stop_all();
+        // MySQL, MariaDB and SQLite Data tabs: their stops are recorded now, and the
+        // runtime sends MySQL's KILL QUERY and closes the tabs while the exit waits.
+        tauri::async_runtime::spawn(self.release_engine_tables());
     }
 
     /// Close this workspace's PostgreSQL Data tabs after its window's page was replaced:
