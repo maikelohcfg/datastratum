@@ -90,6 +90,17 @@ impl Data {
         }
         Ok(())
     }
+    /// Drop the rows after the table changed. The window reads them again
+    /// with a read token, at the same place, so the read has no step or time
+    /// budget and Cancel reaches it.
+    pub(super) fn needs_rows(&mut self) {
+        self.page = None;
+        self.snapshot.rows.clear();
+        self.snapshot.row_count = None;
+        self.snapshot.has_next = false;
+        self.snapshot.has_previous = false;
+        self.snapshot.needs_read = true;
+    }
     pub(super) fn withdraw(&mut self, e: Error) {
         if self.snapshot.read_error.as_ref() != Some(&e) || !self.snapshot.rows.is_empty() {
             self.snapshot.version += 1;
@@ -130,8 +141,9 @@ impl Data {
         self.closed = Some(done.clone());
         done
     }
+    /// A read without a read token, for tests: it keeps the Data read budget.
+    #[cfg(test)]
     pub(super) async fn read(&mut self, direction: Direction) -> Result<()> {
-        // No cancel flag: the read keeps the Data read budget.
         self.read_query(direction, None, None).await
     }
 
@@ -430,6 +442,7 @@ impl Data {
         view.can_delete = page.can_delete();
         view.read_only_reason = page.read_only.clone();
         view.read_error = None;
+        view.needs_read = false;
         view.version += 1;
         self.page = Some(page);
         Ok(())

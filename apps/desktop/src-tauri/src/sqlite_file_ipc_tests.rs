@@ -81,6 +81,7 @@ impl Desktop {
                 crate::workbench::sqlite_tables::sqlite_table_resolve,
                 crate::workbench::sqlite_tables::sqlite_table_verify,
                 crate::workbench::sqlite_tables::sqlite_table_close,
+                crate::workspaces::workspace_close,
                 crate::workbench::sqlite_catalog::sqlite_catalog_objects,
                 crate::workbench::sqlite_catalog::sqlite_catalog_columns,
                 crate::workbench::sqlite_catalog::sqlite_catalog_validate,
@@ -197,12 +198,16 @@ fn native_sample_opens_only_for_its_workspace_and_supports_real_sqlite_tabs() {
             .collect::<Vec<_>>(),
         ["customers", "order_items", "orders", "products"]
     );
-    let data = invoke(window, "sqlite_table_open", json!({"sessionId":session,"pageId":catalog["pageId"],"objectId":objects[0]["objectId"],"requestId":Uuid::new_v4()})).unwrap();
+    let opened = invoke(window, "sqlite_table_open", json!({"sessionId":session,"pageId":catalog["pageId"],"objectId":objects[0]["objectId"],"requestId":Uuid::new_v4()})).unwrap();
+    // The open reads no rows; the window reads them with a read token.
+    assert_eq!(opened["needsRead"], true);
+    let data = invoke(window, "sqlite_table_page", json!({"sessionId":session,"dataId":opened["dataId"],"version":opened["version"],"direction":"refresh","readToken":Uuid::new_v4().to_string()})).unwrap();
     assert_eq!(
         data["rows"][0]["values"][1],
         json!({"kind":"text","value":"Maya Chen"})
     );
     let orders = invoke(window, "sqlite_table_open", json!({"sessionId":session,"pageId":catalog["pageId"],"objectId":objects[2]["objectId"],"requestId":Uuid::new_v4()})).unwrap();
+    let orders = invoke(window, "sqlite_table_page", json!({"sessionId":session,"dataId":orders["dataId"],"version":orders["version"],"direction":"refresh","readToken":Uuid::new_v4().to_string()})).unwrap();
     assert_eq!(orders["objectName"], "orders");
     assert_eq!(orders["access"], "read_write");
     assert_eq!(orders["columns"][2]["name"], "status");
@@ -249,6 +254,9 @@ fn native_sample_opens_only_for_its_workspace_and_supports_real_sqlite_tabs() {
         "{committed}"
     );
     assert_eq!(committed["batchReceipt"]["affectedRows"], json!(["1", "1"]));
+    // The commit drops the rows; the window reads them again with a read token.
+    assert_eq!(committed["needsRead"], true);
+    let committed = invoke(window, "sqlite_table_page", json!({"sessionId":session,"dataId":committed["dataId"],"version":committed["version"],"direction":"refresh","readToken":Uuid::new_v4().to_string()})).unwrap();
     assert_eq!(order_ids(&committed), [json!("101")]);
     assert_eq!(committed["rows"][0]["values"][3]["value"], "2026-11-26");
 

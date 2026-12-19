@@ -317,6 +317,8 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     for workspace in workspaces.owned_by(label) {
         // PostgreSQL Data tabs.
         releases.push(release(workspace.workbench.release_tables()));
+        // MySQL, MariaDB and SQLite Data tabs.
+        releases.push(release(workspace.workbench.release_engine_tables()));
         // DuckDB Table Data tabs and MongoDB collection reads.
         releases.push(release(workspace.workbench.release_duckdb_tables()));
         releases.push(release(workspace.mongo.release_reads()));
