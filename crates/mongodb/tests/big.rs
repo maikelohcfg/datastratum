@@ -314,7 +314,28 @@ async fn examined(db: &Database, comment: &str) -> String {
         keys += number("keysExamined");
         docs += number("docsExamined");
     }
-    format!("{finds} finds, {keys} keys and {docs} documents examined")
+    // The recheck before a bounded page: a queryPlanner explain under the same comment.
+    let mut explains = db
+        .collection::<Document>("system.profile")
+        .find(doc! {"op": "command", "command.explain": {"$exists": true}, "command.comment": comment})
+        .await
+        .unwrap();
+    let (mut rechecks, mut millis) = (0, 0_i64);
+    while explains.advance().await.unwrap() {
+        let entry = explains.deserialize_current().unwrap();
+        rechecks += 1;
+        millis += match entry.get("millis") {
+            Some(Bson::Int32(n)) => *n as i64,
+            Some(Bson::Int64(n)) => *n,
+            _ => 0,
+        };
+    }
+    let recheck = if rechecks == 0 {
+        String::new()
+    } else {
+        format!("; {rechecks} recheck explain, {millis} ms on the server")
+    };
+    format!("{finds} finds, {keys} keys and {docs} documents examined{recheck}")
 }
 
 /// Whether each page of a label order reads from one index on `{label: 1, _id: 1}`, in

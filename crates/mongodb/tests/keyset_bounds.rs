@@ -63,10 +63,16 @@ fn values() -> Vec<(&'static str, Option<Bson>)> {
         ("decimal 1.0", Some(decimal("1.0"))),
         ("double 0.1", Some(Bson::Double(0.1))),
         ("decimal 0.1", Some(decimal("0.1"))),
+        // 34 significant digits: the Double 0.1 rounded to Decimal128's precision.
+        (
+            "decimal 0.1 in 34 digits",
+            Some(decimal("0.1000000000000000055511151231257827")),
+        ),
         ("int64 2^53+1", Some(Bson::Int64((1 << 53) + 1))),
         ("double 2^53", Some(Bson::Double(9007199254740992.0))),
         ("decimal 2^53+1", Some(decimal("9007199254740993"))),
         ("int64 max", Some(Bson::Int64(i64::MAX))),
+        ("double 2^63", Some(Bson::Double(9223372036854775808.0))),
         ("double 1e300", Some(Bson::Double(1e300))),
         ("double +inf", Some(Bson::Double(f64::INFINITY))),
         ("decimal +inf", Some(decimal("Infinity"))),
@@ -87,6 +93,17 @@ fn values() -> Vec<(&'static str, Option<Bson>)> {
         (
             "document a:null",
             Some(Bson::Document(doc! { "a": Bson::Null })),
+        ),
+        // Nested undefined is the same class of value as the top-level one.
+        (
+            "document a:undefined",
+            Some(Bson::Document(doc! { "a": Bson::Undefined })),
+        ),
+        // Arrays inside a document: not multikey, compared whole by both orders.
+        ("document a:[1]", Some(Bson::Document(doc! { "a": [1] }))),
+        (
+            "document a:[1,2]",
+            Some(Bson::Document(doc! { "a": [1, 2] })),
         ),
         ("binary 0 empty", Some(binary(BinarySubtype::Generic, &[]))),
         ("binary 0 ab", Some(binary(BinarySubtype::Generic, b"ab"))),
@@ -423,6 +440,12 @@ async fn bounded_pages_match_todays_pages_for_every_bson_type() {
             n += 1;
         }
     }
+    // The two `_id`s that are the top and bottom of every index key, in a tie of `v`
+    // with ordinary `_id`s: the boundary of an inclusive page scanned down the index.
+    for (label, id) in [("_id maxkey", Bson::MaxKey), ("_id minkey", Bson::MinKey)] {
+        labels.insert(key(&id), label);
+        documents.push(doc! { "_id": id, "v": 1 });
+    }
     setup(&db, documents).await;
     let mut found = compare(&db, "ascending_index", "v_1__id_1", &labels).await;
     found.extend(compare(&db, "descending_index", "v_-1__id_-1", &labels).await);
@@ -721,4 +744,244 @@ async fn a_dropped_index_reads_the_page_without_bounds() {
     assert_eq!(ids(&again), expected);
     assert_eq!(grid.bounding_index(), None);
     db.drop().await.unwrap();
+}
+
+/// 40 documents `{_id: n, v: n}` under one index on `v` and `_id` in `direction`.
+async fn numbered(db: &Database, collection: &str, direction: i32) {
+    let c = db.collection::<Document>(collection);
+    c.drop().await.unwrap();
+    c.create_index(
+        IndexModel::builder()
+            .keys(doc! { "v": direction, "_id": direction })
+            .build(),
+    )
+    .await
+    .unwrap();
+    let documents: Vec<Document> = (1..=40).map(|n| doc! { "_id": n, "v": n }).collect();
+    c.insert_many(documents).await.unwrap();
+}
+
+/// The windows a person reads from a boundary, by name.
+fn windows(bound: &Bound, key: Bson) -> [(&'static str, Window); 4] {
+    [
+        ("Next", Window::After(bound.clone())),
+        ("Previous", Window::Before(bound.clone())),
+        ("Refresh", Window::From(bound.clone())),
+        ("Go to _id", Window::Key(key)),
+    ]
+}
+
+/// An array written into the sort field after the first page, with its elements below,
+/// across or above the boundary (20, 20): every bounded page refuses or shows exactly
+/// what today's read does, in both sort directions on both index directions. Each case
+/// starts from an index that is not multikey, since the server never clears the mark.
+#[tokio::test]
+#[ignore = "requires the disposable loopback MongoDB fixture"]
+async fn an_array_written_after_the_check_reads_as_todays_read() {
+    let (_client, db) = database().await;
+    let mut found = Vec::new();
+    let mut cases = 0;
+    for (collection, direction) in [("ascending_index", 1), ("descending_index", -1)] {
+        for descending in [false, true] {
+            for (placement, array) in [
+                ("below", vec![2, 3]),
+                ("across", vec![5, 30]),
+                ("above", vec![31, 35]),
+            ] {
+                for index in 0..4 {
+                    numbered(&db, collection, direction).await;
+                    let bounded = Grid::new(collection, None, Some(&query(descending))).unwrap();
+                    let unbounded = Grid::new(collection, None, Some(&query(descending))).unwrap();
+                    unbounded.read_unbounded(true);
+                    read(&bounded, &db, &Window::First, PAGE).await.unwrap();
+                    read(&unbounded, &db, &Window::First, PAGE).await.unwrap();
+                    let at = grid_page(&bounded, &db, &Window::Key(Bson::Int32(20))).await;
+                    let bound = at.first.clone().unwrap();
+                    assert!(bounded.bounding_index().is_some());
+                    db.collection::<Document>(collection)
+                        .insert_one(doc! { "_id": 100, "v": array.clone() })
+                        .await
+                        .unwrap();
+                    let (name, window) = windows(&bound, Bson::Int32(20))[index].clone();
+                    let today = read(&unbounded, &db, &window, PAGE).await;
+                    let limited = read(&bounded, &db, &window, PAGE).await;
+                    cases += 1;
+                    let direction = if descending {
+                        "descending"
+                    } else {
+                        "ascending"
+                    };
+                    println!(
+                        "{collection} {direction} {placement} {array:?} {name}: today {today:?}, bounded {limited:?}, bound kept {:?}",
+                        bounded.bounding_index()
+                    );
+                    if today != limited {
+                        found.push(format!(
+                            "{collection} {direction} {placement} {name}: today {today:?}, bounded {limited:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    db.drop().await.unwrap();
+    println!("{cases} cases compared");
+    for line in &found {
+        println!("FINDING {line}");
+    }
+    assert!(found.is_empty(), "{} mismatches", found.len());
+}
+
+async fn grid_page(grid: &Grid, db: &Database, window: &Window) -> Page {
+    grid.read(db, window, PAGE, "keyset-bounds", &GO)
+        .await
+        .unwrap()
+}
+
+/// What the server answers for a find hinted to `hint` with a `min`, as text.
+async fn hinted(db: &Database, collection: &str, hint: mongodb::options::Hint) -> String {
+    let found = db
+        .collection::<Document>(collection)
+        .find(doc! {})
+        .sort(doc! { "v": 1, "_id": 1 })
+        .collation(Collation::builder().locale("simple").build())
+        .hint(hint)
+        .min(doc! { "v": "c", "_id": 2 })
+        .limit(6)
+        .await;
+    let answer = match found {
+        Ok(mut cursor) => {
+            let mut shown = Vec::new();
+            loop {
+                match cursor.advance().await {
+                    Ok(true) => shown.push(format!(
+                        "{}{}",
+                        cursor.current().get_i32("_id").unwrap(),
+                        cursor.current().get_str("v").unwrap()
+                    )),
+                    Ok(false) => break Ok(shown),
+                    Err(error) => break Err(error),
+                }
+            }
+        }
+        Err(error) => Err(error),
+    };
+    match answer {
+        Ok(shown) => format!("{shown:?}"),
+        Err(error) => match *error.kind {
+            mongodb::error::ErrorKind::Command(ref c) => {
+                format!("refused {} {}", c.code, c.code_name)
+            }
+            ref other => format!("{other:?}"),
+        },
+    }
+}
+
+/// The index that bounded the pages is replaced, after the check, by one of the same name
+/// with another key order, a non-simple collation or a partial filter, or is hidden:
+/// every bounded page shows exactly what today's read does, and the server's answer to a
+/// hinted find by name and by key pattern is printed for each.
+#[tokio::test]
+#[ignore = "requires the disposable loopback MongoDB fixture"]
+async fn a_replaced_index_reads_as_todays_read() {
+    let (_client, db) = database().await;
+    let letters = ["a", "B", "c", "D", "e", "F", "g", "H", "i", "J"];
+    let mut found = Vec::new();
+    for kind in [
+        "other key order",
+        "collation en/2",
+        "partial _id >= 20",
+        "hidden",
+    ] {
+        for descending in [false, true] {
+            for index in 0..4 {
+                let c = db.collection::<Document>("replaced");
+                c.drop().await.unwrap();
+                c.create_index(
+                    IndexModel::builder()
+                        .keys(doc! { "v": 1, "_id": 1 })
+                        .build(),
+                )
+                .await
+                .unwrap();
+                let documents: Vec<Document> = (0..40)
+                    .map(|n| doc! { "_id": n, "v": letters[n as usize % 10] })
+                    .collect();
+                c.insert_many(documents).await.unwrap();
+                let bounded = Grid::new("replaced", None, Some(&query(descending))).unwrap();
+                let unbounded = Grid::new("replaced", None, Some(&query(descending))).unwrap();
+                unbounded.read_unbounded(true);
+                read(&bounded, &db, &Window::First, PAGE).await.unwrap();
+                read(&unbounded, &db, &Window::First, PAGE).await.unwrap();
+                let at = grid_page(&bounded, &db, &Window::Key(Bson::Int32(2))).await;
+                let bound = at.first.clone().unwrap();
+                assert_eq!(bounded.bounding_index().as_deref(), Some("v_1__id_1"));
+                if kind == "hidden" {
+                    db.run_command(doc! { "collMod": "replaced", "index": { "name": "v_1__id_1", "hidden": true } })
+                        .await
+                        .unwrap();
+                } else {
+                    c.drop_index("v_1__id_1").await.unwrap();
+                    let (keys, options) = match kind {
+                        "other key order" => (doc! { "v": 1, "_id": -1 }, doc! {}),
+                        "collation en/2" => (
+                            doc! { "v": 1, "_id": 1 },
+                            doc! { "collation": { "locale": "en", "strength": 2 } },
+                        ),
+                        _ => (
+                            doc! { "v": 1, "_id": 1 },
+                            doc! { "partialFilterExpression": { "_id": { "$gte": 20 } } },
+                        ),
+                    };
+                    let mut spec = doc! { "key": keys, "name": "v_1__id_1" };
+                    spec.extend(options);
+                    db.run_command(doc! { "createIndexes": "replaced", "indexes": [spec] })
+                        .await
+                        .unwrap();
+                }
+                if index == 0 && !descending {
+                    println!(
+                        "{kind}: a find hinted by name: {}",
+                        hinted(
+                            &db,
+                            "replaced",
+                            mongodb::options::Hint::Name("v_1__id_1".into())
+                        )
+                        .await
+                    );
+                    println!(
+                        "{kind}: a find hinted by key pattern: {}",
+                        hinted(
+                            &db,
+                            "replaced",
+                            mongodb::options::Hint::Keys(doc! { "v": 1, "_id": 1 })
+                        )
+                        .await
+                    );
+                }
+                let (name, window) = windows(&bound, Bson::Int32(2))[index].clone();
+                let today = read(&unbounded, &db, &window, PAGE).await;
+                let limited = read(&bounded, &db, &window, PAGE).await;
+                let direction = if descending {
+                    "descending"
+                } else {
+                    "ascending"
+                };
+                println!(
+                    "{kind} {direction} {name}: today {today:?}, bounded {limited:?}, bound kept {:?}",
+                    bounded.bounding_index()
+                );
+                if today != limited {
+                    found.push(format!(
+                        "{kind} {direction} {name}: today {today:?}, bounded {limited:?}"
+                    ));
+                }
+            }
+        }
+    }
+    db.drop().await.unwrap();
+    for line in &found {
+        println!("FINDING {line}");
+    }
+    assert!(found.is_empty(), "{} mismatches", found.len());
 }

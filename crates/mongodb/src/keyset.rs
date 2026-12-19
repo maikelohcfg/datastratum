@@ -103,15 +103,21 @@ pub struct Grid {
     unbounded: AtomicBool,
 }
 
-/// The server's refusals of a hinted, bounded find whose index went or changed after the
-/// check: BadValue (2), IndexNotFound (27) and NoQueryExecutionPlans (291).
-const INDEX_REFUSED: [i32; 3] = [2, 27, 291];
+/// Whether a bounded find that failed with `error` is read again without bounds: on any
+/// server error but Cancel (11601, 237) and the time limit (50), which end an unbounded
+/// read too. The index may have been dropped, hidden or replaced after the check, or a
+/// second index of the same key pattern may make the hint ambiguous; the server then
+/// answers BadValue (2), IndexNotFound (27), 51174 for another collation, or another
+/// code. The read without bounds is always correct, and costs one page read.
+fn retry_unbounded(error: &Error) -> bool {
+    matches!(error, Error::Server(code) if !matches!(code, 11601 | 237 | 50))
+}
 
-/// One page's find. `index` is the hinted index and its `min` and `max`.
+/// One page's find. `index` is the hinted key pattern and its `min` and `max`.
 struct Plan {
     filter: BsonDocument,
     sort: BsonDocument,
-    index: Option<(String, Option<BsonDocument>, Option<BsonDocument>)>,
+    index: Option<(BsonDocument, Option<BsonDocument>, Option<BsonDocument>)>,
 }
 
 /// An index whose key pattern is exactly the sort field and `_id`, both ascending or
@@ -119,22 +125,43 @@ struct Plan {
 /// collation, that the array check found holding no multikey path for the field. Its
 /// keys are in the order the sort and the `$expr` keyset compare, so a page hinted to it
 /// can start its scan at the boundary.
+/// Pages hint the index by its key pattern, not its name, so an index replaced under the
+/// same name with another pattern is not used with bounds built for this one.
 #[derive(Clone, Debug, PartialEq)]
 struct KeyIndex {
     name: String,
+    /// The key pattern as the index listing gives it.
+    key: BsonDocument,
     /// The pattern is `{field: -1, _id: -1}`.
     descending: bool,
 }
 
-/// The index of `index`'s listing that has the key pattern of a [`KeyIndex`] for `field`.
-fn key_index(index: &BsonDocument, field: &str) -> Option<KeyIndex> {
-    let direction = |value: &Bson| match value {
+/// Whether a key pattern's value is ascending (`Some(false)`) or descending (`Some(true)`).
+fn direction(value: &Bson) -> Option<bool> {
+    match value {
         Bson::Int32(1) | Bson::Int64(1) => Some(false),
         Bson::Int32(-1) | Bson::Int64(-1) => Some(true),
         Bson::Double(n) if *n == 1.0 => Some(false),
         Bson::Double(n) if *n == -1.0 => Some(true),
         _ => None,
-    };
+    }
+}
+
+/// Whether two key patterns have the same fields in the same order and directions,
+/// whatever numeric type spells each direction.
+fn same_pattern(a: &BsonDocument, b: &BsonDocument) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|((a_name, a_value), (b_name, b_value))| {
+                a_name == b_name
+                    && direction(a_value).is_some()
+                    && direction(a_value) == direction(b_value)
+            })
+}
+
+/// The index of `index`'s listing that has the key pattern of a [`KeyIndex`] for `field`.
+fn key_index(index: &BsonDocument, field: &str) -> Option<KeyIndex> {
     let key = index.get_document("key").ok()?;
     let mut parts = key.iter();
     let (first, first_direction) = parts.next()?;
@@ -153,6 +180,7 @@ fn key_index(index: &BsonDocument, field: &str) -> Option<KeyIndex> {
     }
     Some(KeyIndex {
         name: index.get_str("name").ok()?.to_owned(),
+        key: key.clone(),
         descending,
     })
 }
@@ -251,32 +279,40 @@ fn covers_all(index: &BsonDocument, field: &str) -> bool {
     ordered && !index.contains_key("partialFilterExpression") && !set("sparse") && !set("hidden")
 }
 
-/// Collects the multikey answer of every scan of `index` in an explained plan: one per
-/// shard on a sharded collection, where each shard keeps its own multikey marks. An answer
-/// is None when the scan's `multiKeyPaths` does not list `field`, or when the scan reports
-/// neither `multiKeyPaths` nor `isMultiKey`.
-/// The scan may sit at any depth, as the plan's shape differs between the classic and the
-/// slot-based engine.
-fn multikey_scans(plan: &Bson, index: &str, field: &str, found: &mut Vec<Option<bool>>) {
+/// Collects every index scan in an explained plan that `wanted` accepts: one per shard on
+/// a sharded collection, where each shard keeps its own multikey marks. The scan may sit
+/// at any depth, as the plan's shape differs between the classic and the slot-based
+/// engine.
+fn index_scans<'a>(
+    plan: &'a Bson,
+    wanted: &dyn Fn(&BsonDocument) -> bool,
+    found: &mut Vec<&'a BsonDocument>,
+) {
     match plan {
         Bson::Document(stage) => {
-            if stage.get_str("stage") == Ok("IXSCAN") && stage.get_str("indexName") == Ok(index) {
-                found.push(match stage.get_document("multiKeyPaths") {
-                    Ok(paths) => paths.get_array(field).ok().map(|path| !path.is_empty()),
-                    Err(_) => stage.get_bool("isMultiKey").ok(),
-                });
+            if stage.get_str("stage") == Ok("IXSCAN") && wanted(stage) {
+                found.push(stage);
                 return;
             }
             for value in stage.values() {
-                multikey_scans(value, index, field, found);
+                index_scans(value, wanted, found);
             }
         }
         Bson::Array(values) => {
             for value in values {
-                multikey_scans(value, index, field, found);
+                index_scans(value, wanted, found);
             }
         }
         _ => {}
+    }
+}
+
+/// A scan's multikey answer for `field`: None when its `multiKeyPaths` does not list the
+/// field, or when it reports neither `multiKeyPaths` nor `isMultiKey`.
+fn multikey(scan: &BsonDocument, field: &str) -> Option<bool> {
+    match scan.get_document("multiKeyPaths") {
+        Ok(paths) => paths.get_array(field).ok().map(|path| !path.is_empty()),
+        Err(_) => scan.get_bool("isMultiKey").ok(),
     }
 }
 
@@ -330,8 +366,35 @@ fn explain_rules_out_arrays(explained: &BsonDocument, index: &str, field: &str) 
         return false;
     }
     let mut found = Vec::new();
-    multikey_scans(&plan, index, field, &mut found);
-    !found.is_empty() && found.iter().all(|answer| *answer == Some(false))
+    index_scans(
+        &plan,
+        &|scan| scan.get_str("indexName") == Ok(index),
+        &mut found,
+    );
+    !found.is_empty()
+        && found
+            .iter()
+            .all(|scan| multikey(scan, field) == Some(false))
+}
+
+/// Whether the explain of a bounded page's find, hinted by `key`, shows that the bounds
+/// still hold: it is not a sharded plan, and it scans an index with that key pattern
+/// that is not partial and reports `field` as not multikey, in every scan.
+fn explain_keeps_bounds(explained: &BsonDocument, key: &BsonDocument, field: &str) -> bool {
+    let plan = Bson::Document(explained.clone());
+    if sharded(&plan) {
+        return false;
+    }
+    let mut found = Vec::new();
+    let pattern = |scan: &BsonDocument| {
+        scan.get_document("keyPattern")
+            .is_ok_and(|scanned| same_pattern(scanned, key))
+    };
+    index_scans(&plan, &pattern, &mut found);
+    !found.is_empty()
+        && found.iter().all(|scan| {
+            multikey(scan, field) == Some(false) && scan.get_bool("isPartial") != Ok(true)
+        })
 }
 
 impl Grid {
@@ -407,16 +470,18 @@ impl Grid {
     ///   boundary's sort value in `max` instead (`_id` MaxKey, or MinKey in a descending
     ///   index), so it also reads that value's documents above the boundary, which the
     ///   keyset filter leaves out.
+    ///
+    /// None, for a page read without bounds, when the boundary's own `_id` is that top: a
+    /// `max` of `_id` MaxKey (or MinKey in a descending index) is exclusive, so it would
+    /// leave out the inclusive page's own first document.
     fn index_bounds(
         &self,
         index: &KeyIndex,
         bound: &Bound,
         reverse: bool,
         inclusive: bool,
-    ) -> (Option<BsonDocument>, Option<BsonDocument>) {
-        let Some((name, descending)) = &self.sort else {
-            return (None, None);
-        };
+    ) -> Option<(Option<BsonDocument>, Option<BsonDocument>)> {
+        let (name, descending) = self.sort.as_ref()?;
         // The reading order is ascending when the sort and the page agree.
         let ascending = *descending == reverse;
         let up = ascending != index.descending;
@@ -426,14 +491,19 @@ impl Grid {
             key.insert("_id", id);
             key
         };
-        if up {
-            (Some(key(bound.id.clone())), None)
-        } else if !inclusive {
-            (None, Some(key(bound.id.clone())))
-        } else if index.descending {
-            (None, Some(key(Bson::MinKey)))
+        let top = if index.descending {
+            Bson::MinKey
         } else {
-            (None, Some(key(Bson::MaxKey)))
+            Bson::MaxKey
+        };
+        if up {
+            Some((Some(key(bound.id.clone())), None))
+        } else if !inclusive {
+            Some((None, Some(key(bound.id.clone()))))
+        } else if bound.id == top {
+            None
+        } else {
+            Some((None, Some(key(top))))
         }
     }
 
@@ -666,12 +736,25 @@ impl Grid {
         let start = self.start(database, window, comment, stop).await?;
         let index = start.as_ref().and_then(|_| self.bounding());
         running(cancelled)?;
-        let plan = self.plan(start.as_ref(), reverse, index.as_ref());
+        let mut plan = self.plan(start.as_ref(), reverse, index.as_ref());
+        if plan.index.is_some()
+            && !self
+                .still_bounds(database, &plan, limit, comment, stop)
+                .await
+        {
+            // A Cancel that stopped the explain ends the read and keeps the index.
+            // Otherwise the index is multikey, partial, gone or replaced, or the explain
+            // failed: this order reads without bounds from now on, as when no index
+            // qualified, and a boundary that holds an array is refused as before.
+            running(cancelled)?;
+            self.forget_index();
+            plan = self.plan(start.as_ref(), reverse, None);
+        }
+        let bounded = plan.index.is_some();
         let (mut documents, end) = match self.find_page(database, plan, limit, comment, stop).await
         {
-            Err(Error::Server(code)) if index.is_some() && INDEX_REFUSED.contains(&code) => {
-                // The index was dropped or changed after the check: this order reads
-                // without bounds from now on, as when no index qualified.
+            Err(error) if bounded && retry_unbounded(&error) => {
+                // The index went or changed between the recheck and the find.
                 self.forget_index();
                 running(cancelled)?;
                 let plan = self.plan(start.as_ref(), reverse, None);
@@ -719,6 +802,52 @@ impl Grid {
         })
     }
 
+    /// Before a bounded page, rechecks that its index still bounds it, with the
+    /// `queryPlanner` explain of the page's own find: one round trip, and no document is
+    /// read. The array check ran once, before the first page; an array written into the
+    /// field since then marks the index multikey, and the page is then read without
+    /// bounds, which refuses the order at a boundary that holds an array as before. Each
+    /// shard keeps its own marks, so a sharded plan also reads without bounds, and so does
+    /// an explain that fails, times out or starts after a cancel. An array written between
+    /// this explain and the find is not seen, as one written after the first check is not.
+    async fn still_bounds(
+        &self,
+        database: &Database,
+        plan: &Plan,
+        limit: u16,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> bool {
+        let (Some((field, _)), Some((key, min, max))) = (&self.sort, &plan.index) else {
+            return false;
+        };
+        let mut find = doc! {
+            "find": &self.collection, "filter": plan.filter.clone(), "sort": plan.sort.clone(),
+            "collation": { "locale": "simple" }, "hint": key.clone(),
+            "limit": i64::from(limit) + 1,
+        };
+        if let Some(min) = min {
+            find.insert("min", min.clone());
+        }
+        if let Some(max) = max {
+            find.insert("max", max.clone());
+        }
+        let mut run = database.run_command(doc! {
+            "explain": find, "verbosity": "queryPlanner",
+            "comment": comment, "maxTimeMS": SERVER_TIME.as_millis() as i64,
+        });
+        if let Some(criteria) = database.selection_criteria() {
+            run = run.selection_criteria(criteria.clone());
+        }
+        if stop.flag().load(Ordering::Acquire) {
+            return false;
+        }
+        match tokio::time::timeout(SERVER_TIME, run).await {
+            Ok(Ok(explained)) => explain_keeps_bounds(&explained, key, field),
+            _ => false,
+        }
+    }
+
     /// The boundary a page starts at, and whether the page includes it.
     async fn start(
         &self,
@@ -754,10 +883,9 @@ impl Grid {
             }] };
         }
         let index = match (index, start) {
-            (Some(index), Some((bound, inclusive))) => {
-                let (min, max) = self.index_bounds(index, bound, reverse, *inclusive);
-                Some((index.name.clone(), min, max))
-            }
+            (Some(index), Some((bound, inclusive))) => self
+                .index_bounds(index, bound, reverse, *inclusive)
+                .map(|(min, max)| (index.key.clone(), min, max)),
             _ => None,
         };
         Plan {
@@ -784,8 +912,8 @@ impl Grid {
             .batch_size(u32::from(limit) + 1)
             .allow_disk_use(false)
             .comment(Bson::String(comment.to_owned()));
-        if let Some((name, min, max)) = plan.index {
-            find = find.hint(Hint::Name(name));
+        if let Some((key, min, max)) = plan.index {
+            find = find.hint(Hint::Keys(key));
             if let Some(min) = min {
                 find = find.min(min);
             }
@@ -822,8 +950,8 @@ impl Grid {
             "find": &self.collection, "filter": plan.filter, "sort": plan.sort,
             "collation": { "locale": "simple" }, "limit": i64::from(limit) + 1,
         };
-        if let Some((name, min, max)) = plan.index {
-            find.insert("hint", name);
+        if let Some((key, min, max)) = plan.index {
+            find.insert("hint", key);
             if let Some(min) = min {
                 find.insert("min", min);
             }
@@ -1103,24 +1231,30 @@ mod multikey_tests {
 
 #[cfg(test)]
 mod bound_tests {
-    use super::{Bound, Grid, KeyIndex, key_index};
+    use super::{Bound, Error, Grid, KeyIndex, explain_keeps_bounds, key_index, retry_unbounded};
     use datastratum_core::{MongoGridQuery, MongoGridSort};
     use mongodb::bson::{Bson, doc};
 
     #[test]
     fn only_the_field_and_id_in_one_direction_with_the_simple_collation_bound_pages() {
         let index = |key| doc! { "name": "i", "key": key };
-        let up = Some(KeyIndex {
-            name: "i".into(),
-            descending: false,
-        });
-        let down = Some(KeyIndex {
-            name: "i".into(),
-            descending: true,
-        });
+        let found = |key: mongodb::bson::Document, descending| {
+            Some(KeyIndex {
+                name: "i".into(),
+                key,
+                descending,
+            })
+        };
+        let up = found(doc! { "v": 1, "_id": 1 }, false);
         assert_eq!(key_index(&index(doc! { "v": 1, "_id": 1 }), "v"), up);
-        assert_eq!(key_index(&index(doc! { "v": 1_i64, "_id": 1.0 }), "v"), up);
-        assert_eq!(key_index(&index(doc! { "v": -1, "_id": -1 }), "v"), down);
+        assert_eq!(
+            key_index(&index(doc! { "v": 1_i64, "_id": 1.0 }), "v"),
+            found(doc! { "v": 1_i64, "_id": 1.0 }, false)
+        );
+        assert_eq!(
+            key_index(&index(doc! { "v": -1, "_id": -1 }), "v"),
+            found(doc! { "v": -1, "_id": -1 }, true)
+        );
         for key in [
             doc! { "v": 1 },
             doc! { "v": 1, "_id": -1 },
@@ -1152,6 +1286,11 @@ mod bound_tests {
         let at = |id: Bson| Some(doc! { "v": 5, "_id": id });
         let pattern = |descending| KeyIndex {
             name: "i".into(),
+            key: if descending {
+                doc! { "v": -1, "_id": -1 }
+            } else {
+                doc! { "v": 1, "_id": 1 }
+            },
             descending,
         };
         for (sort_descending, index_descending, reverse, inclusive, min, max) in [
@@ -1183,7 +1322,7 @@ mod bound_tests {
             let got = grid.index_bounds(&pattern(index_descending), &bound, reverse, inclusive);
             assert_eq!(
                 got,
-                (min, max),
+                Some((min, max)),
                 "sort descending {sort_descending}, index descending {index_descending}, reverse {reverse}, inclusive {inclusive}"
             );
         }
@@ -1201,8 +1340,131 @@ mod bound_tests {
         };
         let grid = Grid::new("c", None, Some(&query)).unwrap();
         assert_eq!(
-            grid.index_bounds(&pattern(false), &missing, false, false).0,
+            grid.index_bounds(&pattern(false), &missing, false, false)
+                .unwrap()
+                .0,
             Some(doc! { "v": Bson::Null, "_id": 1 })
         );
+    }
+
+    /// An inclusive page scanned down the index from a boundary whose `_id` is the top of
+    /// its value (MaxKey in `{v: 1, _id: 1}`, MinKey in `{v: -1, _id: -1}`) reads without
+    /// bounds, as `max` is exclusive. Strict pages, and the other sentinel, keep them.
+    #[test]
+    fn a_boundary_at_the_top_of_its_value_reads_without_bounds() {
+        let at = |id| Bound {
+            sort: Some(Bson::Int32(5)),
+            id,
+        };
+        let grid = |descending| {
+            Grid::new(
+                "c",
+                None,
+                Some(&MongoGridQuery {
+                    sort: Some(MongoGridSort {
+                        field: "v".into(),
+                        descending,
+                    }),
+                    comparison: None,
+                }),
+            )
+            .unwrap()
+        };
+        let index = |descending| KeyIndex {
+            name: "i".into(),
+            key: doc! {},
+            descending,
+        };
+        // {v: 1, _id: 1} read in a descending sort; {v: -1, _id: -1} in an ascending one.
+        for (sort_descending, index_descending, top, other) in [
+            (true, false, Bson::MaxKey, Bson::MinKey),
+            (false, true, Bson::MinKey, Bson::MaxKey),
+        ] {
+            let grid = grid(sort_descending);
+            let index = index(index_descending);
+            assert_eq!(
+                grid.index_bounds(&index, &at(top.clone()), false, true),
+                None
+            );
+            assert!(grid.index_bounds(&index, &at(top), false, false).is_some());
+            assert!(grid.index_bounds(&index, &at(other), false, true).is_some());
+        }
+    }
+
+    /// Only Cancel and the time limit end a bounded read that the server refused; any
+    /// other server error reads the page again without bounds.
+    #[test]
+    fn a_refused_bounded_find_is_read_again_unless_cancelled_or_out_of_time() {
+        for code in [2, 27, 291, 51174, 96] {
+            assert!(retry_unbounded(&Error::Server(code)), "{code}");
+        }
+        for error in [
+            Error::Server(11601),
+            Error::Server(237),
+            Error::Server(50),
+            Error::Cancelled,
+            Error::TimedOut,
+            Error::Read,
+        ] {
+            assert!(!retry_unbounded(&error), "{error:?}");
+        }
+    }
+
+    /// The recheck before each bounded page keeps the bounds only for a plan that scans an
+    /// index of the hinted pattern, not partial, not multikey for the field, not sharded.
+    #[test]
+    fn the_recheck_keeps_bounds_only_for_a_plain_scan_of_the_pattern() {
+        let key = doc! { "v": 1, "_id": 1 };
+        let explained = |scan: mongodb::bson::Document| {
+            doc! { "queryPlanner": { "winningPlan": {
+                "stage": "LIMIT", "inputStage": { "stage": "FETCH", "inputStage": scan },
+            } } }
+        };
+        let scan = |pattern: mongodb::bson::Document, paths: Vec<&str>, partial: bool| {
+            doc! {
+                "stage": "IXSCAN", "keyPattern": pattern, "indexName": "any",
+                "isMultiKey": !paths.is_empty(), "multiKeyPaths": { "v": paths.clone(), "_id": [] },
+                "isPartial": partial,
+            }
+        };
+        assert!(explain_keeps_bounds(
+            &explained(scan(doc! { "v": 1, "_id": 1 }, vec![], false)),
+            &key,
+            "v"
+        ));
+        // The same pattern spelled with other numeric types.
+        assert!(explain_keeps_bounds(
+            &explained(scan(doc! { "v": 1.0, "_id": 1_i64 }, vec![], false)),
+            &key,
+            "v"
+        ));
+        for (why, plan) in [
+            (
+                "multikey",
+                explained(scan(doc! { "v": 1, "_id": 1 }, vec!["v"], false)),
+            ),
+            (
+                "partial",
+                explained(scan(doc! { "v": 1, "_id": 1 }, vec![], true)),
+            ),
+            (
+                "another pattern",
+                explained(scan(doc! { "v": 1, "_id": -1 }, vec![], false)),
+            ),
+            (
+                "no scan",
+                doc! { "queryPlanner": { "winningPlan": { "stage": "COLLSCAN" } } },
+            ),
+            (
+                "sharded",
+                doc! { "queryPlanner": { "winningPlan": { "stage": "SHARD_MERGE",
+                "shards": [{ "winningPlan": scan(doc! { "v": 1, "_id": 1 }, vec![], false) }] } } },
+            ),
+        ] {
+            assert!(!explain_keeps_bounds(&plan, &key, "v"), "{why}");
+        }
+        let only_flag =
+            doc! { "stage": "IXSCAN", "keyPattern": { "v": 1, "_id": 1 }, "isMultiKey": true };
+        assert!(!explain_keeps_bounds(&explained(only_flag), &key, "v"));
     }
 }

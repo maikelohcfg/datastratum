@@ -250,7 +250,17 @@ With `{label: 1, _id: 1}` the descending order now reads backwards along the sam
 
 ### Deep sorted pages with index bounds
 
-Branch `claude/big-duck-mongo-deep`. When the array check finds an index of exactly the sort field and `_id`, both ascending or both descending, with the simple collation and no multikey path, a page with a boundary hints that index and starts its scan at the boundary with `min` or `max`. These are compared in the index's own key order: `min` is inclusive and `max` exclusive. The `$expr` keyset stays the filter, so the bounds only shorten the scan and never decide which documents a page holds. With any other index, or through `mongos` (where the check never accepts an index), the read is unchanged. A server that refuses the hint, because the index was dropped after the check, answers BadValue (2) on MongoDB 8.0.20. The page is then read again without bounds, and so is the rest of that order.
+Branch `claude/big-duck-mongo-deep`. When the array check finds an index of exactly the sort field and `_id`, both ascending or both descending, with the simple collation and no multikey path, a page with a boundary hints that index by its key pattern and starts its scan at the boundary with `min` or `max`. These are compared in the index's own key order: `min` is inclusive and `max` exclusive. The `$expr` keyset stays the filter, so the bounds only shorten the scan and never decide which documents a page holds. With any other index, or through `mongos` (where the check never accepts an index), the read is unchanged. Before each bounded page, the `queryPlanner` explain of that page's own find runs, one round trip that reads no documents. The bounds are kept only if it scans an index of that key pattern that is not partial and reports the field as not multikey, in a plan that is not sharded. Otherwise, or if the explain fails or times out, that page and the rest of the order read without bounds. A bounded find that the server still refuses is read again without bounds, on any error but Cancel (11601, 237) and the time limit (50). A page that includes its boundary and scans down the index reads without bounds when the boundary's `_id` is MaxKey on `{f: 1, _id: 1}`, or MinKey on `{f: -1, _id: -1}`, because the exclusive `max` would leave that document out.
+
+These rules come from reviewer A's first round on `b4198bc0`, and each was shown failing by a run before the change:
+- **An array written after the check.** Today's read put the array document first on the page and refused the order; the bounded read skipped the document's entries below the boundary and showed the page as complete. This happened in 8 of 48 cases, always with every element below the boundary.
+- **A boundary whose `_id` is MaxKey or MinKey.** MongoDB accepts both as `_id`. Refresh and Go to `_id` at that document left it out of its own page.
+- **The same index name with another index.** The hint went by name:
+  - an index `{v: 1, _id: -1}` under the old name was used with the old bounds, and pages skipped documents;
+  - one with a non-simple collation made every page fail with code 51174;
+  - one with a partial filter was used, and pages left out the documents outside the filter.
+
+  A hint by key pattern is refused with BadValue (2) for another key order, 51174 for the collation and BadValue (2) for a hidden index. With a partial filter, the server accepts the hint, by name or by key pattern; only the explain's `isPartial` shows it. With two indexes of the same pattern, such as one with a collation, a hint by pattern is refused with IndexNotFound (27).
 
 The scan runs up the index when the reading order and the index agree, and down it otherwise. The four cases, for a boundary with sort value `v` and `_id` `id`:
 
@@ -263,34 +273,38 @@ A missing sort value is null in the bound, as in the index.
 
 **Proofs** (`crates/mongodb/tests/keyset_bounds.rs`, MongoDB 8.0.20, macOS arm64, `--features test-hooks`). The same grid reads with and without bounds. Each order is walked with Next from First and with Previous from Last. Next, Previous, Refresh and Go to `_id` are read from every document as the boundary, Last once, all with pages of 7. The two reads must agree exactly, and the walks must agree with the server's own `sort` with the simple collation. Each case runs on `{v: 1, _id: 1}` and on `{v: -1, _id: -1}`, in both sort directions:
 
-- **Every BSON type:** 177 documents. The sort field holds null, missing, `undefined`, MinKey and MaxKey, NaN and infinities, -0.0 and 0.0, and equal Int32, Int64, Double and Decimal128 values, with ties among them. Among the numbers are 2^53 and 2^53+1, which a Double cannot tell apart. It also holds strings with a NUL or an accent, symbols, booleans, dates, ObjectIds, embedded documents, binary of two subtypes, regex, JavaScript with and without scope, and timestamps. The `_id`s are of several types. 708 boundary pages per direction and index, with no difference.
+- **Every BSON type:** 194 documents. The sort field holds null, missing, `undefined`, MinKey and MaxKey, NaN and infinities, -0.0 and 0.0, and equal Int32, Int64, Double and Decimal128 values, with ties among them. Among the numbers are 2^53 and 2^53+1, which a Double cannot tell apart. It also holds strings with a NUL or an accent, symbols, booleans, dates, ObjectIds, embedded documents, binary of two subtypes, regex, JavaScript with and without scope, and timestamps. After the review it also holds `{a: undefined}` next to `{a: null}`, `{a: [1]}` and `{a: [1, 2]}`, the Double 2^63 next to Int64 max, and the Decimal128 `0.1000000000000000055511151231257827` next to the Double 0.1. The `_id`s are of several types, and include MaxKey and MinKey. 776 boundary pages per direction and index, with no difference.
 - **Seeded random data:** 600 documents, half from that list and half small random numbers of three types and strings. 2,400 boundary pages per direction and index, with no difference.
+- **An array written after the first page:** 40 documents and one array document written after the first page, with its elements below, across or above the boundary. Next, Previous, Refresh and Go to `_id` were read in both sort directions on both index directions, 48 cases each starting from an index that is not multikey. Every bounded page refused or showed exactly what today's read did: 16 refused in both reads and 32 showed the same page. Every case then read without bounds.
+- **A replaced index:** after the check, the index under the bounding name was replaced by one with another key order, a non-simple collation or a partial filter, or it was hidden. Next, Previous, Refresh and Go to `_id` were read in both sort directions, and every page matched today's read.
 - **Explain**, 20,000 documents with ties of two. A page at the middle reads the hinted index from the boundary in both directions and on both indexes, for Next, Previous, Refresh and Go to `_id`. It examines 8–9 keys for 8 documents (the page and the one that shows there is more). The same Next without bounds examines 10,008–10,009.
 
 **Finding in main's read, fixed on the branch.** The keyset read the sort field through `$ifNull`, which turns a stored `undefined` into null. MongoDB's sort and its indexes order `undefined` below null instead. On main, a boundary on an `undefined` document therefore made Next return to the same document, and walks skipped or repeated documents. The keyset now reads only a missing field as null. The every-type proof failed on main's read and passes with the fix.
 
-`big_mongo_sort_deep` on the 10,000,000-document `numeric_key`, sorted by `label`, with `{label: 1, _id: 1}` (MongoDB 8.0.20, release build, same machine). Built with `test-hooks`, each order is also read without bounds on the same data. Three runs; the keys and documents examined are from the first run with an emptied profile, the times the range over all three.
+`big_mongo_sort_deep` on the 10,000,000-document `numeric_key`, sorted by `label`, with `{label: 1, _id: 1}` (MongoDB 8.0.20, release build, same machine). Built with `test-hooks`, each order is also read without bounds on the same data. The table is from after the review, with the recheck before each bounded page. Three runs at load averages of 12–16 from other sessions' builds. The keys and documents examined are from the first run, with an emptied profile; the times are the range over all three. For this run only `numeric_key` was generated, from a copy of `scripts/fixtures/big/mongodb.py` limited to that collection, with the same documents.
 
-| Step | Bounded | Keys and documents | Without bounds | Keys and documents |
+| Step | Bounded, with the recheck | Keys and documents | Without bounds | Keys and documents |
 |---|---:|---|---:|---|
-| Ascending: first page | 5–17 ms | 26 | 2–8 ms | 26 |
-| Ascending: Go to `_id` at 5,000,000 | 3–6 ms | 27, in 2 finds | 7.2–7.3 s | 5,000,027, in 2 finds |
-| Ascending: Next after it | 1–3 ms | 27 | 5.4–5.9 s | 5,000,051 |
-| Ascending: Previous before it | 1–3 ms | 26 | 5.8–6.5 s | 5,000,026 |
-| Ascending: Last | 1–4 ms | 26 | 1–2 ms | 26 |
-| Ascending: Previous from the end | 1–5 ms | 26 | 1–4 ms | 51 |
-| Descending: first page | 2–4 ms | 26 | 1–2 ms | 26 |
-| Descending: Go to `_id` at 5,000,000 | 1–3 ms | 27, in 2 finds | 5.4–6.9 s | 5,000,026, in 2 finds |
-| Descending: Next after it | 1–2 ms | 26 | 5.0–6.2 s | 5,000,050 |
-| Descending: Previous before it | 1–2 ms | 27 | 5.7–6.3 s | 5,000,027 |
-| Descending: Last | 1 ms | 26 | 1–3 ms | 26 |
-| Descending: Previous from the end | 1 ms | 27 | 1–4 ms | 51 |
+| Ascending: first page | 6–17 ms | 26 | 2–6 ms | 26 |
+| Ascending: Go to `_id` at 5,000,000 | 4–14 ms | 27, in 2 finds | 6.8–11.6 s | 5,000,027, in 2 finds |
+| Ascending: Next after it | 3–8 ms | 27 | 5.8–7.3 s | 5,000,051 |
+| Ascending: Previous before it | 3–6 ms | 26 | 6.8–8.4 s | 5,000,026 |
+| Ascending: Last | 2–3 ms | 26 | 2–4 ms | 26 |
+| Ascending: Previous from the end | 2–7 ms | 26 | 2–8 ms | 51 |
+| Descending: first page | 3–7 ms | 26 | 3–7 ms | 26 |
+| Descending: Go to `_id` at 5,000,000 | 4–8 ms | 27, in 2 finds | 5.6–9.1 s | 5,000,026, in 2 finds |
+| Descending: Next after it | 3–7 ms | 26 | 5.7–6.6 s | 5,000,050 |
+| Descending: Previous before it | 2–7 ms | 27 | 4.9–8.6 s | 5,000,027 |
+| Descending: Last | 1–5 ms | 26 | 2–5 ms | 26 |
+| Descending: Previous from the end | 2–9 ms | 27 | 1–6 ms | 51 |
+
+- **The recheck's cost.** The profile shows each recheck explain taking 0–1 ms on the server. In the first measurement, before the recheck existed, the same bounded steps took 1–6 ms, at load averages of 9–25. The extra round trip adds about 2–5 ms a page on this machine. Last and the first page have no boundary, so they get no recheck. The one explain on each first page is the array check, which ran before too.
 
 - **Not shown:**
   - MongoDB 7.0 or any other version: no 7.0 image is on this machine.
   - A sharded cluster: through `mongos` no index qualifies, so the read is unchanged, but that was not run.
-  - Time-series, clustered and capped collections.
-  - An array written into the sort field after the check. As before, that is caught only on a page boundary, and the bounded read was not compared with today's read there.
+  - Time-series, clustered and capped collections, and views. On a view `listIndexes` fails, so no index qualifies.
+  - An array written between the explain before a page and that page's own read. That window was not reproduced.
 
 ## DuckDB analytics on disk (stage 2)
 
