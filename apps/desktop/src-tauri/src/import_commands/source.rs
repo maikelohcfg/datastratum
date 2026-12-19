@@ -112,6 +112,10 @@ pub(super) fn review(
 /// Start reading the reviewed file for an append or a verification. The
 /// receiver gets each mapped row, then `End` only if the file still had the
 /// reviewed bytes and row count. Dropping it stops the reader.
+///
+/// Waiting for the header ends with `Ok(None)` once `stopped` completes, so a
+/// read that stalls, for example on a network share, can still be cancelled.
+/// A reader blocked in the file system then ends only when its read returns.
 pub(super) async fn rows(
     file: Arc<FileGrant>,
     format: ExportFormat,
@@ -119,7 +123,8 @@ pub(super) async fn rows(
     target: Target,
     mapping: Vec<Option<i16>>,
     expected: u32,
-) -> std::result::Result<(Plan, mpsc::Receiver<SourceRow>), Problem> {
+    stopped: impl std::future::Future<Output = ()>,
+) -> std::result::Result<Option<(Plan, mpsc::Receiver<SourceRow>)>, Problem> {
     let (planned, plan) = oneshot::channel();
     let (send, receive) = mpsc::channel(AHEAD);
     tokio::task::spawn_blocking(move || {
@@ -162,9 +167,12 @@ pub(super) async fn rows(
         }
         let _ = send.blocking_send(last);
     });
-    let plan = plan
-        .await
-        .map_err(|_| problem("The import source reader stopped."))?
-        .map_err(decode_problem)?;
-    Ok((plan, receive))
+    let plan = tokio::select! {
+        biased;
+        plan = plan => plan
+            .map_err(|_| problem("The import source reader stopped."))?
+            .map_err(decode_problem)?,
+        () = stopped => return Ok(None),
+    };
+    Ok(Some((plan, receive)))
 }

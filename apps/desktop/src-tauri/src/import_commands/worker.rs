@@ -7,17 +7,22 @@ use store::Lease;
 
 type Checked<T> = std::result::Result<T, Problem>;
 
+/// The connection, target, plan and row reader of a job, or `None` when
+/// `stopped` completed while the reader waited for the file's header.
 async fn prepare(
     service: &Imports,
     source: &TableExportSource,
     file: Arc<FileGrant>,
     record: &Record,
-) -> Checked<(
-    LiveDatabase,
-    Target,
-    Plan,
-    tokio::sync::mpsc::Receiver<SourceRow>,
-)> {
+    stopped: impl std::future::Future<Output = ()>,
+) -> Checked<
+    Option<(
+        LiveDatabase,
+        Target,
+        Plan,
+        tokio::sync::mpsc::Receiver<SourceRow>,
+    )>,
+> {
     if file.fingerprint() != record.file {
         return Err(problem(
             "Choose the original reviewed file with the same identity and contents.",
@@ -32,16 +37,30 @@ async fn prepare(
             "The reviewed PostgreSQL table, role or endpoint changed.",
         ));
     }
-    let (plan, rows) = source::rows(
+    let Some((plan, rows)) = source::rows(
         file,
         record.job.format,
         service.directory.clone(),
         target.clone(),
         record.mapping.clone(),
         record.job.rows,
+        stopped,
     )
-    .await?;
-    Ok((live, target, plan, rows))
+    .await?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((live, target, plan, rows)))
+}
+
+/// Completes once a queued job is cancelled, or its state cannot be read.
+async fn cancelled_while_queued(ledger: &Ledger, id: Uuid) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if !matches!(ledger.call(move |s| s.queued(id)).await, Ok(true)) {
+            return;
+        }
+    }
 }
 
 struct Guard<'a> {
@@ -101,11 +120,35 @@ async fn execute(
     file: Arc<FileGrant>,
     record: &Record,
 ) -> Checked<(ImportPhase, Option<Problem>)> {
-    let (mut live, target, plan, rows) = prepare(service, source, file.clone(), record).await?;
+    let ledger = service.ledger().map_err(|e| problem(&e))?;
+    let Some((mut live, target, plan, rows)) = prepare(
+        service,
+        source,
+        file.clone(),
+        record,
+        cancelled_while_queued(ledger, id),
+    )
+    .await?
+    else {
+        let scope = record.scope.clone();
+        let cancelled = ledger
+            .call(move |s| Ok(s.record(&scope, id)?.job.phase == ImportPhase::Cancelling))
+            .await
+            .unwrap_or(false);
+        return Ok(if cancelled {
+            (ImportPhase::Cancelled, None)
+        } else {
+            (
+                ImportPhase::Rejected,
+                Some(problem(
+                    "The import state could not be read while the file was opening. No rows were sent.",
+                )),
+            )
+        });
+    };
     let original = Original::capture(&mut live.session)
         .await
         .map_err(decode_problem)?;
-    let ledger = service.ledger().map_err(|e| problem(&e))?;
     if !ledger
         .call(move |s| s.preparing(id, original))
         .await
@@ -225,7 +268,11 @@ pub(super) async fn verify(
                 "The reviewed source is unavailable. Choose the original file again.",
             ));
         }
-        let (mut live, target, plan, rows) = prepare(service, &source, file, &record).await?;
+        // A verification is not cancelled; it waits for the header like any read.
+        let (mut live, target, plan, rows) =
+            prepare(service, &source, file, &record, std::future::pending())
+                .await?
+                .ok_or_else(|| problem("The import source reader stopped."))?;
         let v = driver::verify_rows(&mut live.session, &target, &plan, original, rows)
             .await
             .map_err(decode_problem)?;

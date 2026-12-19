@@ -4,11 +4,14 @@
 use datastratum_core::{ExportFormat, Value};
 use datastratum_import::decode;
 use datastratum_postgres::Session;
+use datastratum_postgres::TransactionStatus;
 use datastratum_postgres::table::{
     Table, TableError,
-    import::{self, Original, Outcome, Phase, RowState, Target},
+    import::{self, Original, Outcome, Phase, RowState, SourceRow, Target},
 };
 use std::future::ready;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 #[path = "support/commit_reply.rs"]
 mod commit_reply;
@@ -293,4 +296,121 @@ async fn column_insert_grant_locks_target_before_writing_only_the_mapped_key() {
         );
     })
     .await;
+}
+
+/// A source that stops delivering rows, as a stalled network share would,
+/// still observes Cancel, and the transaction rolls back.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn a_source_that_stops_delivering_rows_can_be_cancelled() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        let mut job = session().await;
+        let q = format!("{schema}.stalled");
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "stalled").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let prepared = target
+            .prepare(&decode(ExportFormat::Csv, b"id\n1\n2").unwrap(), &[Some(1)])
+            .unwrap();
+        let (send, receive) = tokio::sync::mpsc::channel(4);
+        send.send(SourceRow::Row(vec![Some("1".into())]))
+            .await
+            .unwrap();
+        // The sender stays open and sends nothing more.
+        let started = Instant::now();
+        let outcome = import::append_rows(&mut job, &target, &prepared.plan, receive, |_| {
+            ready(started.elapsed() < Duration::from_millis(500))
+        })
+        .await;
+        assert!(matches!(outcome, Outcome::RolledBack(_)), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        drop(send);
+        assert_eq!(job.transaction_status(), TransactionStatus::Idle);
+        assert!(
+            rows(&mut tab, &format!("SELECT id FROM {q}"))
+                .await
+                .is_empty()
+        );
+    })
+    .await
+}
+
+/// A Cancel while PostgreSQL runs the end of a COPY, here a foreign-key check
+/// that waits for a lock on the parent row, reaches the server: the COPY ends
+/// at once instead of at its lock timeout, and the append rolls back.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn cancel_during_the_end_of_copy_reaches_the_server() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        let mut job = session().await;
+        let mut blocker = session().await;
+        let parent = format!("{schema}.parent");
+        let child = format!("{schema}.child");
+        rows(&mut tab, &format!("CREATE TABLE {parent} (id bigint PRIMARY KEY)")).await;
+        rows(&mut tab, &format!("INSERT INTO {parent} VALUES (1)")).await;
+        rows(
+            &mut tab,
+            &format!(
+                "CREATE TABLE {child} (id bigint PRIMARY KEY, parent bigint NOT NULL REFERENCES {parent})"
+            ),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "child").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let prepared = target
+            .prepare(
+                &decode(ExportFormat::Csv, b"id,parent\n1,1\n2,1").unwrap(),
+                &[Some(1), Some(2)],
+            )
+            .unwrap();
+        // The foreign-key check takes FOR KEY SHARE on the parent row, which
+        // waits behind FOR UPDATE until the job's 3 s lock timeout.
+        rows(&mut blocker, "BEGIN").await;
+        rows(&mut blocker, &format!("SELECT id FROM {parent} WHERE id = 1 FOR UPDATE")).await;
+        let waiting = Arc::new(Mutex::new(None::<Instant>));
+        let seen = waiting.clone();
+        // Only this test's COPY names its schema; other tests run in parallel.
+        let copy = format!("COPY %{schema}%");
+        let waits = format!(
+            "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '{copy}'"
+        );
+        let active = format!(
+            "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE state = 'active' AND query LIKE '{copy}'"
+        );
+        let watcher = tokio::spawn(async move {
+            let mut watch = session().await;
+            loop {
+                let found = rows(&mut watch, &waits).await;
+                if !found.is_empty() {
+                    *seen.lock().unwrap() = Some(Instant::now());
+                    return watch;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let started = Instant::now();
+        let flag = waiting.clone();
+        let outcome = import::append(&mut job, &target, &prepared, |_| {
+            ready(flag.lock().unwrap().is_none() && started.elapsed() < Duration::from_secs(10))
+        })
+        .await;
+        let ended = Instant::now();
+        let mut watch = watcher.await.unwrap();
+        let cancelled_at = waiting.lock().unwrap().expect("the COPY waited for the lock");
+        assert!(matches!(outcome, Outcome::RolledBack(_)), "{outcome:?}");
+        // Without a server cancel the COPY would wait for its 3 s lock timeout
+        // before the queued ROLLBACK could run.
+        let after = ended - cancelled_at;
+        assert!(after < Duration::from_millis(1500), "{after:?}");
+        assert!(rows(&mut watch, &active).await.is_empty());
+        rows(&mut blocker, "ROLLBACK").await;
+        assert!(rows(&mut tab, &format!("SELECT id FROM {child}")).await.is_empty());
+    })
+    .await
 }

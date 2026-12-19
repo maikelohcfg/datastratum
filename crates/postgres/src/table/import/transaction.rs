@@ -4,7 +4,7 @@ use crate::table::{
     changes::{ActiveBatch, ApplyOutcome, MutationError, MutationErrorKind},
     command,
 };
-use crate::{Session, TransactionStatus};
+use crate::{BackendCancel, Session, TransactionStatus};
 use bytes::{BufMut, BytesMut};
 use datastratum_core::Value;
 use datastratum_import::{Problem, Result};
@@ -21,6 +21,9 @@ pub enum SourceRow {
     End,
     Failed(Problem),
 }
+
+/// How long a cancelled COPY may take to answer before the rollback is sent.
+const CANCEL_ANSWER: Duration = Duration::from_secs(5);
 
 /// Bytes of COPY data sent to PostgreSQL at a time.
 const COPY_CHUNK: usize = 256 * 1024;
@@ -239,6 +242,39 @@ fn copy_failure(s: &Session, error: tokio_postgres::Error) -> Problem {
     }
 }
 
+/// How often a wait inside the load asks the guard whether to go on.
+const GUARD_TICK: Duration = Duration::from_millis(120);
+
+/// Wait for `work`, asking the guard every [`GUARD_TICK`] whether to go on.
+/// `None` means the guard refused: the person cancelled or authorization changed.
+async fn guarded<T, F, Fut>(work: impl Future<Output = T>, guard: &mut F, done: usize) -> Option<T>
+where
+    F: FnMut(Phase) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut work => return Some(value),
+            _ = tokio::time::sleep(GUARD_TICK) => {
+                if !guard(Phase::Inserting { done }).await {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Ask PostgreSQL to cancel the COPY it is working on, so that it stops before
+/// the ROLLBACK queued behind it. Used only while PostgreSQL is busy with this
+/// COPY: while it waits for more data, dropping the sink ends the COPY.
+async fn cancel_copy(cancel: Option<&BackendCancel>) {
+    if let Some(cancel) = cancel {
+        let _ = cancel.request().await;
+    }
+}
+
 async fn load<F, Fut>(
     s: &mut Session,
     target: &Target,
@@ -291,6 +327,7 @@ where
     command(s, "SET LOCAL statement_timeout TO 0")
         .await
         .map_err(table_problem)?;
+    let cancel = s.backend_cancel();
     let client = s
         .client
         .as_ref()
@@ -308,11 +345,15 @@ where
     let mut count = 0usize;
     let width = plan.attnums.len();
     loop {
-        let row = match rows.recv().await {
-            Some(SourceRow::Row(row)) => row,
-            Some(SourceRow::End) => break,
-            Some(SourceRow::Failed(problem)) => return Err(problem),
-            None => return Err(Problem::new("The import source reader stopped.")),
+        // A source read can stall, for example on a network share, so the wait
+        // for the next row still observes Cancel. PostgreSQL waits for data then,
+        // and dropping the sink ends the COPY.
+        let row = match guarded(rows.recv(), guard, count).await {
+            None => return Err(rejected()),
+            Some(Some(SourceRow::Row(row))) => row,
+            Some(Some(SourceRow::End)) => break,
+            Some(Some(SourceRow::Failed(problem))) => return Err(problem),
+            Some(None) => return Err(Problem::new("The import source reader stopped.")),
         };
         // Dropping the sink unfinished makes PostgreSQL fail the COPY.
         if !guard(Phase::Inserting { done: count }).await {
@@ -336,7 +377,14 @@ where
         count += 1;
         if chunk.len() >= COPY_CHUNK {
             let data = chunk.split().freeze();
-            sink.send(data).await.map_err(|e| copy_failure(s, e))?;
+            // A send waits while PostgreSQL is still storing earlier rows.
+            match guarded(sink.send(data), guard, count).await {
+                Some(sent) => sent.map_err(|e| copy_failure(s, e))?,
+                None => {
+                    cancel_copy(cancel.as_ref()).await;
+                    return Err(rejected());
+                }
+            }
         }
     }
     if count == 0 {
@@ -345,22 +393,27 @@ where
         ));
     }
     if !chunk.is_empty() {
-        sink.send(chunk.split().freeze())
-            .await
-            .map_err(|e| copy_failure(s, e))?;
+        match guarded(sink.send(chunk.split().freeze()), guard, count).await {
+            Some(sent) => sent.map_err(|e| copy_failure(s, e))?,
+            None => {
+                cancel_copy(cancel.as_ref()).await;
+                return Err(rejected());
+            }
+        }
     }
     let finish = sink.as_mut().finish();
     tokio::pin!(finish);
-    // PostgreSQL checks unique keys and constraints as the rows arrive; the last
-    // rows can still take a while. Cancel stays available until it answers.
-    let copied = loop {
-        tokio::select! {
-            result = &mut finish => break result.map_err(|e| copy_failure(s, e))?,
-            _ = tokio::time::sleep(Duration::from_millis(120)) => {
-                if !guard(Phase::Inserting { done: count }).await {
-                    return Err(rejected());
-                }
-            }
+    // After the end of data PostgreSQL still checks the last rows and runs the
+    // statement's end work, such as foreign-key checks, which can take long.
+    // Cancel stays available until it answers. A Cancel then asks the server to
+    // stop that work and waits briefly for its answer, so the ROLLBACK that
+    // follows is not queued behind it.
+    let copied = match guarded(&mut finish, guard, count).await {
+        Some(result) => result.map_err(|e| copy_failure(s, e))?,
+        None => {
+            cancel_copy(cancel.as_ref()).await;
+            let _ = tokio::time::timeout(CANCEL_ANSWER, &mut finish).await;
+            return Err(rejected());
         }
     };
     if copied != count as u64 {
@@ -577,3 +630,4 @@ async fn compare(
     }
     Ok(outcome)
 }
+
