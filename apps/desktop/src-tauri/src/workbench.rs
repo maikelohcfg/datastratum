@@ -741,15 +741,17 @@ impl Workbench {
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
         let mut editors = self.handles.take_adopted();
         editors.extend(self.page_editors.take());
-        let released: Vec<Uuid> = editors.iter().map(|(id, _)| *id).collect();
-        let closing = page_editors::release(editors, exporting);
-        let state = self.state.downgrade();
-        async move {
-            closing.await;
-            if let Some(state) = state.upgrade() {
-                forget_editors(&mut *state.lock().await, &released);
-            }
-        }
+        let state = Arc::new(self.state.downgrade());
+        // Each closed editor leaves its source as its own close ends.
+        let closed = Arc::new(move |id: Uuid| -> page_editors::Closing {
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                if let Some(state) = state.upgrade() {
+                    forget_editors(&mut *state.lock().await, &[id]);
+                }
+            })
+        });
+        page_editors::release(editors, exporting, closed)
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {
