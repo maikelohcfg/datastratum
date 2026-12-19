@@ -22,6 +22,8 @@ use tauri::{
 
 type Window = WebviewWindow<MockRuntime>;
 
+const OTHER_WINDOW: &str = "workbench-reload-other";
+
 fn sql(session: &mut Session, query: &str) -> Vec<Row> {
     tauri::async_runtime::block_on(async {
         let mut rows = Vec::new();
@@ -68,14 +70,23 @@ fn connected(admin: &mut Session, pid: &str) -> bool {
     )) == "1"
 }
 
-/// Wait up to 20 s for one backend to wait on the lock, and return its pid.
-fn blocked(admin: &mut Session, lock: u32) -> String {
+fn waiters(admin: &mut Session, lock: u32) -> Vec<String> {
+    let pids = waiting(admin, lock);
+    pids.split(',')
+        .filter(|pid| !pid.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Wait up to 20 s for one more backend than `known` to wait on the lock; return its pid.
+fn blocked(admin: &mut Session, lock: u32, known: &[&str]) -> String {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let pids = waiting(admin, lock);
-        if !pids.is_empty() {
-            assert!(!pids.contains(','), "one read waits, not {pids}");
-            return pids;
+        let pids = waiters(admin, lock);
+        if pids.len() > known.len() {
+            assert_eq!(pids.len(), known.len() + 1, "{pids:?}");
+            let new = pids.iter().find(|pid| !known.contains(&pid.as_str()));
+            return new.expect("the known readers still wait").clone();
         }
         assert!(Instant::now() < deadline, "the read never reached the lock");
         thread::sleep(Duration::from_millis(100));
@@ -84,23 +95,23 @@ fn blocked(admin: &mut Session, lock: u32) -> String {
 
 /// Send one `table_page` call on its own thread, as the WebView's pending invoke.
 fn in_flight(
-    main: &Window,
+    window: &Window,
     key: &str,
     args: Value,
 ) -> mpsc::Receiver<(Result<Value, Value>, Duration)> {
     let (sender, receiver) = mpsc::channel();
-    let (main, key) = (main.clone(), key.to_owned());
+    let (window, key) = (window.clone(), key.to_owned());
     thread::spawn(move || {
         let start = Instant::now();
-        let result = call(&main, Some(&key), "table_page", args);
+        let result = call(&window, Some(&key), "table_page", args);
         let _ = sender.send((result, start.elapsed()));
     });
     receiver
 }
 
-fn open_tab(main: &Window, key: &str, session: &str, schema: &str) -> String {
+fn open_tab(window: &Window, key: &str, session: &str, schema: &str) -> String {
     let info = call(
-        main,
+        window,
         Some(key),
         "table_open",
         json!({"sessionId": session, "requestId": Uuid::new_v4().to_string(),
@@ -177,6 +188,31 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     let key = app.state::<Workspaces>().keys()[0].to_string();
     let context = call(&main, Some(&key), "workbench_context", json!({})).unwrap();
     let session = context["target"]["sessionId"].as_str().unwrap().to_owned();
+    // A second window with its own PostgreSQL connection, as a new workbench window has.
+    let registry = app.state::<Workspaces>();
+    registry
+        .owners
+        .lock()
+        .unwrap()
+        .insert(OTHER_WINDOW.to_owned());
+    let workspace = Arc::new(Workspace::new(
+        Workbench::with_shared(
+            Some((
+                ConnectionMode::LoopbackFixture,
+                private.path().join("other"),
+            )),
+            &registry.shared,
+        ),
+        MongoBrowser::new(None),
+        OTHER_WINDOW,
+    ));
+    registry.entries.lock().unwrap().push(workspace.clone());
+    let other = WebviewWindowBuilder::new(&app, OTHER_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let other_key = workspace.key().to_string();
+    let context = call(&other, Some(&other_key), "workbench_context", json!({})).unwrap();
+    let other_session = context["target"]["sessionId"].as_str().unwrap().to_owned();
     let query = serde_json::to_value(TableQuery {
         limit: 100,
         ..TableQuery::default()
@@ -193,7 +229,16 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         json!({"sessionId": session, "tabId": tab, "requestId": Uuid::new_v4().to_string(),
             "query": query, "count": true}),
     );
-    let pid = blocked(admin, lock);
+    let pid = blocked(admin, lock, &[]);
+    // The other window reads behind the same lock. Its page is not replaced.
+    let other_tab = open_tab(&other, &other_key, &other_session, schema);
+    let other_count = in_flight(
+        &other,
+        &other_key,
+        json!({"sessionId": other_session, "tabId": other_tab,
+            "requestId": Uuid::new_v4().to_string(), "query": query, "count": true}),
+    );
+    let other_pid = blocked(admin, lock, &[&pid]);
     let listed = call(&main, None, "workspaces_list", json!({})).unwrap();
     assert_eq!(listed["keys"], json!([key]));
     assert_eq!(
@@ -203,7 +248,9 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     // Past the 25 s a count had before reads became cancellable.
     thread::sleep(Duration::from_secs(30));
     assert!(count.try_recv().is_err(), "the count is still in flight");
-    assert_eq!(waiting(admin, lock), pid);
+    let mut both = vec![pid.clone(), other_pid.clone()];
+    both.sort_by_key(|pid| pid.parse::<u32>().unwrap());
+    assert_eq!(waiters(admin, lock), both);
     println!("after reload, before page_loaded: count still waits at 30 s (pid {pid})");
 
     // The page-load handler closes the old page's Data tabs.
@@ -220,12 +267,19 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         "the count was not stopped: {result:?}"
     );
     assert!(ended < Duration::from_secs(10), "{ended:?}");
-    assert_eq!(waiting(admin, lock), "", "the statement left the server");
+    assert_eq!(
+        waiters(admin, lock),
+        std::slice::from_ref(&other_pid),
+        "the statement left the server; the other window's count still waits"
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while connected(admin, &pid) {
         assert!(Instant::now() < deadline, "the tab session was not closed");
         thread::sleep(Duration::from_millis(100));
     }
+    // The other window's tab stays open: its count still runs and still waits there.
+    // (`table_available` would wait for the running count, so it is not asked.)
+    assert!(other_count.try_recv().is_err(), "the other count runs on");
     let available = call(
         &main,
         Some(&key),
@@ -240,7 +294,8 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     );
     println!("page_loaded: count ended after {ended:?} with {result:?}");
 
-    // A page read behind the lock, then the window is destroyed.
+    // A tab the new page opens after the page load is untouched: its read reaches the
+    // lock and waits there until the window is destroyed.
     let tab = open_tab(&main, &key, &session, schema);
     let page = in_flight(
         &main,
@@ -248,14 +303,18 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         json!({"sessionId": session, "tabId": tab, "requestId": Uuid::new_v4().to_string(),
             "query": query, "remaining": 100}),
     );
-    let pid = blocked(admin, lock);
+    let pid = blocked(admin, lock, &[&other_pid]);
     let destroyed = Instant::now();
     crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
     let (result, _) = page.recv_timeout(Duration::from_secs(15)).unwrap();
     let ended = destroyed.elapsed();
     assert!(result.is_err(), "the read ended without a page: {result:?}");
     assert!(ended < Duration::from_secs(10), "{ended:?}");
-    assert_eq!(waiting(admin, lock), "", "the statement left the server");
+    assert_eq!(
+        waiters(admin, lock),
+        std::slice::from_ref(&other_pid),
+        "the statement left the server; the other window's count still waits"
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     while connected(admin, &pid) {
         assert!(Instant::now() < deadline, "the tab session was not closed");
@@ -265,4 +324,18 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         "destroyed: page read ended after {ended:?} with {}",
         result.unwrap_err()
     );
+
+    // The other window's count ran on through both; its own window ends it.
+    assert!(other_count.try_recv().is_err(), "the other count runs on");
+    crate::workbench_windows::destroyed(app.handle(), OTHER_WINDOW);
+    let (result, _) = other_count.recv_timeout(Duration::from_secs(15)).unwrap();
+    assert!(
+        result
+            .as_ref()
+            .is_ok_and(|page| page.get("rowCount").is_none())
+            || result.is_err(),
+        "the other count was not stopped: {result:?}"
+    );
+    assert_eq!(waiting(admin, lock), "", "nothing waits on the server");
+    println!("the other window's count waited through both and ended with its window");
 }

@@ -14,7 +14,7 @@ use datastratum_postgres::backup as pg;
 use routes::{BoundSource, destinations, open_connection, profile};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -53,6 +53,10 @@ pub(crate) struct Backups {
     store: Result<Arc<store::Store>>,
     instance: Uuid,
     running: Arc<Mutex<HashMap<Uuid, Arc<AtomicBool>>>>,
+    /// Restores that recorded `commit_possible` and may send COMMIT. An exit never stops
+    /// them, so that record and its recovery at the next start stay as they are. The
+    /// record is written under this lock, and an exit takes it before it stops a job.
+    committing: Arc<Mutex<HashSet<Uuid>>>,
     /// The latest progress of each running utility, shown instead of its start message.
     progress: Arc<Mutex<HashMap<Uuid, String>>>,
     workers: Arc<tokio::sync::Semaphore>,
@@ -105,9 +109,39 @@ impl Backups {
             store: store::Store::open(dir).map(Arc::new),
             instance: Uuid::new_v4(),
             running: Default::default(),
+            committing: Default::default(),
             progress: Default::default(),
             workers: Arc::new(tokio::sync::Semaphore::new(2)),
             inspections: Arc::new(tokio::sync::Semaphore::new(3)),
+        }
+    }
+    /// At exit, stop every running backup, and every restore that has not recorded that
+    /// COMMIT may be sent, as **Stop** does: cancel on the server, then end the utility.
+    /// The stops are set before this returns; the future resolves once those jobs have
+    /// ended and recorded their outcome. The caller bounds the wait.
+    pub(crate) fn stop_for_exit(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let stopped: Vec<Uuid> = match self.committing.lock() {
+            Ok(committing) => match self.running.lock() {
+                Ok(running) => running
+                    .iter()
+                    .filter(|(id, _)| !committing.contains(id))
+                    .map(|(id, stop)| {
+                        stop.store(true, Ordering::Release);
+                        *id
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        };
+        let running = self.running.clone();
+        async move {
+            while running
+                .lock()
+                .is_ok_and(|running| stopped.iter().any(|id| running.contains_key(id)))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
     fn ledger(&self) -> Result<&store::Store> {

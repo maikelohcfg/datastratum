@@ -20,8 +20,13 @@ function backupBridge() {
   function store(s) {records[s.id]=structuredClone(s);sessionStorage.setItem("bk-receipts",JSON.stringify(records));return structuredClone(s);}
   const holding = (s,phase) => s.operation==="restore" && ["restoring","restored","failed","unknown","writer_active","unavailable"].includes(phase);
   function update(id,phase,data={}) {return store({...records[id],phase,stage:phase,message:"Native fixture · "+phase,holdsTarget:holding(records[id],phase),...data});}
-  window.__TAURI_INTERNALS__ = {async invoke(cmd,args={}) {
+  // The window's close question listens for its event and reports unfinished work.
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener() {}};
+  let callbackId = 0;
+  window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}}, transformCallback() {return ++callbackId;}, async invoke(cmd,args={}) {
     state.calls.push({cmd,args});
+    if (cmd==="plugin:event|listen") return args.handler;
+    if (["plugin:event|unlisten","workbench_window_changes"].includes(cmd)) return;
     if (cmd==="workbench_context") return {state:"connected",target:wp};
     if (["profiles_list","export_list"].includes(cmd)) return [];
     if (cmd==="shell_ready") return;
@@ -85,6 +90,8 @@ export async function verifyPostgresBackup(browser, origin, watch) {
   const select=page.getByLabel("Saved target database");
   const set=(k,v)=>page.evaluate(([k,v])=>{window.backupFixture[k]=v;},[k,v]);
   const calls=name=>page.evaluate(name=>window.backupFixture.calls.filter(x=>x.cmd===name).length,name);
+  // The window's unfinished-work mark, as the native close and quit questions see it.
+  const unfinished=pending=>page.waitForFunction(pending=>window.backupFixture.calls.filter(x=>x.cmd==="workbench_window_changes").at(-1)?.args.pending===pending,pending);
   async function enter(database="orders_dev") {await button(database).click();await button("Back up database…").click();await panel.waitFor();}
   async function choose(id) {await select.selectOption(id);await button("Check target").click();}
   async function submit() {
@@ -103,7 +110,9 @@ export async function verifyPostgresBackup(browser, origin, watch) {
     assert(await button("Create archive").isDisabled());await set("unavailable",false);await button("Check utilities again").click();
     await set("cancel",true);await button("Choose file…").click();await panel.getByText("No file chosen").waitFor();
     await set("cancel",false);await button("Choose file…").click();await button("Create archive").click();await heading("Backup progress").waitFor();
+    await unfinished(true);
     await button("Stop backup").click();await heading("Backup incomplete").first().waitFor();
+    await unfinished(false);
     await panel.getByText("Redacted activity log").click();await panel.getByText("PostgreSQL utility exit · 1").waitFor();await button("Prepare new backup").click();
     await button("Choose file…").click();await button("Create archive").click();await heading("Archive created").waitFor();
     await button("Restore to another database…").click();await choose("development");await panel.getByText("This is the backup source",{exact:true}).waitFor();

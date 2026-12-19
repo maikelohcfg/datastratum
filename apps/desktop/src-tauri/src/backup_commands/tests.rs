@@ -499,3 +499,69 @@ fn edited_target_profile_releases_a_held_restore_only_after_a_fresh_observation(
     );
     overlapping().unwrap();
 }
+
+/// This process's `pg_dump` child, once it has started.
+fn dump_child() -> Option<u32> {
+    let out = std::process::Command::new("pgrep")
+        .args(["-P", &std::process::id().to_string(), "-x", "pg_dump"])
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout)
+        .ok()?
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+/// Whether a process runs: a zombie waiting to be reaped has ended.
+fn running(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let stat = stat.trim();
+            !stat.is_empty() && !stat.starts_with('Z')
+        })
+}
+
+#[test]
+#[ignore = "Run apps/desktop/src-tauri/tests/postgres_backup_exit.py"]
+fn live_exit_stops_a_dump_held_behind_a_lock() {
+    let root = PathBuf::from(env::var("DS_BACKUP_TEST_DIR").unwrap());
+    let app = Desktop::new(&root.join("app"));
+    let source = app.profile("orders_dev", "ds_backup", None);
+    let session = app.connect(source);
+    let entry = app.call("backup_open", json!({"sessionId":session}));
+    assert!(entry["utilities"].is_object(), "{entry}");
+    let choice = app.choose(&session, root.join("held.dump"));
+    assert_eq!(choice.phase, Phase::Selected);
+    app.call("backup_start", json!({"id":choice.id}));
+    // The harness's pg_dump gate marks its start, after the backup snapshot has taken
+    // its share locks, and waits before it runs the real pg_dump.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !root.join("dump-started").exists() {
+        assert!(Instant::now() < until, "pg_dump never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The fixture queues an ACCESS EXCLUSIVE lock behind the snapshot's share lock and
+    // opens the gate. pg_dump's own lock request then waits behind it and writes nothing.
+    barrier(&root, "queue-lock");
+    barrier(&root, "dump-waiting");
+    let pid = dump_child().expect("pg_dump runs as this process's child");
+    assert!(running(pid));
+    let started = Instant::now();
+    crate::workbench_windows::exiting(app.app.handle());
+    let exited = started.elapsed();
+    // The app would end here. Nothing of the backup may outlive it.
+    assert!(!running(pid), "pg_dump {pid} outlived the exit");
+    assert!(exited < Duration::from_millis(2500), "{exited:?}");
+    let status = app.call("backup_status", json!({"id":choice.id}));
+    assert_eq!(status["phase"], "incomplete", "{status}");
+    println!(
+        "exit returned after {exited:?}; pg_dump {pid} ended; receipt {}: {}",
+        status["stage"], status["message"]
+    );
+    barrier(&root, "exited");
+}

@@ -79,6 +79,11 @@ pub(super) async fn launch(
         let (_lease, _permit, _global) = (lease, permit, global);
         let original_id = r.status.id.clone();
         let on_commit = || {
+            // Held while the record is written, so an exit either stops this restore
+            // before the record or leaves it to commit.
+            let Ok(mut committing) = app.committing.lock() else {
+                return false;
+            };
             if stop.load(Ordering::Acquire) {
                 return false;
             }
@@ -102,6 +107,9 @@ pub(super) async fn launch(
                 app.ledger()?.save(&mut intent)
             };
             let persisted = persist().is_ok();
+            if persisted {
+                committing.insert(id);
+            }
             // The commit stage replaces the progress of the applied statements.
             if let Ok(mut progress) = app.progress.lock() {
                 progress.remove(&id);
@@ -126,6 +134,9 @@ pub(super) async fn launch(
         let _ = app.ledger().and_then(|s| s.save(&mut r));
         if let Ok(mut running) = app.running.lock() {
             running.remove(&id);
+        }
+        if let Ok(mut committing) = app.committing.lock() {
+            committing.remove(&id);
         }
         if let Ok(mut progress) = app.progress.lock() {
             progress.remove(&id);

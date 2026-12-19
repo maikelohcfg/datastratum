@@ -331,6 +331,14 @@ impl TableHandles {
         result
     }
 
+    /// Tell every Data tab's running request to stop, as closing it does, without closing
+    /// the tab or waiting. Takes no async lock.
+    pub(super) fn stop_all(&self) {
+        for entry in self.registry().tabs.values() {
+            entry.tab.service.request_close();
+        }
+    }
+
     /// Close every Data tab (of one catalog session, or all). The tabs are marked closing
     /// and their running requests are told to stop before this returns, without a runtime;
     /// the returned future waits for each tab to finish closing.
