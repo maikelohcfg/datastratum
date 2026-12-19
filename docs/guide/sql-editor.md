@@ -29,6 +29,14 @@ Choose a numbered statement under **Results** to inspect its typed rows and page
 
 The editor accepts PostgreSQL 15 to 18 sessions that use UTF-8 and standard-conforming strings. The draft limit is 512 KiB and the batch limit is 128 statements. Use a compatible client such as psql for psql commands and inline COPY data. SQL tabs start in memory. A saved profile can keep individual drafts on this device.
 
+### Time limit and long results
+
+Next to **Cancel**, **Time limit** sets how long each statement may run on this connection: **No limit**, 30 seconds, 2 minutes, 10 minutes or 1 hour. There is no limit unless you choose one. A connection marked **Production** starts at 2 minutes. The choice applies to every SQL tab on that connection in PostgreSQL, MySQL, MariaDB, SQL Server, SQLite and DuckDB. While a statement runs, the toolbar shows its elapsed time next to the limit, and **Cancel** stops it at any point. On SQL Server, a statement that sends nothing back for five minutes is still stopped with an error.
+
+The editor keeps up to its display limit of each result: about 2 million rows, less for wide rows. When a plain query reaches that limit, DataStratum asks the server to stop it instead of reading and discarding the rest. The result shows the rows it kept, the message *DataStratum stopped this statement on the server when its result reached the display limit*, and **Run again and export all rows…**. Only a single SELECT, WITH, TABLE, VALUES or SHOW statement with no writing keyword is stopped this way. On PostgreSQL the editor must also have no open transaction, because stopping a statement inside one would abort it. Other statements, including INSERT … RETURNING and SELECT … FOR UPDATE, are still read to their end. If a query that calls a function with side effects is stopped, the server undoes its work as for any cancelled statement.
+
+**Run again and export all rows…** has no time limit. It stops, and asks the database to cancel the statement, if no new rows arrive for five minutes after the first one.
+
 ### Export SQL results
 
 Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server. Choose up to 1,000 rows per page and enter a page number to jump through a large result. Wide rows can reduce the number shown per page. DataStratum keeps captured rows in bounded native storage and spills larger captures to private temporary files.

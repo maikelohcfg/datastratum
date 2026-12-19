@@ -27,9 +27,12 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 ## Query editors and results
 
 - PostgreSQL editor: 512 KiB of SQL and 128 statements per run. Estimated plans with more than 256 nodes or 32 levels are refused.
-- MySQL and MariaDB editor: 1 MiB per statement, 256 columns and 16 result sets per run, a two-minute bound per run.
-- SQLite editor: 512 KiB of SQL and 128 statements, 10,000 rows and 256 columns per statement, 64 KiB per displayed value.
-- DuckDB editor: 128 KiB of SQL and 10,000 rows per result.
+- MySQL and MariaDB editor: 1 MiB per statement, 256 columns and 16 result sets per run.
+- SQLite editor: 512 KiB of SQL and 128 statements, 256 columns per statement, 64 KiB per displayed value.
+- DuckDB editor: 128 KiB of SQL per run.
+- SQL editors keep up to about 2 million rows of each result (PostgreSQL: 128 MiB per result, 512 MiB in total; MySQL and MariaDB: 128 MiB per run; SQLite, DuckDB and SQL Server: 256 MiB per result). A plain query that reaches this limit is stopped on the server; other statements are read to their end. Statements have no time limit unless you set one, and a Production connection starts at 2 minutes. On SQL Server a statement that sends nothing for five minutes is stopped.
+- **Run again and export all rows** has no time limit; it stops after five minutes without new rows. Parquet is not offered for query results. A Parquet file holds up to 262,144 column chunks: with 1,048,576-row groups, about 270 billion rows of a one-column table, fewer for wide rows.
+- Whole-table export with progress and Cancel is available for PostgreSQL only. On MySQL, MariaDB, SQLite, DuckDB and SQL Server, run `SELECT * FROM` the table and use **Run and export…**.
 - Table Data pages hold up to 1,000 rows; MySQL and MariaDB show up to 384 fields per row. A PostgreSQL cell edit is limited to 256 KiB.
 - **Save cell** saves one value at a time; several cell edits cannot be collected and applied together. On SQL Server, a save is rolled back if the row changed since it was displayed, but the desktop does not show the current values next to yours as it does on PostgreSQL, MySQL, MariaDB and SQLite; refresh the page and edit again.
 - Paging is exact on tables with a primary key or unique key, except that a row whose sort value changes between pages can appear twice or be skipped. Tables without such a key, and MongoDB collections sorted by a field you choose, page on a best-effort basis: concurrent changes can repeat or skip rows.
