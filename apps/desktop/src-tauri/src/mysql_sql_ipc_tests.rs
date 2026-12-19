@@ -471,6 +471,36 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     first.last = run;
     first.all("XA END 'ds_export_mark'");
     first.all("XA ROLLBACK 'ds_export_mark'");
+    // XA START, then an export that reads an InnoDB table. MySQL 8.4 refuses XA
+    // statements in the prepared-statement protocol the editor uses (1295), so no XA
+    // transaction starts there; MariaDB accepts them.
+    let xa_read_start = first.all("XA START 'ds_export_read'");
+    let xa_accepted = xa_read_start["batch"]["statements"][0]["state"] == "completed";
+    let (run, xa_read) = mark(&first.last, "SELECT amount FROM editor_ledger WHERE id=1");
+    first.last = run;
+    let tab_after_xa_read = tab_transaction(&first);
+    first.all("XA END 'ds_export_read'");
+    first.all("XA ROLLBACK 'ds_export_read'");
+    // XA START, an ordinary run that changes a row, then an export: only where the
+    // XA transaction starts, since otherwise the UPDATE would commit on its own.
+    let xa_write = xa_accepted.then(|| {
+        first.all("XA START 'ds_export_write'");
+        let update = first.all("UPDATE editor_ledger SET amount=amount+1 WHERE id=1");
+        let (run, recorded) = mark(&first.last, "SELECT amount FROM editor_ledger WHERE id=1");
+        first.last = run;
+        let tab = tab_transaction(&first);
+        let end = first.all("XA END 'ds_export_write'");
+        let rollback = first.all("XA ROLLBACK 'ds_export_write'");
+        assert_eq!(end["batch"]["statements"][0]["state"], "completed");
+        assert_eq!(rollback["batch"]["statements"][0]["state"], "completed");
+        (update["transaction"].clone(), recorded, tab)
+    });
+    println!(
+        "{family} XA marks: XA START {} (code {}); export reading a table after it {xa_read:?} (tab then {tab_after_xa_read}); \
+         with an UPDATE before the export (tab after the UPDATE, recorded, tab after): {xa_write:?}",
+        xa_read_start["batch"]["statements"][0]["state"],
+        xa_read_start["batch"]["statements"][0]["code"]
+    );
     println!(
         "{family} export marks (F1): CALL that starts a transaction {procedure_txn:?} (tab then {tab_after_txn}), \
          CALL that sets autocommit=0 {procedure_autocommit:?} (tab then {tab_after_autocommit}), after XA START {xa:?} (tab after XA START {tab_after_xa:?})"
@@ -488,14 +518,27 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(committed, Some(ExportTransaction::Idle));
     assert_eq!(procedure_txn, Some(ExportTransaction::Open));
     assert_eq!(procedure_autocommit, Some(ExportTransaction::Open));
-    // MariaDB's reply to XA START sets the in-transaction status; MySQL 8.4's does
-    // not, so the tab shows no transaction and the export is recorded outside one.
-    let expected_xa = if family == "mariadb" {
-        ExportTransaction::Open
+    // MariaDB runs XA START from a SQL tab and reports the transaction; MySQL 8.4
+    // refuses it (1295), so no XA transaction starts and nothing is open.
+    if family == "mariadb" {
+        assert!(xa_accepted);
+        assert_eq!(xa, Some(ExportTransaction::Open));
+        assert_eq!(xa_read, Some(ExportTransaction::Open));
+        assert_eq!(
+            xa_write,
+            Some((
+                json!("active"),
+                Some(ExportTransaction::Open),
+                json!("active")
+            ))
+        );
     } else {
-        ExportTransaction::Idle
-    };
-    assert_eq!(xa, Some(expected_xa));
+        assert!(!xa_accepted);
+        assert_eq!(xa_read_start["batch"]["statements"][0]["code"], 1295);
+        assert_eq!(xa, Some(ExportTransaction::Idle));
+        assert_eq!(xa_read, Some(ExportTransaction::Idle));
+        assert_eq!(xa_write, None);
+    }
     assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");
