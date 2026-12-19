@@ -1,4 +1,5 @@
 import { SqlExecutionTarget } from "./sql-execution-target";
+import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
 import { useWindowWork } from "./window-work";
 import {createPortal} from "react-dom";
 import {copyExplorerName,ExplorerActionMenu} from "./explorer-action-menu";
@@ -35,6 +36,8 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
   const [action,working]=useState<Action|null>(null),lock=useRef<Action|null>(null);
   const request=useRef<{id:string;dispatched:boolean}|null>(null);
   const [canceling,setCanceling]=useState(false),[waitingForCatalog,setWaitingForCatalog]=useState(false);
+  // The editor's statement time limit, per SQL Server connection. Production defaults to 2 minutes.
+  const limitKey="sqlserver:"+(connection ? connection.host+":"+connection.port : "launcher"), production=connection?.environment==="Production";
   const completionRead=useRef<Promise<unknown>|null>(null);
   const onScreen=useContext(WorkspacePresentation)?.active ?? true;
   const eligibleToRun=visible && onScreen && !retired && !closeRequested;
@@ -147,7 +150,7 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
       if(!canDispatch.current){setNote(cancelledBeforeSubmission);return;}
       ticket.dispatched=true;
       setWaitingForCatalog(false);setBatch(null);setSubmitted(null);
-      const receipt=await server.execute(sessionId,ticket.id,++sequence.current,source,scope,start,finish);
+      const receipt=await server.execute(sessionId,ticket.id,++sequence.current,source,scope,start,finish,editorTimeLimit(limitKey,production));
       if(live.current){setBatch(receipt);setTx(receipt.transaction);setSubmitted(receipt.completedBatches===1?{sql:source,start,end:finish}:null);}
     }catch(e){
       if(live.current){
@@ -267,6 +270,8 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
         detail={[connection && connection.host + ":" + connection.port,transport,text(identity.databaseUser)].filter(Boolean).join(" · ")}/>
       <div className="sql-actions"><button className="sql-button sql-format" disabled={!!action || !draft.source.trim()} onClick={()=>void format()}><Icon name="format"/>{action==="format"?"Formatting…":selected?"Format selection":"Format document"}</button>
       <button className="sql-button" onClick={()=>setShowTx(true)} aria-haspopup="dialog" disabled={!!action || retired}><Icon name="transaction"/>Transaction · {transactionName(tx)}</button>
+      <TimeLimitControl connection={limitKey} production={production}/>
+      <RunElapsed active={action==="execute"} run={request.current?.id} limit={editorTimeLimit(limitKey,production)}/>
       <button className="sql-button" disabled={action!=="execute" || canceling} onClick={()=>void cancel()}><Icon name="stop"/>{canceling?"Cancelling…":"Cancel"}</button>
       <QueryExportButton request={exportRequest} disabled={!allowed || !visible} label={selected ? "Run selection and export first result set…" : "Run batch and export first result set…"}
         runLabel={selected ? "Run selection and export first result set" : "Run batch and export first result set"}

@@ -77,6 +77,9 @@
   .sql-toolbar { padding-inline: 10px; }
   .sql-run-group small { display: none; }
 }
+.sql-time-limit { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted, inherit); white-space: nowrap; }
+.sql-time-limit select { height: 27px; font-size: 11.5px; }
+.sql-elapsed { display: inline-flex; align-items: center; font: 11.5px var(--mono); color: var(--emphasis, inherit); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 850px) {
   .sql-target-line { flex-basis: 100%; }
   .sql-actions { margin-left: 0; }
@@ -88,7 +91,7 @@
   .sql-active .sql-toolbar { gap: 4px; }
   .sql-actions { gap: 4px; }
   .sql-button, .sql-more { padding-inline: 5px; font-size: 11px; height: 27px; }
-  .sql-transaction-prefix, .sql-cancel > span { display: none; }
+  .sql-transaction-prefix, .sql-cancel > span, .sql-time-limit > span { display: none; }
   .sql-cancel { min-width: 27px; justify-content: center; }
   .sql-meta { padding: 2px 5px; }
   .sql-results .output-tabs { padding: 0 5px; gap: 7px; }

@@ -141,6 +141,9 @@ pub struct Editor {
     columns: Vec<Column>,
     partial: bool,
     owner: Arc<()>,
+    /// The statement time limit for editor runs. `None` lets a statement run
+    /// until it ends or is cancelled.
+    time_limit: Option<Duration>,
 }
 impl Session {
     pub fn open_editor(&self, table: Option<&Table>) -> Result<Editor, Error> {
@@ -182,10 +185,16 @@ impl Session {
             columns,
             partial,
             owner: Arc::new(()),
+            time_limit: None,
         })
     }
 }
 impl Editor {
+    /// Set the statement time limit for later runs. `None` lets a statement run
+    /// until it ends or is cancelled. An export has no time limit.
+    pub fn set_time_limit(&mut self, limit: Option<Duration>) {
+        self.time_limit = limit;
+    }
     fn view(&self) -> &str {
         if self.table.is_some() {
             "ds_editor_source"
@@ -324,7 +333,10 @@ impl Editor {
         mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
         retain_preview: bool,
     ) -> Result<StreamOutcome, QueryError> {
-        let outcome = self.run_with(unit, cancel, Duration::from_secs(120), |engine, sql| {
+        // `Duration::MAX` has no deadline: the engine's timer waits without one.
+        // Cancel still interrupts the statement.
+        let deadline = self.time_limit.unwrap_or(Duration::MAX);
+        let outcome = self.run_with(unit, cancel, deadline, |engine, sql| {
             preview::stream_query(engine, sql, &mut stream, retain_preview, || {
                 self.status().map_err(QueryError::source)?;
                 if cancel.requested() {

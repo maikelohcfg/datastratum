@@ -40,9 +40,13 @@ impl Fixture {
     }
 
     async fn editor(&self, guard: Option<EditorGuard>) -> Editor {
-        let (native, _) = connect_from_environment(ConnectionMode::LoopbackFixture)
-            .await
-            .unwrap();
+        // DS_EDITOR_VERIFIED_TLS runs the same checks over a verified TLS session.
+        let mode = if std::env::var_os("DS_EDITOR_VERIFIED_TLS").is_some() {
+            ConnectionMode::VerifiedTls
+        } else {
+            ConnectionMode::LoopbackFixture
+        };
+        let (native, _) = connect_from_environment(mode).await.unwrap();
         Editor::create(
             native,
             self.connection.into(),
@@ -652,9 +656,16 @@ async fn preview_quota_keeps_the_prefix_and_waits_for_postgres_completion() {
     let batch = snapshot.batch.unwrap();
     let completed = &batch.statements[0];
     assert_eq!(completed.state, EditorState::Completed);
-    assert_eq!(completed.rows, "1200");
     assert_eq!(completed.retained_rows.as_deref(), Some("500"));
-    assert!(completed.message.is_none());
+    // The plain read is asked to stop at the cap. A short result can finish
+    // before the interrupt arrives; either way the next statement runs on the
+    // same session.
+    if completed.message.is_some() {
+        assert_eq!(completed.message.as_deref(), Some(worker::STOPPED_AT_CAP));
+        assert_eq!(completed.rows, "500");
+    } else {
+        assert_eq!(completed.rows, "1200");
+    }
     assert_eq!(batch.statements[1].state, EditorState::Completed);
     let first = editor.page(id, 0, 0).await.unwrap();
     assert_eq!(
@@ -1490,4 +1501,264 @@ async fn bound_selection_and_current_require_only_keys_in_the_chosen_utf16_range
         [Value::Text("seven".into()), Value::Int64("73".into())]
     );
     editor.close().await.unwrap();
+}
+
+fn small_results(fixture: &mut Fixture) {
+    fixture.results = EditorResults(Arc::new(AsyncMutex::new(ResultStore::new(
+        fixture.directory.path(),
+        Limits {
+            memory_bytes: 50_000,
+            memory_per_result: 50_000,
+            spill_bytes: 0,
+            ..Limits::default()
+        },
+    ))));
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_plain_read_stops_on_the_server_at_the_display_cap() {
+    let mut fixture = Fixture::new();
+    small_results(&mut fixture);
+    let editor = fixture.editor(None).await;
+    let started = std::time::Instant::now();
+    // Without the stop this reads two hundred million rows to the end. The
+    // series is in the select list so the server streams it instead of
+    // building it whole before the first row.
+    let (id, done) = run(
+        &editor,
+        "SELECT generate_series(1, 200000000) AS g, repeat('x', 40)",
+    )
+    .await;
+    assert!(started.elapsed() < Duration::from_secs(8));
+    let statement = &done.batch.as_ref().unwrap().statements[0];
+    assert_eq!(statement.state, EditorState::Completed);
+    assert_eq!(statement.message.as_deref(), Some(worker::STOPPED_AT_CAP));
+    let retained = statement.retained_rows.clone().unwrap();
+    assert!(retained.parse::<u64>().unwrap() > 0);
+    assert_eq!(statement.rows, retained);
+    assert_eq!(done.transaction, EditorTransaction::Idle);
+    // The server's own cancellation is the terminal outcome in the journal.
+    assert_eq!(
+        fixture.events(statement_id(&editor, id)).last(),
+        Some(&OperationState::Cancelled)
+    );
+    // The session stays usable after the acknowledged stop.
+    let (_, next) = run(&editor, "SELECT 1").await;
+    assert_eq!(
+        next.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+}
+
+fn statement_id(editor: &Editor, _run: Uuid) -> Uuid {
+    let state = editor.0.shared.lock();
+    let batch = state.batch.as_ref().unwrap();
+    Uuid::parse_str(&batch.outputs[0].context.operation_id).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_read_in_an_open_transaction_is_not_cancelled_at_the_cap() {
+    let mut fixture = Fixture::new();
+    small_results(&mut fixture);
+    let editor = fixture.editor(None).await;
+    run(&editor, "BEGIN").await;
+    let (_, done) = run(
+        &editor,
+        "SELECT g, repeat('x', 40) FROM generate_series(1, 20000) AS g",
+    )
+    .await;
+    let statement = &done.batch.as_ref().unwrap().statements[0];
+    assert_eq!(statement.state, EditorState::Completed);
+    assert_eq!(statement.rows, "20000");
+    assert!(statement.retained_rows.is_some());
+    assert_ne!(statement.message.as_deref(), Some(worker::STOPPED_AT_CAP));
+    // Cancelling would have aborted the operator's transaction.
+    assert_eq!(done.transaction, EditorTransaction::Active);
+    run(&editor, "ROLLBACK").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_write_with_returning_is_read_to_its_end_at_the_cap() {
+    let mut fixture = Fixture::new();
+    small_results(&mut fixture);
+    let editor = fixture.editor(None).await;
+    run(&editor, "CREATE TEMP TABLE ds_cap_write (id int)").await;
+    let (_, done) = run(
+        &editor,
+        "INSERT INTO ds_cap_write SELECT g FROM generate_series(1, 20000) AS g RETURNING id, repeat('x', 40)",
+    )
+    .await;
+    let statement = &done.batch.as_ref().unwrap().statements[0];
+    assert_eq!(statement.state, EditorState::Completed);
+    assert_eq!(statement.affected_rows.as_deref(), Some("20000"));
+    assert!(statement.retained_rows.is_some());
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn the_time_limit_is_a_setting_and_no_limit_waits() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let start = |limit| {
+        let editor = editor.clone();
+        async move {
+            let id = Uuid::new_v4();
+            editor
+                .start_within(
+                    current(&editor),
+                    id,
+                    "SELECT pg_sleep(2.5)".into(),
+                    0,
+                    0,
+                    EditorScope::All,
+                    Vec::new(),
+                    limit,
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let view = editor.peek();
+                    if view.batch.as_ref().is_some_and(|b| !b.active) {
+                        return view;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let limited = start(Some(Duration::from_secs(1))).await;
+    assert_ne!(
+        limited.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+    // A cancelled statement can retire the session; continue on a fresh one.
+    let editor = fixture.editor(None).await;
+    let id = Uuid::new_v4();
+    editor
+        .start_within(
+            None,
+            id,
+            "SELECT pg_sleep(2.5)".into(),
+            0,
+            0,
+            EditorScope::All,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let unlimited = finish(&editor).await;
+    assert_eq!(
+        unlimited.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+}
+
+/// Measure a large SELECT through the real editor with the desktop's default
+/// result limits. Set DS_BIG_SQL; the report goes to standard output.
+#[tokio::test]
+#[ignore = "requires the large editor table from scripts/fixtures/big/editor.py"]
+async fn measure_large_select() {
+    let Ok(sql) = std::env::var("DS_BIG_SQL") else {
+        return;
+    };
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let (_, pid) = run(&editor, "SELECT pg_backend_pid()").await;
+    drop(pid);
+    let started = std::time::Instant::now();
+    let id = Uuid::new_v4();
+    editor
+        .start_within(
+            current(&editor),
+            id,
+            sql,
+            0,
+            0,
+            EditorScope::All,
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    let mut first = None;
+    let mut capped = None;
+    let done = loop {
+        let view = editor.peek();
+        let statement = &view.batch.as_ref().unwrap().statements[0];
+        if first.is_none() && statement.pages > 0 {
+            first = Some(started.elapsed());
+        }
+        if capped.is_none() && statement.retained_rows.is_some() {
+            capped = Some(started.elapsed());
+        }
+        if !view.batch.as_ref().unwrap().active {
+            break view;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let total = started.elapsed();
+    let statement = &done.batch.as_ref().unwrap().statements[0];
+    println!(
+        "first_page={:?} cap={:?} end={:?} state={:?} rows={} retained={:?} message={:?}",
+        first,
+        capped,
+        total,
+        statement.state,
+        statement.rows,
+        statement.retained_rows,
+        statement.message
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_stop_that_races_completion_keeps_the_session() {
+    let mut fixture = Fixture::new();
+    small_results(&mut fixture);
+    let editor = fixture.editor(None).await;
+    let (_, created) = run(
+        &editor,
+        "CREATE TEMP TABLE ds_stop_race (n int); INSERT INTO ds_stop_race VALUES (1);",
+    )
+    .await;
+    assert_eq!(
+        created.batch.unwrap().statements[1].state,
+        EditorState::Completed
+    );
+    let (mut stopped, mut finished) = (0, 0);
+    // From results that end with the page that crosses the cap to results the
+    // server is still producing when the stop arrives.
+    let sizes = (0..40).map(|step| 1_000 * (1u64 << (step / 4)) + 250 * (step % 4));
+    for size in sizes {
+        let (_, done) = run(
+            &editor,
+            &format!(
+                "SELECT generate_series(1, {size}) AS g, repeat('x', 40); SELECT n FROM ds_stop_race;"
+            ),
+        )
+        .await;
+        let batch = done.batch.unwrap();
+        let first = &batch.statements[0];
+        assert_eq!(first.state, EditorState::Completed, "{size}: {first:?}");
+        if first.message.is_some() {
+            stopped += 1;
+        } else {
+            finished += 1;
+        }
+        // The temporary table proves the same physical session ran the second statement.
+        assert_eq!(
+            batch.statements[1].state,
+            EditorState::Completed,
+            "{size}: {:?}",
+            batch.statements[1]
+        );
+    }
+    println!("stopped={stopped} finished={finished}");
 }

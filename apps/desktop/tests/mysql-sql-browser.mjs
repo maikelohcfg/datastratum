@@ -433,7 +433,7 @@ async function exercise(browser,origin,watch,family) {
     await page.evaluate(()=>{window.mysqlCatalog.retire("revised",true);window.dispatchEvent(new Event("focus"));});
     await page.getByRole("tabpanel",{name:"Query 2",exact:true}).getByText("Saved profile changed",{exact:true}).waitFor();assert.ok(await button("Run all").isDisabled());
     assert.equal((await starts()).length,commands);await button("Open saved profile").waitFor();
-    assert.ok((await starts()).every(args=>Object.keys(args).sort().join(",")==="editorId,end,previousRunId,scope,source,sql,start"));
+    assert.ok((await starts()).every(args=>Object.keys(args).sort().join(",")==="editorId,end,previousRunId,scope,source,sql,start,timeLimitSeconds"&&args.timeLimitSeconds===0));
   } finally {await page.close();}
 }
 export async function verifyMysqlSql(browser,origin,watch) {

@@ -503,3 +503,53 @@ async fn independent_verified_editor() {
     assert!(changed.state.is_none());
     let _ = verify.close().await;
 }
+
+/// Measure a large SELECT on the MySQL editor and check that the server stops
+/// a plain read at the display cap. Needs the table from
+/// `scripts/fixtures/big/editor.py` and DS_BIG_MYSQL_PORT and
+/// DS_BIG_MYSQL_PASSWORD_FILE for this checkout's fixture root login.
+#[tokio::test]
+#[ignore = "requires the large editor table from scripts/fixtures/big/editor.py"]
+async fn measure_large_select_and_stop_at_cap() {
+    let (Ok(port), Ok(file)) = (
+        env::var("DS_BIG_MYSQL_PORT"),
+        env::var("DS_BIG_MYSQL_PASSWORD_FILE"),
+    ) else {
+        return;
+    };
+    let family = if env::var("DS_BIG_MYSQL_FAMILY").as_deref() == Ok("mariadb") {
+        Family::Mariadb
+    } else {
+        Family::Mysql
+    };
+    let pass = fs::read_to_string(file).unwrap();
+    let mut editor = MysqlConnection::connect_saved(
+        family,
+        "127.0.0.1",
+        port.parse().unwrap(),
+        "datastratum_fixture",
+        "root",
+        Some(pass.trim_end().as_bytes()),
+        false,
+        None,
+        None,
+        Packets::EditorQuery,
+    )
+    .await
+    .unwrap()
+    .into_editor()
+    .await
+    .unwrap();
+    let sql = env::var("DS_BIG_SQL")
+        .unwrap_or_else(|_| "SELECT * FROM big_editor_numeric ORDER BY id".into());
+    let started = std::time::Instant::now();
+    let out = step(&mut editor, &sql).await;
+    let elapsed = started.elapsed();
+    let rows: usize = out.sets.iter().map(|set| set.rows.len()).sum();
+    println!(
+        "sql={sql:?} elapsed={elapsed:?} retained_rows={rows} limited={} stopped_at_cap={} error={:?}",
+        out.limited, out.stopped_at_cap, out.error
+    );
+    let after = success(&mut editor, "SELECT 1").await;
+    assert!(after.error.is_none());
+}

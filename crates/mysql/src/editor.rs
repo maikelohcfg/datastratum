@@ -16,7 +16,6 @@ pub const MAX_STATEMENT_BYTES: usize = 1024 * 1024;
 const MAX_ROWS: usize = 2_000_000;
 const MAX_COLUMNS: usize = 256;
 const MAX_SETS: usize = 16;
-const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionState {
@@ -122,6 +121,9 @@ pub struct StatementOutcome {
     pub state: Option<SessionState>,
     pub error: Option<EditorError>,
     pub retained_bytes: usize,
+    /// The editor asked the server to stop this plain read once its result
+    /// reached the display cap, and the server confirmed that it stopped.
+    pub stopped_at_cap: bool,
 }
 
 async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, EditorError> {
@@ -342,6 +344,9 @@ pub struct MysqlEditor {
     client: MysqlConnection,
     state: SessionState,
     cancel: EditorCancel,
+    /// The statement time limit for editor runs. `None` waits as long as the
+    /// statement runs; Cancel stays available.
+    time_limit: Option<Duration>,
 }
 impl MysqlConnection {
     pub async fn into_editor(mut self) -> Result<MysqlEditor, EditorError> {
@@ -368,6 +373,7 @@ impl MysqlConnection {
             client: self,
             state,
             cancel,
+            time_limit: None,
         })
     }
 }
@@ -451,6 +457,26 @@ impl ExportStream<'_> {
     }
 }
 
+/// A plain read that the server may be asked to stop once its result reaches
+/// the display cap.
+struct CapStop<'a> {
+    cancel: &'a EditorCancel,
+    operation: Uuid,
+    requested: Option<tokio::task::JoinHandle<Result<bool, EditorError>>>,
+}
+
+impl CapStop<'_> {
+    fn reached(&mut self) {
+        if self.requested.is_none() {
+            let cancel = self.cancel.clone();
+            let operation = self.operation;
+            // Keep reading while the control connection sends KILL QUERY: the
+            // server may be blocked writing rows this socket has not read yet.
+            self.requested = Some(tokio::spawn(async move { cancel.request(operation).await }));
+        }
+    }
+}
+
 async fn execute_prepared(
     conn: &mut Conn,
     stmt: &mysql_async::Statement,
@@ -458,6 +484,7 @@ async fn execute_prepared(
     mut budget: Retention,
     directory: &Path,
     mut stream: Option<&mut ExportStream<'_>>,
+    mut stop: Option<&mut CapStop<'_>>,
 ) -> Result<(), mysql_async::Error> {
     let mut result = conn.exec_iter(stmt, ()).await?;
     let initial = budget.remaining;
@@ -531,11 +558,20 @@ async fn execute_prepared(
                                 .retain(&mut set, results::encode(row, &fields), directory)
                                 .await;
                         }
+                        if set.limited
+                            && let Some(stop) = stop.as_deref_mut()
+                        {
+                            stop.reached();
+                        }
                     }
                     other => break other,
                 }
             };
-            set.incomplete = end.is_err();
+            // A plain read stopped at the display cap ends with error 1317. Its
+            // retained rows are a complete prefix, marked limited, not incomplete.
+            let stopped = stop.as_deref().is_some_and(|stop| stop.requested.is_some())
+                && matches!(&end, Err(mysql_async::Error::Server(error)) if error.code == 1317);
+            set.incomplete = end.is_err() && !stopped;
             out.limited |= set.limited;
             if keep {
                 out.sets.push(set);
@@ -580,8 +616,14 @@ impl MysqlEditor {
         budget: usize,
         directory: &Path,
     ) -> StatementOutcome {
-        self.execute_inner(operation, sql, budget, directory, None)
+        self.execute_inner(operation, sql, budget, directory, None, self.time_limit)
             .await
+    }
+
+    /// Set the statement time limit for later editor runs. `None` lets a
+    /// statement run until it ends or is cancelled. Exports have no time limit.
+    pub fn set_time_limit(&mut self, limit: Option<Duration>) {
+        self.time_limit = limit;
     }
 
     /// Stream the first tabular result directly from this dispatch, before preview retention
@@ -602,8 +644,10 @@ impl MysqlEditor {
             page: Vec::new(),
             bytes: 0,
         };
+        // An export has no total deadline. The export job checks that rows
+        // keep arriving and offers Cancel.
         let out = self
-            .execute_inner(operation, sql, budget, directory, Some(&mut stream))
+            .execute_inner(operation, sql, budget, directory, Some(&mut stream), None)
             .await;
         // The final page can wait for the file writer after the wire outcome is known.
         if out.error.is_none() {
@@ -628,8 +672,15 @@ impl MysqlEditor {
         budget: usize,
         directory: &Path,
         stream: Option<&mut ExportStream<'_>>,
+        limit: Option<Duration>,
     ) -> StatementOutcome {
         let mut out = StatementOutcome::default();
+        let mut stop =
+            (stream.is_none() && datastratum_core::stoppable_read(sql)).then(|| CapStop {
+                cancel: &self.cancel,
+                operation,
+                requested: None,
+            });
         // mysql_async normally rewrites named parameters. Some session modes
         // have different quote rules. Refuse a rewritten statement even if the
         // server would interpret the replacement as ordinary literal text.
@@ -671,7 +722,7 @@ impl MysqlEditor {
         };
         let mut dispatched = false;
         let mut broken = false;
-        let result = timeout(RUN_TIMEOUT, async {
+        let run = async {
             if let Some(command) = transaction_literal(sql) {
                 self.cancel.dispatch(operation)?;
                 dispatched = true;
@@ -709,12 +760,16 @@ impl MysqlEditor {
                 },
                 directory,
                 stream,
+                stop.as_mut(),
             )
             .await
             .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
-        })
-        .await
-        .unwrap_or_else(|_| {
+        };
+        let result = match limit {
+            Some(limit) => timeout(limit, run).await,
+            None => Ok(run.await),
+        };
+        let mut result = result.unwrap_or_else(|_| {
             broken = true;
             Err(EditorError::new(if dispatched {
                 EditorFailure::Unknown
@@ -722,6 +777,20 @@ impl MysqlEditor {
                 EditorFailure::Rejected
             }))
         });
+        let interrupted = matches!(
+            &result,
+            Err(error) if error.kind == EditorFailure::Interrupted && error.code == Some(1317)
+        );
+        if let Some(request) = stop.and_then(|stop| stop.requested)
+            && interrupted
+            && matches!(request.await, Ok(Ok(true)))
+        {
+            // The server stopped the plain read at DataStratum's request after
+            // the result reached the display cap. Its retained rows stand.
+            result = Ok(());
+            out.stopped_at_cap = true;
+            out.limited = true;
+        }
         let kill_unconfirmed = {
             let _guard = self.cancel.control_gate.lock().await;
             self.cancel

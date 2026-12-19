@@ -232,10 +232,16 @@ pub async fn editor_start(
     end: u32,
     scope: EditorScope,
     bindings: Option<Vec<EditorBinding>>,
+    time_limit_seconds: Option<u32>,
 ) -> Result<EditorSnapshot, EditorStartError> {
     if source.len() > MAX_SQL_BYTES {
         return Err(rejected("This SQL draft exceeds the 512 KiB limit.".into()));
     }
+    let time_limit = datastratum_core::editor_time_limit(
+        time_limit_seconds,
+        workbench.production_target().await,
+    )
+    .map_err(|error| rejected(error.to_string()))?;
     let previous = previous_run_id
         .as_deref()
         .map(id)
@@ -249,7 +255,7 @@ pub async fn editor_start(
         )
         .await
         .map_err(rejected)?
-        .start_bound(
+        .start_within(
             previous,
             request,
             source,
@@ -257,6 +263,7 @@ pub async fn editor_start(
             end,
             scope,
             bindings.unwrap_or_default(),
+            time_limit,
         )
         .await
         .map_err(start_error)

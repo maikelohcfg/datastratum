@@ -149,6 +149,7 @@ impl Tab {
         scope: EditorScope,
         mode: String,
         previous: Option<&str>,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<MysqlEditorSnapshot, String> {
         let snapshot = self.start_batch(
             &statements,
@@ -158,7 +159,7 @@ impl Tab {
             Uuid::new_v4().to_string(),
         )?;
         tokio::spawn(async move {
-            let _ = self.run(statements, mode, None).await;
+            let _ = self.run(statements, mode, None, time_limit).await;
         });
         Ok(snapshot)
     }
@@ -186,7 +187,7 @@ impl Tab {
             sink.run_id().to_string(),
         )?;
         // Keep settling and recording the database outcome if the export caller disconnects.
-        tokio::spawn(async move { self.run(statements, mode, Some(sink)).await })
+        tokio::spawn(async move { self.run(statements, mode, Some(sink), None).await })
             .await
             .map_err(|_| {
                 format!("{UNCONFIRMED_OUTCOME}The native SQL editor did not return a receipt.")
@@ -267,6 +268,7 @@ impl Tab {
         statements: Vec<Statement>,
         mode: String,
         export: Option<QueryExportSink>,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<(), String> {
         let mut handle = self.runtime.lock().await;
         let Some(runtime) = handle.as_mut() else {
@@ -338,6 +340,7 @@ impl Tab {
                 .unwrap_or(original);
             let budget = self.view().remaining;
             let directory = self.profiles.directory();
+            runtime.editor.set_time_limit(time_limit);
             let outcome = if let Some(sink) = &export {
                 let execute = runtime
                     .editor
@@ -503,6 +506,7 @@ fn apply_outcome(
         statement.sqlstate = error.sqlstate;
     }
     let mut limited = out.limited;
+    let stopped_at_cap = out.stopped_at_cap;
     if current {
         view.remaining = view.remaining.saturating_sub(out.retained_bytes);
         let mut storage_unavailable = false;
@@ -518,6 +522,12 @@ fn apply_outcome(
                 view,
                 index,
                 "Temporary result storage was unavailable. Earlier retained rows are still available.",
+            );
+        } else if stopped_at_cap {
+            append_message(
+                view,
+                index,
+                "The result reached the display limit, so DataStratum stopped the statement on the server.",
             );
         } else if limited {
             append_message(

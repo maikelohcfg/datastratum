@@ -378,11 +378,15 @@ pub(crate) async fn duckdb_editor_run(
     scope: EditorScope,
     request_id: String,
     previous_run_id: Option<String>,
+    time_limit_seconds: Option<u32>,
 ) -> Result<DuckdbEditorSnapshot, EditorStartError> {
     let rejected = |message| EditorStartError::Rejected { message };
     if sql.len() > MAX_SQL_BYTES {
         return Err(rejected("The SQL draft exceeds its size limit.".into()));
     }
+    // A local file is never classified Production: no default limit.
+    let time_limit = datastratum_core::editor_time_limit(time_limit_seconds, false)
+        .map_err(|error| rejected(error.to_string()))?;
     let request = id(&request_id).map_err(rejected)?;
     let previous = previous_run_id
         .as_deref()
@@ -419,7 +423,7 @@ pub(crate) async fn duckdb_editor_run(
                 .ok_or_else(|| rejected(e));
         }
     };
-    tab.start(units, scope, request, previous, digest)
+    tab.start(units, scope, request, previous, digest, time_limit)
         .map_err(rejected)
 }
 

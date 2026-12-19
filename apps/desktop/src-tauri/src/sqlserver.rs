@@ -252,10 +252,12 @@ impl SqlServer {
         request_id: Uuid,
         sequence: u32,
         sql: &str,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<Execution> {
         let (cancel, token) = watch::channel(false);
         let mut session = self.claim(id, owner, request_id, sequence, None, cancel)?;
         let run = Uuid::new_v4();
+        session.set_time_limit(time_limit);
         let result = session
             .execute_retained_in(sql, token, &self.directory)
             .await;
@@ -920,10 +922,26 @@ pub(crate) async fn sqlserver_execute<R: tauri::Runtime>(
     scope: String,
     start: u32,
     end: u32,
+    time_limit_seconds: Option<u32>,
 ) -> Result<Execution> {
     let selected = datastratum_sqlserver::scoped_sql(&sql, &scope, start, end)?;
+    // The editor screen sends the connection's setting, including the
+    // Production default. Without one, a batch runs until it ends or is cancelled.
+    let time_limit =
+        datastratum_core::editor_time_limit(time_limit_seconds, false).map_err(|_| {
+            Failure::Local(
+                "The statement time limit must be between 1 second and 7 days, or no limit.",
+            )
+        })?;
     state
-        .execute_editor(session_id, window.label(), request_id, sequence, selected)
+        .execute_editor(
+            session_id,
+            window.label(),
+            request_id,
+            sequence,
+            selected,
+            time_limit,
+        )
         .await
 }
 

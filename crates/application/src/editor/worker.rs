@@ -150,7 +150,7 @@ pub(super) async fn serve(
         let accepted = accept(&session, &shared, submission, fingerprint, export.is_some()).await;
         shared.lock().admitting = false;
         match accepted {
-            Ok(Some((statements, bindings))) => {
+            Ok(Some((statements, bindings, time_limit))) => {
                 let _ = response.send(Ok(shared.snapshot(&shared.lock())));
                 let batch = execute_batch(
                     &mut session,
@@ -159,6 +159,7 @@ pub(super) async fn serve(
                     &bindings,
                     &mut pending,
                     export,
+                    time_limit,
                 );
                 if !until_close(batch, &mut closed).await {
                     break;
@@ -204,7 +205,7 @@ async fn accept(
     submission: Submission,
     fingerprint: [u8; 32],
     export: bool,
-) -> Result<Option<(Vec<Statement>, Bindings)>, EditorError> {
+) -> Result<Option<(Vec<Statement>, Bindings, Option<Duration>)>, EditorError> {
     let Submission {
         previous,
         id,
@@ -213,6 +214,7 @@ async fn accept(
         end,
         scope,
         bindings,
+        time_limit,
     } = submission;
     if shared.check(&shared.lock(), previous, id, &fingerprint)? {
         return Ok(None);
@@ -289,7 +291,7 @@ async fn accept(
         state.batch.replace(batch)
     };
     release_outputs(shared, old).await;
-    Ok(Some((statements, bindings)))
+    Ok(Some((statements, bindings, time_limit)))
 }
 
 fn stopped(shared: &Shared) -> bool {
@@ -341,6 +343,7 @@ async fn execute_batch(
     bindings: &Bindings,
     pending: &mut Vec<Terminal>,
     export: Option<QueryExportSink>,
+    time_limit: Option<Duration>,
 ) {
     let mut next = 0;
     for (index, statement) in input.iter().enumerate() {
@@ -402,6 +405,14 @@ async fn execute_batch(
         }
 
         let preview = Arc::new(std::sync::atomic::AtomicBool::new(retained));
+        // A plain read outside an open transaction is stopped on the server once
+        // its result reaches the display cap. Cancelling inside a transaction block
+        // would abort the operator's transaction, so such a result is still read to
+        // its end and the rows past the cap are discarded.
+        let stoppable = export.is_none()
+            && session.transaction_status() == TransactionStatus::Idle
+            && datastratum_core::stoppable_read(statement.sql());
+        let capped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (result, delivery_failure) = match session.operation() {
             Err(error) => (Err(error), None),
             Ok(operation) => {
@@ -440,23 +451,35 @@ async fn execute_batch(
                     } else {
                         operation
                     };
+                    let stop = stoppable.then(|| operation.cancellation());
                     let result = operation
-                        .run(statement.sql(), &params, PageLimits::default(), |event| {
-                            let shared = shared.clone();
-                            let owner = owner.clone();
-                            let failure = failure.clone();
-                            let export = export.clone();
-                            let preview = preview.clone();
-                            async move {
-                                receive_event(&shared, index, id, owner, event, export, preview)
+                        .run_within(
+                            statement.sql(),
+                            &params,
+                            PageLimits::default(),
+                            time_limit,
+                            |event| {
+                                let shared = shared.clone();
+                                let owner = owner.clone();
+                                let failure = failure.clone();
+                                let export = export.clone();
+                                let preview = preview.clone();
+                                let stop = stop.clone();
+                                let capped = capped.clone();
+                                async move {
+                                    let cap = Cap { stop, capped };
+                                    receive_event(
+                                        &shared, index, id, owner, event, export, preview, cap,
+                                    )
                                     .await
                                     .map_err(|error| {
                                         *failure.lock().expect("delivery observation") =
                                             Some(error);
                                         PgError::ConsumerClosed
                                     })
-                            }
-                        })
+                                }
+                            },
+                        )
                         .await;
                     let observed = failure.lock().expect("delivery observation").take();
                     let result = if matches!(observed, Some(EditorError::Stopped))
@@ -473,14 +496,29 @@ async fn execute_batch(
         let state = result
             .as_ref()
             .map_or_else(|e| e.operation_state(), |_| OperationState::Completed);
-        let should_stop = result.is_err();
+        let stopped_at_cap = capped.load(std::sync::atomic::Ordering::Acquire)
+            && matches!(&result, Err(PgError::Database { sqlstate, .. }) if sqlstate == "57014");
+        let mut should_stop = result.is_err();
         let (affected, cancelling, streamed, verified_not_dispatched) = {
             let mut live = shared.lock();
             live.native_cancel = None;
             live.observe_transaction(transaction(session.transaction_status()));
             let batch = live.batch.as_mut().expect("owned batch");
+            let retained_rows = batch.outputs[index].retained_rows;
             let view = &mut batch.view.statements[index];
-            let affected = render(view, result, statement, delivery_failure);
+            let affected = if stopped_at_cap {
+                // The server ended the statement because DataStratum asked it to,
+                // once the retained result reached the display cap. The batch goes
+                // on unless the operator also asked it to stop.
+                should_stop = batch.view.cancel_requested;
+                view.state = EditorState::Completed;
+                view.rows = retained_rows.to_string();
+                view.retained_rows = Some(view.rows.clone());
+                view.message = Some(STOPPED_AT_CAP.into());
+                None
+            } else {
+                render(view, result, statement, delivery_failure)
+            };
             if export.is_some()
                 && !preview.load(std::sync::atomic::Ordering::Relaxed)
                 && view.retained_rows.is_none()
@@ -558,6 +596,19 @@ async fn execute_batch(
         .active = false;
 }
 
+/// The message on a result whose statement DataStratum stopped at the display cap.
+pub const STOPPED_AT_CAP: &str =
+    "DataStratum stopped this statement on the server when its result reached the display limit.";
+
+/// What to do when a result reaches the display cap.
+struct Cap {
+    /// Present for a plain read outside a transaction block: ask the server to stop.
+    stop: Option<datastratum_postgres::Cancellation>,
+    /// Set once the stop was sent.
+    capped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn receive_event(
     shared: &Shared,
     index: usize,
@@ -566,6 +617,7 @@ async fn receive_event(
     event: Event,
     export: Option<QueryExportSink>,
     preview: Arc<std::sync::atomic::AtomicBool>,
+    cap: Cap,
 ) -> Result<(), EditorError> {
     use std::sync::atomic::Ordering;
     match event {
@@ -587,14 +639,25 @@ async fn receive_event(
             if preview.load(Ordering::Relaxed)
                 && let Err(error) = receive(shared, index, id, context, Event::Page(page)).await
             {
-                // A preview quota or storage error ends retention. The driver still waits for the
-                // server's terminal result within the existing execution deadline.
+                // A preview quota or storage error ends retention. For a plain read
+                // the server is asked to stop; otherwise the driver reads the rest of
+                // the result and discards it, so its outcome is still confirmed.
                 if export.is_none()
                     && !matches!(error, EditorError::RetentionQuota | EditorError::Storage)
                 {
                     return Err(error);
                 }
                 preview.store(false, Ordering::Relaxed);
+                if matches!(error, EditorError::RetentionQuota)
+                    && let Some(stop) = &cap.stop
+                    && !cap.capped.swap(true, Ordering::AcqRel)
+                    && !matches!(
+                        stop.request_stop().await,
+                        Ok(datastratum_postgres::CancelDispatch::Requested)
+                    )
+                {
+                    cap.capped.store(false, Ordering::Release);
+                }
             }
         }
     }

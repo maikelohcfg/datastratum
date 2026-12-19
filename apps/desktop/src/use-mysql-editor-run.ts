@@ -3,7 +3,7 @@ import type { EditorStartError, MysqlEditorSnapshot } from "../../../packages/co
 import { checkedMysqlEditor, mysqlEditor, type MysqlSqlInput } from "./mysql-sql-native";
 import { nativeMessage } from "./sql-native";
 
-export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:boolean) {
+export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:boolean, timeLimit?:()=>number) {
   const owner = useMemo(() => ({source:initial.source,editorId:initial.editorId}),[initial]);
   const [snapshot,setSnapshot] = useState(initial);
   const [working,setWorking] = useState(false), [uncertain,setUncertain] = useState(false);
@@ -79,7 +79,7 @@ export function useMysqlEditorRun(initial:MysqlEditorSnapshot, sourceActive:bool
       const previous = pinned.batch?.id ?? null;
       pending.current = {previous,sql:input.sql}; sent = true;
       const seq = ++delivery.current;
-      receive(await mysqlEditor.run(owner,input,previous),seq);
+      receive(await mysqlEditor.run(owner,input,previous,timeLimit?.()),seq);
     } catch (reason) {
       if (!mounted.current || !active.current || (!sent && !stillSelected())) return;
       const failure = reason as Partial<EditorStartError> | null;
