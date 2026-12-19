@@ -1,7 +1,8 @@
 //! A native close question for a window whose page did not answer. The page
 //! may be frozen or may have crashed, so this never depends on the renderer.
 //! Any failure to show the question keeps the window open.
-use tauri::{Runtime, WebviewWindow};
+//! The exit's own question uses it with no window: it is then app-modal.
+use tauri::{AppHandle, Runtime, WebviewWindow};
 
 pub(super) struct Alert {
     pub title: &'static str,
@@ -12,18 +13,26 @@ pub(super) struct Alert {
     pub keep: &'static str,
 }
 
-type Done = Box<dyn FnOnce(bool) + Send>;
+pub(super) type Done = Box<dyn FnOnce(bool) + Send>;
 
 /// Calls `done(true)` only when the person chose to discard.
 pub(super) fn ask<R: Runtime>(window: WebviewWindow<R>, alert: Alert, done: Done) {
     let (done, fallback) = once(done);
     let parent = window.clone();
     if window
-        .run_on_main_thread(move || show(parent, alert, done))
+        .run_on_main_thread(move || show(Some(parent), alert, done))
         .is_err()
     {
         fallback();
     }
+}
+
+/// Ask with no parent window, app-modal. Returns an error, without calling `done`, when
+/// the main thread no longer takes tasks: the event loop has ended.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn ask_app<R: Runtime>(app: &AppHandle<R>, alert: Alert, done: Done) -> Result<(), ()> {
+    app.run_on_main_thread(move || show::<R>(None, alert, done))
+        .map_err(|_| ())
 }
 
 // Keep the callback reachable if the main thread refuses the task.
@@ -46,7 +55,7 @@ fn once(done: Done) -> (Done, impl FnOnce()) {
 }
 
 #[cfg(target_os = "macos")]
-fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
+fn show<R: Runtime>(parent: Option<WebviewWindow<R>>, alert: Alert, done: Done) {
     use std::ffi::{CString, c_char, c_void};
     unsafe extern "C" {
         fn ds_close_alert(
@@ -70,7 +79,9 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
         text(alert.discard),
         text(alert.keep),
     );
-    let owner = parent.ns_window().unwrap_or(std::ptr::null_mut());
+    let owner = parent
+        .and_then(|parent| parent.ns_window().ok())
+        .unwrap_or(std::ptr::null_mut());
     let ctx = Box::into_raw(Box::new(done)).cast();
     unsafe {
         ds_close_alert(
@@ -86,9 +97,9 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
 }
 
 #[cfg(target_os = "linux")]
-fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
+fn show<R: Runtime>(parent: Option<WebviewWindow<R>>, alert: Alert, done: Done) {
     use gtk::{ButtonsType, DialogFlags, MessageDialog, MessageType, ResponseType, prelude::*};
-    let window = parent.gtk_window().ok();
+    let window = parent.and_then(|parent| parent.gtk_window().ok());
     let dialog = MessageDialog::new(
         window.as_ref(),
         DialogFlags::MODAL | DialogFlags::DESTROY_WITH_PARENT,
@@ -107,7 +118,7 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
 }
 
 #[cfg(windows)]
-fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
+fn show<R: Runtime>(parent: Option<WebviewWindow<R>>, alert: Alert, done: Done) {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let wide = |value: &str| {
         value
@@ -126,21 +137,27 @@ fn show<R: Runtime>(parent: WebviewWindow<R>, alert: Alert, done: Done) {
     ));
     let title = wide(alert.title);
     let owner = parent
-        .hwnd()
+        .and_then(|parent| parent.hwnd().ok())
         .map(|window| window.0)
         .unwrap_or(std::ptr::null_mut());
+    // With no window, the question is modal for the app's thread and comes to the front.
+    let alone = if owner.is_null() {
+        MB_TASKMODAL | MB_SETFOREGROUND
+    } else {
+        0
+    };
     let answer = unsafe {
         MessageBoxW(
             owner,
             text.as_ptr(),
             title.as_ptr(),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | alone,
         )
     };
     done(answer == IDYES);
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn show<R: Runtime>(_: WebviewWindow<R>, _: Alert, done: Done) {
+fn show<R: Runtime>(_: Option<WebviewWindow<R>>, _: Alert, done: Done) {
     done(false);
 }

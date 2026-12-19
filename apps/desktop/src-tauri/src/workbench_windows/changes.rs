@@ -71,11 +71,32 @@ struct Background {
     last: bool,
 }
 
+/// Running table exports, and running backups and restores, counted per kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) exports: usize,
+    pub(crate) backups: usize,
+}
+
+impl Work {
+    fn any(self) -> bool {
+        self.exports + self.backups > 0
+    }
+
+    /// An answer about `self` names `running`: no kind has more work running than it said.
+    fn covers(self, running: Work) -> bool {
+        running.exports <= self.exports && running.backups <= self.backups
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Unfinished {
     owners: BTreeSet<String>,
     /// At most one question per window close, plus at most one for quitting.
     reviews: Vec<Review>,
+    /// What the latest approved quit, or approved close of the last workbench window, said
+    /// the exit stops. Only an exit whose running work it covers, per kind, may pass.
+    named: Option<Work>,
 }
 
 impl Unfinished {
@@ -96,6 +117,22 @@ impl Unfinished {
 
     pub(super) fn revoke_approval(&mut self) {
         self.reviews.retain(|r| !r.approved);
+        self.named = None;
+    }
+
+    /// Whether an approved answer named all of `running`: the latest approved quit or
+    /// last-window close, or an approved quit question still kept.
+    fn names(&self, running: Work) -> bool {
+        self.named.is_some_and(|named| named.covers(running))
+            || self.reviews.iter().any(|r| {
+                r.approved
+                    && r.quit
+                    && Work {
+                        exports: r.exports,
+                        backups: r.backups,
+                    }
+                    .covers(running)
+            })
     }
 
     fn find(&mut self, owner: &str, ticket: Uuid) -> Option<usize> {
@@ -166,7 +203,11 @@ impl Unfinished {
                 {
                     return Request::Pass;
                 }
-                self.reviews.remove(index);
+                let dropped = self.reviews.remove(index);
+                if dropped.quit || dropped.last {
+                    // Its answer no longer says what the exit stops.
+                    self.named = None;
+                }
             } else {
                 if review.native {
                     return Request::Wait;
@@ -235,6 +276,13 @@ impl Unfinished {
         let review = &mut self.reviews[index];
         review.native = false;
         review.approved = true;
+        if review.quit || review.last {
+            // The exit that follows may stop what this answer was asked about.
+            self.named = Some(Work {
+                exports: review.exports,
+                backups: review.backups,
+            });
+        }
         Ok(if review.quit {
             Decision::Quit
         } else {
@@ -295,7 +343,7 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
         }
     }
     if !running || owners.is_empty() {
-        // With no workbench window open, nothing can ask: quitting stops the work.
+        // With no workbench window open, no page can ask: the exit asks natively.
         return Background::default();
     }
     Background {
@@ -304,6 +352,43 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
         backups: backup_count,
         last: false,
     }
+}
+
+/// Every running table export, backup and restore, whichever window started it.
+fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
+    Work {
+        exports: app
+            .try_state::<crate::export_commands::Exports>()
+            .map_or(0, |exports| exports.running_owners().len()),
+        backups: app
+            .try_state::<crate::backup_commands::Backups>()
+            .map_or(0, |backups| backups.running_owners().len()),
+    }
+}
+
+/// The running work an exit would stop that no approved question named, if any.
+pub(crate) fn unnamed<R: Runtime>(app: &AppHandle<R>) -> Option<Work> {
+    let running = running(app);
+    let windows = app.state::<WorkbenchWindows>();
+    let changes = windows.changes.lock().expect("window changes");
+    (running.any() && !changes.names(running)).then_some(running)
+}
+
+/// The person approved stopping `work` from the exit's own question.
+pub(crate) fn name<R: Runtime>(app: &AppHandle<R>, work: Work) {
+    let windows = app.state::<WorkbenchWindows>();
+    windows.changes.lock().expect("window changes").named = Some(work);
+}
+
+/// A workbench window was built. An approved close of the last window no longer ends
+/// DataStratum, so its answer no longer names what an exit stops; an open last-window
+/// question says so.
+pub(crate) fn opened<R: Runtime>(app: &AppHandle<R>) {
+    {
+        let windows = app.state::<WorkbenchWindows>();
+        windows.changes.lock().expect("window changes").named = None;
+    }
+    refresh_open(app);
 }
 
 /// Whether closing `label` ends DataStratum: with no workbench window left, Tauri
@@ -417,7 +502,7 @@ fn send<R: Runtime>(app: &AppHandle<R>, label: Option<&str>, mode: Mode) -> bool
 
 /// What closing or quitting does to running table exports, backups and restores, as
 /// the page also says it.
-fn background_note(quit: bool, exports: usize, backups: usize) -> String {
+pub(super) fn background_note(quit: bool, exports: usize, backups: usize) -> String {
     let exports = match (quit, exports) {
         (_, 0) => "",
         (false, 1) => {

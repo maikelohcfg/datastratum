@@ -12,6 +12,9 @@ use uuid::Uuid;
 
 pub(crate) mod changes;
 mod close_alert;
+mod exit_question;
+#[cfg(test)]
+mod exit_tests;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
 
@@ -21,6 +24,14 @@ pub(crate) struct WorkbenchWindows {
     setup: Mutex<HashMap<String, (Uuid, serde_json::Value)>>,
     exit_host: Mutex<Option<String>>,
     changes: Mutex<changes::Unfinished>,
+    /// The exit's own question is open.
+    exit_asking: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    exit_prompts: Mutex<Vec<(close_alert::Alert, close_alert::Done)>>,
+    #[cfg(test)]
+    exit_requests: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    fail_builds: std::sync::atomic::AtomicBool,
 }
 
 impl WorkbenchWindows {
@@ -162,23 +173,8 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
         }
     }
 
-    let window = guarded(
-        &app,
-        WebviewWindowBuilder::new(&app, &label, Default::default())
-            .title("DataStratum")
-            .inner_size(1280.0, 800.0)
-            .min_inner_size(760.0, 500.0),
-    )
-    .build();
-    match window {
-        Ok(_window) => {
-            #[cfg(target_os = "macos")]
-            let _ = _window
-                .with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
-            // Another workbench window now exists: an open last-window question says so.
-            changes::refresh_open(&app);
-            Ok(())
-        }
+    match build(&app, &label) {
+        Ok(()) => Ok(()),
         Err(_) => {
             windows
                 .setup
@@ -190,6 +186,49 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             Err("The new workbench window could not be opened.".into())
         }
     }
+}
+
+/// Build the native window of the registered workbench `label`.
+fn build<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Result<()> {
+    #[cfg(test)]
+    if app
+        .state::<WorkbenchWindows>()
+        .fail_builds
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err(tauri::Error::WindowNotFound);
+    }
+    let _window = guarded(
+        app,
+        WebviewWindowBuilder::new(app, label, Default::default())
+            .title("DataStratum")
+            .inner_size(1280.0, 800.0)
+            .min_inner_size(760.0, 500.0),
+    )
+    .build()?;
+    #[cfg(target_os = "macos")]
+    let _ = _window.with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
+    // Another workbench window now exists: an approved last-window close no longer names
+    // what an exit stops, and an open last-window question says so.
+    changes::opened(app);
+    Ok(())
+}
+
+/// Open a new, empty workbench window: an ordinary registered window, with no connection.
+/// The exit's own question opens one when the person keeps running work with no window.
+pub(crate) fn open_fresh<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    let label = format!("workbench-{}", Uuid::new_v4());
+    let workspaces = app.state::<Workspaces>();
+    workspaces.register_window(&label)?;
+    if build(app, &label).is_ok() {
+        return Ok(label);
+    }
+    workspaces.revoke_window(&label);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        app.state::<Workspaces>().close_window(&label).await;
+    });
+    Err("The new workbench window could not be opened.".into())
 }
 
 /// The app's own pages: the bundled assets (`tauri://localhost`, or `http(s)://tauri.localhost` on
@@ -425,8 +464,17 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// Hold an application exit for unfinished work, then for running scheduled
 /// jobs, and ask the matching question. Approving a question exits again
 /// through here.
+///
+/// The exit never stops a running table export, backup or restore that no approved
+/// question named: an approved quit, or an approved close of the last workbench window,
+/// names the work running then, per kind. Any other exit with such work running is held
+/// and asked about: in a workbench window when one is open, otherwise natively.
 pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     if changes::hold(app, None) {
+        return true;
+    }
+    if let Some(work) = changes::unnamed(app) {
+        exit_question::ask(app, work);
         return true;
     }
     if app.state::<crate::schedules::Schedules>().closing_request()
