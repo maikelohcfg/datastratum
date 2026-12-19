@@ -17,8 +17,8 @@ A relational transfer (copy, batch copy or migration) runs in two stages today (
 This gives four guarantees, and any replacement must keep each of them at least as strong:
 
 - **G1.** Every source row is read before the first destination write. The mapping checks are also complete before the first write only for batch copies. A single-table copy, a migration and a batch's created tables apply the mapping page by page while writing. A value that the mapping refuses on a later page, such as a NULL for a non-null destination field or a number outside the destination type's range, stops the transfer after the earlier pages were committed and verified.
-- **G2.** The manifest identifies exactly which source rows were transferred. Only batch copies and a batch's created tables resume. A resume continues only when the source still hashes to the saved manifest.
-- **G3.** Every written row is verified at the destination. A resume of a batch first re-verifies the rows the journal says were written.
+- **G2.** The manifest identifies exactly which source rows were transferred. Only a batch copy that has not started creating a destination table can resume; a single-table copy, a migration and a batch that began creating a table cannot. A resume continues only when the source still hashes to the saved manifest.
+- **G3.** Every written row is verified at the destination. A resume of such a batch first re-verifies the rows the journal says were written.
 - **G4.** Duplicate match keys stop the transfer before it writes.
 
 The cost is local disk. The spool holds every source row, encoded as JSON, which is several times the size of the table on the server. A transfer fails only after it has read the source up to the 2 GiB budget, and a resume reads and spools the whole source again. Tables of a few million rows already reach the budget.
