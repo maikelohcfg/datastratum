@@ -608,3 +608,61 @@ fn live_collection_open_runs_until_cancelled_and_keeps_its_bound() {
         }
     });
 }
+
+/// Quitting stops a running collection read on the server even when the workspace's own
+/// close cannot reach its MongoDB connection within the exit's wait: here the browser's
+/// state lock is held, so the close waits behind it while the read keeps running.
+#[test]
+#[ignore = "requires the authenticated check-mongo-browse TLS fixture"]
+fn live_exit_stops_a_collection_read_on_the_server() {
+    use std::time::{Duration, Instant};
+    datastratum_mongodb::keyset::install_slow_read(|collection| collection == "slow_reads");
+    let state = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(Some((ConnectionMode::VerifiedTls, state.path().into()))),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            super::workbench_context,
+            mongo_browser::mongo_open
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let context = invoke(&main, "workbench_context", json!({})).unwrap();
+    let owner = context["target"]["sessionId"].clone();
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
+    let token = uuid::Uuid::new_v4();
+    let started = Instant::now();
+    std::thread::scope(|threads| {
+        let read = threads.spawn(|| {
+            let opened = invoke(
+                &main,
+                "mongo_open",
+                json!({"sessionId":owner,"slot":"collection","generation":1,
+                    "collection":"slow_reads","filter":null,"limit":1,
+                    "token":token.to_string()}),
+            );
+            (opened, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let held = tauri::async_runtime::block_on(host.mongo.hold_state());
+        let quitting = Instant::now();
+        crate::workbench_windows::exiting(app.handle());
+        let quit = quitting.elapsed();
+        let left = tauri::async_runtime::block_on(host.mongo.running_on_server(token));
+        eprintln!("exit: returned in {quit:?}; read operations still on the server: {left}");
+        drop(held);
+        let (opened, ended) = read.join().unwrap();
+        eprintln!("exit: the read ended at {ended:?}");
+        assert!(quit < Duration::from_secs(4), "{quit:?}");
+        assert_eq!(
+            left, 0,
+            "the read was still running on the server after the exit"
+        );
+        opened.unwrap_err();
+    });
+}

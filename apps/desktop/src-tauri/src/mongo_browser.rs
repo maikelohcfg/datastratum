@@ -1055,6 +1055,26 @@ impl MongoBrowser {
         self.held.get()
     }
 
+    /// Holds the state lock, as a slow close or connect would, for exit tests.
+    #[cfg(test)]
+    pub(crate) async fn hold_state(&self) -> impl Sized + '_ {
+        self.lock().await
+    }
+
+    /// Stops the server operations of the read with this token and says how many were
+    /// still running, without the state lock, for exit tests.
+    #[cfg(test)]
+    pub(crate) async fn running_on_server(&self, token: Uuid) -> usize {
+        let connection = self.published.lock().unwrap().upgrade().unwrap();
+        let client = connection.client.lock().await;
+        client
+            .as_ref()
+            .unwrap()
+            .cancel(&format!("datastratum:{token}"))
+            .await
+            .unwrap()
+    }
+
     /// Publish a record as if a connection had committed it, for registry tests.
     #[cfg(test)]
     pub(crate) fn publish_for_test(&self, held: Held) {

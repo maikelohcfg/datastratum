@@ -662,6 +662,30 @@ impl Workspaces {
         }
     }
 
+    /// Stop every DuckDB Table Data read and MongoDB collection read, in every workspace,
+    /// before an exit closes them: the stops are sent before this returns, without a state
+    /// lock, and the future stops the MongoDB reads on the server.
+    pub(crate) fn release_reads(&self) -> impl Future<Output = ()> + Send + use<> {
+        use crate::workbench_windows::{Release, release};
+        let releases: Vec<Release> = self
+            .all()
+            .iter()
+            .flat_map(|w| {
+                [
+                    release(w.workbench.release_duckdb_tables()),
+                    release(w.mongo.release_reads()),
+                ]
+            })
+            .collect();
+        async move {
+            let mut running = tokio::task::JoinSet::new();
+            for work in releases {
+                running.spawn(work);
+            }
+            while running.join_next().await.is_some() {}
+        }
+    }
+
     /// End only the destroyed window's sessions. Closing entries remain alive until they retire.
     pub(crate) async fn close_window(&self, owner: &str) {
         let closes = self

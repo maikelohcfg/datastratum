@@ -333,11 +333,13 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 /// The app is exiting: stop what is running, then close every workspace. Data tab stops
-/// and backup and restore stops are sent first, so a held workspace state lock cannot
-/// delay them; then the closes and the utilities' ends share one wait of `CLOSE_WAIT`.
+/// (PostgreSQL, DuckDB and MongoDB reads) and backup and restore stops are sent first, so
+/// a held workspace state lock cannot delay them; then the closes, the utilities' ends and
+/// the MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
+    let reads = workspaces.release_reads();
     let utilities = app
         .try_state::<crate::backup_commands::Backups>()
         .map(|backups| backups.stop_for_exit());
@@ -347,7 +349,8 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
                 let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
             }
         };
-        tokio::join!(workspaces.close_all(), utilities);
+        let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
+        let _ = tokio::join!(workspaces.close_all(), utilities, reads);
     });
 }
 
