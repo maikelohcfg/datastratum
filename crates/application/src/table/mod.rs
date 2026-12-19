@@ -538,7 +538,7 @@ impl TableTab {
 
     async fn read_count(
         &self,
-        active: Active,
+        mut active: Active,
         query: TableQuery,
     ) -> Result<TableDataPage, TableDataError> {
         let mut inner = self.inner.lock().await;
@@ -547,12 +547,22 @@ impl TableTab {
         let native = inner.native.as_mut().ok_or(TableDataError::Closed)?;
         self.audit_start(active.id, Action::TableBrowse).await?;
         // No deadline: Cancel stops the count on the server.
-        let count = self
-            .table
-            .count(native, &query, active.stop.clone())
-            .await
-            .map_err(TableDataError::from);
-        let closed = native.transaction_status() != TransactionStatus::Idle
+        let read = self.table.count(native, &query, active.stop.clone());
+        let count = tokio::select! { biased;
+            count = read => count.map_err(TableDataError::from),
+            // Between statements, as while waiting for a lock, Cancel cannot reach a
+            // running statement. Give it the same short grace as a page read, then
+            // abandon the count and retire its session.
+            _ = async {
+                if active.stop.wait_for(|v| *v).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_secs(7)).await;
+            } => Err(TableDataError::Interrupted),
+        };
+        let interrupted = matches!(count, Err(TableDataError::Interrupted));
+        let closed = interrupted
+            || native.transaction_status() != TransactionStatus::Idle
             || matches!(count, Err(TableDataError::Closed));
         if closed {
             inner.retire_native(self.closing());
@@ -562,7 +572,7 @@ impl TableTab {
         }
         let cancelled = matches!(&count, Err(TableDataError::Driver(TableError::Native(error)))
             if error.operation_state() == OperationState::Cancelled);
-        let state = if cancelled {
+        let state = if cancelled || interrupted {
             OperationState::Cancelled
         } else if count.is_ok() && !closed {
             OperationState::Completed
