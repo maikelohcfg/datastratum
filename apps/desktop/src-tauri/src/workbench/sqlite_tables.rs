@@ -1,4 +1,6 @@
 //! An opaque catalog grant opens a Data tab with its own SQLite connection.
+#[cfg(test)]
+mod big;
 mod data;
 mod edit;
 mod grid;

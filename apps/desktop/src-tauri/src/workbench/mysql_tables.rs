@@ -1,4 +1,6 @@
 //! A catalog-authorized Data tab owns a native connection, its row images and one reviewed write.
+#[cfg(test)]
+mod big;
 mod data;
 pub(crate) mod edit;
 pub(crate) mod grid_edit;
