@@ -460,6 +460,56 @@ fn identifier(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
     quoted || plain
 }
+/// Refuses a statement that would change how PostgreSQL reads the statements after
+/// it. Both lexers here assume `standard_conforming_strings` is on and the text is
+/// UTF-8, and DataStratum's pg_dump writes exactly those settings.
+fn parsing_settings(words: &[&str]) -> Result<()> {
+    let changed = || {
+        Error::new(
+            "The archive changes standard_conforming_strings or client_encoding, which a restore does not accept.",
+        )
+    };
+    let bare = |word: &str| word.trim_matches('"').to_ascii_lowercase();
+    let unquote = |word: &str| {
+        (word.len() >= 2 && word.starts_with('\'') && word.ends_with('\''))
+            .then(|| word[1..word.len() - 1].to_ascii_lowercase())
+    };
+    if words[0].eq_ignore_ascii_case("SET") {
+        let mut rest = &words[1..];
+        if rest
+            .first()
+            .is_some_and(|w| w.eq_ignore_ascii_case("SESSION") || w.eq_ignore_ascii_case("LOCAL"))
+        {
+            rest = &rest[1..];
+        }
+        let name = rest.first().map(|w| bare(w)).unwrap_or_default();
+        let mut value = &rest[1.min(rest.len())..];
+        if value
+            .first()
+            .is_some_and(|w| *w == "=" || w.eq_ignore_ascii_case("TO"))
+        {
+            value = &value[1..];
+        }
+        let one = |allowed: &[&str]| matches!(value, [v, ";"] if allowed.contains(&unquote(v).unwrap_or_else(|| v.to_ascii_lowercase()).as_str()));
+        match name.as_str() {
+            "standard_conforming_strings" if !one(&["on", "true"]) => return Err(changed()),
+            "client_encoding" | "names" if !one(&["utf8"]) => return Err(changed()),
+            _ => {}
+        }
+    }
+    // pg_dump calls set_config only with a literal setting name, such as search_path.
+    for (i, word) in words.iter().enumerate() {
+        if bare(word) == "set_config" && words.get(i + 1) == Some(&"(") {
+            match words.get(i + 2).and_then(|w| unquote(w)) {
+                Some(name)
+                    if name != "standard_conforming_strings" && name != "client_encoding" => {}
+                _ => return Err(changed()),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Admits one decoded statement under the rules of ADR-016: no lexer error, one
 /// terminating semicolon, no client command, and an allowed first word or the
 /// exact form `COPY name [(columns)] FROM stdin;`.
@@ -484,6 +534,7 @@ fn admit(sql: &str) -> Result<Kind> {
     }
     let first = words[0];
     if VERBS.iter().any(|verb| verb.eq_ignore_ascii_case(first)) {
+        parsing_settings(&words)?;
         return Ok(Kind::Plain);
     }
     if !first.eq_ignore_ascii_case("COPY") {
@@ -568,6 +619,37 @@ mod tests {
             "SELECT 'unterminated;",
         ] {
             assert!(admit(sql).is_err(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn settings_that_change_how_later_statements_are_read_are_refused() {
+        for sql in [
+            "SET standard_conforming_strings = on;",
+            "SET client_encoding = 'UTF8';",
+            "SET search_path = public;",
+            "SELECT pg_catalog.set_config('search_path', '', false);",
+            "CREATE FUNCTION f() RETURNS int SET client_encoding = 'SJIS' AS $$ SELECT 1 $$ LANGUAGE sql;",
+        ] {
+            assert_eq!(admit(sql).unwrap(), Kind::Plain, "{sql}");
+        }
+        for sql in [
+            "SET standard_conforming_strings = off;",
+            "SET standard_conforming_strings TO 'off';",
+            "SET SESSION standard_conforming_strings TO DEFAULT;",
+            "SET LOCAL \"standard_conforming_strings\" = false;",
+            "SET client_encoding = 'SJIS';",
+            "SET client_encoding TO DEFAULT;",
+            "SET NAMES 'BIG5';",
+            "SELECT pg_catalog.set_config('standard_conforming_strings', 'off', false);",
+            "SELECT set_config('CLIENT_ENCODING', 'GBK', true);",
+            "SELECT set_config(lower('STANDARD_CONFORMING_STRINGS'), 'off', false);",
+        ] {
+            let error = admit(sql).unwrap_err();
+            assert!(
+                error.message.contains("standard_conforming_strings"),
+                "{sql}"
+            );
         }
     }
 

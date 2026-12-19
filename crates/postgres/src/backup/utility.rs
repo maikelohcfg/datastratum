@@ -402,8 +402,10 @@ fn connection(c: &mut Command, a: &Access<'_>, tls: bool) -> Result<()> {
         .env(
             "PGOPTIONS",
             // One table's COPY is one statement, so pg_dump has no statement
-            // time limit. The operator stops a backup instead.
-            "-c default_transaction_read_only=on -c statement_timeout=0",
+            // time limit. The operator stops a backup instead. Standard strings
+            // make pg_dump write `SET standard_conforming_strings = on`, the only
+            // value a restore admits (ADR-016 revision 2).
+            "-c default_transaction_read_only=on -c statement_timeout=0 -c standard_conforming_strings=on",
         );
     if let Some(ip) = a.hostaddr {
         c.env("PGHOSTADDR", ip);
@@ -738,9 +740,35 @@ pub(super) async fn apply_decoded(
 ) -> Result<()> {
     check_tools(tools).await?;
     let mut decoding = Decoding::start(f, tools, Meter::new(Step::Applying, stop, report))?;
+    apply_items(c, &mut decoding).await
+}
+
+/// A source of admitted items: pg_restore's output, or text in a test.
+pub(super) trait Items {
+    async fn next(&mut self) -> Result<Item>;
+}
+impl Items for Decoding<'_> {
+    async fn next(&mut self) -> Result<Item> {
+        Decoding::next(self).await
+    }
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> Items for Decoder<'_, R> {
+    async fn next(&mut self) -> Result<Item> {
+        Decoder::next(self).await
+    }
+}
+
+/// Applies admitted items in the caller's transaction.
+pub(super) async fn apply_items(c: &Client, decoding: &mut impl Items) -> Result<()> {
     loop {
         match decoding.next().await? {
-            Item::Sql(sql) => c.batch_execute(&sql).await?,
+            // The extended protocol: PostgreSQL parses the text as one prepared
+            // statement and refuses it if it holds more than one command, whatever
+            // the session's settings make of quotes and escapes.
+            Item::Sql(sql) => {
+                c.execute(sql.as_str(), &[]).await?;
+            }
             Item::Copy(sql) => {
                 let sink = c.copy_in::<_, Bytes>(sql.as_str()).await?;
                 futures_util::pin_mut!(sink);
@@ -768,6 +796,95 @@ pub(super) async fn apply_decoded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-016 revision 2, review B1: a statement that one lexer reads as one command
+    /// and PostgreSQL, after a settings change, reads as several. Fed to the apply
+    /// path below the archive fingerprint check, it must leave nothing committed.
+    #[cfg(feature = "fixtures")]
+    #[tokio::test]
+    #[ignore = "requires the DataStratum loopback PostgreSQL fixture"]
+    async fn a_statement_the_server_reads_as_several_commands_is_refused_and_rolled_back() {
+        use std::env;
+        let mut config = crate::Config::new();
+        config
+            .host(env::var("PGHOST").unwrap())
+            .port(env::var("PGPORT").unwrap().parse().unwrap())
+            .dbname(env::var("PGDATABASE").unwrap())
+            .user(env::var("PGUSER").unwrap())
+            .password(env::var("PGPASSWORD").unwrap());
+        let session = crate::Session::connect_loopback_fixture(config)
+            .await
+            .unwrap();
+        let c = super::super::catalog::client(&session).unwrap();
+        let probe = format!("ds_b1_{}", Uuid::new_v4().simple());
+        let stop = AtomicBool::new(false);
+        let applied = |text: String| {
+            let meter = Meter::new(Step::Applying, &stop, &no_progress);
+            async move {
+                let mut decoder = Decoder::new(text.as_bytes(), "K", meter);
+                apply_items(c, &mut decoder).await
+            }
+        };
+        let missing = || async {
+            c.query_one("SELECT pg_catalog.to_regclass($1) IS NULL", &[&probe])
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+        };
+
+        // The archive as the review gives it: the setting is refused before anything runs.
+        c.batch_execute(&format!("BEGIN; CREATE TABLE {probe}(id int)"))
+            .await
+            .unwrap();
+        let archive = "\\restrict K\nSET standard_conforming_strings = off;\nSELECT 'x\\' '; COMMIT; --';\n\\unrestrict K\n";
+        let error = applied(archive.to_owned()).await.unwrap_err();
+        assert!(
+            error.message.contains("standard_conforming_strings"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            session.transaction_status(),
+            crate::TransactionStatus::Active
+        );
+        c.batch_execute("ROLLBACK").await.unwrap();
+        assert!(missing().await);
+
+        // With the setting already off, PostgreSQL itself refuses the second line as
+        // more than one command. Nothing commits.
+        c.batch_execute(&format!(
+            "BEGIN; CREATE TABLE {probe}(id int); SET LOCAL standard_conforming_strings = off"
+        ))
+        .await
+        .unwrap();
+        let archive = "\\restrict K\nSELECT 'x\\' '; COMMIT; --';\n\\unrestrict K\n";
+        let error = applied(archive.to_owned()).await.unwrap_err();
+        // 42601: "cannot insert multiple commands into a prepared statement".
+        assert_eq!(
+            error.sqlstate.as_deref(),
+            Some("42601"),
+            "{}",
+            error.message
+        );
+        assert_ne!(session.transaction_status(), crate::TransactionStatus::Idle);
+        c.batch_execute("ROLLBACK").await.unwrap();
+        assert!(missing().await);
+
+        // Ordinary statements still apply through the same path.
+        c.batch_execute("BEGIN").await.unwrap();
+        let archive = format!(
+            "\\restrict K\nSET standard_conforming_strings = on;\nCREATE TABLE {probe}(v text);\nCOPY {probe} (v) FROM stdin;\na\\\\b\n\\.\nSELECT pg_catalog.set_config('search_path', '', false);\n\\unrestrict K\n"
+        );
+        applied(archive).await.unwrap();
+        let value: String = c
+            .query_one(&format!("SELECT v FROM public.{probe}"), &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(value, "a\\b");
+        c.batch_execute("ROLLBACK").await.unwrap();
+        assert!(missing().await);
+    }
     #[cfg(unix)]
     #[test]
     fn utility_passfile_has_libpq_owner_only_permissions() {
