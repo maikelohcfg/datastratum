@@ -10,6 +10,13 @@ pub const PRODUCTION_EDITOR_TIME_LIMIT_SECONDS: u32 = 120;
 /// The longest limit an editor accepts: seven days.
 pub const MAX_EDITOR_TIME_LIMIT_SECONDS: u32 = 7 * 24 * 60 * 60;
 
+/// The longest a row of a query export waits in a partly filled page. Once the
+/// oldest row of a page has waited this long, the next row that arrives sends
+/// the page, so the export's progress shows rows that trickle in. A row is
+/// therefore counted at most this long after the last counted row, plus the
+/// wait for the next row.
+pub const EXPORT_PAGE_WAIT: Duration = Duration::from_secs(2);
+
 /// Resolve the time limit for one run.
 ///
 /// `requested` is the operator's setting for this connection: `None` when the

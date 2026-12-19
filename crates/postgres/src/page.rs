@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+use std::time::{Duration, Instant};
 
 use datastratum_core::{ResultPage, Row, Value};
 
@@ -8,6 +9,9 @@ use crate::Error;
 pub struct PageLimits {
     rows: usize,
     bytes: usize,
+    /// When set, a page whose first row has waited this long is sent with the
+    /// next row, even if it is not full.
+    wait: Option<Duration>,
 }
 
 impl PageLimits {
@@ -15,11 +19,24 @@ impl PageLimits {
         if !(1..=4096).contains(&rows) || !(2..=8 * 1024 * 1024).contains(&bytes) {
             return Err(Error::InvalidLimits);
         }
-        Ok(Self { rows, bytes })
+        Ok(Self {
+            rows,
+            bytes,
+            wait: None,
+        })
     }
 
     pub fn max_bytes(self) -> usize {
         self.bytes
+    }
+
+    /// Send a partly filled page once its first row has waited `wait`, at the
+    /// next row. Used where rows that arrive slowly must still be seen.
+    pub fn sending_after(self, wait: Duration) -> Self {
+        Self {
+            wait: Some(wait),
+            ..self
+        }
     }
 }
 
@@ -28,6 +45,7 @@ impl Default for PageLimits {
         Self {
             rows: 500,
             bytes: 1024 * 1024,
+            wait: None,
         }
     }
 }
@@ -55,6 +73,7 @@ pub(crate) struct Builder {
     limits: PageLimits,
     rows: Vec<Row>,
     bytes: usize,
+    first: Option<Instant>,
 }
 
 impl Builder {
@@ -63,7 +82,14 @@ impl Builder {
             limits,
             rows: Vec::new(),
             bytes: 2,
+            first: None,
         }
+    }
+    /// Whether the page's first row has waited longer than the limits allow.
+    pub fn waited(&self) -> bool {
+        self.limits
+            .wait
+            .is_some_and(|wait| self.first.is_some_and(|first| first.elapsed() >= wait))
     }
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -82,9 +108,13 @@ impl Builder {
     pub fn push(&mut self, row: Row, size: usize) {
         self.bytes += usize::from(!self.rows.is_empty()) + size;
         self.rows.push(row);
+        if self.limits.wait.is_some() {
+            self.first.get_or_insert_with(Instant::now);
+        }
     }
 
     pub fn take(&mut self) -> ResultPage {
+        self.first = None;
         ResultPage {
             rows: std::mem::take(&mut self.rows),
             encoded_bytes: std::mem::replace(&mut self.bytes, 2),

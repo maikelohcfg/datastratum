@@ -7,6 +7,8 @@ pub(super) struct BlockingRows {
     sink: QueryExportSink,
     rows: Vec<Row>,
     bytes: usize,
+    /// When the first row of the current batch arrived.
+    first: Option<std::time::Instant>,
 }
 
 impl BlockingRows {
@@ -15,6 +17,7 @@ impl BlockingRows {
             sink,
             rows: Vec::new(),
             bytes: 0,
+            first: None,
         }
     }
 
@@ -50,6 +53,15 @@ impl BlockingRows {
         }
         self.bytes += bytes;
         self.rows.push(row);
+        // Rows that arrive slowly still reach the export's progress.
+        if self
+            .first
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            >= datastratum_core::EXPORT_PAGE_WAIT
+        {
+            self.flush()?;
+        }
         Ok(())
     }
 
@@ -58,6 +70,7 @@ impl BlockingRows {
             return Ok(());
         }
         self.bytes = 0;
+        self.first = None;
         self.sink
             .blocking_send(QueryExportChunk::Rows(std::mem::take(&mut self.rows)))
     }

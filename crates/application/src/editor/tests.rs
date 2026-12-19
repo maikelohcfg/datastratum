@@ -229,6 +229,59 @@ async fn query_export_uses_original_session_and_streams_past_preview_quota() {
     editor.close().await.unwrap();
 }
 
+/// Rows that arrive slowly reach an export without waiting for a full page,
+/// so its stall check counts them as they arrive.
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_trickling_export_sends_rows_before_a_page_fills() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let (prior, _) = run(&editor, "SELECT 1").await;
+    let input = QueryRunSource {
+        engine: QueryExportEngine::Postgres,
+        session_id: "fixture-workspace".into(),
+        editor_id: editor.peek().editor_id,
+        previous_run_id: Some(prior.to_string()),
+        // One row every half second: twelve rows, far fewer than a page. Each
+        // row is wider than PostgreSQL's 8 KB send buffer, so the server sends
+        // it when it is produced instead of holding it back.
+        sql: "SELECT g, repeat('x', 9000) AS pad, length(pg_sleep(0.5)::text) AS waited FROM generate_series(1, 12) AS g"
+            .into(),
+        start: 0,
+        end: 0,
+        bindings: vec![],
+        sequence: None,
+    };
+    let started = std::time::Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let output = arrivals.clone();
+    let pipe = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            if let QueryExportChunk::Rows(rows) = chunk {
+                output.lock().unwrap().push((started.elapsed(), rows.len()));
+            }
+            Box::pin(async { Ok(()) })
+        },
+        |_| unreachable!("PostgreSQL sends asynchronously"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    editor.start_export(input, pipe).await.unwrap();
+    let snapshot = finish(&editor).await;
+    assert_eq!(
+        snapshot.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+    let arrivals = arrivals.lock().unwrap().clone();
+    assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 12);
+    // Without the page wait, all twelve rows would arrive in one page at the end.
+    assert!(arrivals.len() >= 2, "{arrivals:?}");
+    assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
+    editor.close().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn query_export_refuses_binary_only_columns_before_the_statement_runs() {

@@ -456,7 +456,14 @@ async fn execute_batch(
                         .run_within(
                             statement.sql(),
                             &params,
-                            PageLimits::default(),
+                            // An export sends rows that arrive slowly without
+                            // waiting for a full page, so its stall check sees them.
+                            if export.is_some() {
+                                PageLimits::default()
+                                    .sending_after(datastratum_core::EXPORT_PAGE_WAIT)
+                            } else {
+                                PageLimits::default()
+                            },
                             time_limit,
                             |event| {
                                 let shared = shared.clone();

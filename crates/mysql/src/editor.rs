@@ -446,6 +446,8 @@ struct ExportStream<'a> {
     failure: Option<String>,
     page: Vec<datastratum_core::Row>,
     bytes: usize,
+    /// When the first row of the current page arrived.
+    first: Option<std::time::Instant>,
 }
 
 impl ExportStream<'_> {
@@ -474,7 +476,11 @@ impl ExportStream<'_> {
         if self.failure.is_none() {
             self.page.push(row);
             self.bytes += bytes;
-            if self.page.len() >= PAGE_ROWS || self.bytes >= PAGE_BYTES {
+            let first = *self.first.get_or_insert_with(std::time::Instant::now);
+            if self.page.len() >= PAGE_ROWS
+                || self.bytes >= PAGE_BYTES
+                || first.elapsed() >= datastratum_core::EXPORT_PAGE_WAIT
+            {
                 self.flush().await;
             }
         }
@@ -484,6 +490,7 @@ impl ExportStream<'_> {
         if !self.page.is_empty() {
             let page = std::mem::take(&mut self.page);
             self.bytes = 0;
+            self.first = None;
             self.send(QueryExportChunk::Rows(page)).await;
         }
     }
@@ -690,6 +697,7 @@ impl MysqlEditor {
             failure: None,
             page: Vec::new(),
             bytes: 0,
+            first: None,
         };
         // An export has no total deadline. The export job checks that rows
         // keep arriving and offers Cancel.

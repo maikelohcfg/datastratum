@@ -73,12 +73,19 @@ fn sink(
 /// An export has no total deadline. Once rows have started to arrive, it stops
 /// when none arrive for this long: the statement is cancelled and the job
 /// fails with a message that says so. Before the first row the server may
-/// still be computing the result, so only the operator's Cancel applies.
+/// still be computing the result, so only the operator's Cancel applies
+/// (except on SQL Server, whose driver closes a connection that sends nothing
+/// for 5 minutes).
 pub(crate) const STALL_AFTER: Duration = Duration::from_secs(300);
 
 /// Whether rows that started to arrive have stopped for longer than `limit`.
+/// Every engine sends a partly filled page once its first row has waited
+/// [`datastratum_core::EXPORT_PAGE_WAIT`], at the next row, so a row can reach
+/// the written count up to that long after the previous count changed. The
+/// extra wait keeps "no rows arrived for `limit`" true when it is reported.
 fn stalled(current: Option<(u64, u64)>, unchanged_for: Duration, limit: Duration) -> bool {
-    current.is_some_and(|(rows, _)| rows > 0) && unchanged_for >= limit
+    current.is_some_and(|(rows, _)| rows > 0)
+        && unchanged_for >= limit + datastratum_core::EXPORT_PAGE_WAIT
 }
 
 async fn monitor(run: Arc<Run>, cancelled: watch::Sender<bool>) -> Result<(), String> {
@@ -119,7 +126,7 @@ async fn monitor_within(
                 } else if stalled(current, changed.elapsed(), stall_after) {
                     cancelled.send_replace(true);
                     return Err(format!(
-                        "No rows arrived for {} minutes, so the export stopped and asked the database to cancel the statement.",
+                        "No rows reached DataStratum for {} minutes, so the export stopped and asked the database to cancel the statement. A database can hold back a few kilobytes of rows before it sends them.",
                         stall_after.as_secs() / 60
                     ));
                 }

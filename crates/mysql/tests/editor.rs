@@ -762,3 +762,45 @@ async fn a_read_is_stopped_at_the_cap_only_outside_a_transaction() {
         .unwrap();
     other.disconnect().await.unwrap();
 }
+
+/// Rows that arrive slowly reach an export without waiting for a full page,
+/// so the export's stall check counts them as they arrive.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_trickling_export_sends_rows_before_a_page_fills() {
+    let Some((mut editor, other)) = root_sessions().await else {
+        return;
+    };
+    other.disconnect().await.unwrap();
+    let started = std::time::Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&arrivals);
+    let sink = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            if let QueryExportChunk::Rows(rows) = chunk {
+                output.lock().unwrap().push((started.elapsed(), rows.len()));
+            }
+            Box::pin(async { Ok(()) })
+        },
+        |_| panic!("SQL export uses the asynchronous sink"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    // Twelve rows, one every half second, each wider than the server's send buffer.
+    let sql = "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 12) SELECT n, REPEAT('x', 20000) AS pad, SLEEP(0.5) AS waited FROM s";
+    let (out, exported) = editor
+        .execute_streaming(id, sql, 1 << 20, directory.path(), &sink)
+        .await;
+    assert!(out.error.is_none(), "{:?}", out.error);
+    exported.unwrap();
+    let arrivals = arrivals.lock().unwrap().clone();
+    assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 12);
+    assert!(arrivals.len() >= 2, "{arrivals:?}");
+    assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
+    editor.close().await.unwrap();
+}

@@ -221,5 +221,11 @@ fn only_rows_that_stopped_arriving_count_as_stalled() {
     assert!(!stalled(None, Duration::from_secs(3600), limit));
     assert!(!stalled(Some((0, 512)), Duration::from_secs(3600), limit));
     assert!(!stalled(Some((10, 512)), Duration::from_secs(299), limit));
-    assert!(stalled(Some((10, 512)), limit, limit));
+    // A row can be counted up to the page wait after it arrived.
+    assert!(!stalled(Some((10, 512)), limit, limit));
+    assert!(stalled(
+        Some((10, 512)),
+        limit + datastratum_core::EXPORT_PAGE_WAIT,
+        limit
+    ));
 }

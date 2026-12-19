@@ -1140,6 +1140,13 @@ impl Operation<'_> {
                 }
                 page.push(values, size);
                 returned_rows += 1;
+                if page.waited() {
+                    tokio::select! {
+                        biased;
+                        _ = self.cancel.wakeup.notified() => return Err(Error::OutcomeUnknown),
+                        result = sink(Event::Page(page.take())) => result.map_err(|_| Error::ConsumerClosed)?,
+                    }
+                }
             }
             let final_page = (!page.is_empty()).then(|| page.take());
             let command_tag = self.session.wire.command.lock().expect("command tag").take();
