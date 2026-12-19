@@ -47,7 +47,8 @@ impl GridReader {
         self.lease.clone()
     }
 
-    /// Runs one journalled read. A read stopped through `cancelled` ends as Cancelled.
+    /// Runs one journalled read. A read stopped through `cancelled` ends as Cancelled; any
+    /// other error ends as Failed, even after a cancel.
     async fn journal<T>(
         &self,
         actor: Actor,
@@ -68,7 +69,9 @@ impl GridReader {
         let result = read.await;
         let state = match &result {
             Ok(_) => OperationState::Completed,
-            Err(_) if cancelled.load(Ordering::Acquire) => OperationState::Cancelled,
+            Err(error) if error.cancelled() && cancelled.load(Ordering::Acquire) => {
+                OperationState::Cancelled
+            }
             Err(_) => OperationState::Failed,
         };
         let terminal = ObservedTerminal {
@@ -101,7 +104,8 @@ impl GridReader {
         self.journal(
             actor,
             cancelled,
-            self.grid.read(&self.database, window, limit, comment),
+            self.grid
+                .read(&self.database, window, limit, comment, cancelled),
         )
         .await
     }
@@ -112,11 +116,14 @@ impl GridReader {
         comment: &str,
         cancelled: &AtomicBool,
     ) -> Result<u64, Error> {
-        self.journal(actor, cancelled, self.grid.count(&self.database, comment))
-            .await
+        self.journal(
+            actor,
+            cancelled,
+            self.grid.count(&self.database, comment, cancelled),
+        )
+        .await
     }
 
-    /// The unfiltered document count from collection metadata, or None with a filter.
     /// The whole collection's document count from its metadata, ignoring any filter.
     pub async fn estimate(&self) -> Option<u64> {
         self.grid.estimate(&self.database).await.ok()

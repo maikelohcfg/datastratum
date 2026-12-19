@@ -72,6 +72,12 @@ pub enum Error {
     Interrupted,
     #[error("No document with that _id matches the current filter.")]
     KeyNotFound,
+    #[error(
+        "Some documents hold an array in this sort field. MongoDB sorts an array by one of its elements, so Table Data cannot page by this field in that order. Sort by _id or by another field."
+    )]
+    SortArray,
+    #[error("The MongoDB read was cancelled.")]
+    Cancelled,
     #[error("MongoDB returned an invalid collection or document response.")]
     InvalidResponse,
     #[error("The native MongoDB read failed.")]
@@ -82,6 +88,14 @@ pub enum Error {
     MovementDocument,
     #[error("Appending to a capped destination could evict existing MongoDB records.")]
     MovementCapped,
+}
+
+impl Error {
+    /// Whether this error is how a read stops after a cancel: refused before it reached
+    /// the server, or interrupted there by `killOp`.
+    pub fn cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::Server(11601 | 237))
+    }
 }
 
 impl From<mongodb::error::Error> for Error {

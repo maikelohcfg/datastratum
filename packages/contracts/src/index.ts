@@ -1379,7 +1379,11 @@ rowCount?: string,
  * The collection's document count from its metadata, shown as "about".
  * Absent while a filter applies.
  */
-estimate?: string, };
+estimate?: string,
+/**
+ * Why the automatic count of a small collection failed.
+ */
+countProblem?: string, };
 
 export type MongoDesktopPage = { sessionId: string, generation: number, pageId: string, data: MongoDesktopData, };
 

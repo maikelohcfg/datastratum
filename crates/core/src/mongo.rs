@@ -285,6 +285,10 @@ pub enum MongoDesktopData {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         estimate: Option<String>,
+        /// Why the automatic count of a small collection failed.
+        #[serde(rename = "countProblem", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        count_problem: Option<String>,
     },
 }
 

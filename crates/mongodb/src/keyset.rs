@@ -2,7 +2,10 @@
 //! ordered by the chosen field and then `_id`. A page boundary is the order values of
 //! its first or last document; the server compares them in BSON order with `$expr`,
 //! which uses the `_id` index for the default order.
-use crate::{Error, document, filter, grid, pages::Pages};
+//!
+//! A sort field that holds an array is refused: find sorts an array by its smallest or
+//! largest element, while `$expr` compares the whole array, so the two orders disagree.
+use crate::{Error, SERVER_TIME, document, filter, grid, pages::Pages};
 use datastratum_core::{
     Document, MONGO_MAX_PAGE_ROWS, MongoEqualityFilter, MongoGridQuery, MongoPageEnd,
 };
@@ -11,6 +14,7 @@ use mongodb::{
     bson::{Bson, Document as BsonDocument, RawDocument, doc, oid::ObjectId},
     options::Collation,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The order values of one document: the sort field (missing as null) and `_id`.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,13 +54,29 @@ pub struct Grid {
     predicate: BsonDocument,
     sort: Option<(String, bool)>,
     id_descending: bool,
+    /// The sort field was found to hold no array in the matching documents.
+    no_arrays: AtomicBool,
 }
 
+/// A top-level field as an aggregation value, missing read as null. A sort field never
+/// contains a period or starts with `$`, so a plain field path reads it on any server
+/// version; a name with `$` elsewhere is read with `$getField` (MongoDB 5.0 or later).
 fn field(name: &str) -> Bson {
-    Bson::Document(doc! { "$ifNull": [
-        { "$getField": { "field": { "$literal": name }, "input": "$$ROOT" } },
-        Bson::Null
-    ] })
+    let value = if name.contains('$') {
+        Bson::Document(doc! { "$getField": { "field": { "$literal": name }, "input": "$$ROOT" } })
+    } else {
+        Bson::String(format!("${name}"))
+    };
+    Bson::Document(doc! { "$ifNull": [value, Bson::Null] })
+}
+
+/// Refuses a server call once the read has been cancelled.
+fn running(cancelled: &AtomicBool) -> Result<(), Error> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 impl Grid {
@@ -87,6 +107,7 @@ impl Grid {
             predicate,
             sort,
             id_descending,
+            no_arrays: AtomicBool::new(false),
         })
     }
 
@@ -158,6 +179,9 @@ impl Grid {
                 .transpose()?,
             None => None,
         };
+        if matches!(sort, Some(Bson::Array(_))) {
+            return Err(Error::SortArray);
+        }
         Ok(Bound { sort, id })
     }
 
@@ -169,18 +193,52 @@ impl Grid {
         }
     }
 
+    /// Refuses a sort field that holds an array in any matching document. The check runs
+    /// before the first page of this order, under the same `comment` so Cancel stops it;
+    /// later pages refuse a boundary that is an array.
+    async fn refuse_arrays(
+        &self,
+        database: &Database,
+        comment: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<(), Error> {
+        let Some((name, _)) = &self.sort else {
+            return Ok(());
+        };
+        if self.no_arrays.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        running(cancelled)?;
+        let mut probe = BsonDocument::new();
+        probe.insert(name.clone(), doc! { "$type": "array" });
+        let mut cursor = database
+            .collection::<mongodb::bson::RawDocumentBuf>(&self.collection)
+            .find(self.filter(Some(probe)))
+            .projection(doc! { "_id": 1 })
+            .limit(1)
+            .comment(Bson::String(comment.to_owned()))
+            .await?;
+        if cursor.advance().await? {
+            return Err(Error::SortArray);
+        }
+        self.no_arrays.store(true, Ordering::Release);
+        Ok(())
+    }
+
     /// Reads one page. No time limit applies; `comment` tags the server operation so
-    /// `cancel` can stop it.
+    /// `cancel` can stop it, and no server call starts once `cancelled` is set.
     pub async fn read(
         &self,
         database: &Database,
         window: &Window,
         limit: u16,
         comment: &str,
+        cancelled: &AtomicBool,
     ) -> Result<Page, Error> {
         if !(1..=MONGO_MAX_PAGE_ROWS).contains(&limit) {
             return Err(Error::PageLimit);
         }
+        self.refuse_arrays(database, comment, cancelled).await?;
         let reverse = matches!(window, Window::Before(_) | Window::Last);
         let extra = match window {
             Window::First | Window::Last => None,
@@ -189,12 +247,14 @@ impl Grid {
             }
             Window::From(bound) => Some(self.keyset(bound, false, true)),
             Window::Key(id) => {
+                running(cancelled)?;
                 let found = self
                     .find_one(database, doc! { "_id": id.clone() }, comment)
                     .await?;
                 Some(self.keyset(&found.ok_or(Error::KeyNotFound)?, false, true))
             }
         };
+        running(cancelled)?;
         let cursor = database
             .collection::<mongodb::bson::RawDocumentBuf>(&self.collection)
             .find(self.filter(extra))
@@ -268,7 +328,13 @@ impl Grid {
     }
 
     /// The exact number of matching documents. No time limit; cancel through `comment`.
-    pub async fn count(&self, database: &Database, comment: &str) -> Result<u64, Error> {
+    pub async fn count(
+        &self,
+        database: &Database,
+        comment: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<u64, Error> {
+        running(cancelled)?;
         Ok(database
             .collection::<BsonDocument>(&self.collection)
             .count_documents(self.predicate.clone())
@@ -282,18 +348,27 @@ impl Grid {
         Ok(database
             .collection::<BsonDocument>(&self.collection)
             .estimated_document_count()
-            .max_time(crate::SERVER_TIME)
+            .max_time(SERVER_TIME)
             .await?)
     }
 }
 
 /// Stops this user's server operations tagged with `comment`. Users may always list and
-/// stop their own operations.
+/// stop their own operations. Each server call has a time limit, so a server that stops
+/// answering cannot hold a cancel.
 pub async fn cancel(database: &Database, comment: &str) -> Result<usize, Error> {
     let admin = database.client().database("admin");
-    let reply = admin
-        .run_command(doc! { "currentOp": true, "$ownOps": true, "command.comment": comment })
-        .await?;
+    let limited = |command: BsonDocument| {
+        let admin = admin.clone();
+        async move {
+            tokio::time::timeout(SERVER_TIME, admin.run_command(command))
+                .await
+                .map_err(|_| Error::TimedOut)?
+                .map_err(Error::from)
+        }
+    };
+    let reply =
+        limited(doc! { "currentOp": true, "$ownOps": true, "command.comment": comment }).await?;
     let operations = reply
         .get_array("inprog")
         .map_err(|_| Error::InvalidResponse)?;
@@ -302,9 +377,7 @@ pub async fn cancel(database: &Database, comment: &str) -> Result<usize, Error> 
         let Some(id) = operation.as_document().and_then(|op| op.get("opid")) else {
             continue;
         };
-        admin
-            .run_command(doc! { "killOp": 1, "op": id.clone() })
-            .await?;
+        limited(doc! { "killOp": 1, "op": id.clone() }).await?;
         stopped += 1;
     }
     Ok(stopped)

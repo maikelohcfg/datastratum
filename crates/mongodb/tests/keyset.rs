@@ -1,11 +1,15 @@
 //! Keyset pages in both directions against a real server. Run with the checkout's
 //! fixture: DS_KEYSET_MONGO_URI=mongodb://user:password@127.0.0.1:port/?authSource=admin
-use datastratum_core::{MongoGridQuery, MongoGridSort};
-use datastratum_mongodb::keyset::{Grid, Window, cancel, key_value};
+use datastratum_core::{MongoEqualityFilter, MongoGridQuery, MongoGridSort};
+use datastratum_mongodb::{
+    Error,
+    keyset::{Grid, Window, cancel, key_value},
+};
 use mongodb::{
     Client,
     bson::{Bson, Document, RawDocument, doc, oid::ObjectId},
 };
+use std::sync::atomic::AtomicBool;
 
 fn ids(page: &[datastratum_core::Document]) -> Vec<Bson> {
     page.iter()
@@ -28,6 +32,7 @@ async fn keyset_pages_match_server_order_in_both_directions() {
     let uri = std::env::var("DS_KEYSET_MONGO_URI").unwrap();
     let client = Client::with_uri_str(&uri).await.unwrap();
     let db = client.database(&format!("datastratum_keyset_{}", std::process::id()));
+    let go = AtomicBool::new(false);
     let events = db.collection::<Document>("events");
     let mut docs = Vec::new();
     // Mixed _id types, ties, null and missing values, and numbers of every numeric type.
@@ -113,7 +118,7 @@ async fn keyset_pages_match_server_order_in_both_directions() {
         let grid = Grid::new("events", None, Some(&query)).unwrap();
         let mut forward = Vec::new();
         let mut page = grid
-            .read(&db, &Window::First, 3, "keyset-test")
+            .read(&db, &Window::First, 3, "keyset-test", &go)
             .await
             .unwrap();
         loop {
@@ -122,14 +127,20 @@ async fn keyset_pages_match_server_order_in_both_directions() {
                 break;
             }
             page = grid
-                .read(&db, &Window::After(page.last.unwrap()), 3, "keyset-test")
+                .read(
+                    &db,
+                    &Window::After(page.last.unwrap()),
+                    3,
+                    "keyset-test",
+                    &go,
+                )
                 .await
                 .unwrap();
         }
         assert_eq!(forward, expected, "forward {sort:?}");
         let mut backward = Vec::new();
         let mut page = grid
-            .read(&db, &Window::Last, 3, "keyset-test")
+            .read(&db, &Window::Last, 3, "keyset-test", &go)
             .await
             .unwrap();
         loop {
@@ -138,24 +149,42 @@ async fn keyset_pages_match_server_order_in_both_directions() {
                 break;
             }
             page = grid
-                .read(&db, &Window::Before(page.first.unwrap()), 3, "keyset-test")
+                .read(
+                    &db,
+                    &Window::Before(page.first.unwrap()),
+                    3,
+                    "keyset-test",
+                    &go,
+                )
                 .await
                 .unwrap();
         }
         assert_eq!(backward, expected, "backward {sort:?}");
         let at = 17;
         let page = grid
-            .read(&db, &Window::Key(expected[at].clone()), 3, "keyset-test")
+            .read(
+                &db,
+                &Window::Key(expected[at].clone()),
+                3,
+                "keyset-test",
+                &go,
+            )
             .await
             .unwrap();
         assert_eq!(ids(&page.documents), expected[at..at + 3]);
-        assert_eq!(grid.count(&db, "keyset-test").await.unwrap(), 40);
+        assert_eq!(grid.count(&db, "keyset-test", &go).await.unwrap(), 40);
     }
     let grid = Grid::new("events", None, None).unwrap();
     assert!(
-        grid.read(&db, &Window::Key(key_value("missing").unwrap()), 3, "k")
-            .await
-            .is_err()
+        grid.read(
+            &db,
+            &Window::Key(key_value("missing").unwrap()),
+            3,
+            "k",
+            &go
+        )
+        .await
+        .is_err()
     );
     assert_eq!(grid.estimate(&db).await.unwrap(), 40);
     assert_eq!(key_value("12").unwrap(), Bson::Int64(12));
@@ -163,6 +192,121 @@ async fn keyset_pages_match_server_order_in_both_directions() {
     assert!(matches!(
         key_value("0102030405060708090a0b0c").unwrap(),
         Bson::ObjectId(_)
+    ));
+
+    // A cancelled read makes no server call.
+    let stop = AtomicBool::new(true);
+    let grid = Grid::new("events", None, None).unwrap();
+    assert!(matches!(
+        grid.read(&db, &Window::First, 3, "k", &stop).await,
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        grid.count(&db, "k", &stop).await,
+        Err(Error::Cancelled)
+    ));
+
+    // A sort field that holds an array is refused in both directions and from either
+    // end, because find orders an array by one element and $expr by the whole value.
+    // Without that check, Next would skip or repeat documents.
+    let arrays = db.collection::<Document>("arrays");
+    let mut docs: Vec<Document> = (1..=20_i64)
+        .map(|i| doc! { "_id": i, "v": i, "group": "plain" })
+        .collect();
+    docs.push(doc! { "_id": 100_i64, "v": [1, 2], "group": "array" });
+    arrays.insert_many(docs).await.unwrap();
+    for descending in [false, true] {
+        let query = MongoGridQuery {
+            sort: Some(MongoGridSort {
+                field: "v".into(),
+                descending,
+            }),
+            comparison: None,
+        };
+        for window in [Window::First, Window::Last, Window::Key(Bson::Int64(5))] {
+            let grid = Grid::new("arrays", None, Some(&query)).unwrap();
+            assert!(
+                matches!(
+                    grid.read(&db, &window, 3, "keyset-test", &go).await,
+                    Err(Error::SortArray)
+                ),
+                "{window:?} descending {descending}"
+            );
+        }
+        // Sorting by _id is unaffected, and a filter that leaves out the array pages.
+        let by_id = Grid::new("arrays", None, None).unwrap();
+        assert_eq!(
+            by_id
+                .read(&db, &Window::First, 3, "keyset-test", &go)
+                .await
+                .unwrap()
+                .documents
+                .len(),
+            3
+        );
+        let plain = MongoEqualityFilter {
+            field: "group".into(),
+            value_ejson: "\"plain\"".into(),
+        };
+        let grid = Grid::new("arrays", Some(&plain), Some(&query)).unwrap();
+        let mut walked = Vec::new();
+        let mut page = grid
+            .read(&db, &Window::First, 3, "keyset-test", &go)
+            .await
+            .unwrap();
+        loop {
+            walked.extend(ids(&page.documents));
+            if !page.has_next {
+                break;
+            }
+            page = grid
+                .read(
+                    &db,
+                    &Window::After(page.last.unwrap()),
+                    3,
+                    "keyset-test",
+                    &go,
+                )
+                .await
+                .unwrap();
+        }
+        let mut expected: Vec<Bson> = (1..=20_i64).map(Bson::Int64).collect();
+        if descending {
+            expected.reverse();
+        }
+        assert_eq!(walked, expected, "filtered walk descending {descending}");
+    }
+    // A boundary that becomes an array after the first page is refused too.
+    let query = MongoGridQuery {
+        sort: Some(MongoGridSort {
+            field: "v".into(),
+            descending: false,
+        }),
+        comparison: None,
+    };
+    let plain = MongoEqualityFilter {
+        field: "group".into(),
+        value_ejson: "\"plain\"".into(),
+    };
+    let grid = Grid::new("arrays", Some(&plain), Some(&query)).unwrap();
+    let first = grid
+        .read(&db, &Window::First, 3, "keyset-test", &go)
+        .await
+        .unwrap();
+    arrays
+        .update_one(doc! { "_id": 3_i64 }, doc! { "$set": { "v": [3, 30] } })
+        .await
+        .unwrap();
+    assert!(matches!(
+        grid.read(
+            &db,
+            &Window::From(first.first.unwrap()),
+            3,
+            "keyset-test",
+            &go
+        )
+        .await,
+        Err(Error::SortArray)
     ));
 
     // Cancel stops a tagged server operation.

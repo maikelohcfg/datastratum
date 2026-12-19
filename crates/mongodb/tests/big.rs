@@ -6,7 +6,11 @@ use mongodb::{
     Client, Database,
     bson::{Bson, Document, doc},
 };
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
+
+/// A read these measurements never cancel through the flag.
+static GO: AtomicBool = AtomicBool::new(false);
 
 const PAGE: u16 = 25;
 
@@ -35,7 +39,7 @@ async fn deep_id(db: &Database, collection: &str, skip: u64) -> Bson {
 async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count: bool) {
     let t = Instant::now();
     let first = grid
-        .read(db, &Window::First, PAGE, "big-measure")
+        .read(db, &Window::First, PAGE, "big-measure", &GO)
         .await
         .unwrap();
     row(
@@ -46,7 +50,7 @@ async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count
     if let Some(id) = deep {
         let t = Instant::now();
         let page = grid
-            .read(db, &Window::Key(id), PAGE, "big-measure")
+            .read(db, &Window::Key(id), PAGE, "big-measure", &GO)
             .await
             .unwrap();
         row(
@@ -61,6 +65,7 @@ async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count
                 &Window::After(page.last.clone().unwrap()),
                 PAGE,
                 "big-measure",
+                &GO,
             )
             .await
             .unwrap();
@@ -72,7 +77,7 @@ async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count
     }
     let t = Instant::now();
     let last = grid
-        .read(db, &Window::Last, PAGE, "big-measure")
+        .read(db, &Window::Last, PAGE, "big-measure", &GO)
         .await
         .unwrap();
     row(
@@ -91,6 +96,7 @@ async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count
             &Window::Before(last.first.clone().unwrap()),
             PAGE,
             "big-measure",
+            &GO,
         )
         .await
         .unwrap();
@@ -101,7 +107,7 @@ async fn walk(db: &Database, label: &str, grid: &Grid, deep: Option<Bson>, count
     );
     if count {
         let t = Instant::now();
-        let total = grid.count(db, "big-measure").await.unwrap();
+        let total = grid.count(db, "big-measure", &GO).await.unwrap();
         row(&format!("{label} exact count"), t, total);
     }
 }
@@ -165,7 +171,7 @@ async fn big_mongo_measure() {
         let grid = Grid::new("uuid_key", None, Some(&sorted)).unwrap();
         let started = Instant::now();
         let result = grid
-            .read(&reader, &Window::Last, PAGE, "big-measure-cancel")
+            .read(&reader, &Window::Last, PAGE, "big-measure-cancel", &GO)
             .await;
         (started.elapsed(), result.is_err())
     });

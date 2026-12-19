@@ -51,6 +51,7 @@ fn driver_error(cause: DriverError) -> MongoDesktopError {
     let kind = match cause {
         DriverError::Filter
         | DriverError::Sort
+        | DriverError::SortArray
         | DriverError::Validator
         | DriverError::GroupField => InvalidFilter,
         DriverError::Server(13 | 18) | DriverError::Authentication => PermissionDenied,
@@ -68,6 +69,21 @@ fn driver_error(cause: DriverError) -> MongoDesktopError {
             _ => None,
         },
         message: cause.to_string(),
+    }
+}
+
+/// Whether a read ended because the user cancelled it, and not with a server error that
+/// happened to arrive after the cancel.
+fn stopped(cause: &mongo::Error, cancelled: &AtomicBool) -> bool {
+    matches!(cause, mongo::Error::Database(cause) if cause.cancelled())
+        && cancelled.load(Ordering::Acquire)
+}
+
+/// The problem a failed read reports, with the server's code when it gave one.
+fn problem(error: &MongoDesktopError) -> String {
+    match error.code {
+        Some(code) => format!("{} · Server code {code}", error.message),
+        None => error.message.clone(),
     }
 }
 
@@ -177,6 +193,7 @@ impl Page {
                         row_start: None,
                         row_count: None,
                         estimate: None,
+                        count_problem: None,
                     },
                     page.documents,
                 )
@@ -218,6 +235,8 @@ struct Keyed {
     last: Option<Bound>,
     start: Option<u64>,
     count: Option<u64>,
+    /// Why the automatic count failed, shown until the next count.
+    count_problem: Option<String>,
     estimate: Option<u64>,
     has_next: bool,
     has_previous: bool,
@@ -302,8 +321,11 @@ impl OpenRead {
                 .count(Actor::Desktop, &comment, cancelled)
                 .await
             {
-                Ok(count) => keyed.count = Some(count),
-                Err(_) if cancelled.load(Ordering::Acquire) => {}
+                Ok(count) => {
+                    keyed.count = Some(count);
+                    keyed.count_problem = None;
+                }
+                Err(cause) if stopped(&cause, cancelled) => {}
                 Err(cause) => return Err(read_error(cause)),
             }
             let page = self.page.as_mut().ok_or_else(stale)?;
@@ -352,7 +374,7 @@ impl OpenRead {
             .await
         {
             Ok(read) => read,
-            Err(_) if cancelled.load(Ordering::Acquire) => {
+            Err(cause) if stopped(&cause, cancelled) => {
                 return self
                     .page
                     .as_ref()
@@ -388,16 +410,22 @@ impl OpenRead {
         keyed.from_end = start.is_none() && turn == MongoTurn::Last;
         if current.is_none() || turn == MongoTurn::Refresh {
             // The metadata size bounds a filtered count too, so small collections are
-            // counted exactly at once.
+            // counted exactly at once. A cancelled count leaves the page without one; any
+            // other failure is reported with the page.
             let size = keyed.reader.estimate().await;
             keyed.estimate = size.filter(|_| !keyed.reader.filtered());
             keyed.count = None;
+            keyed.count_problem = None;
             if size.is_some_and(|size| size <= AUTO_COUNT_DOCUMENTS) {
-                keyed.count = keyed
+                match keyed
                     .reader
                     .count(Actor::Desktop, &comment, cancelled)
                     .await
-                    .ok();
+                {
+                    Ok(count) => keyed.count = Some(count),
+                    Err(cause) if stopped(&cause, cancelled) => {}
+                    Err(cause) => keyed.count_problem = Some(problem(&read_error(cause))),
+                }
             }
         }
         let summaries = read
@@ -453,6 +481,7 @@ impl Keyed {
             row_start: self.start.and_then(|start| u32::try_from(start).ok()),
             row_count: self.count.map(|count| count.to_string()),
             estimate: self.estimate.map(|estimate| estimate.to_string()),
+            count_problem: self.count_problem.clone(),
         }
     }
 }
@@ -508,6 +537,7 @@ impl Slot {
                 last: None,
                 start: Some(0),
                 count: None,
+                count_problem: None,
                 estimate: None,
                 has_next: false,
                 has_previous: false,
