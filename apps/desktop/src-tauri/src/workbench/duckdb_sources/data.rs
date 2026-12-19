@@ -55,6 +55,8 @@ impl Drop for Registered {
 
 pub(super) struct Tab {
     client: Reader,
+    /// The window page that opened this tab; see `Workbench::release_duckdb_tables`.
+    page: u64,
     activity: ReadActivity,
     connection: Uuid,
     view: DuckdbDataPage,
@@ -441,6 +443,7 @@ impl LocalSource {
         id: Uuid,
         command: DuckdbDataCommand,
         cancel: Cancel,
+        page: u64,
     ) -> Result<Option<DuckdbDataPage>> {
         match command {
             DuckdbDataCommand::Open { table_id, .. } => {
@@ -483,6 +486,7 @@ impl LocalSource {
                     .map_err(|_| journal_error())?;
                 let mut tab = Tab {
                     client,
+                    page,
                     activity,
                     connection,
                     start: Some(0),
@@ -606,6 +610,32 @@ impl LocalSource {
             }
         }
     }
+
+    /// Close every Table Data tab opened by a page before `page`, as Close would.
+    pub(in crate::workbench) async fn release_tabs(
+        &mut self,
+        page: u64,
+    ) -> std::result::Result<(), String> {
+        let replaced: Vec<Uuid> = self
+            .data
+            .iter()
+            .filter(|(_, tab)| tab.page < page)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut errors = vec![];
+        for id in replaced {
+            if let Some(tab) = self.data.remove(&id)
+                && let Err(e) = tab.close().await
+            {
+                errors.push(e.message);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
+        }
+    }
 }
 
 #[tauri::command]
@@ -617,6 +647,8 @@ pub(crate) async fn duckdb_source_data(
     command: DuckdbDataCommand,
 ) -> Result<Option<DuckdbDataPage>> {
     let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
+    // The window page this command belongs to, read before anything can wait.
+    let page = workbench.duckdb_page.load(Ordering::SeqCst);
     let reads = workbench.duckdb_count.clone();
     if let DuckdbDataCommand::Cancel { token } = &command {
         // Cancel reaches the read without waiting for the source lock, whether the read
@@ -664,7 +696,7 @@ pub(crate) async fn duckdb_source_data(
             let early = reads.iter().position(|r| {
                 !r.waiting && r.session == session_id && r.tab == id && r.token == token
             });
-            match early {
+            let cancel = match early {
                 Some(index) => {
                     reads[index].waiting = true;
                     reads[index].cancel.clone()
@@ -680,7 +712,12 @@ pub(crate) async fn duckdb_source_data(
                     });
                     cancel
                 }
+            };
+            // The window's page was replaced after this command was sent.
+            if workbench.duckdb_page.load(Ordering::SeqCst) != page {
+                cancel.store(true, Ordering::Release);
             }
+            cancel
         }),
         None => None,
     };
@@ -703,7 +740,9 @@ pub(crate) async fn duckdb_source_data(
         if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
             return Err(stale());
         }
-        let result = source.data_command(&profiles, id, command, cancel).await;
+        let result = source
+            .data_command(&profiles, id, command, cancel, page)
+            .await;
         if let Err(e) = &result
             && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
         {
