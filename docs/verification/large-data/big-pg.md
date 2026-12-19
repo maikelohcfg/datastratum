@@ -46,11 +46,109 @@ The whole run over all four tables took 112 s. Its maximum resident set size was
 
 The times are wall-clock milliseconds measured in the client. "First" is the first value of the first column on the page.
 
+| Table | Order and filter | Step | ms | Result |
+|---|---|---|---:|---|
+| numeric_key | default order | first page | 48 | 100 rows, first 1, estimate 50004500, paging Key |
+| numeric_key | default order | Last | 43 | 100 rows, first 49999901, paging Key |
+| numeric_key | default order | Previous from the end | 41 | 100 rows, first 49999801, paging Key |
+| numeric_key | default order | Previous again | 63 | 100 rows, first 49999701, paging Key |
+| numeric_key | default order | Next deep in the table | 48 | 100 rows, first 49999801, paging Key |
+| numeric_key | default order | Next from the first page | 52 | 100 rows, first 101, paging Key |
+| numeric_key | default order | go to key deep in the table | 52 | 100 rows, first 49990000, paging Key |
+| numeric_key | default order | Next after go to key | 64 | 100 rows, first 49990100, paging Key |
+| numeric_key | default order | exact count | 4526 | 50000000 |
+| numeric_key | filter amount > 999 | first page | 555 | 100 rows, first 99901, estimate 49024, paging Key |
+| numeric_key | filter amount > 999 | Last | 263 | 100 rows, first 49899999, paging Key |
+| numeric_key | filter amount > 999 | Previous from the end | 275 | 100 rows, first 49799998, paging Key |
+| numeric_key | filter amount > 999 | Previous again | 233 | 100 rows, first 49699997, paging Key |
+| numeric_key | filter amount > 999 | Next deep in the table | 47 | 100 rows, first 49799998, paging Key |
+| numeric_key | filter amount > 999 | Next from the first page | 96 | 100 rows, first 199902, paging Key |
+| numeric_key | filter amount > 999 | go to key deep in the table | 36 | 99 rows, first 49999901, paging Key |
+| numeric_key | filter amount > 999 | exact count | 3158 | 49500 |
+| numeric_key | sort descending, unindexed | cancel after 1 s | 1056 | returned 52 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| uuid_key | default order | first page | 241 | 100 rows, first 00000115-0ed8-de71-32b1-d196fb7043d8, estimate 9998739, paging Key |
+| uuid_key | default order | Last | 148 | 100 rows, first ffff6df0-286d-71cb-80f5-2d8b59b6617b, paging Key |
+| uuid_key | default order | Previous from the end | 71 | 100 rows, first fffed2c8-7f26-2704-f9a8-5d4753fda89f, paging Key |
+| uuid_key | default order | Previous again | 65 | 100 rows, first fffe350e-1821-826b-3fea-70b614721caf, paging Key |
+| uuid_key | default order | Next deep in the table | 31 | 100 rows, first fffed2c8-7f26-2704-f9a8-5d4753fda89f, paging Key |
+| uuid_key | default order | Next from the first page | 87 | 100 rows, first 000096d1-e4d8-679e-9add-b4762210ea33, paging Key |
+| uuid_key | default order | go to key deep in the table | 90 | 100 rows, first f000001e-625a-9e4a-c2c6-2bbfc7288065, paging Key |
+| uuid_key | default order | Next after go to key | 76 | 100 rows, first f000a073-08e0-18f4-5a90-29fab1eadd6c, paging Key |
+| uuid_key | default order | exact count | 964 | 10000000 |
+| uuid_key | sort descending, unindexed | first page | 4861 | 100 rows, first 0004ae66-32ee-00e6-81be-046c34ffa79c, estimate 9998739, paging Key |
+| uuid_key | sort descending, unindexed | Last | 4787 | 100 rows, first fd2cb858-4d84-7da1-ce4b-6b2fb8f09ef8, paging Key |
+| uuid_key | sort descending, unindexed | Previous from the end | 4280 | 100 rows, first fab9a001-b350-53cc-cfc9-d52082ec345a, paging Key |
+| uuid_key | sort descending, unindexed | Previous again | 4112 | 100 rows, first f8523940-7e7d-427c-1aed-ff2a2a5425be, paging Key |
+| uuid_key | sort descending, unindexed | Next deep in the table | 1077 | 100 rows, first fab9a001-b350-53cc-cfc9-d52082ec345a, paging Key |
+| uuid_key | sort descending, unindexed | Next from the first page | 3633 | 100 rows, first 0251575e-b8e0-0152-2092-b5549231e8e2, paging Key |
+| uuid_key | sort descending, unindexed | go to key deep in the table | 37 | 0 rows, first (none), paging Key |
+| uuid_key | sort descending, unindexed | exact count | 1026 | 10000000 |
+| uuid_key | filter amount > 999 | first page | 6818 | 100 rows, first 00104848-f79f-30dd-0666-52353748e4ac, estimate 10635, paging Key |
+| uuid_key | filter amount > 999 | Last | 2241 | 100 rows, first fd2fce72-d47e-e5d5-3e4c-345614c3ebbc, paging Key |
+| uuid_key | filter amount > 999 | Previous from the end | 1905 | 100 rows, first faca1734-7ebd-087e-f15f-bc6f713c2f53, paging Key |
+| uuid_key | filter amount > 999 | Previous again | 2097 | 100 rows, first f8934165-680e-f145-ff30-56856fb3a5e0, paging Key |
+| uuid_key | filter amount > 999 | Next deep in the table | 500 | 100 rows, first faca1734-7ebd-087e-f15f-bc6f713c2f53, paging Key |
+| uuid_key | filter amount > 999 | Next from the first page | 2815 | 100 rows, first 02d8195d-bf13-549d-c9d2-6f18d81f5576, paging Key |
+| uuid_key | filter amount > 999 | go to key deep in the table | 7458 | 100 rows, first f001014d-ca1a-c4f2-c0ef-e32804801e6a, paging Key |
+| uuid_key | filter amount > 999 | Next after go to key | 2669 | 100 rows, first f2973caa-f450-be5a-d2c9-ed44b385dae7, paging Key |
+| uuid_key | filter amount > 999 | exact count | 475 | 9900 |
+| uuid_key | sort descending, unindexed | cancel after 1 s | 1039 | returned 37 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| composite_key | default order | first page | 44 | 100 rows, first central, estimate 9999834, paging Key |
+| composite_key | default order | Last | 21 | 100 rows, first west, paging Key |
+| composite_key | default order | Previous from the end | 20 | 100 rows, first west, paging Key |
+| composite_key | default order | Previous again | 17 | 100 rows, first west, paging Key |
+| composite_key | default order | Next deep in the table | 15 | 100 rows, first west, paging Key |
+| composite_key | default order | Next from the first page | 16 | 100 rows, first central, paging Key |
+| composite_key | default order | go to key deep in the table | 16 | 100 rows, first west, paging Key |
+| composite_key | default order | Next after go to key | 16 | 100 rows, first west, paging Key |
+| composite_key | default order | exact count | 440 | 10000000 |
+| composite_key | sort descending, unindexed | first page | 2269 | 100 rows, first central, estimate 9999834, paging Key |
+| composite_key | sort descending, unindexed | Last | 2425 | 100 rows, first north, paging Key |
+| composite_key | sort descending, unindexed | Previous from the end | 2533 | 100 rows, first south, paging Key |
+| composite_key | sort descending, unindexed | Previous again | 2180 | 100 rows, first east, paging Key |
+| composite_key | sort descending, unindexed | Next deep in the table | 758 | 100 rows, first south, paging Key |
+| composite_key | sort descending, unindexed | Next from the first page | 2413 | 100 rows, first west, paging Key |
+| composite_key | sort descending, unindexed | go to key deep in the table | 4189 | 100 rows, first west, paging Key |
+| composite_key | sort descending, unindexed | Next after go to key | 2421 | 100 rows, first east, paging Key |
+| composite_key | sort descending, unindexed | exact count | 328 | 10000000 |
+| composite_key | filter amount > 999 | first page | 2317 | 100 rows, first central, estimate 9406, paging Key |
+| composite_key | filter amount > 999 | Last | 54 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Previous from the end | 31 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Previous again | 34 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next deep in the table | 72 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next from the first page | 73 | 100 rows, first central, paging Key |
+| composite_key | filter amount > 999 | go to key deep in the table | 2307 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | Next after go to key | 36 | 100 rows, first west, paging Key |
+| composite_key | filter amount > 999 | exact count | 449 | 9900 |
+| composite_key | sort descending, unindexed | cancel after 1 s | 1019 | returned 16 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+| no_key | default order | first page | 51 | 100 rows, first 1, estimate 9997604, paging RowId |
+| no_key | default order | Last | 45 | 100 rows, first 2499901, paging RowId |
+| no_key | default order | Previous from the end | 29 | 100 rows, first 2499801, paging RowId |
+| no_key | default order | Previous again | 27 | 100 rows, first 2499701, paging RowId |
+| no_key | default order | Next deep in the table | 18 | 100 rows, first 2499801, paging RowId |
+| no_key | default order | Next from the first page | 26 | 100 rows, first 101, paging RowId |
+| no_key | default order | exact count | 705 | 10000000 |
+| no_key | sort descending, unindexed | first page | 1854 | 100 rows, first 999, estimate 9997604, paging RowId |
+| no_key | sort descending, unindexed | Last | 1723 | 100 rows, first 2401000, paging RowId |
+| no_key | sort descending, unindexed | Previous from the end | 3040 | 100 rows, first 2301000, paging RowId |
+| no_key | sort descending, unindexed | Previous again | 3499 | 100 rows, first 2201000, paging RowId |
+| no_key | sort descending, unindexed | Next deep in the table | 1447 | 100 rows, first 2301000, paging RowId |
+| no_key | sort descending, unindexed | Next from the first page | 2684 | 100 rows, first 100999, paging RowId |
+| no_key | sort descending, unindexed | exact count | 743 | 10000000 |
+| no_key | filter amount > 999 | first page | 248 | 100 rows, first 99901, estimate 9498, paging RowId |
+| no_key | filter amount > 999 | Last | 226 | 100 rows, first 2399999, paging RowId |
+| no_key | filter amount > 999 | Previous from the end | 283 | 100 rows, first 2299998, paging RowId |
+| no_key | filter amount > 999 | Previous again | 385 | 100 rows, first 2199997, paging RowId |
+| no_key | filter amount > 999 | Next deep in the table | 198 | 100 rows, first 2299998, paging RowId |
+| no_key | filter amount > 999 | Next from the first page | 382 | 100 rows, first 199902, paging RowId |
+| no_key | filter amount > 999 | exact count | 1123 | 9900 |
+| no_key | sort descending, unindexed | cancel after 1 s | 1085 | returned 82 ms after Cancel: The read was cancelled on the server. The rows shown are unchanged. ; session kept |
+
 
 ## What the results show
 
-- **Keyed tables in their default order.** Every step takes 15–150 ms at any depth, including the last page of a 50-million-row table. **Last** and **Previous** read backwards along the key index without a count.
-- **Unindexed sort.** Every page sorts the whole matching set on the server, and PostgreSQL keeps only the top rows. That is 2–5 s on 10 million rows. **Next** from a deep page is faster (0.8–1.5 s) because the keyset condition removes most rows before the sort. An index on the sort column would make these pages as fast as the default order.
+- **Keyed tables in their default order.** Every step takes 15–150 ms at any depth, including the last page of a 50-million-row table. The one exception is the first page of `uuid_key`, at 241 ms. **Last** and **Previous** read backwards along the key index without a count.
+- **Unindexed sort.** Every page sorts the whole matching set on the server, and PostgreSQL keeps only the top rows. That is 1.7–5 s on 10 million rows. **Next** from a deep page is faster (0.8–1.5 s) because the keyset condition removes most rows before the sort. An index on the sort column would make these pages as fast as the default order.
 - **Filter that matches few rows.** In key order, the time depends on how far apart the matching rows are. The first page of `uuid_key` (6.8 s) scans in random key order until it has found 100 matches.
 - **Go to key.** In key order, the page starts at the first row at or after the value. With another sort, the key value must exist exactly. On `uuid_key` sorted by `label`, the value `f0000000-…` matches no row, so the page is empty and the window says so. On `composite_key`, the value is for the first key column (`west`), and the page starts at the first such row in the chosen order.
 - **Estimate.** The estimate comes from `pg_class.reltuples` scaled to the current table size, or, with a filter, from the planner's row estimate. It is within 0.1 % on every unfiltered table. With the filter, it is 49,024 against 49,500 actual on `numeric_key`, but 9,406–10,635 against 9,900 on the others. No estimate is shown for a table that has never been analyzed.
