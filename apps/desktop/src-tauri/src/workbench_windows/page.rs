@@ -208,6 +208,13 @@ pub(crate) struct Page {
     pages: Pages,
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the per-engine registration checks (step 2) use it; step 1 only tests it"
+    )
+)]
 impl Page {
     pub(crate) fn label(&self) -> &str {
         &self.label
