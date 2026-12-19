@@ -37,7 +37,7 @@ The editor keeps up to its display limit of each result: about 2 million rows, l
 
 On PostgreSQL, if the statement finishes at the moment DataStratum asks the server to stop it, DataStratum cannot know whether the stop request will still reach the session. It then shows the complete result, does not run the following statements, and closes the editor's session: open a fresh editor to continue.
 
-**Run again and export all rows…** has no time limit, also on a Production connection. It stops, and asks the database to cancel the statement, if no new rows reach DataStratum for five minutes after the first one. Rows that arrive slowly are counted within two seconds of each other. On SQL Server the five-minute silence rule above also applies to an export, including before its first row.
+**Run again and export all rows…** has no time limit, also on a Production connection, and never stops on its own for lack of rows: it ends when the result ends or when you choose **Cancel export**. If no rows have been written for 30 seconds, its progress says how long and that the statement may still be working. A database can hold back rows before it sends them, PostgreSQL for example until it has a few kilobytes ready. Rows that do reach DataStratum are written within about two seconds on PostgreSQL, MySQL and MariaDB; on SQLite and DuckDB a single row can wait for the next row or the end of the result. On SQL Server the five-minute silence rule above also applies to an export, including before its first row.
 
 ### Export SQL results
 

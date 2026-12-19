@@ -87,9 +87,10 @@ and 5 columns. Before this change, Parquet refused files over its row ceiling.
 - No SQL Server server was available. SQL Server changes ran under unit tests
   only.
 - Run and export on PostgreSQL and MySQL did not get a big-table measurement.
-  The job reuses the export writer measured above, without a total deadline
-  and with the five-minute check that rows keep arriving
-  (`only_rows_that_stopped_arriving_count_as_stalled`).
+  The job reuses the export writer measured above, without a total deadline.
+  It never stops on its own for lack of rows; after 30 s without a written
+  row its progress says so
+  (`a_long_silence_is_reported_and_does_not_stop_the_export`).
 - Linux and Windows were not measured.
 
 ## Streaming PostgreSQL file import
