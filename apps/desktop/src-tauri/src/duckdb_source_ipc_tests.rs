@@ -540,3 +540,202 @@ fn table_data_is_a_native_grant_with_exact_filtering_and_a_read_only_boundary() 
         .unwrap();
     }
 }
+
+/// A disposable database whose reads the test build holds for minutes: the table named
+/// `SLOW_READ_TABLE` always, and the `_filtered` one only when the read has a filter.
+fn slow_fixture(root: &Path) -> PathBuf {
+    let path = root.join("slow.duckdb");
+    let slow = datastratum_duckdb::data::SLOW_READ_TABLE;
+    let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .arg("-c")
+        .arg(
+            r#"
+import ctypes as c, os, sys
+lib = c.CDLL(sys.argv[1])
+p = c.c_void_p
+db, conn = p(), p()
+lib.duckdb_open.argtypes = [c.c_char_p,c.POINTER(p)]
+lib.duckdb_connect.argtypes = [p,c.POINTER(p)]
+lib.duckdb_query.argtypes = [p,c.c_char_p,p]
+lib.duckdb_disconnect.argtypes = [c.POINTER(p)]
+lib.duckdb_close.argtypes = [c.POINTER(p)]
+assert lib.duckdb_open(os.fsencode(sys.argv[2]),c.byref(db))==0
+assert lib.duckdb_connect(db,c.byref(conn))==0
+for name in (sys.argv[3], sys.argv[3] + "_filtered"):
+    text = "CREATE TABLE " + name + " (x BIGINT); INSERT INTO " + name + " VALUES (1)"
+    assert lib.duckdb_query(conn,text.encode(),None)==0,text
+lib.duckdb_disconnect(c.byref(conn))
+lib.duckdb_close(c.byref(db))
+"#,
+        )
+        .arg(packaged_library())
+        .arg(&path)
+        .arg(slow)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    path
+}
+
+/// Opening Table Data and changing its columns have no deadline when the window sends a
+/// token: they run past the old 5 s bound until Cancel, and the tab can be opened again.
+/// The same reads without a token keep the 5 s bound. Close and disconnect stop a
+/// running read instead of waiting behind it.
+#[test]
+fn table_data_open_and_columns_run_until_cancelled_and_keep_the_bound_without_a_token() {
+    use std::time::{Duration, Instant};
+    let bound = datastratum_duckdb::data::UNCANCELLABLE_READ;
+    let past = bound + Duration::from_secs(1);
+    let desktop = Desktop::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = slow_fixture(directory.path());
+    let grant = capture(&desktop, &path, Kind::Database);
+    let receipt = open(&desktop, args(&grant)).unwrap()["receipt"].clone();
+    let session = receipt["sessionId"].clone();
+    let table = |name: String| {
+        receipt["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name.as_str())
+            .unwrap()["tableId"]
+            .clone()
+    };
+    let slow = table(datastratum_duckdb::data::SLOW_READ_TABLE.to_owned());
+    let filtered = table(format!(
+        "{}_filtered",
+        datastratum_duckdb::data::SLOW_READ_TABLE
+    ));
+    let run = |id: &str, command: Value| {
+        invoke(
+            &desktop.main,
+            "duckdb_source_data",
+            json!({"sessionId":session,"dataId":id,"command":command}),
+        )
+    };
+    // Runs `command` and, `after` it started, sends `then` from another thread.
+    let race = |id: &str,
+                command: Value,
+                after: Duration,
+                then: &(dyn Fn() -> Result<Value, Value> + Sync)| {
+        std::thread::scope(|threads| {
+            let started = Instant::now();
+            let other = threads.spawn(move || {
+                std::thread::sleep(after);
+                let sent = Instant::now();
+                (then(), sent.elapsed())
+            });
+            let result = run(id, command);
+            let elapsed = started.elapsed();
+            let (other, other_took) = other.join().unwrap();
+            (result, elapsed, other, other_took)
+        })
+    };
+
+    // Open with a token, cancelled past the old bound: no tab opens, and it can be retried.
+    let id = Uuid::new_v4().to_string();
+    let token = Uuid::new_v4().to_string();
+    let (opened, elapsed, cancelled, _) = race(
+        &id,
+        json!({"kind":"open","tableId":slow,"token":token}),
+        past,
+        &|| run(&id, json!({"kind":"cancel","token":token})),
+    );
+    let error = opened.unwrap_err();
+    assert!(elapsed >= past, "{elapsed:?}");
+    assert!(cancelled.unwrap().is_null());
+    assert!(
+        error["message"].as_str().unwrap().contains("cancelled"),
+        "{error}"
+    );
+    assert!(
+        run(
+            &id,
+            json!({"kind":"page","version":1,"direction":"refresh"})
+        )
+        .is_err()
+    );
+
+    // Open without a token keeps the 5 s bound.
+    let started = Instant::now();
+    let error = run(
+        &Uuid::new_v4().to_string(),
+        json!({"kind":"open","tableId":slow}),
+    )
+    .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= bound && elapsed < bound * 3,
+        "{elapsed:?} {error}"
+    );
+    assert_eq!(error["kind"], "limit", "{error}");
+
+    // Columns with a token, on a tab that opened: past the bound until Cancel, which
+    // leaves the shown page as it was.
+    let id = Uuid::new_v4().to_string();
+    let page = run(
+        &id,
+        json!({"kind":"open","tableId":filtered,"token":Uuid::new_v4().to_string()}),
+    )
+    .unwrap();
+    let query = json!({"filters":[{"column":0,"operator":"eq","value":{"kind":"int64","value":"1"}}],"order":[],"limit":25});
+    let columns = json!(["x"]);
+    let token = Uuid::new_v4().to_string();
+    let (changed, elapsed, _, _) = race(
+        &id,
+        json!({"kind":"columns","version":page["version"],"columns":columns,"query":query,"token":token}),
+        past,
+        &|| run(&id, json!({"kind":"cancel","token":token})),
+    );
+    let changed = changed.unwrap();
+    assert!(elapsed >= past, "{elapsed:?}");
+    assert_eq!(changed["stopped"], true);
+    assert_eq!(changed["rows"], page["rows"]);
+
+    // Columns without a token keeps the bound.
+    let started = Instant::now();
+    let error = run(
+        &id,
+        json!({"kind":"columns","version":page["version"],"columns":columns,"query":query}),
+    )
+    .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= bound && elapsed < bound * 3,
+        "{elapsed:?} {error}"
+    );
+
+    // Close stops the tab's running read rather than waiting for it.
+    let (_, elapsed, closed, close_took) = race(
+        &id,
+        json!({"kind":"query","version":page["version"],"query":query,"token":Uuid::new_v4().to_string()}),
+        Duration::from_secs(1),
+        &|| run(&id, json!({"kind":"close"})),
+    );
+    assert!(closed.unwrap().is_null());
+    assert!(close_took < bound, "{close_took:?}");
+    assert!(elapsed < bound, "{elapsed:?}");
+
+    // Disconnect stops a running open in the same way.
+    let id = Uuid::new_v4().to_string();
+    let (opened, elapsed, disconnected, disconnect_took) = race(
+        &id,
+        json!({"kind":"open","tableId":slow,"token":Uuid::new_v4().to_string()}),
+        Duration::from_secs(1),
+        &|| {
+            invoke(
+                &desktop.main,
+                "workbench_disconnect",
+                json!({"sessionId":session}),
+            )
+        },
+    );
+    assert!(opened.is_err());
+    disconnected.unwrap();
+    assert!(disconnect_took < bound, "{disconnect_took:?}");
+    assert!(elapsed < bound, "{elapsed:?}");
+}

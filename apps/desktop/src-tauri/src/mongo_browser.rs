@@ -20,7 +20,7 @@ use datastratum_core::{
     MongoPageEnd, MongoReadPage, MongoSlot, WorkbenchContext, WorkbenchTarget,
 };
 use datastratum_core::{ProfileEnvironment, ProfileFields};
-use datastratum_mongodb::{Error as DriverError, inspector};
+use datastratum_mongodb::{Error as DriverError, inspector, keyset::Stop};
 use std::{
     path::PathBuf,
     sync::{
@@ -274,17 +274,22 @@ impl OpenRead {
         &mut self,
         session_id: &str,
         generation: u32,
+        comment: &str,
+        stop: Stop<'_>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let Reader::Browse(reader) = &mut self.reader else {
-            return self
-                .turn(
-                    session_id,
-                    generation,
-                    MongoTurn::Next,
-                    "",
-                    &AtomicBool::new(false),
-                )
+            let opening = self.page.is_none();
+            let page = self
+                .turn(session_id, generation, MongoTurn::Next, comment, stop)
                 .await;
+            // A cancelled first read has no page to keep: the person can open it again.
+            if opening && self.page.is_none() && stop.flag().load(Ordering::Acquire) {
+                return Err(error(
+                    MongoErrorKind::Read,
+                    "Opening the collection was cancelled. Open it again to retry.",
+                ));
+            }
+            return page;
         };
         let read = reader
             .page(Actor::Desktop, self.request.limit)
@@ -303,8 +308,9 @@ impl OpenRead {
         generation: u32,
         turn: MongoTurn,
         comment: &str,
-        cancelled: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        let cancelled = stop.flag();
         let limit = self.request.limit;
         let current = self.page.as_ref().map(|page| page.documents.len() as u64);
         let Reader::Grid(keyed) = &mut self.reader else {
@@ -316,11 +322,7 @@ impl OpenRead {
             comment.to_owned()
         };
         if turn == MongoTurn::Count {
-            match keyed
-                .reader
-                .count(Actor::Desktop, &comment, cancelled)
-                .await
-            {
+            match keyed.reader.count(Actor::Desktop, &comment, stop).await {
                 Ok(count) => {
                     keyed.count = Some(count);
                     keyed.count_problem = None;
@@ -370,7 +372,7 @@ impl OpenRead {
         };
         let read = match keyed
             .reader
-            .page(Actor::Desktop, &window, limit, &comment, cancelled)
+            .page(Actor::Desktop, &window, limit, &comment, stop)
             .await
         {
             Ok(read) => read,
@@ -386,14 +388,8 @@ impl OpenRead {
         let backwards = matches!(window, GridWindow::Before(_) | GridWindow::Last);
         // Previous past the first document shows the first page instead of an empty one.
         if backwards && read.documents.is_empty() && turn == MongoTurn::Previous {
-            return Box::pin(self.turn(
-                session_id,
-                generation,
-                MongoTurn::First,
-                &comment,
-                cancelled,
-            ))
-            .await;
+            return Box::pin(self.turn(session_id, generation, MongoTurn::First, &comment, stop))
+                .await;
         }
         let start = match (&turn, start) {
             (MongoTurn::Previous, Some(old)) => {
@@ -417,11 +413,7 @@ impl OpenRead {
             keyed.count = None;
             keyed.count_problem = None;
             if size.is_some_and(|size| size <= AUTO_COUNT_DOCUMENTS) {
-                match keyed
-                    .reader
-                    .count(Actor::Desktop, &comment, cancelled)
-                    .await
-                {
+                match keyed.reader.count(Actor::Desktop, &comment, stop).await {
                     Ok(count) => keyed.count = Some(count),
                     Err(cause) if stopped(&cause, cancelled) => {}
                     Err(cause) => keyed.count_problem = Some(problem(&read_error(cause))),
@@ -500,6 +492,8 @@ impl Slot {
         session_id: &str,
         generation: u32,
         request: Request,
+        comment: &str,
+        stop: Stop<'_>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         connection.ensure_open()?;
         if generation == 0 || generation < self.generation {
@@ -558,7 +552,7 @@ impl Slot {
             page: None,
             previous: None,
         });
-        self.advance(session_id).await
+        self.advance(session_id, comment, stop).await
     }
 
     async fn next(
@@ -580,7 +574,8 @@ impl Slot {
         if page.receipt.page_id != page_id || !page.has_more() {
             return Err(stale());
         }
-        self.advance(session_id).await
+        // No token reaches this step, so a collection read keeps its time limits.
+        self.advance(session_id, "", Stop::Bounded).await
     }
 
     async fn turn(
@@ -605,7 +600,13 @@ impl Slot {
         }
         let generation = self.generation;
         let result = active
-            .turn(session_id, generation, turn, comment, cancelled)
+            .turn(
+                session_id,
+                generation,
+                turn,
+                comment,
+                Stop::Cancel(cancelled),
+            )
             .await;
         // A keyed read holds no server cursor, so a failed step keeps the current page.
         // Only a stale read is retired.
@@ -627,12 +628,17 @@ impl Slot {
         Ok(())
     }
 
-    async fn advance(&mut self, session_id: &str) -> Result<MongoDesktopPage, MongoDesktopError> {
+    async fn advance(
+        &mut self,
+        session_id: &str,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let result = self
             .active
             .as_mut()
             .ok_or_else(stale)?
-            .advance(session_id, self.generation)
+            .advance(session_id, self.generation, comment, stop)
             .await;
         match result {
             Err(mut error) => {
@@ -736,8 +742,42 @@ impl Connected {
         }
     }
 
+    /// Stops the running collection read or count on the server: the one with this
+    /// token, or any when `token` is None. The read may not have reached the server yet,
+    /// so the stop is retried briefly until the read ends.
+    async fn stop_read(&self, token: Option<Uuid>) -> Result<(), MongoDesktopError> {
+        let running = || {
+            self.running.lock().ok().and_then(|r| {
+                r.as_ref()
+                    .filter(|(t, _)| token.is_none_or(|token| token == *t))
+                    .map(|(t, flag)| (*t, flag.clone()))
+            })
+        };
+        let Some((found, flag)) = running() else {
+            return Ok(());
+        };
+        flag.store(true, Ordering::Release);
+        let comment = format!("datastratum:{found}");
+        for _ in 0..50 {
+            let stopped = {
+                let client = self.client.lock().await;
+                let Some(client) = client.as_ref() else {
+                    return Ok(());
+                };
+                client.cancel(&comment).await.map_err(driver_error)?
+            };
+            if stopped > 0 || running().is_none_or(|(t, _)| t != found) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
     async fn close(&self) -> Result<(), String> {
         self.closed.store(true, Ordering::Release);
+        // A running collection read holds its slot: stop it so closing does not wait for it.
+        let _ = self.stop_read(None).await;
         aggregation::finish_on_close(self).await?;
         if !self.edits.lock().await.flush().await {
             return Err("The last document write is waiting to be recorded. The workbench will retry closing its session.".into());
@@ -1176,6 +1216,7 @@ impl MongoBrowser {
         filter: Option<MongoEqualityFilter>,
         limit: u16,
         query: Option<MongoGridQuery>,
+        token: Option<&str>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         let connection = self.connection(session_id).await?;
         let mut request = Request::new(slot, collection, filter, limit)?;
@@ -1183,11 +1224,38 @@ impl MongoBrowser {
             return Err(driver_error(DriverError::Sort));
         }
         request.query = query;
-        let outcome = connection
-            .lock_for_page_change(slot)
-            .await?
-            .begin(&connection, session_id, generation, request)
-            .await;
+        // A collection read with a token can be cancelled and has no time limit. It is
+        // registered before the slot lock, so a Cancel while it waits is not lost.
+        let token = match token {
+            Some(token) if slot == MongoSlot::Collection => {
+                Some(Uuid::parse_str(token).map_err(|_| stale())?)
+            }
+            _ => None,
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if let Some(token) = token {
+            *connection.running.lock().map_err(|_| stale())? = Some((token, cancelled.clone()));
+        }
+        let (comment, stop) = match token {
+            Some(token) => (format!("datastratum:{token}"), Stop::Cancel(&cancelled)),
+            None => (String::new(), Stop::Bounded),
+        };
+        let outcome = match connection.lock_for_page_change(slot).await {
+            Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
+            Ok(mut locked) => {
+                locked
+                    .begin(&connection, session_id, generation, request, &comment, stop)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Some(token) = token {
+            connection
+                .running
+                .lock()
+                .map_err(|_| stale())?
+                .take_if(|(running, _)| *running == token);
+        }
         self.validate(&connection).await?;
         outcome
     }
@@ -1257,31 +1325,7 @@ impl MongoBrowser {
     ) -> Result<(), MongoDesktopError> {
         let connection = self.connection(session_id).await?;
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
-        let comment = format!("datastratum:{token}");
-        let running = || {
-            connection.running.lock().ok().and_then(|r| {
-                r.as_ref()
-                    .filter(|(t, _)| *t == token)
-                    .map(|(_, flag)| flag.clone())
-            })
-        };
-        let Some(flag) = running() else {
-            return Ok(());
-        };
-        flag.store(true, Ordering::Release);
-        // The read may not have reached the server yet: retry briefly until it is stopped.
-        for _ in 0..50 {
-            let stopped = {
-                let client = connection.client.lock().await;
-                let client = client.as_ref().ok_or_else(stale)?;
-                client.cancel(&comment).await.map_err(driver_error)?
-            };
-            if stopped > 0 || running().is_none() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        Ok(())
+        connection.stop_read(Some(token)).await
     }
 
     pub(crate) async fn close(
@@ -1390,6 +1434,7 @@ pub async fn mongo_open(
     filter: Option<MongoEqualityFilter>,
     limit: u16,
     query: Option<MongoGridQuery>,
+    token: Option<String>,
 ) -> Result<MongoDesktopPage, MongoDesktopError> {
     browser
         .open(
@@ -1400,6 +1445,7 @@ pub async fn mongo_open(
             filter,
             limit,
             query,
+            token.as_deref(),
         )
         .await
 }

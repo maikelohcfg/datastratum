@@ -162,6 +162,11 @@ function elapsedText(ms: number) {
   return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`;
 }
 
+/** Keep waiting and Cancel for a read that runs before its pager exists, such as opening a tab. */
+export function SlowReadNotice({read}: { read: SlowRead }) {
+  return <p className="sqlite-query-notice" role="status"><SlowReadControls read={read} track={() => undefined}/></p>;
+}
+
 function SlowReadControls({read, track}: { read: SlowRead; track: (control: HTMLButtonElement | null) => void }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

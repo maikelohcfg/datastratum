@@ -105,7 +105,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     transaction?:()=>Promise<DuckdbDataPage>) {
     if(busy.current || !isVisible.current)return;
     const count=command.kind==="page" && command.direction==="count";
-    const token=command.kind==="page" || command.kind==="query" ? command.token : undefined;
+    const token=command.kind==="page" || command.kind==="query" || command.kind==="columns" || command.kind==="open" ? command.token : undefined;
     const issued=activation.current;
     busy.current=true;setPending(true);setProblem("");
     if(token){
@@ -298,7 +298,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     <header className="mt-heading"><div><small>{receipt.kind==="database"?"DuckDB · Table":"Parquet · File"}</small><h1>{catalogText(name).text}</h1></div>
       {!!keyColumns.length && <span><Icon name="key"/>Primary key · {keyColumns.map(i=>columns[i].name).join(", ")}</span>}</header>
     <div className="mt-tools">
-      <button className="sc-button" disabled={!available || pending || unknown || !!inline && !uncertain} onClick={()=>uncertain || awaitingReceipt?void run({kind:"open",tableId:page.tableId}):turn("refresh")}><Icon name="refresh"/>{uncertain || awaitingReceipt?"Check table state":"Refresh rows"}</button>
+      <button className="sc-button" disabled={!available || pending || unknown || !!inline && !uncertain} onClick={()=>uncertain || awaitingReceipt?void run({kind:"open",tableId:page.tableId,token:crypto.randomUUID()}):turn("refresh")}><Icon name="refresh"/>{uncertain || awaitingReceipt?"Check table state":"Refresh rows"}</button>
       <button className="sc-button" disabled={!isOpen || pending || !!inline || !rows.length} onClick={()=>setModal("inspect")}><Icon name="search"/>Inspect value</button>
       {page.columnOptions?.length>columns.length && <button className="sc-button" disabled={!isOpen || pending || !!inline || !!batch.changes.length}
         onClick={()=>{setProblem("");setModal("columns");}}><Icon name="columns"/>
@@ -364,7 +364,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       current={columns.map(c=>c.name)} required={keyColumns.map(i=>columns[i].name)} limit={page.columnLimit}
       busy={pending} problem={problem} close={()=>{if(!pending)setModal(null);}}
       apply={chosen=>void run({kind:"columns",version:page.version,columns:chosen,
-        query:projectedTableQuery(query,columns.map(c=>c.name),chosen)},
+        query:projectedTableQuery(query,columns.map(c=>c.name),chosen),token:crypto.randomUUID()},
         ()=>{setModal(null);setPosition({row:0,column:0});})}/>}
     {gridQuery.dialog}
     {shown && isOpen && modal==="inspect" && rows[point.row] && <TableDialog compact title="Inspect value"

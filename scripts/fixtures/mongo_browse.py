@@ -52,7 +52,12 @@ target.createCollection("empty_collection");
 target.counts_only.insertOne({_id: id(1)});
 target.getCollection(config.hidden).insertOne({_id: id(1), marker: "private-document-sentinel"});
 target.createView("view_should_stay_hidden", "activity", []);
-const privileges = ["activity","bounded","empty_collection","multi_batch","oversized","wire_oversized","view_should_stay_hidden"].map(
+// Matches nothing, after a second per document: any read scans all 37 for about 37 s,
+// so the desktop tests can hold a collection read on it.
+target.createView("slow_reads", "multi_batch", [{$match: {$expr: {$function: {
+    body: "function() { sleep(1000); return false; }", args: [], lang: "js"}}}}]);
+const privileges = ["activity","bounded","empty_collection","multi_batch","oversized","wire_oversized","view_should_stay_hidden",
+    "slow_reads"].map(
     collection => ({resource:{db:config.database,collection},actions:["find"]}));
 privileges.push({resource:{db:config.database,collection:"counts_only"}, actions:["collStats"]});
 target.createRole({role:"conformance_reader",privileges,roles:[]});

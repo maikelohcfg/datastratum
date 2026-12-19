@@ -143,13 +143,19 @@ pub struct DuckdbDataPage {
     deny_unknown_fields
 )]
 pub enum DuckdbDataCommand {
+    /// Opens the tab and reads its first page, and counts when the table is small.
+    /// With a token the read has no deadline and `Cancel` stops it; without one it stops
+    /// after 5 s.
     Open {
         table_id: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
     },
     Page {
         version: u32,
         direction: DuckdbDataDirection,
-        /// Identifies this read for `Cancel`.
+        /// Identifies this read for `Cancel`. Without a token the read stops after 5 s.
         #[serde(default)]
         #[ts(optional)]
         token: Option<String>,
@@ -169,6 +175,9 @@ pub enum DuckdbDataCommand {
         version: u32,
         columns: Vec<String>,
         query: TableQuery,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
     },
     Stage {
         version: u32,

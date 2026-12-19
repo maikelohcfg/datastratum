@@ -10,7 +10,7 @@ import { MongoInspector } from "./mongo-inspector";
 import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
 import { hasNext, rowStart, useMongoRead } from "./mongo-read";
-import { TableDataPager, type SlowRead } from "./table-data-controls";
+import { SlowReadNotice, TableDataPager, type SlowRead } from "./table-data-controls";
 import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid } from "./mongo-grid";
 import type { GridDraftGuard } from "./nosql-grid-controls";
 import type { Target } from "./native";
@@ -263,7 +263,8 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       : hold ? <MongoState title="Collection session changed" icon="session" body="Open the collection again to read from the start on the new session.">
       <button id="mg-reopen" className="mg-button mg-primary" onClick={reopen}><MongoIcon name="collection" />Reopen collection</button></MongoState>
       : error ? <ErrorState fault={error} retry={refresh} back={back} />
-      : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file" />
+      : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file">
+        {slow && <SlowReadNotice read={slow}/>}</MongoState>
       : docs.length ? <Documents key={page.pageId} page={page} docs={docs} before={before} busy={busy || edit.busy || grid.busy || !!grid.review}
           onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort}
           findIdentity={findIdentity} visible={!hidden} writable={!restricted} filterField={filterField} setSort={changeSort} appliedField={applied?.field}

@@ -371,3 +371,88 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     drop(live);
     assert!(!live_path.exists());
 }
+
+/// A table whose reads take minutes: see `data::SLOW_READ_TABLE`.
+fn slow_table() -> (TempDir, data::Data) {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("slow.duckdb");
+    fs::create_dir(root.path().join("state")).unwrap();
+    let engine = Engine::open(None).unwrap();
+    engine
+        .execute(&format!(
+            "ATTACH {} AS s; CREATE TABLE s.main.{}(x BIGINT); INSERT INTO s.main.{1} VALUES (1)",
+            literal(db.to_str().unwrap()),
+            data::SLOW_READ_TABLE
+        ))
+        .unwrap();
+    drop(engine);
+    let selection =
+        Selection::capture(&db, &root.path().join("state"), SourceKind::Database).unwrap();
+    let source = selection.open().unwrap();
+    let table = source
+        .data_tables()
+        .iter()
+        .find(|t| t.name == data::SLOW_READ_TABLE)
+        .unwrap()
+        .clone();
+    let data = source.open_data(Some(&table)).unwrap();
+    (root, data)
+}
+
+/// A read with a token has no deadline: it is still running past the 5 s bound and
+/// ends when the person cancels it.
+#[test]
+fn a_cancellable_read_runs_past_the_bound_until_cancelled() {
+    let (_root, data) = slow_table();
+    let cancel = AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let past = data::UNCANCELLABLE_READ + std::time::Duration::from_secs(1);
+    let read = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(past);
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        });
+        data.read_page_until(
+            &TableQuery::default(),
+            &Window::Offset(0),
+            None,
+            data::Stop::Cancel(&cancel),
+        )
+    });
+    let Err(error) = read else {
+        panic!("the slow view returned a page")
+    };
+    assert_eq!(error.kind, crate::Kind::Limit, "{error}");
+    assert!(started.elapsed() >= past, "{:?}", started.elapsed());
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+}
+
+/// A read nobody can cancel keeps the 5 s bound it had before reads took a token.
+#[test]
+fn a_read_without_a_token_ends_at_its_bound() {
+    let (_root, data) = slow_table();
+    let started = std::time::Instant::now();
+    let Err(error) = data.read_page_until(
+        &TableQuery::default(),
+        &Window::Offset(0),
+        None,
+        data::Stop::After(data::UNCANCELLABLE_READ),
+    ) else {
+        panic!("the slow view returned a page")
+    };
+    let elapsed = started.elapsed();
+    assert_eq!(error.kind, crate::Kind::Limit, "{error}");
+    assert!(elapsed >= data::UNCANCELLABLE_READ, "{elapsed:?}");
+    assert!(elapsed < data::UNCANCELLABLE_READ * 3, "{elapsed:?}");
+    // The bounded count stops the same way.
+    let started = std::time::Instant::now();
+    assert!(
+        data.count_until(
+            &TableQuery::default(),
+            None,
+            data::Stop::After(std::time::Duration::from_millis(300))
+        )
+        .is_err()
+    );
+    assert!(started.elapsed() < data::UNCANCELLABLE_READ);
+}

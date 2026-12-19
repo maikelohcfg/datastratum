@@ -705,6 +705,9 @@ pub(crate) async fn workbench_disconnect(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext> {
+    // A running Table Data read holds the source lock, which the profile action below
+    // waits for: cancel this session's reads first so disconnect does not wait for them.
+    data::cancel_reads(&workbench.duckdb_count, |read| read.session == session_id)?;
     let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let mut state = workbench.state.lock().await;

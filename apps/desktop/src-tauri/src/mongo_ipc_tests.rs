@@ -332,3 +332,121 @@ fn live_cursor_ownership() {
             .shutdown(),
     );
 }
+
+/// Opening a collection has no time limit when the window sends a token: on the fixture's
+/// slow view it runs past the old 8 s server and 10 s client limits until Cancel, and the
+/// collection can be opened again. An open without a token keeps those limits. Cancel
+/// then Close, as the window sends them, and disconnect do not wait behind a read.
+#[test]
+#[ignore = "requires the authenticated check-mongo-browse TLS fixture"]
+fn live_collection_open_runs_until_cancelled_and_keeps_its_bound() {
+    use std::time::{Duration, Instant};
+    let state = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(Some((ConnectionMode::VerifiedTls, state.path().into()))),
+        ))
+        .invoke_handler(tauri::generate_handler![
+            super::workbench_context,
+            mongo_browser::mongo_open,
+            mongo_browser::mongo_cancel,
+            mongo_browser::mongo_close
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let context = invoke(&main, "workbench_context", json!({})).unwrap();
+    let owner = context["target"]["sessionId"].clone();
+    let open = |generation: u32, token: Option<&str>| {
+        let mut args = json!({"sessionId":owner,"slot":"collection","generation":generation,
+            "collection":"slow_reads","filter":null,"limit":1});
+        if let Some(token) = token {
+            args["token"] = json!(token);
+        }
+        invoke(&main, "mongo_open", args)
+    };
+    let cancel = |token: &str| {
+        invoke(
+            &main,
+            "mongo_cancel",
+            json!({"sessionId":owner,"token":token}),
+        )
+    };
+    // Runs the open and, `after` it started, `then` from another thread.
+    let race = |generation: u32,
+                token: Option<&str>,
+                after: Duration,
+                then: &(dyn Fn() -> Result<Value, Value> + Sync)| {
+        std::thread::scope(|threads| {
+            let started = Instant::now();
+            let other = threads.spawn(move || {
+                std::thread::sleep(after);
+                let sent = Instant::now();
+                (then(), sent.elapsed())
+            });
+            let opened = open(generation, token);
+            let elapsed = started.elapsed();
+            let (other, took) = other.join().unwrap();
+            (opened, elapsed, other, took)
+        })
+    };
+
+    // With a token: still running past the old limits, then cancelled, and retried.
+    let past = Duration::from_secs(11);
+    let token = uuid::Uuid::new_v4().to_string();
+    let (opened, elapsed, cancelled, _) = race(1, Some(&token), past, &|| cancel(&token));
+    let error = opened.unwrap_err();
+    cancelled.unwrap();
+    assert!(elapsed >= past, "{elapsed:?}");
+    assert!(elapsed < past + Duration::from_secs(8), "{elapsed:?}");
+    assert!(
+        error["message"].as_str().unwrap().contains("cancelled"),
+        "{error}"
+    );
+
+    // Without a token: the old limits, 8 s on the server and 10 s in the client.
+    let started = Instant::now();
+    let error = open(2, None).unwrap_err();
+    let elapsed = started.elapsed();
+    assert_eq!(error["kind"], "timeout", "{error}");
+    assert!(
+        elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(12),
+        "{elapsed:?}"
+    );
+
+    // Cancel then Close, as the window sends them when a tab closes during a read.
+    let token = uuid::Uuid::new_v4().to_string();
+    let (opened, elapsed, closed, took) = race(3, Some(&token), Duration::from_secs(1), &|| {
+        cancel(&token)?;
+        invoke(
+            &main,
+            "mongo_close",
+            json!({"sessionId":owner,"generation":3,"slot":"collection"}),
+        )
+    });
+    assert!(opened.is_err());
+    closed.unwrap();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+
+    // Disconnect stops a running open rather than waiting for it.
+    let profile =
+        uuid::Uuid::parse_str(context["target"]["connectionId"].as_str().unwrap()).unwrap();
+    let session = uuid::Uuid::parse_str(owner.as_str().unwrap()).unwrap();
+    let host = app.state::<crate::workspaces::Workspaces>().sole();
+    let browser = &host.mongo;
+    let token = uuid::Uuid::new_v4().to_string();
+    let (opened, elapsed, disconnected, took) =
+        race(4, Some(&token), Duration::from_secs(1), &|| {
+            tauri::async_runtime::block_on(browser.disconnect(profile, session))
+                .map(|()| Value::Null)
+                .map_err(Value::String)
+        });
+    assert!(opened.is_err());
+    disconnected.unwrap();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+}

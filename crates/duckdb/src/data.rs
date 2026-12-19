@@ -3,6 +3,34 @@ use super::*;
 use datastratum_core::{FilterOperator, TableColumnInfo, TableQuery};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How long a Table Data read runs when nobody can cancel it, as before reads could be
+/// cancelled.
+pub const UNCANCELLABLE_READ: Duration = Duration::from_secs(5);
+
+/// Test builds only: a Table Data read of the table with this name, or of a table whose
+/// name starts with it when the read has a filter, first runs a statement that takes
+/// minutes, inside the same read, so a test can hold a read past its bound and stop it
+/// through the real cancel and deadline.
+#[cfg(any(test, feature = "test-hooks"))]
+pub const SLOW_READ_TABLE: &str = "datastratum_slow_read_test";
+
+/// How a read ends if it runs long. A read a person can cancel has no deadline; a read
+/// nobody can cancel stops at a fixed deadline.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop<'a> {
+    /// Setting the flag interrupts DuckDB.
+    Cancel(&'a AtomicBool),
+    /// DuckDB is interrupted after this long, and the read fails with `Kind::Limit`.
+    After(Duration),
+}
+
+impl Stop<'_> {
+    pub fn requested(&self) -> bool {
+        matches!(self, Stop::Cancel(flag) if flag.load(Ordering::Acquire))
+    }
+}
 pub mod write;
 
 pub const COLUMN_LIMIT: usize = 512;
@@ -217,20 +245,23 @@ struct Plan<'a> {
 }
 
 impl Data {
+    /// Reads the page at this row offset. Nobody can cancel it, so it stops after
+    /// [`UNCANCELLABLE_READ`].
     pub fn read(&self, query: &TableQuery, offset: usize) -> Result<Page> {
         self.read_projected(query, offset, None)
     }
+    /// [`Data::read`] with a column selection, under the same deadline.
     pub fn read_projected(
         &self,
         query: &TableQuery,
         offset: usize,
         selection: Option<&[String]>,
     ) -> Result<Page> {
-        self.read_page(
+        self.read_page_until(
             query,
             &Window::Offset(offset as u64),
             selection,
-            &AtomicBool::new(false),
+            Stop::After(UNCANCELLABLE_READ),
         )
     }
 
@@ -391,12 +422,40 @@ impl Data {
         selection: Option<&[String]>,
         cancel: &AtomicBool,
     ) -> Result<Page> {
+        self.read_page_until(query, window, selection, Stop::Cancel(cancel))
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn slow_read_for_tests(
+        &self,
+        engine: &crate::engine::Engine,
+        query: &TableQuery,
+    ) -> Result<()> {
+        if self.table.as_ref().is_some_and(|table| {
+            table.name == SLOW_READ_TABLE
+                || (table.name.starts_with(SLOW_READ_TABLE) && !query.filters.is_empty())
+        }) {
+            engine.execute("SELECT count(*) FROM range(100000000000) a WHERE a.range % 7 = 3")?;
+        }
+        Ok(())
+    }
+
+    /// Reads one page until `stop` ends it.
+    pub fn read_page_until(
+        &self,
+        query: &TableQuery,
+        window: &Window,
+        selection: Option<&[String]>,
+        stop: Stop<'_>,
+    ) -> Result<Page> {
         if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
             return Err(Kind::Limit.into());
         }
         self.session.status()?;
         let engine = &self.session.engine;
-        let result = engine.read_cancellable(cancel, || {
+        let result = engine.read_until(stop, || {
+            #[cfg(any(test, feature = "test-hooks"))]
+            self.slow_read_for_tests(engine, query)?;
             let plan = self.plan(engine, query, selection)?;
             if matches!(window, Window::Key(_)) && plan.keys.is_empty() {
                 return Err(Kind::Invalid.into());
@@ -687,21 +746,34 @@ impl Data {
         }))
     }
 
+    /// Counts the matching rows. No deadline applies: setting `cancel` interrupts DuckDB.
     pub fn count(
         &self,
         query: &TableQuery,
         selection: Option<&[String]>,
         cancel: &AtomicBool,
     ) -> Result<u64> {
+        self.count_until(query, selection, Stop::Cancel(cancel))
+    }
+
+    /// Counts the matching rows until `stop` ends it.
+    pub fn count_until(
+        &self,
+        query: &TableQuery,
+        selection: Option<&[String]>,
+        stop: Stop<'_>,
+    ) -> Result<u64> {
         if !(1..=1000).contains(&query.limit) || query.filters.len() > 8 || query.order.len() > 8 {
             return Err(Kind::Limit.into());
         }
         self.session.status()?;
         let engine = &self.session.engine;
-        let result = engine.read_cancellable(cancel, || {
-            if cancel.load(Ordering::Acquire) {
+        let result = engine.read_until(stop, || {
+            if stop.requested() {
                 return Err(Kind::Unavailable.into());
             }
+            #[cfg(any(test, feature = "test-hooks"))]
+            self.slow_read_for_tests(engine, query)?;
             let relation = self.session.resolve_relation_bounded(
                 engine,
                 self.table.as_ref(),

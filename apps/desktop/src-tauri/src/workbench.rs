@@ -635,6 +635,13 @@ impl Workbench {
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {
+        // A running DuckDB Table Data read holds the state lock: stop it rather than wait.
+        if let Ok(reads) = self.duckdb_count.lock() {
+            for read in reads.iter().filter(|read| read.waiting) {
+                read.cancel
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         let mut state = self.state.lock().await;
         if seal {
             self.sealed

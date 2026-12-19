@@ -112,18 +112,24 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
     }
     const owner: Owner = { sessionId, slot, generation, advancing: false, page: null, limit };
     active.current = owner;
-    setRead({ ...initial, busy: true });
+    // A collection's first page and automatic count have no time limit, so they carry a token
+    // that Cancel and Close stop. The catalog keeps its time limits.
+    const token = slot === "collection" ? crypto.randomUUID() : undefined;
+    owner.reading = token;
+    setRead({ ...initial, busy: true, reading: token ? { token, startedAt: Date.now(), label: "Opening the collection" } : null });
     try {
       const page = await invoke<MongoDesktopPage>("mongo_open", {
         sessionId, slot, generation, limit, collection: collection ?? null, filter: filter ?? null,
-        ...(query?.sort || query?.comparison ? { query } : {}),
+        ...(query?.sort || query?.comparison ? { query } : {}), ...(token ? { token } : {}),
       });
+      if (owner.reading === token) owner.reading = undefined;
       if (active.current !== owner) { close(owner); return; }
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not match this collection read." };
       owner.page = page;
       setRead({ ...initial, page, number: 1, problem: countProblem(page) });
       return { page };
     } catch (reason) {
+      if (owner.reading === token) owner.reading = undefined;
       if (active.current !== owner) return;
       active.current = null;
       close(owner);

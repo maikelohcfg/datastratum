@@ -67,6 +67,12 @@ export function sourceHost() {
         let grid=grids.get(args.dataId);
         if(command.kind==="open"){
           if(receipt.kind==="parquet" && command.tableId!==null)throw "Wrong relation";
+          if(state.holdOpen){
+            // A held open ends only when Cancel reaches it, with the host's cancelled error.
+            state.holdOpen=false;state.openToken=command.token;
+            await new Promise(resolve=>{state.resumePage=resolve;});
+            throw {kind:"unavailable",message:"Opening Table Data was cancelled. Open the table again to retry.",nativeType:null};
+          }
           grid={sessionId:receipt.sessionId,tableId:command.tableId,dataId:args.dataId,version:1,page:1,
             query:{filters:[],order:[],limit:100},
             columns:columns.map((column,number)=>({...column,number,comparable:true,nullable:true,hasDefault:false,
@@ -191,6 +197,21 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).waitFor({state:"detached"});
     assert.equal(await parq.getByText("The read was cancelled. The previous page is still shown.").count(),0);
     await set({lateCancel:false});
+    await button("Close Table Data · samples.parquet").click();
+    // Opening Table Data has no time limit: after 5 s it offers Keep waiting and Cancel.
+    // Cancel stops it with its own token and opens no tab; the table can be opened again.
+    await set({holdOpen:true,cancelled:null});
+    await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
+    const opening=page.getByRole("status").filter({has:page.getByRole("timer")});
+    await opening.getByRole("button",{name:"Keep waiting",exact:true}).click({timeout:9000});
+    await opening.getByText(/^Opening table data… [5-9] s$/).waitFor({state:"detached"});
+    await opening.getByRole("button",{name:"Cancel",exact:true}).click({timeout:9000});
+    await page.getByText("Opening Table Data was cancelled. Open the table again to retry.").waitFor();
+    assert.match(await page.evaluate(()=>window.duck.openToken),/^[0-9a-f-]{36}$/);
+    assert.equal(await page.evaluate(()=>window.duck.cancelled),await page.evaluate(()=>window.duck.openToken));
+    assert.equal(await page.getByRole("tabpanel",{name:/Table Data · samples.parquet/}).count(),0);
+    await receipt.getByRole("button",{name:"Browse data",exact:true}).click();
+    await page.getByRole("tabpanel",{name:/Table Data · samples.parquet/}).getByRole("gridcell",{name:exact,exact:true}).waitFor();
     await button("Close Table Data · samples.parquet").click();
     await set({limited:true});await button("Refresh preview").click();await receipt.getByText(/Preview limit reached/).waitFor();
     await set({held:"status"});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");
