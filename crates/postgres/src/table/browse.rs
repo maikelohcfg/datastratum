@@ -931,13 +931,11 @@ impl Reader<'_> {
             return Ok(None);
         }
         if self.query.filters.is_empty() {
-            // As the planner does: statistics scaled to the relation's current size.
-            let rows = if facts.relpages > 0 && facts.blocks > 0 {
-                facts.reltuples / facts.relpages as f64 * facts.blocks as f64
-            } else {
-                facts.reltuples
-            };
-            return Ok(Some(rows.round() as u64));
+            return Ok(scaled_estimate(
+                facts.reltuples,
+                facts.relpages,
+                facts.blocks,
+            ));
         }
         let plan = ReadPlan::build(
             self.table,
@@ -1661,9 +1659,38 @@ pub(super) fn parameter_text(
     Ok(text.to_owned())
 }
 
+/// Statistics scaled to the relation's current size, as the planner does. None when
+/// the table was analyzed while empty and has grown since: `reltuples` is then 0 for
+/// a table that holds rows, and PostgreSQL's planner does not trust it either.
+fn scaled_estimate(reltuples: f64, relpages: u64, blocks: u64) -> Option<u64> {
+    if reltuples < 0.0 || (relpages == 0 && blocks > 0) {
+        return None;
+    }
+    let rows = if relpages > 0 && blocks > 0 {
+        reltuples / relpages as f64 * blocks as f64
+    } else {
+        reltuples
+    };
+    Some(rows.round() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_estimate_needs_statistics_that_describe_the_current_table() {
+        // Never analyzed.
+        assert_eq!(scaled_estimate(-1.0, 0, 10), None);
+        // Analyzed while empty, then filled: no estimate rather than "about 0 rows".
+        assert_eq!(scaled_estimate(0.0, 0, 6_000), None);
+        // Analyzed while empty and still empty.
+        assert_eq!(scaled_estimate(0.0, 0, 0), Some(0));
+        // Scaled to the current size.
+        assert_eq!(scaled_estimate(1_000.0, 10, 20), Some(2_000));
+        // A partitioned table has no blocks of its own.
+        assert_eq!(scaled_estimate(5_000.0, 0, 0), Some(5_000));
+    }
 
     #[cfg(feature = "fixtures")]
     #[tokio::test]
