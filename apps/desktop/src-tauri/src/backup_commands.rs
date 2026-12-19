@@ -310,6 +310,8 @@ async fn select(
     } else if let Some(reason) = origin.scale.beyond_design() {
         // Say so before the utility runs, not after it has written the archive.
         stage(&mut s, Phase::Blocked, "Database too large", &reason);
+    } else if let Some(warning) = origin.scale.may_exceed() {
+        s.message = format!("{} {warning}", s.message);
     }
     let mut record = Record {
         status: s,

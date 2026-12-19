@@ -192,18 +192,25 @@ impl Scale {
                 grouped(self.definitions),
                 grouped(entries)
             ));
-        } else if self.definitions + self.sampled_values > entries {
-            reasons.push(format!(
-                "{} definitions and about {} sampled values to verify (at most {} together)",
-                grouped(self.definitions),
-                grouped(self.sampled_values),
-                grouped(entries)
-            ));
         }
         (!reasons.is_empty()).then(|| {
             format!(
-                "This database is larger than this version can back up and verify: {}. The figures come from the PostgreSQL catalog and its statistics. Nothing was dumped.",
+                "This database is larger than this version can back up and verify: {}. The figures are exact counts from the PostgreSQL catalog. Nothing was dumped.",
                 reasons.join("; ")
+            )
+        })
+    }
+    /// A warning when the planner's statistics suggest that the sampled values would
+    /// exceed the manifest. Statistics can be stale, so this never refuses: the exact
+    /// manifest is read before pg_dump starts, and a backup that exceeds it stops then.
+    pub fn may_exceed(&self) -> Option<String> {
+        let entries = catalog::MAX_DEFS as u64;
+        (self.definitions <= entries && self.definitions + self.sampled_values > entries).then(|| {
+            format!(
+                "PostgreSQL's statistics suggest about {} sampled values, which with {} definitions would exceed the {} entries this version can verify. The exact check runs before pg_dump starts; if it fails, nothing is dumped.",
+                grouped(self.sampled_values),
+                grouped(self.definitions),
+                grouped(entries)
             )
         })
     }
@@ -767,12 +774,21 @@ mod tests {
         .unwrap();
         assert!(reason.contains("1,234 tables (at most 256)"), "{reason}");
         assert!(reason.contains("a table with 300 columns"), "{reason}");
-        assert!(
-            reason.contains("6,000 definitions and about 12,800 sampled values"),
-            "{reason}"
-        );
+        // Sampled values are estimated from statistics, so they only warn.
+        assert!(!reason.contains("sampled"), "{reason}");
         // Rows alone never make a database too large.
         assert!(!reason.contains("rows"), "{reason}");
+        assert_eq!(within.may_exceed(), None);
+        let stale = Scale {
+            sampled_values: 12_800,
+            ..within
+        };
+        assert_eq!(stale.beyond_design(), None);
+        let warning = stale.may_exceed().unwrap();
+        assert!(
+            warning.contains("about 12,800 sampled values, which with 6,000 definitions"),
+            "{warning}"
+        );
         assert_eq!(grouped(999), "999");
         assert_eq!(grouped(1_000), "1,000");
     }

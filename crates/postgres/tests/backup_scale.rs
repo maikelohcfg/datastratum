@@ -77,13 +77,12 @@ async fn check(name: String) {
     )
     .await;
     let origin = probe(&mut s).await.unwrap();
-    let reason = origin
-        .scale
-        .beyond_design()
-        .expect("too many sampled values");
-    assert!(reason.contains("about 16,640 sampled values"), "{reason}");
+    // Sampled values come from statistics, so they warn rather than refuse.
+    assert_eq!(origin.scale.beyond_design(), None);
+    let warning = origin.scale.may_exceed().expect("a sampled-value warning");
+    assert!(warning.contains("about 16,640 sampled values"), "{warning}");
 
-    // The driver refuses before it exports a snapshot or starts the utility.
+    // The exact manifest is read before pg_dump starts, so no archive is written.
     let tools = discover(origin.major).expect("matching pg_dump for the fixture");
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("refused.dump");
@@ -107,7 +106,10 @@ async fn check(name: String) {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.message, reason);
+    assert_eq!(
+        error.message,
+        "The verification manifest exceeds its bounded catalog or sampled-data limit."
+    );
     assert!(!path.exists());
     assert!(
         std::fs::read_dir(directory.path())
@@ -115,6 +117,29 @@ async fn check(name: String) {
             .next()
             .is_none()
     );
+
+    // Stale statistics: the rows are gone, but no ANALYZE has run. The warning
+    // stays, and the backup works, because the exact manifest samples no rows.
+    sql(
+        &mut s,
+        "DO $$ BEGIN FOR i IN 1..13 LOOP EXECUTE format('DELETE FROM wide.s%s', i); END LOOP; END $$",
+    )
+    .await;
+    let origin = probe(&mut s).await.unwrap();
+    assert_eq!(origin.scale.beyond_design(), None);
+    assert!(origin.scale.may_exceed().is_some());
+    let archive = dump(
+        &mut s,
+        &origin,
+        &access,
+        &tools,
+        &path,
+        &AtomicBool::new(false),
+    )
+    .await
+    .unwrap();
+    assert!(archive.bytes > 0);
+    std::fs::remove_file(&path).unwrap();
 
     // Exact catalog counts need no statistics.
     sql(&mut s, "DROP SCHEMA wide CASCADE").await;
