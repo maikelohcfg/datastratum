@@ -558,11 +558,18 @@ impl Session {
                 .map(GridPosition::Offset),
         }
         .map(|position| cursor(position, next_start));
-        let previous = result
-            .rows
-            .first()
-            .filter(|_| has_previous && !table.key.is_empty())
-            .map(|first| cursor(GridPosition::Before(boundary(first)), page_start));
+        let previous = match result.rows.first() {
+            _ if !has_previous => None,
+            Some(first) if !table.key.is_empty() => {
+                Some(cursor(GridPosition::Before(boundary(first)), page_start))
+            }
+            // Without a key, the previous page starts at the page boundary before this row.
+            _ if table.key.is_empty() => page_start.filter(|start| *start > 0).map(|start| {
+                let back = previous_offset(start, page_size);
+                cursor(GridPosition::Offset(back), Some(back))
+            }),
+            _ => None,
+        };
         Ok(GridRows {
             limited: result.limited && more_after && next.is_none(),
             rows: result.rows,
@@ -647,6 +654,11 @@ struct Sort {
     index: usize,
     descending: bool,
     nulls_first: bool,
+}
+
+/// The start of the page before the row at `start` (> 0), on the page grid of `size`.
+fn previous_offset(start: usize, size: usize) -> usize {
+    (start - 1) / size * size
 }
 
 fn page_statement(

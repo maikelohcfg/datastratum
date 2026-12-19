@@ -213,3 +213,14 @@ fn tables_without_a_key_page_by_offset_without_a_ceiling() {
     let keyed = super::GridTable::sample(&[("id", "int", false)], &[0]);
     assert_eq!(keyed.seek_limit(), Some(u32::MAX as usize));
 }
+
+#[test]
+fn previous_pages_without_a_key_start_on_the_page_grid() {
+    use super::previous_offset;
+    assert_eq!(previous_offset(25, 25), 0);
+    assert_eq!(previous_offset(50, 25), 25);
+    // After a jump to row 60, Previous shows rows 50–74 rather than 35–59.
+    assert_eq!(previous_offset(60, 25), 50);
+    assert_eq!(previous_offset(1, 25), 0);
+    assert_eq!(previous_offset(2_000_000, 100), 1_999_900);
+}
