@@ -79,6 +79,9 @@ const SHAPES: &str = "
     CREATE TABLE loose(v INTEGER, t TEXT NOT NULL);
     INSERT INTO loose SELECT CASE WHEN id%11=0 THEN NULL ELSE id%17 END, 't'||(id%3) FROM numbered WHERE id<=523;
     CREATE VIEW seen AS SELECT v, t FROM loose;
+    CREATE TABLE nullkeys(a TEXT COLLATE NOCASE, b INTEGER, c INTEGER, PRIMARY KEY(a, b));
+    INSERT INTO nullkeys SELECT CASE WHEN id%10=0 THEN NULL ELSE substr('xXyYz', id%5+1, 1)||(id%3) END,
+      CASE WHEN id%13=0 THEN NULL ELSE id END, id%4 FROM numbered WHERE id<=310;
 ";
 
 #[test]
@@ -108,7 +111,7 @@ fn every_shape_reads_the_same_rows_in_both_directions() {
         ),
         (
             "numbered",
-            query(33, &[(1, true, false)], vec![above]),
+            query(33, &[(1, true, false)], vec![above.clone()]),
             None,
         ),
         ("uuids", query(40, &[], vec![]), Some(433)),
@@ -117,6 +120,14 @@ fn every_shape_reads_the_same_rows_in_both_directions() {
             "pairs",
             query(25, &[(2, true, true), (1, false, false)], vec![]),
             Some(600),
+        ),
+        ("pairs", query(25, &[], vec![]), Some(600)),
+        ("pairs", query(25, &[], vec![above.clone()]), None),
+        ("nullkeys", query(20, &[], vec![]), Some(310)),
+        (
+            "nullkeys",
+            query(20, &[(2, false, false)], vec![]),
+            Some(310),
         ),
         ("loose", query(30, &[], vec![]), Some(523)),
         ("loose", query(30, &[(0, true, false)], vec![]), Some(523)),

@@ -101,25 +101,28 @@ pub(super) fn clauses(
             nulls_first: sort.nulls_first,
         });
     }
+    let rowid = shape.key.is_empty().then_some(shape.rowid).flatten();
+    let keyed = !shape.key.is_empty() || rowid.is_some();
+    // The default order of a keyed table follows its key index: each key column
+    // in its own collation, NULL first, so SQLite seeks instead of scanning.
+    let native = keyed && query.order.is_empty();
     for &column in &shape.key {
         if ordered.insert(column) {
             order.push(Order {
                 term: Term::Column(column),
                 descending: false,
-                nulls_first: false,
+                nulls_first: native,
             });
         }
     }
-    let rowid = shape.key.is_empty().then_some(shape.rowid).flatten();
     if let Some(alias) = rowid {
         // A rowid is unique and never NULL, so it completes a stable order.
         order.push(Order {
             term: Term::Rowid(alias),
             descending: false,
-            nulls_first: false,
+            nulls_first: native,
         });
     }
-    let keyed = !shape.key.is_empty() || rowid.is_some();
     if !keyed {
         // Without a unique order, ties fall back to every remaining column.
         order.extend(
@@ -139,14 +142,36 @@ pub(super) fn clauses(
         }
     }
     let name = |term: Term| match term {
+        Term::Column(column) if native => quote(&shape.columns[column].name),
         Term::Column(column) => format!("{} COLLATE BINARY", quote(&shape.columns[column].name)),
         Term::Rowid(alias) => alias.to_owned(),
     };
     let cursor_len = if keyed { order.len() } else { 0 };
+    let mut boundary_done = false;
     if let Some(boundary) = boundary {
         if !keyed || boundary.len() != cursor_len {
             return Err(Failure::Invalid.into());
         }
+        if native && !boundary.iter().any(|v| matches!(v, Value::Null)) {
+            // Every term runs in the index's direction, so one row-value
+            // comparison is the same condition and lets SQLite seek.
+            let op = match (backward, inclusive) {
+                (false, false) => ">",
+                (false, true) => ">=",
+                (true, false) => "<",
+                (true, true) => "<=",
+            };
+            let terms: Vec<_> = order.iter().map(|field| name(field.term)).collect();
+            filters.push(format!(
+                "({}) {op} ({})",
+                terms.join(", "),
+                vec!["?"; terms.len()].join(", ")
+            ));
+            values.extend(boundary.iter().cloned());
+            boundary_done = true;
+        }
+    }
+    if let Some(boundary) = boundary.filter(|_| !boundary_done) {
         let mut terms = Vec::new();
         for (i, field) in order.iter().enumerate() {
             let current = &boundary[i];
