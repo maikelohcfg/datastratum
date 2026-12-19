@@ -26,6 +26,9 @@ use tokio::{sync::watch, time::timeout};
 use value::{Binding, Statement};
 
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// The row-count estimate is a hint. A slower read is stopped with an attention, which
+/// keeps the session when SQL Server acknowledges it.
+const ESTIMATE_TIMEOUT: Duration = Duration::from_secs(5);
 const BYTE_LIMIT: usize = 2 * 1024 * 1024;
 /// Direct page offsets. Keyed tables reach any row by key; an offset past this is refused.
 const MAX_OFFSET: usize = u32::MAX as usize;
@@ -435,7 +438,7 @@ impl Session {
     pub async fn grid_estimate(&mut self, table: &GridTable) -> Option<u64> {
         let mut client = self.grid_client().ok()?;
         let mut estimate = None;
-        let result = timeout(READ_TIMEOUT, async {
+        let result = timeout(ESTIMATE_TIMEOUT, async {
             for source in ["sys.dm_db_partition_stats", "sys.partitions"] {
                 let column = if source == "sys.partitions" {
                     "rows"
@@ -460,7 +463,9 @@ impl Session {
         })
         .await
         .unwrap_or_else(|_| Err(Error::new(Kind::TimedOut)));
-        self.settled_read(client, result).await.ok()?;
+        // A timed-out estimate sends an attention; the session stays when it is
+        // acknowledged and unchanged, so a missing hint does not cost the session.
+        self.settle_interruptible(client, result).await.ok()?;
         estimate
     }
 

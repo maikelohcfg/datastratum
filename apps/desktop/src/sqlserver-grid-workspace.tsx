@@ -177,8 +177,11 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   const keyTypes = table.keyColumns.map(number => valueTypes[table.columns.findIndex(field => field.number === number)]);
   function goToKey(source: string) {
     // One key column takes the whole text; a composite key is entered comma-separated.
-    const parts = keyTypes.length === 1 ? [source] : source.split(",").map(part => part.trim());
-    const values = parts.length === keyTypes.length ? parts.map((part, index) => parseGridValue(keyTypes[index], part)) : [];
+    // Parts keep their spaces, which matter in text keys; a part that only parses
+    // without its surrounding spaces, such as " 5" for a number, is read trimmed.
+    const parts = keyTypes.length === 1 ? [source] : source.split(",");
+    const values = parts.length === keyTypes.length
+      ? parts.map((part, index) => parseGridValue(keyTypes[index], part) ?? parseGridValue(keyTypes[index], part.trim())) : [];
     if (!values.length || values.some(value => value === null)) {
       setNavigationIssue(keyTypes.length > 1 ? "Enter one value per key column, separated by commas." : "Enter a value of the key column's type.");
       return;
