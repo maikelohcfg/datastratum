@@ -292,6 +292,15 @@ impl Tab {
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut editor = editor.lock().ok()?;
                 editor.set_time_limit(time_limit);
+                // SQLite reports autocommit off exactly while a transaction is open on
+                // this connection, which only the tab's own statements open or end.
+                if let Some(sink) = &capture {
+                    sink.dispatching(if editor.autocommit() {
+                        datastratum_core::ExportTransaction::Idle
+                    } else {
+                        datastratum_core::ExportTransaction::Open
+                    });
+                }
                 let mut output = capture.map(BlockingRows::new);
                 let exporting = output.is_some();
                 let mut saved = None;

@@ -42,8 +42,29 @@ def exercise(binary, search, fixture, forwarding):
         "BEGIN DO SLEEP(16); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
         "CREATE PROCEDURE editor_long_write() SQL SECURITY DEFINER "
         "BEGIN DO SLEEP(30); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
+        # Review F1: procedures that return rows and leave a transaction open.
+        "CREATE PROCEDURE editor_open_rows() SQL SECURITY DEFINER "
+        "BEGIN START TRANSACTION; UPDATE editor_ledger SET amount=amount WHERE id=1; "
+        "SELECT id, amount FROM editor_ledger ORDER BY id; END//\n"
+        "CREATE PROCEDURE editor_autocommit_rows() SQL SECURITY DEFINER "
+        "BEGIN SET autocommit=0; UPDATE editor_ledger SET amount=amount WHERE id=1; "
+        "SELECT id, amount FROM editor_ledger ORDER BY id; END//\n"
+        # Recheck n3: the order inside the procedure decides the state after it.
+        "CREATE PROCEDURE editor_commit_rows() SQL SECURITY DEFINER "
+        "BEGIN START TRANSACTION; UPDATE editor_ledger SET amount=amount WHERE id=1; "
+        "SELECT id, amount FROM editor_ledger ORDER BY id; COMMIT; END//\n"
+        "CREATE PROCEDURE editor_rollback_rows() SQL SECURITY DEFINER "
+        "BEGIN START TRANSACTION; UPDATE editor_ledger SET amount=amount+1000 WHERE id=1; "
+        "SELECT amount FROM editor_ledger WHERE id=1; ROLLBACK; END//\n"
+        "CREATE PROCEDURE editor_rows_then_open() SQL SECURITY DEFINER "
+        "BEGIN SELECT id, amount FROM editor_ledger ORDER BY id; START TRANSACTION; END//\n"
         f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account};\n"
-        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_long_write TO {account}"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_long_write TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_commit_rows TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_rollback_rows TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_rows_then_open TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_open_rows TO {account};\n"
+        f"GRANT EXECUTE ON PROCEDURE {DATABASE}.editor_autocommit_rows TO {account}"
     )
     # A procedure that runs with its caller's rights: the editor's KILL QUERY can
     # stop it. Its UPDATE waits for a row lock another tab holds.

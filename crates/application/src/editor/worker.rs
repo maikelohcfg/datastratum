@@ -413,6 +413,17 @@ async fn execute_batch(
             && session.transaction_status() == TransactionStatus::Idle
             && datastratum_core::stoppable_read(statement.sql());
         let capped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The tab owns its session, so only the run's own statements change this
+        // state between this read and the statement's dispatch.
+        if let Some(sink) = &export {
+            sink.dispatching(match session.transaction_status() {
+                TransactionStatus::Idle => datastratum_core::ExportTransaction::Idle,
+                TransactionStatus::Active | TransactionStatus::Failed => {
+                    datastratum_core::ExportTransaction::Open
+                }
+                TransactionStatus::Unknown => datastratum_core::ExportTransaction::Unknown,
+            });
+        }
         let (result, delivery_failure) = match session.operation() {
             Err(error) => (Err(error), None),
             Ok(operation) => {

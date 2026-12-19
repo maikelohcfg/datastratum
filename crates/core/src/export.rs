@@ -52,6 +52,20 @@ pub enum ExportPhase {
     PublicationUnconfirmed,
 }
 
+/// Whether a Run and export statement was sent inside an open transaction of its
+/// editor session, as that session's state stood when the statement was sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportTransaction {
+    /// No transaction was open, and the statement did not run inside one.
+    Idle,
+    /// The statement ran inside a transaction that was open after it was sent:
+    /// anything it changed is kept only if that transaction is committed.
+    Open,
+    /// The session's transaction state was not known when the statement was sent.
+    Unknown,
+}
+
 #[derive(Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportJob {
@@ -78,4 +92,8 @@ pub struct ExportJob {
     /// A Run and export statement completed in the database before the job stopped.
     #[serde(default)]
     pub statement_completed: bool,
+    /// A Run and export statement's transaction; `None` for a table export or a
+    /// retained result, whose export sends no statement of its own.
+    #[serde(default)]
+    pub transaction: Option<ExportTransaction>,
 }

@@ -62,6 +62,7 @@ fn fixture_in(store: Store, directory: &std::path::Path, format: ExportFormat) -
                 elapsed_ms: 0,
                 message: None,
                 statement_completed: false,
+                transaction: None,
             },
             destination,
         )

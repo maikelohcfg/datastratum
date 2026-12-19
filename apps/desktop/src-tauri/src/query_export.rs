@@ -10,8 +10,8 @@ use crate::{
 };
 use datastratum_core::{
     Column, EditorPage, ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase,
-    QueryExportEngine, QueryExportOptions, QueryExportRequest, QueryExportScope, QueryExportSink,
-    QueryResultPage,
+    ExportTransaction, QueryExportEngine, QueryExportOptions, QueryExportRequest, QueryExportScope,
+    QueryExportSink, QueryResultPage,
 };
 use datastratum_export::validate_query_schema;
 use datastratum_export_jobs::Run;
@@ -519,6 +519,8 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
         elapsed_ms: 0,
         message: None,
         statement_completed: false,
+        // A Run and export's engine reports the state as it sends the statement.
+        transaction: matches!(captured, Capture::Run(_)).then_some(ExportTransaction::Unknown),
     };
     let permit = workbench.jobs.admit()?;
     let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
@@ -658,6 +660,7 @@ fn fixture_destination(
         elapsed_ms: 0,
         message: None,
         statement_completed: false,
+        transaction: None,
     };
     let Admission::New(run) = store.admit(id, &[0; 32], job, destination).unwrap() else {
         panic!("new job expected");

@@ -320,6 +320,11 @@ impl Tab {
                 let dispatched = || {
                     tab.view().entries()[index].state = State::Running;
                 };
+                // A DuckDB tab admits only one read-only SELECT, run on the tab's
+                // temporary projection: it cannot begin a transaction.
+                if let Some(sink) = &capture {
+                    sink.dispatching(datastratum_core::ExportTransaction::Idle);
+                }
                 let mut output = capture.map(BlockingRows::new);
                 let mut saved = None;
                 let mut file_error = None;

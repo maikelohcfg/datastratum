@@ -65,8 +65,10 @@ export default function ImportWorkspace({
   );
   const jobs = useImportJob(owner, table, available, reviewRefused),
     { job, attempt } = jobs;
-  // A running, held or unverified import keeps the window close check.
-  useWindowWork(!!attempt || jobs.pending || (!!job && (liveImport(job.phase) || heldImport(job.phase))));
+  // An unconfirmed start, or a held or unverified import, keeps the window close check.
+  // A running append is not page work: the native close and quit questions count it by
+  // job, in the window that started it, and closing a window does not stop it.
+  useWindowWork(!!attempt || jobs.pending || (!!job && heldImport(job.phase)));
   const [sourceStage, setSourceStage] = useState<SourceStage>(0),
     [format, setFormat] = useState<ExportFormat>("csv");
   const [source, setSource] = useState<ImportSelection | null>(null),
