@@ -576,10 +576,10 @@ pub(super) fn background_note(
     let imports = match (quit, imports) {
         (_, 0) => "",
         (false, 1) => {
-            "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table."
+            "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection."
         }
         (false, _) => {
-            "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table."
+            "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table, from the same saved connection."
         }
         (true, 1) => {
             "Quitting cancels the running import, and PostgreSQL rolls it back. An import already at its commit step is given up to 10 seconds to finish."

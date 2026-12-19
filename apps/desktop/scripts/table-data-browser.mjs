@@ -291,7 +291,7 @@ export async function verifyTableData(browser, origin, watch) {
     // A running import keeps going after its window closes; quitting cancels it.
     await page.evaluate(() => window.closeReview.trigger({ ticket: "import-close", quit: false, windows: 1, exports: 0, backups: 0, imports: 1, edits: false }));
     const importClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
-    assert.equal(await importClose.locator("p").first().innerText(), "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table.");
+    assert.equal(await importClose.locator("p").first().innerText(), "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection.");
     await importClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
     await importClose.getByRole("button", { name: "Keep window open", exact: true }).click();
     await page.evaluate(() => window.closeReview.trigger({ ticket: "import-last", quit: false, last: true, windows: 1, exports: 0, backups: 0, imports: 2, edits: false }));

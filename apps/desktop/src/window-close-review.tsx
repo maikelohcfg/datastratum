@@ -23,8 +23,8 @@ function backgroundNote(quit: boolean, exports: number, backups: number, imports
   if (imports) notes.push(quit
     ? (imports === 1 ? "Quitting cancels the running import, and PostgreSQL rolls it back. An import already at its commit step is given up to 10 seconds to finish."
       : "Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish.")
-    : (imports === 1 ? "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table."
-      : "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table."));
+    : (imports === 1 ? "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection."
+      : "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table, from the same saved connection."));
   return notes.join(" ");
 }
 
