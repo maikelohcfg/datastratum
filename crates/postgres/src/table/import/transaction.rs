@@ -279,12 +279,24 @@ where
 }
 
 /// Ask PostgreSQL to cancel the COPY it is working on, so that it stops before
-/// the ROLLBACK queued behind it. Used only while PostgreSQL is busy with this
-/// COPY: while it waits for more data, dropping the sink ends the COPY.
+/// the ROLLBACK queued behind it. It returns once the server has signalled the
+/// backend, while the COPY is still open: the cancel cannot reach a later
+/// statement.
 async fn cancel_copy(cancel: Option<&BackendCancel>) {
     if let Some(cancel) = cancel {
         let _ = cancel.request().await;
     }
+}
+
+/// The load stops before the end of data because Cancel was seen. Once any
+/// data was sent, PostgreSQL may still be storing it, for example through slow
+/// row triggers, and CopyFail and ROLLBACK would wait behind it, so the COPY is
+/// cancelled on the server first. Before that, dropping the sink ends the COPY.
+async fn stop_copy(sent: bool, cancel: Option<&BackendCancel>) -> Problem {
+    if sent {
+        cancel_copy(cancel).await;
+    }
+    rejected()
 }
 
 async fn load<F, Fut>(
@@ -356,21 +368,20 @@ where
     futures_util::pin_mut!(sink);
     let mut chunk = BytesMut::with_capacity(COPY_CHUNK + 64 * 1024);
     let mut count = 0usize;
+    let mut sent = false;
     let width = plan.attnums.len();
     loop {
         // A source read can stall, for example on a network share, so the wait
-        // for the next row still observes Cancel. PostgreSQL waits for data then,
-        // and dropping the sink ends the COPY.
+        // for the next row still observes Cancel.
         let row = match guarded(rows.recv(), guard, count).await {
-            None => return Err(rejected()),
+            None => return Err(stop_copy(sent, cancel.as_ref()).await),
             Some(Some(SourceRow::Row(row))) => row,
             Some(Some(SourceRow::End)) => break,
             Some(Some(SourceRow::Failed(problem))) => return Err(problem),
             Some(None) => return Err(Problem::new("The import source reader stopped.")),
         };
-        // Dropping the sink unfinished makes PostgreSQL fail the COPY.
         if !guard(Phase::Inserting { done: count }).await {
-            return Err(rejected());
+            return Err(stop_copy(sent, cancel.as_ref()).await);
         }
         if row.len() != width {
             return Err(Problem::new(
@@ -392,12 +403,10 @@ where
             let data = chunk.split().freeze();
             // A send waits while PostgreSQL is still storing earlier rows.
             match guarded(sink.send(data), guard, count).await {
-                Some(sent) => sent.map_err(|e| copy_failure(s, relation, e))?,
-                None => {
-                    cancel_copy(cancel.as_ref()).await;
-                    return Err(rejected());
-                }
+                Some(done) => done.map_err(|e| copy_failure(s, relation, e))?,
+                None => return Err(stop_copy(true, cancel.as_ref()).await),
             }
+            sent = true;
         }
     }
     if count == 0 {
@@ -407,11 +416,8 @@ where
     }
     if !chunk.is_empty() {
         match guarded(sink.send(chunk.split().freeze()), guard, count).await {
-            Some(sent) => sent.map_err(|e| copy_failure(s, relation, e))?,
-            None => {
-                cancel_copy(cancel.as_ref()).await;
-                return Err(rejected());
-            }
+            Some(done) => done.map_err(|e| copy_failure(s, relation, e))?,
+            None => return Err(stop_copy(true, cancel.as_ref()).await),
         }
     }
     let finish = sink.as_mut().finish();

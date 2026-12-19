@@ -805,6 +805,7 @@ fn main() {
             import_commands::import_status,
             import_commands::import_cancel,
             import_commands::import_verify,
+            import_commands::import_stop,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,

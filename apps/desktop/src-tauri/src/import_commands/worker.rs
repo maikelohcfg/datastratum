@@ -1,5 +1,6 @@
 use super::*;
 use crate::profile_network::LiveDatabase;
+use datastratum_postgres::BackendCancel;
 use datastratum_postgres::table::import::{
     self as driver, Original, Outcome, Phase, Plan, RowState, SourceRow,
 };
@@ -15,6 +16,7 @@ async fn prepare(
     file: Arc<FileGrant>,
     record: &Record,
     stopped: impl std::future::Future<Output = ()>,
+    connected: Option<&std::sync::OnceLock<BackendCancel>>,
 ) -> Checked<
     Option<(
         LiveDatabase,
@@ -29,6 +31,9 @@ async fn prepare(
         ));
     }
     let mut live = source.connect().await.map_err(|e| problem(&e))?;
+    if let (Some(slot), Some(cancel)) = (connected, live.session.backend_cancel()) {
+        let _ = slot.set(cancel);
+    }
     let target = Target::inspect(&mut live.session, &source.table)
         .await
         .map_err(target_problem)?;
@@ -54,7 +59,7 @@ async fn prepare(
 }
 
 /// Completes once a queued job is cancelled, or its state cannot be read.
-async fn cancelled_while_queued(ledger: &Ledger, id: Uuid) {
+pub(super) async fn cancelled_while_queued(ledger: &Ledger, id: Uuid) {
     loop {
         tokio::time::sleep(Duration::from_millis(120)).await;
         if !matches!(ledger.call(move |s| s.queued(id)).await, Ok(true)) {
@@ -127,6 +132,7 @@ async fn execute(
         file.clone(),
         record,
         cancelled_while_queued(ledger, id),
+        None,
     )
     .await?
     else {
@@ -229,6 +235,7 @@ pub(super) async fn run(
 
 pub(super) async fn verify(
     service: &Imports,
+    owner: Owner,
     source: TableExportSource,
     id: Uuid,
     selected: Option<Selection>,
@@ -251,6 +258,7 @@ pub(super) async fn verify(
     } else {
         service.registry()?.remembered(id)
     };
+    let stop = service.reading(owner)?;
     let observations = async {
         let file = file
             .ok_or_else(|| problem("Choose the original reviewed file to verify this import."))?;
@@ -268,14 +276,42 @@ pub(super) async fn verify(
                 "The reviewed source is unavailable. Choose the original file again.",
             ));
         }
-        // A verification is not cancelled; it waits for the header like any read.
-        let (mut live, target, plan, rows) =
-            prepare(service, &source, file, &record, std::future::pending())
-                .await?
-                .ok_or_else(|| problem("The import source reader stopped."))?;
-        let v = driver::verify_rows(&mut live.session, &target, &plan, original, rows)
-            .await
-            .map_err(decode_problem)?;
+        // The person can stop a verification from the import view: it has no
+        // time limit, since it compares every reviewed row.
+        let stopped = || problem("The verification was stopped. Verify again to finish it.");
+        let connected = std::sync::OnceLock::new();
+        let work = async {
+            let (mut live, target, plan, rows) = match prepare(
+                service,
+                &source,
+                file,
+                &record,
+                stop.wait(),
+                Some(&connected),
+            )
+            .await?
+            {
+                Some(prepared) => prepared,
+                None if stop.stopped() => return Err(stopped()),
+                None => return Err(problem("The import source reader stopped.")),
+            };
+            driver::verify_rows(&mut live.session, &target, &plan, original, rows)
+                .await
+                .map_err(decode_problem)
+        };
+        tokio::pin!(work);
+        let v = tokio::select! {
+            v = &mut work => v?,
+            () = stop.wait() => {
+                // Cancel the statement on the server while its session is still
+                // open: dropped, it would wait on until PostgreSQL saw the
+                // closed connection, which a lock wait does not.
+                if let Some(cancel) = connected.get() {
+                    let _ = cancel.request().await;
+                }
+                return Err(stopped());
+            }
+        };
         source.check_revision().await.map_err(|e| problem(&e))?;
         if v.original_active {
             return Err(problem(

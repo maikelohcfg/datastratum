@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 /// sources are read as streams and have no size limit.
 const MAX_PARQUET_BYTES: usize = 32 * 1024 * 1024;
 const CHANGED: &str = "The source file changed. Choose it again and review its contents.";
+/// A read the person stopped from the import view.
+pub(crate) const STOPPED: &str = "Reading the file was stopped.";
 
 pub(crate) struct FileGrant {
     file: ReadOnlyFile,
@@ -40,26 +42,43 @@ impl<R: Read> Read for Hashing<R> {
     }
 }
 
-fn digest_of(file: &ReadOnlyFile) -> Result<[u8; 32], String> {
-    let mut reader = Hashing {
-        inner: file.contents().map_err(unreadable)?,
-        hash: Sha256::new(),
-        ended: false,
-    };
-    std::io::copy(&mut reader, &mut std::io::sink())
-        .map_err(|_| "The selected import file could not be read.".to_owned())?;
-    Ok(reader.hash.finalize().into())
+/// Hash the whole file, checking `stopped` before each block. A read blocked in
+/// the file system ends only when it returns.
+fn digest_of(file: &ReadOnlyFile, stopped: &dyn Fn() -> bool) -> Result<[u8; 32], String> {
+    let mut contents = file.contents().map_err(unreadable)?;
+    let mut hash = Sha256::new();
+    let mut block = vec![0; 1 << 16];
+    loop {
+        if stopped() {
+            return Err(STOPPED.into());
+        }
+        match contents.read(&mut block) {
+            Ok(0) => return Ok(hash.finalize().into()),
+            Ok(n) => hash.update(&block[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return Err("The selected import file could not be read.".into()),
+        }
+    }
 }
 
 impl FileGrant {
+    #[cfg(test)]
     pub fn capture(path: &Path, private_state: &Path) -> Result<Self, String> {
+        Self::capture_until(path, private_state, &|| false)
+    }
+    /// Capture the file and hash all of it, unless `stopped` turns true first.
+    pub fn capture_until(
+        path: &Path,
+        private_state: &Path,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, String> {
         let file = ReadOnlyFile::capture(path, private_state).map_err(|e| e.to_string())?;
         let name = path
             .file_name()
             .and_then(|x| x.to_str())
             .ok_or("The selected import source has no file name.")?
             .to_owned();
-        let digest = digest_of(&file)?;
+        let digest = digest_of(&file, stopped)?;
         let (volume, id) = file.identity();
         let fingerprint = format!(
             "{:x}",
@@ -155,6 +174,12 @@ mod tests {
         assert_ne!(
             grant.fingerprint(),
             FileGrant::capture(&other, &state).unwrap().fingerprint()
+        );
+        assert_eq!(
+            FileGrant::capture_until(&path, &state, &|| true)
+                .err()
+                .as_deref(),
+            Some(STOPPED)
         );
         fs::write(&path, b"id,name\n1,Anika\n").unwrap();
         assert!(grant.read().is_err());

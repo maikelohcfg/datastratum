@@ -430,6 +430,7 @@ fn main() {
         "import_status",
         "import_cancel",
         "import_verify",
+        "import_stop",
         "export_formats",
         "export_pick_destination",
         "export_release_destination",

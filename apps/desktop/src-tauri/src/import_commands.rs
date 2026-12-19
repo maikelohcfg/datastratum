@@ -13,7 +13,10 @@ use datastratum_postgres::table::{TableError, import::Target};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tauri::State;
@@ -141,6 +144,35 @@ impl Registry {
             .map(|(_, f)| Arc::clone(f))
     }
 }
+/// A file read or a verification that the person can stop from the import view
+/// of its tab. These have no time limit: a file has no size limit, and a
+/// verification compares every reviewed row.
+#[derive(Default)]
+struct Stop {
+    stopped: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+impl Stop {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    async fn wait(&self) {
+        loop {
+            // A Notified future sees notify_waiters from its creation on.
+            let notified = self.notify.notified();
+            if self.stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+/// The running reads of each tab, forgotten once they end.
+type Stops = Arc<Mutex<Vec<(Owner, Weak<Stop>)>>>;
 #[derive(Clone)]
 pub struct Imports {
     store: Result<Ledger>,
@@ -148,6 +180,7 @@ pub struct Imports {
     registry: Arc<Mutex<Registry>>,
     reads: Arc<tokio::sync::Semaphore>,
     picker: Arc<tokio::sync::Semaphore>,
+    stops: Stops,
 }
 impl Imports {
     pub fn open(directory: &Path) -> Self {
@@ -157,7 +190,34 @@ impl Imports {
             registry: Default::default(),
             reads: Arc::new(tokio::sync::Semaphore::new(3)),
             picker: Arc::new(tokio::sync::Semaphore::new(1)),
+            stops: Default::default(),
         }
+    }
+    /// Register a read for `owner` that [`Self::stop_reads`] can stop.
+    fn reading(&self, owner: Owner) -> Result<Arc<Stop>> {
+        let stop = Arc::new(Stop::default());
+        let mut stops = self
+            .stops
+            .lock()
+            .map_err(|_| "The import reads are unavailable.")?;
+        stops.retain(|(_, s)| s.strong_count() > 0);
+        stops.push((owner, Arc::downgrade(&stop)));
+        Ok(stop)
+    }
+    /// Stop every file read and verification running for `owner`.
+    fn stop_reads(&self, owner: Owner) -> Result<()> {
+        let stops = self
+            .stops
+            .lock()
+            .map_err(|_| "The import reads are unavailable.")?;
+        for stop in stops
+            .iter()
+            .filter(|(o, _)| *o == owner)
+            .filter_map(|(_, s)| s.upgrade())
+        {
+            stop.stop();
+        }
+        Ok(())
     }
     fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
         self.registry
@@ -180,12 +240,15 @@ impl Imports {
         &self,
         file: Arc<FileGrant>,
         format: ExportFormat,
+        stop: Arc<Stop>,
     ) -> std::result::Result<source::Scan, Problem> {
         let directory = self.directory.clone();
-        tokio::task::spawn_blocking(move || source::scan(&file, format, &directory))
-            .await
-            .map_err(|_| problem("The import reader stopped."))?
-            .map_err(decode_problem)
+        tokio::task::spawn_blocking(move || {
+            source::scan(&file, format, &directory, &|| stop.stopped())
+        })
+        .await
+        .map_err(|_| problem("The import reader stopped."))?
+        .map_err(decode_problem)
     }
     async fn inspect(source: &TableExportSource) -> std::result::Result<Target, Problem> {
         let mut live = source.connect().await.map_err(|e| problem(&e))?;
@@ -204,15 +267,17 @@ impl Imports {
             .reads
             .try_acquire()
             .map_err(|_| "Three import previews are active. Try again when one finishes.")?;
+        let stop = self.reading(owner)?;
         let source = capture(w, owner).await?;
         let directory = self.directory.clone();
+        let hashing = stop.clone();
         let file = tokio::task::spawn_blocking(move || {
-            FileGrant::capture(&path, &directory).map(Arc::new)
+            FileGrant::capture_until(&path, &directory, &|| hashing.stopped()).map(Arc::new)
         })
         .await
         .map_err(|_| "The import reader stopped.")??;
         let data = self
-            .scan(file.clone(), format)
+            .scan(file.clone(), format, stop)
             .await
             .map_err(|e| e.message)?;
         let target = Self::inspect(&source).await.map_err(|p| p.message)?;
@@ -342,6 +407,7 @@ pub async fn import_review(
 ) -> Result<ImportReview> {
     let owner = owner(&session_id, &tab_id)?;
     let token = id(&token)?;
+    let stop = imports.reading(owner)?;
     let stamp = Uuid::new_v4();
     let chosen = {
         let mut r = imports.registry()?;
@@ -377,7 +443,8 @@ pub async fn import_review(
         imports.directory.clone(),
     );
     let (map, reviewed) = tokio::task::spawn_blocking(move || {
-        let reviewed = source::review(&file, format, &directory, &target, &mapping);
+        let stopped = || stop.stopped();
+        let reviewed = source::review(&file, format, &directory, &target, &mapping, &stopped);
         (mapping, reviewed)
     })
     .await
@@ -590,5 +657,11 @@ pub async fn import_verify(
     let chosen = token
         .map(|t| Ok::<_, String>(imports.registry()?.current(id(&t)?, owner)?.clone()))
         .transpose()?;
-    worker::verify(&imports, source, id(&job_id)?, chosen).await
+    worker::verify(&imports, owner, source, id(&job_id)?, chosen).await
+}
+/// Stop the file reads and verifications of this tab's import view: choosing a
+/// file, reviewing it, and verifying an import. An append has its own Cancel.
+#[tauri::command]
+pub fn import_stop(imports: State<'_, Imports>, session_id: String, tab_id: String) -> Result<()> {
+    imports.stop_reads(owner(&session_id, &tab_id)?)
 }

@@ -52,7 +52,8 @@ impl Desktop {
                 import_start,
                 import_list,
                 import_cancel,
-                import_verify
+                import_verify,
+                import_stop
             ])
             .build(crate::desktop_context())
             .unwrap();
@@ -427,6 +428,62 @@ fn exercise(s: &mut Session, schema: &str) {
         s,
         &format!("UPDATE {schema}.items SET note='' WHERE id=9007199254741102"),
     );
+    // A verification waiting for a lock ends when the person stops it, and its
+    // statement is cancelled on the server rather than left waiting.
+    let waiters = format!(
+        "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='{schema}.items'::regclass"
+    );
+    sql(s, "BEGIN");
+    sql(
+        s,
+        &format!("LOCK TABLE {schema}.items IN ACCESS EXCLUSIVE MODE"),
+    );
+    let imports = host.app.state::<Imports>().inner().clone();
+    let ids = host.ids;
+    let watched = waiters.clone();
+    let watcher = thread::spawn(move || {
+        let (mut w, _) =
+            block_on(connect_from_environment(ConnectionMode::LoopbackFixture)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while sql(&mut w, &watched) != vec![vec![Cell::Int64("1".into())]] {
+            assert!(
+                Instant::now() < deadline,
+                "the verification never waited for the lock"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let at = Instant::now();
+        imports.stop_reads(ids).unwrap();
+        (w, at)
+    });
+    let stopped = host.call("import_verify", job.clone()).unwrap();
+    let returned = Instant::now();
+    let (mut w, at) = watcher.join().unwrap();
+    assert_eq!(stopped["phase"], "verification_pending");
+    assert!(
+        stopped["problem"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("verification was stopped"),
+        "{}",
+        stopped["problem"]
+    );
+    assert!(
+        returned - at < Duration::from_secs(2),
+        "{:?}",
+        returned - at
+    );
+    // The cancel was signalled before the command returned; the backend ends
+    // its wait at once, while this session still holds the lock.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while sql(&mut w, &waiters) != vec![vec![Cell::Int64("0".into())]] {
+        assert!(
+            Instant::now() < deadline,
+            "the stopped verification still waits on the server"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    sql(s, "ROLLBACK");
     let matched = host.call("import_verify", job).unwrap();
     assert_eq!(matched["phase"], "verified_match");
     assert_eq!(matched["matched"], 2);
