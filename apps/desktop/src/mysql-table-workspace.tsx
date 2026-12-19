@@ -351,7 +351,8 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   useEffect(() => {
     const estimate = s.estimate && /^\d+$/.test(s.estimate) ? Number(s.estimate) : null;
     const key = s.dataId + "\u0000" + JSON.stringify(s.query);
-    if (estimate === null || estimate > AUTO_COUNT_ROWS || s.rowCount != null || counting || readLocked || !rich ||
+    // No statistics, or none yet (0), say nothing about the size: no automatic count.
+    if (estimate === null || estimate <= 0 || estimate > AUTO_COUNT_ROWS || s.rowCount != null || counting || readLocked || !rich ||
         !available || autoCounted.current === key) return;
     autoCounted.current = key;
     countRows();

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { SlowRead } from "./table-data-controls";
 
 /** How long a Table Data read runs before the pager offers Keep waiting and Cancel. */
-export const SLOW_READ_MS = 3000;
+export const SLOW_READ_MS = 5000;
 
 type Running = { token: string; startedAt: number; label: string; cancel: (token: string) => Promise<unknown> };
 
