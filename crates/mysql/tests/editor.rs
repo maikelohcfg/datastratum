@@ -1681,3 +1681,141 @@ async fn the_first_result_set_is_sent_when_it_ends_not_after_later_sets() {
     assert!(arrivals[0].0 < Duration::from_millis(1_500), "{arrivals:?}");
     editor.close().await.unwrap();
 }
+
+/// What the relay below does to an editor connection, to stand in for a
+/// server or proxy this suite cannot run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Relay {
+    /// Pass everything through.
+    Plain,
+    /// Stop forwarding once the client asks for the editor's lock: a server
+    /// that stops answering.
+    Freeze,
+    /// Rename `GET_LOCK` so that the server answers with an error.
+    Misname,
+    /// Add one to the connection ID in the server's handshake: a proxy that
+    /// reports another ID than the server.
+    ShiftId,
+}
+
+/// A loopback relay to the fixture that applies `mode` to every connection.
+async fn relay(port: u16, mode: Relay) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let (mut client_in, mut client_out) = client.into_split();
+            let (mut server_in, mut server_out) = server.into_split();
+            tokio::spawn(async move {
+                let mut buf = vec![0; 64 * 1024];
+                let mut first = true;
+                while let Ok(n) = server_in.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    // The handshake: header, protocol 10, version, NUL, then the
+                    // connection ID as four little-endian bytes.
+                    if first && mode == Relay::ShiftId && n > 5 && buf[4] == 10 {
+                        let end = 5 + buf[5..n].iter().position(|b| *b == 0).unwrap();
+                        let at = end + 1..end + 5;
+                        let id = u32::from_le_bytes(buf[at.clone()].try_into().unwrap());
+                        buf[at].copy_from_slice(&(id + 1).to_le_bytes());
+                    }
+                    first = false;
+                    if client_out.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let mut buf = vec![0; 64 * 1024];
+                while let Ok(n) = client_in.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let asks = buf[..n].windows(9).position(|w| w == b"GET_LOCK(");
+                    match (mode, asks) {
+                        (Relay::Freeze, Some(_)) => {
+                            // Keep both sockets open and silent.
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                        }
+                        (Relay::Misname, Some(at)) => buf[at + 6] = b'X',
+                        _ => {}
+                    }
+                    if server_out.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    local
+}
+
+/// The editor's lock at open, through a relay that stands in for a server or
+/// proxy: a lock query the server does not answer fails the open at once,
+/// within one I/O timeout and not two; a server error leaves the session
+/// usable without the lock; and a lock taken under another connection ID than
+/// the handshake's is released, not kept. `RELEASE_ALL_LOCKS()` in the session
+/// counts the locks it still held. Negative control: through a plain relay the
+/// session holds its lock.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn the_editor_lock_at_open_through_a_relay() {
+    let Some((_, family, port, pass)) = root_opts() else {
+        return;
+    };
+    let open = |port: u16| {
+        let pass = pass.clone();
+        async move {
+            MysqlConnection::connect_saved(
+                family,
+                "127.0.0.1",
+                port,
+                "datastratum_fixture",
+                "root",
+                Some(pass.as_bytes()),
+                false,
+                None,
+                None,
+                Packets::EditorQuery,
+            )
+            .await
+            .unwrap()
+            .into_editor()
+            .await
+        }
+    };
+    for mode in [Relay::Plain, Relay::Misname, Relay::ShiftId, Relay::Freeze] {
+        let started = std::time::Instant::now();
+        let opened = open(relay(port, mode).await).await;
+        let took = started.elapsed();
+        match opened {
+            Ok(mut editor) => {
+                let held = success(&mut editor, "SELECT RELEASE_ALL_LOCKS()")
+                    .await
+                    .sets[0]
+                    .value(0, 0);
+                println!("{mode:?}: opened after {took:?}; locks it held: {held:?}");
+                let held = match held {
+                    Value::Int64(n) | Value::UInt64(n) => n,
+                    other => panic!("{mode:?}: RELEASE_ALL_LOCKS() gave {other:?}"),
+                };
+                let expected = if mode == Relay::Plain { "1" } else { "0" };
+                assert_eq!(held, expected, "{mode:?}");
+                assert_ne!(mode, Relay::Freeze);
+                editor.close().await.unwrap();
+            }
+            Err(error) => {
+                println!("{mode:?}: open failed after {took:?} with {:?}", error.kind);
+                assert_eq!(mode, Relay::Freeze);
+                assert_eq!(error.kind, EditorFailure::StateUnavailable);
+                assert!(took < Duration::from_secs(13), "{took:?}");
+            }
+        }
+    }
+}

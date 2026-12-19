@@ -307,14 +307,14 @@ impl EditorCancel {
         self.send(operation, true).await
     }
 
-    async fn send(&self, operation: Uuid, stop: bool) -> Result<bool, EditorError> {
+    async fn send(&self, operation: Uuid, cap: bool) -> Result<bool, EditorError> {
         let expected = {
             let mut slot = self.slot();
             let Some(a) = slot.as_mut().filter(|a| a.operation == operation) else {
                 return Ok(false);
             };
             if a.kill_sent {
-                return Ok(!stop);
+                return Ok(!cap);
             }
             if !a.dispatched {
                 // The statement is never executed after this. A prepare that is
@@ -334,7 +334,7 @@ impl EditorCancel {
             .map_err(|e| EditorError::driver(e, EditorFailure::Control))?;
         let result = tokio::time::timeout_at(
             deadline,
-            self.verify_and_cancel(&mut control, operation, &expected, stop),
+            self.verify_and_cancel(&mut control, operation, &expected, cap),
         )
         .await
         .unwrap_or_else(|_| Err(unavailable()));
@@ -347,7 +347,7 @@ impl EditorCancel {
         control: &mut Conn,
         operation: Uuid,
         expected: &str,
-        stop: bool,
+        cap: bool,
     ) -> Result<bool, EditorError> {
         let reject = || EditorError::new(EditorFailure::Control);
         let observed = observe(control).await.map_err(|_| reject())?;
@@ -376,7 +376,7 @@ impl EditorCancel {
                     return Err(reject());
                 }
                 if active.kill_sent {
-                    return Ok(!stop);
+                    return Ok(!cap);
                 }
                 if !active.dispatched && !active.preparing {
                     // The prepare ended and the veto keeps the statement from running.
@@ -409,10 +409,13 @@ impl EditorCancel {
                             // that session, which runs only this dispatched
                             // statement until the control gate is released. The
                             // display-cap stop keeps to the marker.
-                            || (!stop
+                            || (!cap
                                 && holder == Some(u64::from(self.thread))
                                 && matches!(command.as_deref(), Some("Query" | "Execute"))
-                                && self.slot().as_ref().is_some_and(|a| a.dispatched))
+                                && self
+                                    .slot()
+                                    .as_ref()
+                                    .is_some_and(|a| a.operation == operation && a.dispatched))
                         },
                     )
                 }
@@ -445,23 +448,47 @@ pub struct MysqlEditor {
     /// statement runs; Cancel stays available.
     time_limit: Option<Duration>,
 }
+/// GET_LOCK's answer, the lock's holder, and the server's own ID for the session.
+type Taken = (Option<i64>, Option<u64>, u64);
+
 /// Take a named lock that only this session holds and check that the server
 /// reports the session's own connection ID as its holder. Without it, the
 /// editor stops only statements it can see by their marker.
-async fn identity_lock(conn: &mut Conn) -> Option<Arc<str>> {
+///
+/// A server error leaves the session usable and the open goes on without the
+/// lock. A lock taken but not kept (another ID, as behind a proxy) is released.
+/// A query the server does not answer fails the open at once, so that a
+/// silent server does not add the state check's wait to this one.
+async fn identity_lock(conn: &mut Conn) -> Result<Option<Arc<str>>, EditorError> {
+    let silent = || EditorError::new(EditorFailure::StateUnavailable);
     let name = format!("datastratum_editor_{}", Uuid::new_v4().simple());
     // The name is ASCII letters, digits and underscores only.
-    let taken: Option<(Option<i64>, Option<u64>, u64)> = timeout(
+    let taken: Result<Option<Taken>, _> = timeout(
         IO_TIMEOUT,
         conn.query_first(format!(
             "SELECT GET_LOCK('{name}', 0), IS_USED_LOCK('{name}'), CONNECTION_ID()"
         )),
     )
     .await
-    .ok()?
-    .ok()?;
+    .map_err(|_| silent())?;
+    let Ok(Some((got, holder, server))) = taken else {
+        return Ok(None);
+    };
     let id = u64::from(conn.id());
-    (taken? == (Some(1), Some(id), id)).then(|| name.into())
+    if (got, holder, server) == (Some(1), Some(id), id) {
+        return Ok(Some(name.into()));
+    }
+    if got == Some(1) {
+        // A held lock would also pin the backend connection under ProxySQL.
+        timeout(
+            IO_TIMEOUT,
+            conn.query_drop(format!("DO RELEASE_LOCK('{name}')")),
+        )
+        .await
+        .map_err(|_| silent())?
+        .ok();
+    }
+    Ok(None)
 }
 
 impl MysqlConnection {
@@ -473,10 +500,13 @@ impl MysqlConnection {
             .ok_or_else(|| EditorError::new(EditorFailure::StateUnavailable))?;
         // Before the state check, which fails if this left the session unusable.
         let identity = identity_lock(&mut self.conn).await;
-        let state = timeout(IO_TIMEOUT, session_state(&mut self.conn, database))
-            .await
-            .map_err(|_| EditorError::new(EditorFailure::StateUnavailable))
-            .and_then(|r| r);
+        let state = match &identity {
+            Err(error) => Err(error.clone()),
+            Ok(_) => timeout(IO_TIMEOUT, session_state(&mut self.conn, database))
+                .await
+                .map_err(|_| EditorError::new(EditorFailure::StateUnavailable))
+                .and_then(|r| r),
+        };
         let state = match state {
             Ok(s) if self.usable => s,
             r => {
@@ -487,7 +517,7 @@ impl MysqlConnection {
             }
         };
         let mut cancel = EditorCancel::for_connection(&self);
-        cancel.identity = identity;
+        cancel.identity = identity.ok().flatten();
         Ok(MysqlEditor {
             client: self,
             state,
