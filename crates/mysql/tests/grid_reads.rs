@@ -424,6 +424,29 @@ async fn cancels_a_slow_read_on_the_server() {
         .unwrap();
     assert!(estimate.is_some_and(|rows| rows > 0), "{estimate:?}");
     assert_eq!(client.table_grid_estimate(&view).await.unwrap(), None);
+    if fixture.family == Family::Mysql {
+        // The estimate turns MySQL's statistics cache off for its own read
+        // only: no open session, this one included, keeps it off.
+        let mut probe = mysql_async::Conn::new(
+            mysql_async::OptsBuilder::default()
+                .ip_or_hostname("127.0.0.1")
+                .tcp_port(fixture.port)
+                .user(Some("root"))
+                .pass(Some(fixture.secret.clone())),
+        )
+        .await
+        .unwrap();
+        let off: Option<u64> = probe
+            .query_first(
+                "SELECT COUNT(*) FROM performance_schema.variables_by_thread
+                 WHERE VARIABLE_NAME = 'information_schema_stats_expiry'
+                   AND VARIABLE_VALUE = '0'",
+            )
+            .await
+            .unwrap();
+        probe.disconnect().await.unwrap();
+        assert_eq!(off, Some(0), "a session kept the statistics cache off");
+    }
 }
 
 /// The `n` column of each row.
@@ -601,5 +624,76 @@ async fn cancels_a_read_and_a_count_waiting_for_a_metadata_lock() {
     pending.await.unwrap().unwrap();
     holder.disconnect().await.unwrap();
     let page = read(&mut client, &object, &q, TableGridRead::First).await;
+    assert_eq!(page.rows.len(), 10);
+}
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture"]
+async fn a_cancel_between_two_reads_of_one_operation_stops_the_second() {
+    let fixture = Fixture::from_env();
+    let _serial = SERIAL.lock().await;
+    setup(&fixture).await;
+    let mut client = fixture.client().await;
+    let cancel = client.table_cancel_handle();
+    let object = table("grid_num");
+    let q = query(10, &[], vec![]);
+    // The first read of the operation finishes and settles its slot.
+    let operation = uuid::Uuid::new_v4();
+    cancel.arm(operation).unwrap();
+    let first = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, operation)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.rows.len(), 10);
+    // Cancel arrives while nothing is armed: nothing is sent to the server,
+    // but the request is kept for this operation.
+    assert!(!cancel.request(operation).await.unwrap());
+    assert!(cancel.was_requested(operation));
+    // The same operation armed again is refused before it reaches the server,
+    // for a read and for a count.
+    cancel.arm(operation).unwrap();
+    let Err(error) = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, operation)),
+        )
+        .await
+    else {
+        panic!("the read ran after Cancel");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    cancel.arm(operation).unwrap();
+    let Err(error) = client
+        .table_grid_count(&object, &q, None, Some((&cancel, operation)))
+        .await
+    else {
+        panic!("the count ran after Cancel");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    // A new operation on the same handle and session reads normally.
+    let next = uuid::Uuid::new_v4();
+    cancel.arm(next).unwrap();
+    let page = client
+        .table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, next)),
+        )
+        .await
+        .unwrap();
     assert_eq!(page.rows.len(), 10);
 }

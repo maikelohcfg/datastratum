@@ -36,6 +36,13 @@ type Result<T> = std::result::Result<T, String>;
 const REVIEW_LIFETIME: Duration = Duration::from_secs(600);
 const ALLOWED_REVIEWS: usize = 32;
 const ALLOWED_RECEIPTS: usize = 128;
+/// How long review waits for one table's statistics. Shorter than the MySQL
+/// driver's 10 second read bound, so a slow read is abandoned here first.
+const ESTIMATE_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(200)
+} else {
+    Duration::from_secs(5)
+};
 const STALE: &str = "This review expired or belongs to a different workbench window.";
 
 enum Plan {
@@ -372,6 +379,104 @@ async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Tab
     })
 }
 
+/// A transfer saves every source row to a private snapshot before its first
+/// write, and stops before any write when the snapshot reaches
+/// `worker::SNAPSHOT_LIMIT`. That stop is the exact refusal. At review, before
+/// any source row is read, the source's own statistics only warn: an estimate
+/// can be out of date in either direction (InnoDB's `TABLE_ROWS` after a large
+/// DELETE, on an account that may not run ANALYZE TABLE), so it must not keep a
+/// transfer that would fit from starting. Each table is given with the number
+/// of values its snapshot rows carry.
+///
+/// The notes are listed in the review's steps: a warning when the estimates
+/// need more than the snapshot holds, and, for an engine that keeps row
+/// statistics, the tables that had no estimate. A table has none when the
+/// engine holds no statistics for it, the server's own time limit stopped the
+/// read, or the read did not answer within `ESTIMATE_WAIT`. A read that fails
+/// within that wait is an error and fails the review.
+async fn snapshot_notes(
+    source: &dyn Relational,
+    tables: &[(&adapter::Table, usize)],
+) -> Result<Vec<MovementStep>> {
+    let (mut estimated, mut missing, mut least) = (Vec::new(), Vec::new(), 0u64);
+    for &(table, columns) in tables {
+        let estimate = tokio::time::timeout(ESTIMATE_WAIT, source.estimated_rows(table))
+            .await
+            .unwrap_or(Ok(None))?;
+        match estimate {
+            Some(rows) => {
+                least = least.saturating_add(adapter::minimum_snapshot_bytes(rows, columns));
+                estimated.push((table_label(&table.object), rows));
+            }
+            None => missing.push(table_label(&table.object)),
+        }
+    }
+    let limit = worker::SNAPSHOT_LIMIT;
+    let mut notes = Vec::new();
+    if least > limit {
+        estimated.sort_by_key(|&(_, rows)| std::cmp::Reverse(rows));
+        let named = estimated
+            .iter()
+            .map(|(name, rows)| format!("about {} rows in {name}", group(*rows)))
+            .collect::<Vec<_>>();
+        notes.push(format!(
+            "Warning: the source's statistics estimate {}. These rows need at least {:.1} GiB, and a transfer first saves every source row to a private snapshot of at most {} GiB, so this transfer will probably stop at that limit before anything is written. Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it.",
+            listing(&named),
+            least as f64 / f64::from(1u32 << 30),
+            limit >> 30,
+        ));
+    }
+    if !missing.is_empty() && source.keeps_row_estimates() {
+        notes.push(format!(
+            "No row estimate for {}: the source has no statistics for {}, or they did not arrive in time. The transfer still stops at the {} GiB snapshot limit before anything is written.",
+            listing(&missing),
+            if missing.len() == 1 { "it" } else { "them" },
+            limit >> 30,
+        ));
+    }
+    Ok(notes
+        .into_iter()
+        .map(|description| MovementStep {
+            description,
+            statement: None,
+        })
+        .collect())
+}
+
+fn table_label(object: &DiagramObjectRef) -> String {
+    if object.schema.is_empty() {
+        object.name.clone()
+    } else {
+        format!("{}.{}", object.schema, object.name)
+    }
+}
+
+/// Names up to five items, then how many more there are.
+fn listing(items: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut named = items.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+    if items.len() > SHOWN {
+        named.push(format!("{} more tables", items.len() - SHOWN));
+    }
+    match named.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+fn group(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 async fn capture_schemas(
     source: &dyn Relational,
     objects: &[DiagramObjectRef],
@@ -463,6 +568,10 @@ async fn review_relational(
                 &mut review.mappings,
                 issues,
             );
+            // A single-table copy spools every source column, mapped or not.
+            review
+                .steps
+                .extend(snapshot_notes(source.as_ref(), &[(&from, from.columns.len())]).await?);
             if let Some(notice) = &from.source_notice {
                 review.steps.push(MovementStep {
                     description: notice.clone(),
@@ -520,6 +629,19 @@ async fn review_relational(
             }
             let schemas = capture_schemas(source.as_ref(), &request.source_objects, issues).await?;
             let plan = schema::plan(review.source.engine, engine, namespace, schemas, issues);
+            let sources = plan
+                .tables
+                .iter()
+                .map(|definition| {
+                    (
+                        &definition.source.table,
+                        definition.source.table.columns.len(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            review
+                .steps
+                .extend(snapshot_notes(source.as_ref(), &sources).await?);
             for definition in &plan.tables {
                 destination.check_current().await?;
                 if destination
