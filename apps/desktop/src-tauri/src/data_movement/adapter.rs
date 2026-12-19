@@ -10,6 +10,13 @@ pub(crate) use datastratum_core::MovementRowDisposition as RowDisposition;
 
 pub(crate) const PAGE_ROWS: usize = 256;
 pub(crate) const PAGE_BYTES: usize = 1024 * 1024;
+
+/// The fewest snapshot bytes that `rows` rows of `columns` values take: every
+/// row is at least `{"values":[` and `]}` and every value at least
+/// `{"kind":"null"}` and a separator.
+pub(crate) fn minimum_snapshot_bytes(rows: u64, columns: usize) -> u64 {
+    rows.saturating_mul(12 + 16 * columns as u64)
+}
 /// A larger BSON document or key image occupies its own bounded write page.
 pub(crate) const NATIVE_RECORD_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const DUPLICATE_MATCH_KEY: &str =
@@ -458,6 +465,12 @@ pub(crate) trait Relational: Send + Sync {
 
     /// Revalidate original workspace/session/revision/file ownership immediately before dispatch.
     async fn check_current(&self) -> Result<(), String>;
+
+    /// The row count the source's own statistics hold for a table, read without
+    /// reading the table. `None` when the engine keeps no such estimate.
+    async fn estimated_rows(&self, _table: &Table) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
 
     async fn list(&self, after: Option<DiagramObjectRef>) -> Result<MovementObjects, String>;
 

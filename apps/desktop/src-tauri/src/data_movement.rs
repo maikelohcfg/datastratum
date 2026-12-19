@@ -372,6 +372,50 @@ async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Tab
     })
 }
 
+/// A transfer saves every source row to a private snapshot before its first
+/// write. Refuse at review, before any source row is read, when the source's
+/// own statistics already show more rows than that snapshot can hold. Each
+/// table is given with the number of values its snapshot rows carry.
+///
+/// Statistics can overstate a table: InnoDB's `TABLE_ROWS` was 15% high on a
+/// 50-million-row table. The refusal needs twice the snapshot limit, so a
+/// transfer that would fit is not refused unless the estimate is more than
+/// double the real count. A source between the two still stops at the limit
+/// while the snapshot is taken, before any write, as before.
+async fn snapshot_issue(
+    source: &dyn Relational,
+    tables: &[(&adapter::Table, usize)],
+) -> Result<Option<String>> {
+    let (mut rows, mut least) = (0u64, 0u64);
+    for &(table, columns) in tables {
+        if let Some(estimate) = source.estimated_rows(table).await? {
+            rows = rows.saturating_add(estimate);
+            least = least.saturating_add(adapter::minimum_snapshot_bytes(estimate, columns));
+        }
+    }
+    let limit = worker::SNAPSHOT_LIMIT;
+    Ok((least > limit.saturating_mul(2)).then(|| {
+        format!(
+            "The source's statistics estimate about {} rows. A transfer first saves every source row to a private snapshot of at most {} GiB, and these rows need at least {:.1} GiB. Choose fewer or smaller tables.",
+            group(rows),
+            limit >> 30,
+            least as f64 / f64::from(1u32 << 30)
+        )
+    }))
+}
+
+fn group(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 async fn capture_schemas(
     source: &dyn Relational,
     objects: &[DiagramObjectRef],
@@ -463,6 +507,11 @@ async fn review_relational(
                 &mut review.mappings,
                 issues,
             );
+            if let Some(issue) =
+                snapshot_issue(source.as_ref(), &[(&from, mapping.bindings.len())]).await?
+            {
+                issues.push(issue);
+            }
             if let Some(notice) = &from.source_notice {
                 review.steps.push(MovementStep {
                     description: notice.clone(),
@@ -520,6 +569,19 @@ async fn review_relational(
             }
             let schemas = capture_schemas(source.as_ref(), &request.source_objects, issues).await?;
             let plan = schema::plan(review.source.engine, engine, namespace, schemas, issues);
+            let sources = plan
+                .tables
+                .iter()
+                .map(|definition| {
+                    (
+                        &definition.source.table,
+                        definition.source.table.columns.len(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if let Some(issue) = snapshot_issue(source.as_ref(), &sources).await? {
+                issues.push(issue);
+            }
             for definition in &plan.tables {
                 destination.check_current().await?;
                 if destination

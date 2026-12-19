@@ -536,6 +536,21 @@ pub(super) async fn review(
         );
     }
     review.steps.extend(creates.conversions.iter().cloned());
+    let sources = copies
+        .iter()
+        .map(|copy| (&copy.from, copy.mapping.bindings.len()))
+        .chain(creates.tables.iter().map(|definition| {
+            (
+                &definition.source.table,
+                definition.source.table.columns.len(),
+            )
+        }))
+        .collect::<Vec<_>>();
+    match super::snapshot_issue(source.as_ref(), &sources).await {
+        Ok(Some(issue)) => review.issues.push(issue),
+        Ok(None) => {}
+        Err(error) => review.issues.push(error),
+    }
     for result in &results {
         review.issues.extend(
             result

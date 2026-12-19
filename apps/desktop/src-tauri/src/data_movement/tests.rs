@@ -1,12 +1,13 @@
 use super::{
     adapter::{BatchWrite, Column, DataType, ReadError, Relational, Table},
+    batch,
     journal::{Boundary, Journal},
     mapping, review_relational,
 };
 use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementEndpointId, MovementEngine, MovementHistory,
     MovementMode, MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview,
-    Row,
+    MovementTableAction, MovementTableRequest, Row,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -16,6 +17,7 @@ struct Catalog {
     endpoint: MovementEndpoint,
     table: Table,
     file_identity: Option<[u8; 24]>,
+    estimate: Option<u64>,
 }
 
 #[async_trait::async_trait]
@@ -30,6 +32,10 @@ impl Relational for Catalog {
 
     async fn check_current(&self) -> Result<(), String> {
         Ok(())
+    }
+
+    async fn estimated_rows(&self, _: &Table) -> Result<Option<u64>, String> {
+        Ok(self.estimate)
     }
 
     async fn list(&self, _: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
@@ -66,6 +72,7 @@ impl Relational for Catalog {
 fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalog> {
     Arc::new(Catalog {
         file_identity: None,
+        estimate: None,
         endpoint: MovementEndpoint {
             id: MovementEndpointId {
                 workspace_id: Uuid::new_v4().to_string(),
@@ -169,6 +176,75 @@ async fn unprovable_source_reads_are_stated_without_blocking_the_review() {
         review.steps[0].description,
         "This login cannot see SQL Server security policies."
     );
+}
+
+#[tokio::test]
+async fn a_source_beyond_the_snapshot_is_refused_from_statistics_without_reading_it() {
+    // One 64-bit column takes at least 28 snapshot bytes a row, so 2 GiB holds
+    // fewer than 77 million rows. Review refuses at twice that, since
+    // statistics can overstate a table. The fake source panics if review
+    // reads rows.
+    let destination = catalog("cluster1.database43", "writer", true);
+    for (estimate, refused) in [
+        (None, false),
+        (Some(10_000_000), false),
+        (Some(77_000_000), false),
+        (Some(153_000_000), false),
+        (Some(154_000_000), true),
+        (Some(u64::MAX), true),
+    ] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        Arc::get_mut(&mut source).unwrap().estimate = estimate;
+        let review = preview(source, destination.clone()).await;
+        let issue = review
+            .issues
+            .iter()
+            .find(|issue| issue.contains("private snapshot of at most 2 GiB"));
+        assert_eq!(
+            issue.is_some(),
+            refused,
+            "{estimate:?}: {:?}",
+            review.issues
+        );
+        if estimate == Some(154_000_000) {
+            assert!(
+                issue
+                    .unwrap()
+                    .starts_with("The source's statistics estimate about 154,000,000 rows.")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_table_batch_beyond_the_snapshot_is_refused_from_statistics() {
+    let destination = catalog("cluster1.database43", "writer", true);
+    for (estimate, refused) in [(Some(153_000_000), false), (Some(154_000_000), true)] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        Arc::get_mut(&mut source).unwrap().estimate = estimate;
+        let mut review = preview(source.clone(), destination.clone()).await;
+        review.issues.clear();
+        review.request.tables = Some(vec![MovementTableRequest {
+            source: source.table.object.clone(),
+            destination: Some(destination.table.object.clone()),
+            action: MovementTableAction::Copy,
+            mappings: None,
+            write_mode: Default::default(),
+            match_columns: None,
+        }]);
+        batch::review(source, destination.clone(), &mut review)
+            .await
+            .unwrap();
+        assert_eq!(
+            review
+                .issues
+                .iter()
+                .any(|issue| issue.contains("private snapshot of at most 2 GiB")),
+            refused,
+            "{estimate:?}: {:?}",
+            review.issues
+        );
+    }
 }
 
 #[tokio::test]

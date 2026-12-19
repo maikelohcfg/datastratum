@@ -312,6 +312,23 @@ impl Relational for MysqlMovement {
         }
     }
 
+    async fn estimated_rows(&self, table: &Table) -> Result<Option<u64>, String> {
+        self.scoped(&table.object)?;
+        let mut connection = self.fresh().await?;
+        // information_schema keeps no estimate for views; they report none.
+        let object = datastratum_mysql::CatalogObject {
+            name: table.object.name.clone(),
+            object_type: "BASE TABLE".into(),
+            engine: None,
+        };
+        let rows = connection
+            .table_grid_estimate(&object)
+            .await
+            .map_err(|error| metadata_error(&table.object, error))?;
+        self.check_current().await?;
+        Ok(rows)
+    }
+
     async fn list(&self, after: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
         if let Some(after) = &after {
             self.scoped(after)?;
