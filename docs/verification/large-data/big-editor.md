@@ -104,14 +104,31 @@ one row of its own beforehand.
 commands: selection, review, start, status and cancel. It uses a release test
 binary.
 
+Before the review fixes (before `3d792294` and `db826a23`):
+
 | Run | Selection scan | Review (every row) | Load | Result | Table afterwards | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- |
 | Append | 6.6 s | 9.4 s | 21.8 s | committed, 20,000,000 rows | 20,000,001 rows | 27 MB |
 | Last row repeats the first key (`--fail-last`) | 6.3 s | 9.4 s | 27.6 s | rolled back, row 20,000,000, SQLSTATE 23505 | only its own row | 29 MB |
 | Cancel 10 s into the load | 6.2 s | 9.3 s | 10.2 s | cancelled at 8,740,683 rows sent | only its own row | 27 MB |
 
-Memory stays flat with the file size. The reader holds at most 256 mapped
-rows ahead of PostgreSQL and sends COPY data in 256 KiB chunks.
+After the review fixes, at `7c3f03ec`. Other work kept this machine's load
+average between 12 and 18 during these runs, so the load times vary with it
+and do not isolate the cost of the fixes:
+
+| Run | Load average (1 min) | Selection scan | Review (every row) | Load | Result | Table afterwards | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Append | 12.8 | 6.5 s | 9.6 s | 25.6 s | committed, 20,000,000 rows | 20,000,001 rows | 28 MB |
+| Append | 18.8 | 7.9 s | 10.4 s | 40.3 s | committed, 20,000,000 rows | 20,000,001 rows | 28 MB |
+| Append | 17.4 | 6.6 s | 10.3 s | 27.6 s | committed, 20,000,000 rows | 20,000,001 rows | 28 MB |
+| Cancel 10 s into the load | 14.0 | 6.6 s | 11.6 s | 10.2 s | cancelled at 5,132,030 rows sent | only its own row | 28 MB |
+
+The duplicate-key run was not repeated after the fixes.
+
+Memory stays flat with the file size. The reader holds at most 16 MiB of
+mapped rows ahead of PostgreSQL, counted as text plus 16 bytes per field and
+never more than 256 rows, plus 8 rows handed on to the COPY. It sends COPY data
+in 256 KiB chunks.
 
 The ignored PostgreSQL driver tests (`table_import`, `import_capacity`) and
 the desktop import fixture test also passed on the streaming path. They cover
