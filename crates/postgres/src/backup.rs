@@ -342,7 +342,19 @@ pub async fn dump(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<Archive> {
-    dump_with(s, origin, access, tools, path, stop, &no_progress).await
+    // Scheduled backups and the CLI: nobody watches progress or chooses Stop, so a
+    // pg_dump that sends nothing for `UNATTENDED_STALL` fails the run.
+    dump_inner(
+        s,
+        origin,
+        access,
+        tools,
+        path,
+        stop,
+        &no_progress,
+        Some(stream::UNATTENDED_STALL),
+    )
+    .await
 }
 /// A backup that reports its progress. It has no time limit: it runs until it
 /// completes, fails or `stop` is set.
@@ -354,6 +366,19 @@ pub async fn dump_with(
     path: &Path,
     stop: &AtomicBool,
     report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<Archive> {
+    dump_inner(s, origin, access, tools, path, stop, report, None).await
+}
+#[allow(clippy::too_many_arguments)]
+async fn dump_inner(
+    s: &mut Session,
+    origin: &Database,
+    access: &Access<'_>,
+    tools: &Utilities,
+    path: &Path,
+    stop: &AtomicBool,
+    report: &(dyn Fn(&Progress) + Send + Sync),
+    stall: Option<Duration>,
 ) -> Result<Archive> {
     let transport = s.transport.clone();
     let c = readonly(s).await?;
@@ -381,8 +406,10 @@ pub async fn dump_with(
         // time limit (ADR-016 revision 2).
         c.batch_execute("SET LOCAL statement_timeout = 0").await?;
         let baseline = capture(c).await?;
-        let (bytes, sha256) =
-            utility::create(c, path, &snap, tools, access, stop, report, transport).await?;
+        let (bytes, sha256) = utility::create(
+            c, path, &snap, tools, access, stop, report, stall, transport,
+        )
+        .await?;
         Ok(Archive {
             path: path.to_owned(),
             bytes,

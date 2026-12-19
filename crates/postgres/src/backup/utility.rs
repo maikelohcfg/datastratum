@@ -512,6 +512,7 @@ pub(super) async fn create(
     access: &Access<'_>,
     stop: &AtomicBool,
     report: &(dyn Fn(&Progress) + Send + Sync),
+    stall: Option<Duration>,
     transport: crate::Transport,
 ) -> Result<(u64, String)> {
     check_tools(tools).await?;
@@ -581,7 +582,7 @@ pub(super) async fn create(
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    let mut meter = Meter::new(Step::Dumping, stop, report);
+    let mut meter = Meter::new(Step::Dumping, stop, report).stall_after(stall);
     let result = {
         let job = run(
             c,

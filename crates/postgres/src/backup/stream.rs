@@ -3,11 +3,17 @@
 //! the longest statement, never by the archive.
 use super::*;
 use bytes::Bytes;
-use std::time::Instant;
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::Instant;
 
 /// The longest single statement admitted, such as a function or view body.
 pub(super) const STATEMENT_LIMIT: usize = 64 * 1024 * 1024;
+/// The most tokens admitted in one statement, so lexing it stays within memory.
+/// Quoted strings, quoted names and dollar-quoted bodies count as one token.
+pub(super) const TOKEN_LIMIT: usize = 1_000_000;
+/// An unattended run (a scheduled backup or the CLI) fails when the utility sends
+/// nothing for this long. Nobody is watching it to choose Stop.
+pub const UNATTENDED_STALL: Duration = Duration::from_secs(30 * 60);
 /// COPY data is passed on in pieces of at most this size.
 const CHUNK: usize = 64 * 1024;
 /// How often a waiting read reports progress.
@@ -24,6 +30,8 @@ pub(super) struct Meter<'a> {
     pub now: Progress,
     last_data: Instant,
     last_report: Instant,
+    /// Unattended runs fail after this long without data.
+    stall: Option<Duration>,
 }
 impl<'a> Meter<'a> {
     pub fn new(
@@ -41,9 +49,15 @@ impl<'a> Meter<'a> {
             },
             last_data: now,
             last_report: now,
+            stall: None,
         };
         report(&meter.now);
         meter
+    }
+    /// Fails the run when the utility sends nothing for `limit`.
+    pub fn stall_after(mut self, limit: Option<Duration>) -> Self {
+        self.stall = limit;
+        self
     }
     fn publish(&mut self) {
         self.last_report = Instant::now();
@@ -99,7 +113,17 @@ impl<'a> Meter<'a> {
                     self.data(n);
                     return Ok(n);
                 }
-                None => self.tick(),
+                None => {
+                    self.tick();
+                    if let Some(limit) = self.stall
+                        && self.last_data.elapsed() >= limit
+                    {
+                        return Err(Error::new(&format!(
+                            "The PostgreSQL utility has sent no data for {} minutes. An unattended run stops then; run it from the desktop to keep waiting.",
+                            limit.as_secs() / 60
+                        )));
+                    }
+                }
             }
         }
     }
@@ -131,7 +155,11 @@ pub(super) enum Item {
 enum State {
     Preamble,
     Body,
-    Data { line_start: bool },
+    /// `escape`: the previous data byte was an unescaped backslash.
+    Data {
+        line_start: bool,
+        escape: bool,
+    },
     Trailer,
     Done,
 }
@@ -239,7 +267,7 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
                         return Ok(item);
                     }
                 }
-                State::Data { line_start } => return self.data(line_start).await,
+                State::Data { line_start, escape } => return self.data(line_start, escape).await,
                 State::Trailer => match self.line().await? {
                     None => self.state = State::Done,
                     Some(line) if line.trim().is_empty() || line.starts_with("--") => {}
@@ -293,6 +321,11 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
                             "A decoded statement exceeds the 64 MiB statement limit.",
                         ));
                     }
+                    if scan.tokens > TOKEN_LIMIT {
+                        return Err(Error::new(
+                            "A decoded statement has more than 1,000,000 tokens.",
+                        ));
+                    }
                     self.meter.statement();
                     return match admit(&statement)? {
                         Kind::Plain => Ok(Some(Item::Sql(statement))),
@@ -302,7 +335,10 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
                                     "COPY data must start on the line after its statement.",
                                 ));
                             }
-                            self.state = State::Data { line_start: true };
+                            self.state = State::Data {
+                                line_start: true,
+                                escape: false,
+                            };
                             Ok(Some(Item::Copy(statement)))
                         }
                     };
@@ -314,11 +350,16 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
                             "A decoded statement exceeds the 64 MiB statement limit.",
                         ));
                     }
+                    if scan.tokens > TOKEN_LIMIT {
+                        return Err(Error::new(
+                            "A decoded statement has more than 1,000,000 tokens.",
+                        ));
+                    }
                 }
             }
         }
     }
-    async fn data(&mut self, line_start: bool) -> Result<Item> {
+    async fn data(&mut self, line_start: bool, mut escape: bool) -> Result<Item> {
         // The terminator is a line that is exactly `\.`. In COPY text format a
         // backslash in a value is always escaped, so no data line can equal it.
         let need = if line_start { 4 } else { 1 };
@@ -347,9 +388,25 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
         }
         .min(CHUNK);
         let piece = Bytes::copy_from_slice(&available[..take]);
+        // PostgreSQL ends COPY data at `\.` anywhere in a line, and an escaped
+        // newline continues the line. pg_dump writes neither inside data, so a line
+        // that has either is refused rather than passed on.
+        for &b in piece.iter() {
+            if escape {
+                if b == b'.' || b == b'\n' {
+                    return Err(Error::new(
+                        "The decoded COPY data contains an end marker inside a line.",
+                    ));
+                }
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            }
+        }
         self.start += take;
         self.state = State::Data {
             line_start: piece.last() == Some(&b'\n'),
+            escape,
         };
         Ok(Item::Data(piece))
     }
@@ -361,6 +418,8 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
 #[derive(Default)]
 struct Scanner {
     state: Quote,
+    /// Tokens seen outside quotes and comments; a quoted string counts once.
+    tokens: usize,
 }
 #[derive(Default, Clone, PartialEq, Eq)]
 enum Quote {
@@ -384,6 +443,12 @@ impl Scanner {
         while i < b.len() {
             let c = b[i];
             let prev = if i == 0 { b'\n' } else { b[i - 1] };
+            if matches!(self.state, Quote::None)
+                && !c.is_ascii_whitespace()
+                && !(word_byte(c) && word_byte(prev))
+            {
+                self.tokens += 1;
+            }
             match &mut self.state {
                 Quote::None => match c {
                     b'\'' => {
@@ -728,8 +793,63 @@ mod tests {
             "\\restrict k\nCOPY t FROM stdin; SELECT 1;\n\\.\n\\unrestrict k\n",
             "\\restrict k\nDROP TABLE t;\n\\unrestrict k\n",
             "-- \\restrict k\nSET a = 1;\n\\unrestrict k\n",
+            // An end marker inside a data line, and an escaped newline.
+            "\\restrict k\nCOPY t FROM stdin;\n1\\.\n2\n\\.\n\\unrestrict k\n",
+            "\\restrict k\nCOPY t FROM stdin;\n1\t\\.\n\\.\n\\unrestrict k\n",
+            "\\restrict k\nCOPY t FROM stdin;\n1\\\n\\.\n\\unrestrict k\n",
         ] {
             assert!(items(bad).await.is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_end_marker_split_across_data_pieces_is_still_refused() {
+        // A line longer than one piece, with its backslash at the end of the first.
+        let line = format!("{}\\.tail\n", "a".repeat(CHUNK - 1));
+        let archive = format!("\\restrict k\nCOPY t FROM stdin;\n{line}\\.\n\\unrestrict k\n");
+        let error = items(&archive).await.unwrap_err();
+        assert!(error.message.contains("end marker"), "{}", error.message);
+    }
+
+    #[tokio::test]
+    async fn a_statement_with_too_many_tokens_is_refused_before_it_is_lexed() {
+        let fits = format!("SELECT {}1;", "1,".repeat(TOKEN_LIMIT / 2 - 2));
+        let archive = format!("\\restrict k\n{fits}\n\\unrestrict k\n");
+        assert_eq!(items(&archive).await.unwrap().len(), 1);
+        let over = format!("SELECT {}1;", "1,".repeat(TOKEN_LIMIT / 2 + 1));
+        let archive = format!("\\restrict k\n{over}\n\\unrestrict k\n");
+        let error = items(&archive).await.unwrap_err();
+        assert!(error.message.contains("tokens"), "{}", error.message);
+        // A dollar-quoted body is one token, however long.
+        let body = format!(
+            "CREATE FUNCTION f() RETURNS int AS $b$ SELECT {}1 $b$ LANGUAGE sql;",
+            "1,".repeat(TOKEN_LIMIT)
+        );
+        let archive = format!("\\restrict k\n{body}\n\\unrestrict k\n");
+        assert_eq!(items(&archive).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unattended_read_fails_after_the_stall_period_without_data() {
+        let stop = AtomicBool::new(false);
+        let (mut quiet, _writer) = tokio::io::duplex(64);
+        let mut buf = [0; 16];
+        let mut meter =
+            Meter::new(Step::Dumping, &stop, &no_progress).stall_after(Some(UNATTENDED_STALL));
+        let started = Instant::now();
+        let error = meter.read(&mut quiet, &mut buf).await.unwrap_err();
+        assert!(error.message.contains("30 minutes"), "{}", error.message);
+        assert!(started.elapsed() >= UNATTENDED_STALL);
+        // Without the rule, the same wait only reports that the utility is idle.
+        let seen = std::sync::Mutex::new(None);
+        let report = |p: &Progress| *seen.lock().unwrap() = p.idle;
+        let mut meter = Meter::new(Step::Dumping, &stop, &report);
+        let read = meter.read(&mut quiet, &mut buf);
+        assert!(
+            tokio::time::timeout(UNATTENDED_STALL * 2, read)
+                .await
+                .is_err()
+        );
+        assert!(seen.lock().unwrap().is_some_and(|idle| idle >= STALL));
     }
 }
