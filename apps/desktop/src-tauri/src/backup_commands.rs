@@ -296,6 +296,9 @@ async fn select(
             "Archive path occupied",
             "Choose an unused local filename for the backup.",
         );
+    } else if let Some(reason) = origin.scale.beyond_design() {
+        // Say so before the utility runs, not after it has written the archive.
+        stage(&mut s, Phase::Blocked, "Database too large", &reason);
     }
     let mut record = Record {
         status: s,
@@ -339,6 +342,9 @@ pub(crate) async fn backup_start(
     let actual = source.origin?;
     if actual.oid != r.origin.oid || actual.cluster != r.origin.cluster {
         return Err(STALE.into());
+    }
+    if let Some(reason) = actual.scale.beyond_design() {
+        return Err(reason);
     }
     worker::launch(app.inner(), &source.profiles, &w.jobs, id, r, lease).await
 }

@@ -13,8 +13,10 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
-const DECODE_LIMIT: u64 = 64 * 1024 * 1024;
+pub(super) const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
+pub(super) const DECODE_LIMIT: u64 = 64 * 1024 * 1024;
+/// The most statement, list and value separators admitted in decoded SQL.
+pub(super) const SQL_VALUES: usize = 1_500_000;
 const UTILITY_DEADLINE: Duration = Duration::from_secs(900);
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Utilities {
@@ -624,9 +626,9 @@ fn validate_sql(sql: &str) -> Result<()> {
     if sql
         .bytes()
         .filter(|b| matches!(b, b';' | b',' | b'('))
-        .take(1_500_001)
+        .take(SQL_VALUES + 1)
         .count()
-        > 1_500_000
+        > SQL_VALUES
     {
         return Err(Error::new(
             "The decoded archive exceeds the SQL complexity limit.",

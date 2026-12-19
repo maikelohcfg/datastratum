@@ -6,7 +6,7 @@ mod catalog;
 mod utility;
 
 use crate::{Session, TransactionStatus};
-use catalog::{capture, client, empty, identify};
+use catalog::{capture, client, empty, identify, scale};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -55,6 +55,105 @@ pub struct Database {
     pub major: u32,
     pub tables: u32,
     pub estimated_bytes: u64,
+    /// Read when the source is checked for a backup; empty for a restore target.
+    #[serde(default)]
+    pub scale: Scale,
+}
+/// What a backup of the database would verify and write, from the catalog and the
+/// planner's statistics. Row-based figures are lower bounds for the current rows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Scale {
+    pub schemas: u64,
+    pub tables: u64,
+    pub views: u64,
+    pub sequences: u64,
+    /// Columns of the widest table.
+    pub widest: u64,
+    /// Manifest entries for schemas, tables, columns, constraints, indexes, views,
+    /// sequences and sampled row counts.
+    pub definitions: u64,
+    /// Manifest entries for sampled values, estimated from the statistics.
+    pub sampled_values: u64,
+    pub rows: u64,
+    pub sql_bytes: u64,
+    pub sql_values: u64,
+    /// False when a table has never been analyzed, so its rows are not counted.
+    pub analyzed: bool,
+}
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+fn mebibytes(n: u64) -> String {
+    format!("{} MiB", grouped(n.div_ceil(1024 * 1024)))
+}
+impl Scale {
+    /// Explains why a backup of this database cannot complete in the current design,
+    /// before pg_dump runs. `None` means the catalog and statistics show no such limit;
+    /// a backup can still stop on a limit that depends on the data itself.
+    pub fn beyond_design(&self) -> Option<String> {
+        let limit = catalog::MAX_TABLES as u64;
+        let mut reasons = Vec::new();
+        for (count, what) in [
+            (self.schemas, "schemas"),
+            (self.tables, "tables"),
+            (self.views, "views"),
+            (self.sequences, "sequences"),
+        ] {
+            if count > limit {
+                reasons.push(format!("{} {what} (at most {limit})", grouped(count)));
+            }
+        }
+        if self.widest > limit {
+            reasons.push(format!(
+                "a table with {} columns (at most {limit})",
+                grouped(self.widest)
+            ));
+        }
+        let entries = catalog::MAX_DEFS as u64;
+        if self.definitions > entries {
+            reasons.push(format!(
+                "{} definitions to verify (at most {})",
+                grouped(self.definitions),
+                grouped(entries)
+            ));
+        } else if self.definitions + self.sampled_values > entries {
+            reasons.push(format!(
+                "{} definitions and about {} sampled values to verify (at most {} together)",
+                grouped(self.definitions),
+                grouped(self.sampled_values),
+                grouped(entries)
+            ));
+        }
+        if self.sql_bytes > utility::DECODE_LIMIT {
+            reasons.push(format!(
+                "about {} rows, which decode to at least {} of SQL (at most {})",
+                grouped(self.rows),
+                mebibytes(self.sql_bytes),
+                mebibytes(utility::DECODE_LIMIT)
+            ));
+        } else if self.sql_values > utility::SQL_VALUES as u64 {
+            reasons.push(format!(
+                "about {} rows, which decode to at least {} SQL values (at most {})",
+                grouped(self.rows),
+                grouped(self.sql_values),
+                grouped(utility::SQL_VALUES as u64)
+            ));
+        }
+        (!reasons.is_empty()).then(|| {
+            format!(
+                "This database is larger than this version can back up and verify: {}. The figures come from the PostgreSQL catalog and its statistics. Nothing was dumped.",
+                reasons.join("; ")
+            )
+        })
+    }
 }
 impl Database {
     fn same(&self, other: &Self) -> bool {
@@ -156,7 +255,11 @@ pub async fn probe(s: &mut Session) -> Result<Database> {
         let result = async {
             tx.batch_execute("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='6s'")
                 .await?;
-            identify(tx.client()).await
+            let mut db = identify(tx.client()).await?;
+            tx.batch_execute("SET LOCAL search_path=pg_catalog,pg_temp")
+                .await?;
+            db.scale = scale(tx.client()).await?;
+            Ok::<_, Error>(db)
         }
         .await;
         tx.rollback().await?;
@@ -190,7 +293,11 @@ pub async fn dump(
     let c = readonly(s).await?;
     let res = async {
         check_stop(stop)?;
-        let actual = identify(c).await?;
+        let mut actual = identify(c).await?;
+        actual.scale = scale(c).await?;
+        if let Some(reason) = actual.scale.beyond_design() {
+            return Err(Error::new(&reason));
+        }
         if !origin.same(&actual)
             || access.database != actual.name
             || access.user != actual.role
@@ -260,6 +367,13 @@ async fn admit(c: &Client, archive: &Archive, major: u32) -> Result<Database> {
     Ok(db)
 }
 pub async fn prepare(s: &mut Session, archive: &Archive, tools: &Utilities) -> Result<Database> {
+    if archive.bytes > utility::ARCHIVE_LIMIT {
+        return Err(Error::new(&format!(
+            "This archive is {}. This version restores archives of at most {}.",
+            mebibytes(archive.bytes),
+            mebibytes(utility::ARCHIVE_LIMIT)
+        )));
+    }
     utility::check_bytes(archive).await?;
     let c = readonly(s).await?;
     let r = admit(c, archive, tools.major).await;
@@ -501,4 +615,51 @@ pub async fn verify(s: &mut Session, target: &Database, archive: &Archive) -> Re
     .await;
     c.batch_execute("ROLLBACK").await?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_check_names_every_limit_it_finds() {
+        assert_eq!(Scale::default().beyond_design(), None);
+        let within = Scale {
+            tables: 256,
+            definitions: 6_000,
+            sampled_values: 10_000,
+            rows: 1_000_000,
+            sql_bytes: 64 * 1024 * 1024,
+            sql_values: 1_500_000,
+            ..Scale::default()
+        };
+        assert_eq!(within.beyond_design(), None);
+        let reason = Scale {
+            tables: 1_234,
+            widest: 300,
+            sampled_values: 12_800,
+            rows: 50_004_500,
+            sql_bytes: 600_054_000,
+            sql_values: 250_022_500,
+            ..within
+        }
+        .beyond_design()
+        .unwrap();
+        assert!(reason.contains("1,234 tables (at most 256)"), "{reason}");
+        assert!(reason.contains("a table with 300 columns"), "{reason}");
+        assert!(
+            reason.contains("6,000 definitions and about 12,800 sampled values"),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(
+                "about 50,004,500 rows, which decode to at least 573 MiB of SQL (at most 64 MiB)"
+            ),
+            "{reason}"
+        );
+        // The byte limit is reported instead of the value limit it implies.
+        assert!(!reason.contains("SQL values"), "{reason}");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1_000), "1,000");
+    }
 }

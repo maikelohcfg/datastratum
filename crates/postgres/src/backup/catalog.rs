@@ -10,8 +10,8 @@ pub(super) fn client(s: &Session) -> Result<&Client> {
 }
 const USER_NS: &str =
     "n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname !~ '^pg_'";
-const MAX_TABLES: usize = 256;
-const MAX_DEFS: usize = 16000;
+pub(super) const MAX_TABLES: usize = 256;
+pub(super) const MAX_DEFS: usize = 16000;
 const MAX_BASELINE: usize = 4 * 1024 * 1024;
 const SAMPLE: i64 = 128;
 pub(super) async fn identify(c: &Client) -> Result<Database> {
@@ -35,6 +35,7 @@ pub(super) async fn identify(c: &Client) -> Result<Database> {
         major: r.get::<_, i32>(4) as u32,
         tables: u32::try_from(r.get::<_, i64>(5)).map_err(|_| Error::new("Too many relations."))?,
         estimated_bytes: r.get::<_, i64>(6) as u64,
+        scale: Scale::default(),
     })
 }
 pub(super) async fn empty(c: &Client) -> Result<bool> {
@@ -52,6 +53,59 @@ pub(super) async fn empty(c: &Client) -> Result<bool> {
        AND pg_catalog.obj_description(2200::oid,'pg_namespace') IS NOT DISTINCT FROM 'standard public schema'
        AND NOT EXISTS(SELECT FROM pg_catalog.pg_seclabel WHERE classoid='pg_catalog.pg_namespace'::regclass AND objoid=2200::oid)", &[]).await?;
     Ok(r.get(0))
+}
+/// Counts what the baseline verifies and the table data pg_dump will write, from the
+/// catalog and the planner's statistics, without reading any table. The caller sets
+/// `search_path` to `pg_catalog,pg_temp` in a transaction it rolls back.
+pub(super) async fn scale(c: &Client) -> Result<Scale> {
+    // A row of an INSERT holds at least one byte per value, one separator between
+    // values and its parentheses. A table without dumped columns gets one
+    // `DEFAULT VALUES;` statement per row. reltuples is -1 before the first ANALYZE.
+    // The baseline samples up to SAMPLE rows of every readable table whose columns
+    // all have built-in types, one entry per value, plus its row count.
+    let r = c
+        .query_one(
+            &format!(
+                "WITH ns AS (SELECT n.oid FROM pg_namespace n WHERE {USER_NS}),
+                 rel AS (SELECT t.oid,t.relnamespace,t.relkind,t.reltuples FROM pg_class t WHERE t.relnamespace IN (SELECT oid FROM ns)),
+                 tab AS (SELECT r.oid, greatest(r.reltuples,0)::float8 AS n, r.reltuples>=0 AS analyzed, a.cols, a.dumped,
+                           a.cols>0 AND a.native AND has_schema_privilege(r.relnamespace,'USAGE') AND has_table_privilege(r.oid,'SELECT') AS sampled
+                         FROM rel r CROSS JOIN LATERAL (SELECT count(*) AS cols, count(*) FILTER (WHERE x.attgenerated='') AS dumped,
+                             coalesce(bool_and(tn.nspname='pg_catalog' AND ty.oid<16384::oid AND ty.typtype<>'p'),true) AS native
+                           FROM pg_attribute x JOIN pg_type ty ON ty.oid=x.atttypid JOIN pg_namespace tn ON tn.oid=ty.typnamespace
+                           WHERE x.attrelid=r.oid AND x.attnum>0 AND NOT x.attisdropped) a
+                         WHERE r.relkind='r')
+                 SELECT (SELECT count(*) FROM ns)::int8, (SELECT count(*) FROM tab)::int8,
+                   (SELECT count(*) FROM rel WHERE relkind IN ('v','m'))::int8, (SELECT count(*) FROM rel WHERE relkind='S')::int8,
+                   (SELECT coalesce(max(cols),0) FROM tab)::int8,
+                   ((SELECT count(*) FROM ns)+(SELECT count(*)+coalesce(sum(cols),0)+count(*) FILTER (WHERE sampled) FROM tab)
+                     +(SELECT count(*) FROM rel WHERE relkind IN ('v','m','S'))
+                     +(SELECT count(*) FROM pg_constraint k WHERE k.conrelid IN (SELECT oid FROM tab))
+                     +(SELECT count(*) FROM pg_index i WHERE i.indrelid IN (SELECT oid FROM tab)))::int8,
+                   (SELECT coalesce(sum(least(n,{SAMPLE})*cols) FILTER (WHERE sampled),0) FROM tab)::float8,
+                   (SELECT coalesce(sum(n),0) FROM tab)::float8,
+                   (SELECT coalesce(sum(n*(2*dumped+2)),0) FROM tab)::float8,
+                   (SELECT coalesce(sum(n*greatest(dumped,1)),0) FROM tab)::float8,
+                   (SELECT coalesce(bool_and(analyzed),true) FROM tab)"
+            ),
+            &[],
+        )
+        .await?;
+    let count = |i: usize| r.get::<_, i64>(i).max(0) as u64;
+    let estimate = |i: usize| r.get::<_, f64>(i).max(0.0).min(u64::MAX as f64) as u64;
+    Ok(Scale {
+        schemas: count(0),
+        tables: count(1),
+        views: count(2),
+        sequences: count(3),
+        widest: count(4),
+        definitions: count(5),
+        sampled_values: estimate(6),
+        rows: estimate(7),
+        sql_bytes: estimate(8),
+        sql_values: estimate(9),
+        analyzed: r.get(10),
+    })
 }
 struct Builder {
     m: Manifest,
