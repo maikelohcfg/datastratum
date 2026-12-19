@@ -288,7 +288,7 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     let source = selection.open().unwrap();
     crate::resources::configure_browsing(Default::default());
     // Other tests may open sources meanwhile; follow this source's own folder.
-    let folder = source.engine.spill_dir().unwrap().to_path_buf();
+    let folder = source.engine.folder().unwrap().to_path_buf();
     assert!(folder.is_dir() && folder.starts_with(&spill));
     let table = source
         .data_tables()

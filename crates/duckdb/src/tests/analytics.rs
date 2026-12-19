@@ -1,6 +1,6 @@
 use super::*;
 use crate::analytics::{JoinSpec, Workspace};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn setup(f: &Fixture, sql: &str) {
     let writer = Engine::open(None).unwrap();
@@ -50,7 +50,8 @@ fn typed_chunks_survive_source_release_and_native_totals_reconcile() {
     .unwrap();
     let left = copy(&mut ws, &pq, None, "samples").unwrap();
     assert_eq!((left.rows, right.rows), (2, 2));
-    assert!(left.encoded_bytes > right.encoded_bytes);
+    // A workspace held in memory reports no stored size.
+    assert_eq!((left.stored_bytes, right.stored_bytes), (None, None));
     db.close();
     pq.close();
     assert_eq!(fs::read(&f.db).unwrap(), db_before);
@@ -93,7 +94,7 @@ fn typed_chunks_survive_source_release_and_native_totals_reconcile() {
 }
 
 #[test]
-fn oversized_or_changed_inputs_leave_existing_copy_and_alias_available() {
+fn copies_have_no_row_limit_and_joins_preview_the_first_rows() {
     let f = Fixture::new();
     setup(&f,"CREATE TABLE sample.main.large AS SELECT i::INTEGER AS id FROM range(100001) n(i);
       CREATE TABLE sample.main.wide AS SELECT i AS id, repeat('x',20000) AS v FROM range(900) n(i);
@@ -101,22 +102,16 @@ fn oversized_or_changed_inputs_leave_existing_copy_and_alias_available() {
       CREATE TABLE sample.main.big_join AS SELECT 1::INTEGER AS id,'north' AS region FROM range(1001)");
     let db = f.select(SourceKind::Database).open().unwrap();
     let pq = f.select(SourceKind::Parquet).open().unwrap();
+    // Inputs past the former 100,000-row, 16 MiB and 64 KiB-cell limits copy in full.
+    for (name, rows) in [("large", 100_001), ("wide", 900), ("big_cell", 1)] {
+        let mut ws = Workspace::new().unwrap();
+        let table = db.tables().iter().find(|t| t.name == name);
+        let copied = copy(&mut ws, &db, table, "reusable").unwrap();
+        assert_eq!(copied.rows, rows, "{name}");
+        assert_eq!(ws.copied_rows().load(Ordering::Acquire), rows, "{name}");
+    }
     let mut ws = Workspace::new().unwrap();
     copy(&mut ws, &pq, None, "samples").unwrap();
-    for name in ["large", "wide", "big_cell"] {
-        assert_eq!(
-            copy(
-                &mut ws,
-                &db,
-                db.tables().iter().find(|t| t.name == name),
-                "reusable"
-            )
-            .unwrap_err()
-            .kind,
-            Kind::Limit,
-            "{name}"
-        );
-    }
     let table = db.tables().iter().find(|t| t.name == "big_join");
     let mut changed = db.analytics_columns(table).unwrap();
     changed[0].native_type = "BIGINT".into();
@@ -137,23 +132,21 @@ fn oversized_or_changed_inputs_leave_existing_copy_and_alias_available() {
         Kind::Invalid
     );
     copy(&mut ws, &db, table, "reusable").unwrap();
-    assert_eq!(
-        ws.join(&spec("region", "n"), &AtomicBool::new(false))
-            .unwrap_err()
-            .kind,
-        Kind::Limit
-    );
-    // Select an incompatible value with the same type, yielding a bounded, empty result.
+    // 1,001 matches: the first 1,000 are shown and the count covers all of them.
+    let joined = ws
+        .join(&spec("region", "n"), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(joined.matched, 1001);
+    assert_eq!(joined.joined.rows.len(), 1000);
+    assert!(joined.joined.limited);
+    assert_eq!(joined.chart.rows.len(), 1);
+    // Select an incompatible value with the same type, yielding an empty result.
     let mut no_rows = spec("region", "n");
     no_rows.left_key = "note".into();
     no_rows.right_key = "region".into();
-    assert!(
-        ws.join(&no_rows, &AtomicBool::new(false))
-            .unwrap()
-            .chart
-            .rows
-            .is_empty()
-    );
+    let empty = ws.join(&no_rows, &AtomicBool::new(false)).unwrap();
+    assert!(empty.chart.rows.is_empty());
+    assert_eq!(empty.matched, 0);
 }
 
 #[test]
@@ -215,7 +208,7 @@ fn input_review_binds_native_grant_and_explicit_complete_scalar_schema() {
 
 #[test]
 fn cancellation_after_native_append_rolls_back_and_does_not_revoke_a_completed_copy() {
-    use std::sync::{Arc, atomic::Ordering};
+    use std::sync::Arc;
     let f = Fixture::new();
     setup(
         &f,
@@ -289,7 +282,7 @@ fn replacing_source_after_native_append_discards_only_the_unpublished_input() {
 }
 
 #[test]
-fn duplicate_and_null_keys_group_in_duckdb_and_full_join_bytes_bound_chart() {
+fn duplicate_and_null_keys_group_in_duckdb_and_bytes_bound_the_join_preview() {
     let f = Fixture::new();
     setup(&f,"CREATE TABLE sample.main.repeated(id INTEGER,region VARCHAR);
       INSERT INTO sample.main.repeated VALUES (1,NULL),(1,NULL),(NULL,'excluded'),(2,'south');
@@ -322,13 +315,15 @@ fn duplicate_and_null_keys_group_in_duckdb_and_full_join_bytes_bound_chart() {
         "lookup",
     )
     .unwrap();
-    assert_eq!(
-        other
-            .join(&spec("region", "n"), &AtomicBool::new(false))
-            .unwrap_err()
-            .kind,
-        Kind::Limit
-    );
+    // 20 joined rows of 30,000-byte labels pass the 512 KiB preview budget. The preview
+    // stops early and says so; the count and the one-group chart cover every row.
+    let long = other
+        .join(&spec("region", "n"), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(long.matched, 20);
+    assert!(long.joined.limited);
+    assert!(long.joined.rows.len() < 20);
+    assert_eq!(long.chart.rows.len(), 1);
 }
 
 #[test]
@@ -517,4 +512,69 @@ fn longest_group_name_uses_unique_bounded_alias_for_both_outputs() {
         output.chart.rows[0],
         vec![Value::Text("north".into()), Value::NativeText("7".into())]
     );
+}
+
+#[test]
+fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
+    use crate::resources::{Analytics, remove_leftover_spill};
+    let f = Fixture::new();
+    setup(
+        &f,
+        "CREATE TABLE sample.main.numbers AS SELECT i::BIGINT AS id, (hash(i) % 1000000000000)::BIGINT AS n FROM range(2000000) r(i)",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "numbers");
+    let root = f.root.path().join("analytics");
+    let settings = |disk_budget_bytes| Analytics {
+        root: root.clone(),
+        memory_bytes: 256 << 20,
+        threads: 1,
+        disk_budget_bytes,
+    };
+
+    // A folder from a process that no longer runs is removed at the next start.
+    std::fs::create_dir_all(root.join("analytics-999999999-0")).unwrap();
+    let size = db.analytics_size(table).unwrap();
+    assert_eq!(size.rows, Some(2_000_000));
+    assert!(size.bytes.is_some_and(|b| b > 0), "{size:?}");
+    assert_eq!(pq.analytics_size(None).unwrap().rows, Some(2));
+
+    let mut ws = Workspace::on_disk(&settings(4 << 30)).unwrap();
+    assert_eq!(remove_leftover_spill(&root), 1);
+    let folder = ws.folder().unwrap().to_path_buf();
+    assert!(folder.join("workspace.duckdb").is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    let copied = copy(&mut ws, &db, table, "numbers").unwrap();
+    assert_eq!(copied.rows, 2_000_000);
+    assert!(
+        copied.stored_bytes.is_some_and(|b| b > 1 << 20),
+        "{copied:?}"
+    );
+    let space = ws.space().unwrap();
+    assert!(space.used >= copied.stored_bytes.unwrap());
+    assert!(space.available() <= space.budget - space.used);
+    drop(ws);
+    assert!(!folder.exists(), "the workspace folder is removed on close");
+
+    // A copy that outgrows the budget stops and rolls back. DuckDB keeps the discarded
+    // blocks in the file, so the full workspace refuses further copies until it closes.
+    let mut small = Workspace::on_disk(&settings(2 << 20)).unwrap();
+    let folder = small.folder().unwrap().to_path_buf();
+    assert_eq!(copy(&mut small, &pq, None, "samples").unwrap().rows, 2);
+    assert_eq!(
+        copy(&mut small, &db, table, "numbers").unwrap_err().kind,
+        Kind::Limit
+    );
+    let space = small.space().unwrap();
+    assert!(space.used > space.budget && space.used < space.budget + (8 << 20));
+    assert_eq!(space.available(), 0);
+    drop(small);
+    assert!(!folder.exists());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
 }

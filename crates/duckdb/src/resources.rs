@@ -42,14 +42,71 @@ impl Default for Resources {
     }
 }
 
+/// Where and how large the analytics workspace may grow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Analytics {
+    /// A private folder. Each workspace gets its own subfolder, removed when it closes.
+    pub root: PathBuf,
+    pub memory_bytes: u64,
+    pub threads: u32,
+    /// The most disk one workspace may use: its database file, log and spill files.
+    pub disk_budget_bytes: u64,
+}
+
 static BROWSING: RwLock<Option<Resources>> = RwLock::new(None);
+static ANALYTICS: RwLock<Option<Analytics>> = RwLock::new(None);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// Spill subfolders carry this prefix so leftovers can be recognised after a crash.
 const PREFIX: &str = "duckdb-spill-";
+/// Analytics workspace folders carry this prefix for the same reason.
+const WORKSPACE_PREFIX: &str = "analytics-";
 
 /// Sets the resources for sources opened from now on. Already open sources keep theirs.
 pub fn configure_browsing(resources: Resources) {
     *BROWSING.write().unwrap_or_else(|e| e.into_inner()) = Some(resources);
+}
+
+/// Places analytics workspaces opened from now on in a file under `root`.
+pub fn configure_analytics(analytics: Analytics) {
+    *ANALYTICS.write().unwrap_or_else(|e| e.into_inner()) = Some(analytics);
+}
+
+pub(crate) fn analytics() -> Option<Analytics> {
+    ANALYTICS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+impl Analytics {
+    /// Creates a fresh private folder for one workspace.
+    pub(crate) fn reserve(&self) -> Result<PathBuf> {
+        let dir = self.root.join(format!(
+            "{WORKSPACE_PREFIX}{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        private_dir(&self.root)?;
+        private_dir(&dir)?;
+        Ok(dir)
+    }
+}
+
+/// Bytes of the regular files under `dir`. Links are not followed.
+pub fn folder_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                Some(folder_bytes(&entry.path()))
+            } else if kind.is_file() {
+                entry.metadata().ok().map(|m| m.len())
+            } else {
+                None
+            }
+        })
+        .sum()
 }
 
 pub(crate) fn browsing() -> Resources {
@@ -96,8 +153,8 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes spill folders left by earlier processes that ended without closing their
-/// sources. Call once at startup, before any source opens. Returns how many it removed.
+/// Removes spill and analytics folders left by earlier processes that ended without
+/// closing them. Call once at startup, before any source opens. Returns how many it removed.
 /// Only Unix can tell whether the process that made a folder still runs, so nothing is
 /// removed elsewhere.
 pub fn remove_leftover_spill(root: &Path) -> usize {
@@ -110,6 +167,7 @@ pub fn remove_leftover_spill(root: &Path) -> usize {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             name.strip_prefix(PREFIX)
+                .or_else(|| name.strip_prefix(WORKSPACE_PREFIX))
                 .and_then(|rest| rest.split('-').next())
                 .and_then(|pid| pid.parse::<u32>().ok())
                 .is_some_and(|pid| !running(pid))

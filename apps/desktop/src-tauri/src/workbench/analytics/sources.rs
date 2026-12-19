@@ -114,7 +114,25 @@ impl Local {
                 .iter()
                 .any(|input| input.kind == picked.selection.kind && input.columns == columns)
         });
+        // Metadata only: a missing estimate never blocks a copy, which still stops at the budget.
+        let size = picked
+            .source
+            .analytics_size(table.as_ref())
+            .unwrap_or_default();
+        let available = self
+            .native
+            .as_ref()
+            .and_then(|w| w.space())
+            .map(|s| s.available());
+        let fits = size
+            .bytes
+            .zip(available)
+            .is_none_or(|(needed, left)| needed <= left);
         let review = AnalyticsReview {
+            estimated_rows: size.rows.map(|n| n.to_string()),
+            needed_bytes: size.bytes.map(|n| n.to_string()),
+            available_bytes: available.map(|n| n.to_string()),
+            fits,
             review_id: Uuid::new_v4().to_string(),
             selection_id: selection_id.into(),
             kind: picked.selection.kind,

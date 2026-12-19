@@ -1158,25 +1158,68 @@ export type DuckdbSourceKind = "database" | "parquet";
 
 export type AnalyticsInput = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, };
 
-export type AnalyticsDataset = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, rows: number, encodedBytes: number, name: string, path: string, table: string | null, };
+export type AnalyticsDataset = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>,
+/**
+ * Rows copied, as a decimal string.
+ */
+rows: string,
+/**
+ * Disk the copy takes in the workspace file, when the workspace is on disk.
+ */
+storedBytes?: string, name: string, path: string, table: string | null, };
 
 export type AnalyticsSelection = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, };
 
-export type AnalyticsReview = { reviewId: string, selectionId: string, kind: DuckdbSourceKind, name: string, path: string, table: string | null, columns: Array<Column>, schemaMatches: boolean, };
+export type AnalyticsReview = { reviewId: string, selectionId: string, kind: DuckdbSourceKind, name: string, path: string, table: string | null, columns: Array<Column>, schemaMatches: boolean,
+/**
+ * Rows the source holds according to its metadata.
+ */
+estimatedRows?: string,
+/**
+ * Disk the copy is expected to take, estimated from the source's metadata.
+ */
+neededBytes?: string,
+/**
+ * Disk left for copies: the workspace budget less what it uses, and no more than
+ * the free disk space less a reserve.
+ */
+availableBytes?: string,
+/**
+ * False when the estimate does not fit in the space left. The copy is refused.
+ */
+fits: boolean, };
 
 export type AnalyticsConfig = { leftKey: string, rightKey: string, group: string, measure: string, };
 
-export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Column>, joinedRows: Array<Array<Value>>, chartColumns: Array<Column>, chartRows: Array<Array<Value>>, joinedSql: string, chartSql: string, };
+export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Column>, joinedRows: Array<Array<Value>>, chartColumns: Array<Column>, chartRows: Array<Array<Value>>,
+/**
+ * All rows the join matched. `joined_rows` holds at most the first 1,000.
+ */
+matchedRows: string, joinedSql: string, chartSql: string, };
+
+export type AnalyticsStorage = { usedBytes: string, budgetBytes: string, };
 
 export type AnalyticsOperation = "copy" | "join";
 
 export type AnalyticsJobState = "running" | "cancelling" | "completed" | "cancelled" | "failed";
 
-export type AnalyticsJob = { id: string, operation: AnalyticsOperation, state: AnalyticsJobState, kind: DuckdbSourceKind | null, message: string | null, };
+export type AnalyticsJob = { id: string, operation: AnalyticsOperation, state: AnalyticsJobState, kind: DuckdbSourceKind | null, message: string | null,
+/**
+ * Rows copied so far by a running copy, as a decimal string.
+ */
+copiedRows?: string,
+/**
+ * The rows the source was expected to hold when the copy started.
+ */
+expectedRows?: string, };
 
 export type AnalyticsDefinition = { id: string, name: string, inputs: Array<AnalyticsInput>, config: AnalyticsConfig, };
 
-export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null, };
+export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null,
+/**
+ * Absent when the workspace is held in memory.
+ */
+storage?: AnalyticsStorage, };
 
 export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, canWrite: boolean, };
 

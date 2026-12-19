@@ -1,27 +1,59 @@
-//! An in-memory workspace for explicitly copied, typed local datasets.
+//! A workspace for explicitly copied, typed local datasets. With analytics resources
+//! configured it is a DuckDB file in a private folder, removed when the workspace closes;
+//! otherwise it is held in memory.
 use crate::{
-    Column, Engine, Error, Kind, Preview, Result, Session, SourceKind, Table, identifier, preview,
+    Column, Engine, Error, Kind, Preview, Result, Session, SourceKind, Table, identifier, literal,
+    preview, resources,
 };
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
-pub const COPY_ROWS: usize = 100_000;
-pub const COPY_BYTES: usize = 16 * 1024 * 1024;
+/// The joined rows shown from a join. The join itself has no row limit.
 pub const JOIN_ROWS: usize = 1_000;
 pub const JOIN_BYTES: usize = 512 * 1024;
-pub(crate) const CELL_BYTES: usize = 64 * 1024;
-pub(crate) const ROW_BYTES: usize = 128 * 1024;
-const DEADLINE: Duration = Duration::from_secs(10);
+/// Free disk a copy leaves for the rest of the machine. A copy stops before it uses this.
+pub const DISK_RESERVE_BYTES: u64 = 2 << 30;
+/// A copy measures the workspace folder after this many chunks of up to 2,048 rows.
+const MEASURE_EVERY: u64 = 16;
 
 #[derive(Clone, Debug)]
 pub struct Dataset {
     pub kind: SourceKind,
     pub alias: String,
     pub columns: Vec<Column>,
-    pub rows: usize,
-    pub encoded_bytes: usize,
+    pub rows: u64,
+    /// Growth of the workspace folder from the copy, when the workspace is on disk.
+    pub stored_bytes: Option<u64>,
+}
+
+/// What a copy of one source is expected to take, from the source's metadata only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceSize {
+    pub rows: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+/// Disk used and allowed for one on-disk workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub used: u64,
+    pub budget: u64,
+    pub free: Option<u64>,
+}
+impl Space {
+    /// The budget left, and no more than the free disk less the reserve.
+    pub fn available(&self) -> u64 {
+        let left = self.budget.saturating_sub(self.used);
+        self.free.map_or(left, |free| {
+            left.min(free.saturating_sub(DISK_RESERVE_BYTES))
+        })
+    }
 }
 #[derive(Clone, Debug)]
 pub struct JoinSpec {
@@ -32,8 +64,11 @@ pub struct JoinSpec {
 }
 #[derive(Debug, Clone)]
 pub struct Joined {
+    /// The first joined rows in order. `limited` is set when more rows matched.
     pub joined: Preview,
     pub chart: Preview,
+    /// Every row the join matched.
+    pub matched: u64,
     pub joined_sql: String,
     pub chart_sql: String,
 }
@@ -41,6 +76,9 @@ pub struct Joined {
 pub struct Workspace {
     engine: Engine,
     datasets: Vec<Dataset>,
+    /// The private folder and its disk budget, for an on-disk workspace.
+    folder: Option<(PathBuf, u64)>,
+    copied: Arc<AtomicU64>,
     #[cfg(test)]
     pub(crate) after_chunk: Option<Box<dyn Fn() + Send>>,
 }
@@ -135,6 +173,52 @@ impl Session {
         }
         Ok((source.from, source.columns))
     }
+    /// Rows and disk a copy of this source is expected to take, from metadata only.
+    /// A Parquet file reports its uncompressed column sizes. A DuckDB table reports its
+    /// share, by estimated rows, of the blocks its database file uses.
+    pub fn analytics_size(&self, table: Option<&Table>) -> Result<SourceSize> {
+        self.analytics_status()?;
+        let result = self.engine.read(|| {
+            let sql = match table {
+                None => {
+                    self.selection.file.check_parquet()?;
+                    let path = literal(self.native_path.path.to_str().ok_or(Kind::Invalid)?);
+                    format!(
+                        "SELECT (SELECT SUM(num_rows) FROM system.main.parquet_file_metadata({path}))::VARCHAR,
+                                (SELECT SUM(total_uncompressed_size) FROM system.main.parquet_metadata({path}))::VARCHAR"
+                    )
+                }
+                Some(table) => {
+                    self.resolve_relation(&self.engine, Some(table))?;
+                    format!(
+                        "WITH t AS (SELECT estimated_size AS n, database_name AS db FROM system.main.duckdb_tables()
+                                    WHERE database_oid={} AND schema_oid={} AND table_oid={}),
+                              all_rows AS (SELECT SUM(estimated_size) AS n FROM system.main.duckdb_tables()
+                                    WHERE database_oid={}),
+                              size AS (SELECT used_blocks * block_size AS bytes FROM system.main.pragma_database_size()
+                                    WHERE database_name=(SELECT db FROM t))
+                         SELECT (SELECT n FROM t)::VARCHAR,
+                                (SELECT CASE WHEN all_rows.n > 0 THEN (size.bytes * (SELECT n FROM t) / all_rows.n)::BIGINT END
+                                 FROM all_rows, size)::VARCHAR",
+                        table.database_id, table.schema_id, table.id, table.database_id
+                    )
+                }
+            };
+            let (rows, _) = self.engine.strings(&sql, 2, 1, 64)?;
+            let value = |i: usize| {
+                rows.first()
+                    .and_then(|r| r.get(i))
+                    .and_then(|v| v.as_deref())
+                    .and_then(|v| v.parse::<u64>().ok())
+            };
+            Ok(SourceSize {
+                rows: value(0),
+                bytes: value(1),
+            })
+        });
+        self.analytics_status()?;
+        result
+    }
     /// Inspect the read-only source schema ahead of an explicit copy.
     pub fn analytics_columns(&self, table: Option<&Table>) -> Result<Vec<Column>> {
         self.analytics_status()?;
@@ -147,13 +231,30 @@ impl Session {
 }
 
 impl Workspace {
+    /// Opens a workspace on disk when analytics resources are configured, else in memory.
     pub fn new() -> Result<Self> {
-        let engine = Engine::open(None)?;
+        match resources::analytics() {
+            Some(analytics) => Self::on_disk(&analytics),
+            None => Self::with(Engine::open(None)?, None),
+        }
+    }
+    /// Opens a workspace in a fresh private folder under `analytics.root`.
+    pub fn on_disk(analytics: &resources::Analytics) -> Result<Self> {
+        let engine = Engine::open_workspace(analytics)?;
+        let folder = engine
+            .folder()
+            .map(Path::to_path_buf)
+            .ok_or(Kind::Unavailable)?;
+        Self::with(engine, Some((folder, analytics.disk_budget_bytes)))
+    }
+    fn with(engine: Engine, folder: Option<(PathBuf, u64)>) -> Result<Self> {
         engine.execute("SET enable_external_access=false")?;
         engine.execute("SET lock_configuration=true")?;
         Ok(Self {
             engine,
             datasets: vec![],
+            folder,
+            copied: Arc::default(),
             #[cfg(test)]
             after_chunk: None,
         })
@@ -161,6 +262,35 @@ impl Workspace {
     pub fn version(&self) -> &str {
         Engine::version()
     }
+    /// The private folder of an on-disk workspace. It is removed when the workspace drops.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_ref().map(|(dir, _)| dir.as_path())
+    }
+    /// Disk used and allowed, for an on-disk workspace: every file in its folder. A
+    /// discarded copy's blocks stay in the database file until the workspace closes.
+    pub fn space(&self) -> Option<Space> {
+        self.folder.as_ref().map(|(dir, budget)| Space {
+            used: resources::folder_bytes(dir),
+            budget: *budget,
+            free: resources::free_disk_bytes(dir),
+        })
+    }
+    /// Rows the running or last copy has appended. Readable from any thread.
+    pub fn copied_rows(&self) -> Arc<AtomicU64> {
+        self.copied.clone()
+    }
+    fn within_budget(&self) -> Result<()> {
+        match self.space() {
+            Some(space) if space.used > space.budget => Err(Kind::Limit.into()),
+            Some(Space {
+                free: Some(free), ..
+            }) if free < DISK_RESERVE_BYTES => Err(Kind::Limit.into()),
+            _ => Ok(()),
+        }
+    }
+    /// Copies every row of the source into a new table. Rows stream in chunks with no
+    /// row or time limit; the copy stops at the disk budget, when free disk falls to the
+    /// reserve, or when `cancel` is set. Nothing is kept unless every row was copied.
     pub fn copy(
         &mut self,
         source: &Session,
@@ -179,12 +309,17 @@ impl Workspace {
         }
         active(cancel)?;
         source.analytics_status()?;
+        self.within_budget()?;
+        self.copied.store(0, Ordering::Release);
+        let before = self.space().map(|s| s.used);
         self.engine.execute("BEGIN TRANSACTION")?;
-        let since = Instant::now();
+        let chunks = Cell::new(0u64);
         let check = || {
             active(cancel)?;
-            if since.elapsed() >= DEADLINE {
-                return Err(Kind::Limit.into());
+            let seen = chunks.get() + 1;
+            chunks.set(seen);
+            if seen.is_multiple_of(MEASURE_EVERY) {
+                self.within_budget()?;
             }
             source.analytics_status()
         };
@@ -201,15 +336,12 @@ impl Workspace {
                 .join(", ");
             self.engine
                 .execute(&format!("CREATE TABLE main.{} ({ddl})", identifier(alias)))?;
-            let formats = columns
-                .iter()
-                .map(|c| preview::Format::parse(&c.native_type))
-                .collect::<Result<Vec<_>>>()?;
-            let (rows, encoded_bytes) = self.engine.transfer(
+            let rows = self.engine.transfer(
                 &source.engine,
                 &sql,
                 alias,
-                &formats,
+                columns.len(),
+                &self.copied,
                 check,
                 #[cfg(test)]
                 self.after_chunk.as_deref(),
@@ -219,26 +351,29 @@ impl Workspace {
                 alias: alias.into(),
                 columns,
                 rows,
-                encoded_bytes,
+                stored_bytes: None,
             })
         };
-        let read = || {
-            source
-                .engine
-                .read_for(DEADLINE, || source.engine.interruptible(cancel, transfer))
-        };
-        let staged = self
-            .engine
-            .timed_for(DEADLINE, || self.engine.interruptible(cancel, read));
+        let read = || source.engine.read_cancellable(cancel, transfer);
+        let staged = self.engine.interruptible(cancel, read);
         // The source's read transaction and both interrupt monitors have settled before
         // COMMIT. A late cancellation cannot turn a completed copy into an interrupted one.
         let published = staged.and_then(|dataset| {
             check()?;
+            self.within_budget()?;
             self.engine.execute("COMMIT")?;
             Ok(dataset)
         });
         match published {
-            Ok(dataset) => {
+            Ok(mut dataset) => {
+                // A checkpoint moves the copy from the log into the database file, so the
+                // measured size is the size the copy keeps.
+                if self.folder.is_some() {
+                    self.engine.execute("CHECKPOINT")?;
+                }
+                dataset.stored_bytes = before
+                    .zip(self.space())
+                    .map(|(before, after)| after.used.saturating_sub(before));
                 self.datasets.push(dataset.clone());
                 Ok(dataset)
             }
@@ -263,86 +398,56 @@ impl Workspace {
             .find(|d| d.kind == SourceKind::Database)
             .ok_or(Kind::Stale)?;
         let plans = JoinQueries::new(left, right, spec)?;
-        self.engine.read(|| {
-            self.engine.interruptible(cancel, || {
-                active(cancel)?;
-                // Bound join cardinality *before* sorting or aggregating the joined dataset.
-                let count = format!(
-                    "SELECT COUNT(*)::VARCHAR FROM (SELECT 1 {} LIMIT {}) AS matches",
-                    plans.from,
-                    JOIN_ROWS + 1
-                );
-                let (rows, _) = self.engine.strings(&count, 1, 1, 32)?;
-                let count = rows
-                    .first()
-                    .and_then(|r| r.first())
-                    .and_then(|s| s.as_ref())
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .ok_or(Kind::Invalid)?;
-                if count > JOIN_ROWS {
-                    return Err(Kind::Limit.into());
-                }
-                active(cancel)?;
-                // The projection contains each admitted left column plus the group from
-                // the right. A full-width input legitimately produces one extra column.
-                let joined = preview::bounded_projection(
-                    &self.engine,
-                    &plans.joined,
-                    plans.joined_columns,
-                    JOIN_ROWS,
-                    JOIN_BYTES,
-                )?;
-                if joined.limited || joined.rows.len() != count {
-                    return Err(Kind::Limit.into());
-                }
-                active(cancel)?;
-                // DuckDB supplies the native SUM type, including its decimal scale.
-                let chart = preview::bounded_query_result(
-                    &self.engine,
-                    &plans.chart,
-                    JOIN_ROWS,
-                    JOIN_BYTES,
-                )?;
-                if chart.limited {
-                    return Err(Kind::Limit.into());
-                }
-                Ok(Joined {
-                    joined,
-                    chart,
-                    joined_sql: plans.joined + ";",
-                    chart_sql: plans.chart + ";",
-                })
+        self.engine.read_cancellable(cancel, || {
+            active(cancel)?;
+            // The count covers the whole join. Only the first rows are returned.
+            let count = format!(
+                "SELECT COUNT(*)::VARCHAR FROM (SELECT 1 {}) AS matches",
+                plans.from
+            );
+            let (rows, _) = self.engine.strings(&count, 1, 1, 32)?;
+            let matched = rows
+                .first()
+                .and_then(|r| r.first())
+                .and_then(|s| s.as_ref())
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or(Kind::Invalid)?;
+            active(cancel)?;
+            // The projection contains each admitted left column plus the group from
+            // the right. A full-width input legitimately produces one extra column.
+            // DuckDB reads the first rows in order without sorting the whole join.
+            let joined = preview::bounded_projection(
+                &self.engine,
+                &plans.joined,
+                plans.joined_columns,
+                JOIN_ROWS,
+                JOIN_BYTES,
+            )?;
+            active(cancel)?;
+            // DuckDB supplies the native SUM type, including its decimal scale.
+            let chart =
+                preview::bounded_query_result(&self.engine, &plans.chart, JOIN_ROWS, JOIN_BYTES)?;
+            if chart.limited {
+                return Err(Kind::Limit.into());
+            }
+            Ok(Joined {
+                joined,
+                chart,
+                matched,
+                joined_sql: plans.joined + ";",
+                chart_sql: plans.chart + ";",
             })
         })
     }
 }
 
 fn copy_select(columns: &[Column], from: &str) -> String {
-    let mut fields = Vec::with_capacity(columns.len() * 2);
-    let mut measurements = Vec::with_capacity(columns.len());
-    for column in columns {
-        let field = format!("s.{}", identifier(&column.name));
-        let text = format!("CAST({field} AS VARCHAR)");
-        let (oversized, encoded) = if column.native_type == "BLOB" {
-            let max = CELL_BYTES / 2;
-            (
-                format!("system.main.octet_length({field}) > {max}"),
-                format!("system.main.hex({field})"),
-            )
-        } else {
-            (format!("system.main.strlen({text}) > {CELL_BYTES}"), text)
-        };
-        // Oversized cells yield a typed NULL with a non-NULL measurement. Real NULLs
-        // yield two NULLs. The reader rejects the whole copy on the former pair.
-        fields.push(format!("CASE WHEN {oversized} THEN NULL ELSE {field} END"));
-        measurements.push(format!("CASE WHEN {oversized} THEN '' ELSE {encoded} END"));
-    }
-    fields.extend(measurements);
-    format!(
-        "SELECT {} FROM {from} AS s LIMIT {}",
-        fields.join(", "),
-        COPY_ROWS + 1
-    )
+    let fields = columns
+        .iter()
+        .map(|column| format!("s.{}", identifier(&column.name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("SELECT {fields} FROM {from} AS s")
 }
 
 struct JoinQueries {

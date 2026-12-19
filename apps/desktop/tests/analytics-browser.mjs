@@ -12,19 +12,19 @@ function analyticsHost() {
     [val("int64","2"),val("int64","-9007199254740993"),val("decimal","-0.00000001"),val("text","")]];
   const origin=kind=>kind==="database"?"analytics.duckdb":"samples.parquet";
   function job(operation,kind,id,commit) {
-    workspace.job={id,kind,operation,state:"running",message:null};workspace.output=null;workspace.revision++;
+    workspace.job={id,kind,operation,state:"running",message:null,...(operation==="copy"?{copiedRows:"1",expectedRows:"2"}:{})};workspace.output=null;workspace.revision++;
     finish=()=>{
       const error=fixture.nextError, cancelled=workspace.job.state==="cancelling"&&!fixture.completionWins;
       fixture.nextError="";
       workspace.job.state=error?"failed":cancelled?"cancelled":"completed";
       workspace.job.message=error|| (cancelled?"The operation was cancelled.":fixture.completionWins?"The operation completed before cancellation took effect.":null);
-      if(!error&&!cancelled)commit();
+      if(!error&&!cancelled){commit();if(operation==="copy")workspace.job.copiedRows="2";}
       workspace.revision++;finish=null;
     };
     if(!fixture.cancellable)finish();
   }
   fixture.settle=()=>finish?.();
-  const newWorkspace = definition => ({workspaceId:uid(),duckdbVersion:"1.4.2",revision:0,datasets:[],definition,job:null,output:null});
+  const newWorkspace = definition => ({workspaceId:uid(),duckdbVersion:"1.4.2",revision:0,datasets:[],definition,job:null,output:null,storage:{usedBytes:"1048576",budgetBytes:"68719476736"}});
   fixture.openElsewhere = () => {workspace=newWorkspace(null);openRequest=uid();};
   fixture.closeElsewhere = () => {workspace=null;openRequest=null;};
   window.__TAURI_INTERNALS__={async invoke(cmd,args={}) {
@@ -61,18 +61,19 @@ function analyticsHost() {
         const columns=group?db:pg;
         const expected=workspace.definition?.inputs.find(i=>i.kind===picked.kind);
         review={...picked,reviewId:uid(),table:picked.tables.find(t=>t.tableId===args.tableId)?.name??null,columns,
-          schemaMatches:!expected||JSON.stringify(columns)===JSON.stringify(expected.columns)};
+          schemaMatches:!expected||JSON.stringify(columns)===JSON.stringify(expected.columns),
+          estimatedRows:"2",neededBytes:"1024",availableBytes:fixture.full?"512":"68718428160",fits:!fixture.full};
         response=review;break;
       }
       case "analytics_copy": {
-        if(args.reviewId!==review?.reviewId || !review.schemaMatches)throw Error("Invalid review");
-        const d={kind:review.kind,name:review.name,path:review.path,table:review.table,alias:args.alias,columns:review.columns,rows:2,encodedBytes:1024};
+        if(args.reviewId!==review?.reviewId || !review.schemaMatches || !review.fits)throw Error("Invalid review");
+        const d={kind:review.kind,name:review.name,path:review.path,table:review.table,alias:args.alias,columns:review.columns,rows:"2",storedBytes:"1024"};
         picked=null;review=null;job("copy",d.kind,args.requestId,()=>workspace.datasets.push(d));response=workspace;break;
       }
       case "analytics_join": {
         const config=args.config,empty=config.leftKey==="notes"&&config.rightKey==="region";
         job("join",null,args.requestId,()=>{
-          workspace.output={config,joinedColumns:pg,joinedRows:empty?[]:data,chartColumns:[db[1],column("total",config.measure==="amount"?"DECIMAL(38,8)":"HUGEINT")],
+          workspace.output={config,joinedColumns:pg,joinedRows:empty?[]:data,matchedRows:empty?"0":fixture.manyMatches?"2500":"2",chartColumns:[db[1],column("total",config.measure==="amount"?"DECIMAL(38,8)":"HUGEINT")],
             chartRows:empty?[]:data.map((row,i)=>[val("text",i?"south":"north"),row[config.measure==="amount"?2:1]]),
             joinedSql:'SELECT * FROM "samples" INNER JOIN "regions" USING (id);',chartSql:'SELECT region, SUM("'+config.measure+'") FROM "samples" INNER JOIN "regions" USING (id) GROUP BY region;'};
         });response=workspace;break;
@@ -125,8 +126,17 @@ export async function verifyAnalytics(browser,origin,watch) {
     await set({cancelPicker:true});await button("Choose Parquet file").click();await page.getByText("File selection cancelled.").waitFor();
     await begin("database");assert(await button("Copy dataset",review).isDisabled());
     await select("Base table","main.materialized_customers",review);await review.getByText("region",{exact:true}).waitFor();
+    await review.getByText("About 2 rows · about 1.00 KiB on disk · 64.00 GiB left in the workspace. Every row is copied; Cancel stops the copy and discards it.",{exact:true}).waitFor();
     await button("Cancel",review).click();await review.waitFor({state:"hidden"});assert.equal((await calls("analytics_release")).length,1);
-    await set({cancellable:true});await issueCopy("database");await button("Cancel").click();await page.getByText("Cancellation requested",{exact:true}).waitFor();
+    // A copy that would not fit is refused in the review, before it starts.
+    await set({full:true});await begin("parquet");
+    await review.getByRole("alert").filter({hasText:"but the workspace has only 512 B left"}).waitFor();
+    assert(await button("Copy dataset",review).isDisabled());
+    await button("Cancel",review).click();await review.waitFor({state:"hidden"});await set({full:false});
+    await page.getByText("1.00 MiB of 64.00 GiB disk",{exact:true}).waitFor();
+    await set({cancellable:true});await issueCopy("database");
+    await page.getByText("1 of about 2 rows copied (50%).",{exact:true}).waitFor();
+    await button("Cancel").click();await page.getByText("Cancellation requested",{exact:true}).waitFor();
     await settle();await page.getByText("The operation was cancelled.").waitFor();await button("Choose DuckDB database").waitFor();
     await set({completionWins:true});await issueCopy("database");await button("Cancel").click();await settle();await page.getByText("The operation completed before cancellation took effect.").waitFor();
     await set({cancellable:false,completionWins:false,nextError:"Copy limit reached. The pending copy was discarded."});
@@ -135,7 +145,9 @@ export async function verifyAnalytics(browser,origin,watch) {
     await set({lose:"analytics_copy"});await issueCopy("parquet");await button("Run join").waitFor();
     const left=page.getByRole("combobox",{name:"samples · Join column"}),right=page.getByRole("combobox",{name:"regions · Join column"});
     await left.selectOption("amount");assert(await button("Run join").isDisabled());await page.getByText("Choose join columns with the same native type.").waitFor();
-    await left.selectOption("id");await button("Run join").click();await button("Chart data").waitFor();
+    await set({manyMatches:true});await left.selectOption("id");await button("Run join").click();await button("Chart data").waitFor();
+    await page.getByText("2,500 matched rows · Joined rows shows the first 2 · 2 groups · Workspace copies",{exact:true}).waitFor();
+    await set({manyMatches:false});
     await page.getByRole("region",{name:"Chart",exact:true}).getByText("-9007199254740993",{exact:true}).waitFor();
     await button("Chart data").click();await page.getByRole("table").getByText("9007199254740993",{exact:true}).waitFor();
     await button("Joined rows").click();await page.getByRole("table").getByText("123456789012345.12345678",{exact:true}).waitFor();

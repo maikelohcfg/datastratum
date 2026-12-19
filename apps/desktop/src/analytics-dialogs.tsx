@@ -1,5 +1,6 @@
 import {useLayoutEffect,useRef,useState,type ReactNode} from "react";
 import {analytics,analyticsError,type AnalyticsDataset,type AnalyticsReview,type AnalyticsSelection,type Column} from "./analytics-native";
+import {byteSize,exactCount} from "./export-formats";
 
 export function AnalyticsDialog({title,children,close}:{title:string;children:ReactNode;close:()=>void}) {
   const ref=useRef<HTMLDialogElement>(null);
@@ -22,12 +23,12 @@ function ColumnList({columns}:{columns:Column[]}) {
 function SourceFacts({path,table}:{path:string;table?:ReactNode}) {
   return <dl className="an-facts"><dt>Source file</dt><dd><bdi>{path}</bdi></dd>
     {table && <><dt>Base table</dt><dd>{table}</dd></>}
-    <dt>Source access</dt><dd>Read only</dd><dt>Destination</dt><dd>Temporary DuckDB workspace</dd></dl>;
+    <dt>Source access</dt><dd>Read only</dd><dt>Destination</dt><dd>Temporary DuckDB workspace file, removed when the workspace closes</dd></dl>;
 }
 
 export function DatasetDetails({dataset,close}:{dataset:AnalyticsDataset;close:()=>void}) {
   return <AnalyticsDialog title={dataset.alias} close={close}><SourceFacts path={dataset.path} table={dataset.table?"main."+dataset.table:null}/>
-    <p>{dataset.rows} copied rows · Independent of the original file</p><ColumnList columns={dataset.columns}/>
+    <p>{exactCount(dataset.rows)} copied rows{dataset.storedBytes?" · "+byteSize(dataset.storedBytes)+" on disk":""} · Independent of the original file</p><ColumnList columns={dataset.columns}/>
     <div className="an-actions"><button className="an-button" onClick={close}>Close</button></div></AnalyticsDialog>;
 }
 
@@ -67,9 +68,9 @@ export function CopyReview({workspaceId,selection,initialAlias,fixedAlias,datase
     {message && <div role="alert" className="an-warning">{message} <button className="text-action" onClick={()=>setRetry(r=>r+1)} disabled={busy || disabled}>Retry review</button></div>}
     {error && <p className="an-warning" role="alert">{error}</p>}
     {!validName && <p className="an-warning">Use a unique SQL name of 1–32 letters, digits or underscores, starting with a letter or underscore.</p>}
-    <p>Copy limit · 100,000 rows and 16 MiB per dataset. Exceeding either limit discards the entire pending copy.</p>
+    {review && <CopySize review={review}/>}
     <div className="an-actions"><button className="an-button" disabled={busy} onClick={close}>Cancel</button>
-      <button className="an-button primary" disabled={busy || disabled || !review?.schemaMatches || !validName || reading}
+      <button className="an-button primary" disabled={busy || disabled || !review?.schemaMatches || !review.fits || !validName || reading}
         onClick={()=>{if(review)void copy(review,name);}}>Copy dataset</button></div>
   </AnalyticsDialog>;
 }
@@ -84,4 +85,13 @@ export function SaveDefinition({defaultName,save,close,busy,disabled,error}:{def
     <div className="an-actions"><button className="an-button" disabled={busy} onClick={close}>Cancel</button>
       <button className="an-button primary" disabled={busy || disabled || !name.trim()} onClick={()=>save(name.trim())}>Save definition</button></div>
   </AnalyticsDialog>;
+}
+
+/** What the copy is expected to take, and whether the workspace has room for it. */
+function CopySize({review}:{review:AnalyticsReview}) {
+  const rows=review.estimatedRows?`About ${exactCount(review.estimatedRows)} rows`:"Row count unknown";
+  const needed=review.neededBytes?`about ${byteSize(review.neededBytes)} on disk`:"size unknown";
+  const left=review.availableBytes?` · ${byteSize(review.availableBytes)} left in the workspace`:"";
+  if(!review.fits)return <p className="an-warning" role="alert">This copy needs {needed}, but the workspace has only {byteSize(review.availableBytes ?? "0")} left. Free disk space, or close this workspace and open a new one.</p>;
+  return <p>{rows} · {needed}{left}. Every row is copied; Cancel stops the copy and discards it.</p>;
 }

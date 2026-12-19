@@ -16,8 +16,12 @@ pub struct AnalyticsDataset {
     pub kind: DuckdbSourceKind,
     pub alias: String,
     pub columns: Vec<Column>,
-    pub rows: u32,
-    pub encoded_bytes: u32,
+    /// Rows copied, as a decimal string.
+    pub rows: String,
+    /// Disk the copy takes in the workspace file, when the workspace is on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stored_bytes: Option<String>,
     pub name: String,
     pub path: String,
     pub table: Option<String>,
@@ -45,6 +49,21 @@ pub struct AnalyticsReview {
     pub table: Option<String>,
     pub columns: Vec<Column>,
     pub schema_matches: bool,
+    /// Rows the source holds according to its metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimated_rows: Option<String>,
+    /// Disk the copy is expected to take, estimated from the source's metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needed_bytes: Option<String>,
+    /// Disk left for copies: the workspace budget less what it uses, and no more than
+    /// the free disk space less a reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub available_bytes: Option<String>,
+    /// False when the estimate does not fit in the space left. The copy is refused.
+    pub fits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -64,6 +83,8 @@ pub struct AnalyticsOutput {
     pub joined_rows: Vec<Row>,
     pub chart_columns: Vec<Column>,
     pub chart_rows: Vec<Row>,
+    /// All rows the join matched. `joined_rows` holds at most the first 1,000.
+    pub matched_rows: String,
     pub joined_sql: String,
     pub chart_sql: String,
 }
@@ -93,6 +114,22 @@ pub struct AnalyticsJob {
     pub state: AnalyticsJobState,
     pub kind: Option<DuckdbSourceKind>,
     pub message: Option<String>,
+    /// Rows copied so far by a running copy, as a decimal string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub copied_rows: Option<String>,
+    /// The rows the source was expected to hold when the copy started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expected_rows: Option<String>,
+}
+
+/// Where the workspace keeps its copies and how much disk it may use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyticsStorage {
+    pub used_bytes: String,
+    pub budget_bytes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -114,4 +151,8 @@ pub struct AnalyticsSnapshot {
     pub definition: Option<AnalyticsDefinition>,
     pub job: Option<AnalyticsJob>,
     pub output: Option<AnalyticsOutput>,
+    /// Absent when the workspace is held in memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub storage: Option<AnalyticsStorage>,
 }

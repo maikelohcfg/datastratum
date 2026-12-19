@@ -38,7 +38,7 @@ enum Work {
     Copy {
         source: Box<Session>,
         table: Option<Table>,
-        review: AnalyticsReview,
+        review: Box<AnalyticsReview>,
         alias: String,
     },
     Join(AnalyticsConfig),
@@ -86,8 +86,8 @@ impl Work {
                     kind: copy.kind,
                     alias: copy.alias,
                     columns: copy.columns,
-                    rows: copy.rows as u32,
-                    encoded_bytes: copy.encoded_bytes as u32,
+                    rows: copy.rows.to_string(),
+                    stored_bytes: copy.stored_bytes.map(|bytes| bytes.to_string()),
                     name: review.name,
                     path: review.path,
                     table: review.table,
@@ -107,6 +107,7 @@ impl Work {
                     joined_rows: output.joined.rows,
                     chart_columns: output.chart.columns,
                     chart_rows: output.chart.rows,
+                    matched_rows: output.matched.to_string(),
                     joined_sql: output.joined_sql,
                     chart_sql: output.chart_sql,
                 }))
@@ -149,6 +150,8 @@ impl Local {
             ));
         }
         let permit = jobs.admit().map_err(|s| error(ErrorKind::Limit, s))?;
+        // For a copy: the rows the source was expected to hold, when its metadata said.
+        let mut expected: Option<Option<String>> = None;
         let work = match intent {
             Intent::Copy { review_id, alias } => {
                 let (review, _) = self
@@ -157,6 +160,12 @@ impl Local {
                     .and_then(|p| p.review.as_ref())
                     .filter(|(r, _)| r.review_id == review_id)
                     .ok_or_else(stale)?;
+                if !review.fits {
+                    return Err(error(
+                        ErrorKind::Limit,
+                        "This copy needs more disk than the workspace has left. Free disk space, or close the workspace and open a new one.",
+                    ));
+                }
                 if !review.schema_matches {
                     return Err(error(
                         ErrorKind::Invalid,
@@ -189,10 +198,11 @@ impl Local {
                 }
                 let picked = self.picked.take().expect("checked choice");
                 let (review, table) = picked.review.expect("checked review");
+                expected = Some(review.estimated_rows.clone());
                 Work::Copy {
                     source: Box::new(picked.source),
                     table,
-                    review,
+                    review: Box::new(review),
                     alias,
                 }
             }
@@ -290,6 +300,8 @@ impl Local {
             state: JobState::Running,
             kind,
             message: None,
+            copied_rows: expected.as_ref().map(|_| "0".to_owned()),
+            expected_rows: expected.flatten(),
         });
         self.snapshot.output = None;
         self.requests.insert(request, digest);
@@ -332,7 +344,10 @@ impl Local {
             Ok(product) => {
                 match product {
                     Product::Output(a) => self.snapshot.output = Some(a),
-                    Product::Dataset(d) => self.snapshot.datasets.push(d),
+                    Product::Dataset(d) => {
+                        job.copied_rows = Some(d.rows.clone());
+                        self.snapshot.datasets.push(d)
+                    }
                 }
                 job.state = JobState::Completed;
                 if requested {
@@ -356,10 +371,10 @@ impl Local {
                 } else {
                     match (e.kind, job.operation) {
                         (ErrorKind::Limit, Op::Copy) => {
-                            "The copy exceeded an input, type or execution limit. Each input allows up to 100,000 rows and 16 MiB. The pending copy was discarded."
+                            "The copy reached the workspace's disk budget, or free disk fell to the reserve. The pending copy was discarded; its disk stays in use until you close the workspace."
                         }
                         (ErrorKind::Limit, Op::Join) => {
-                            "The join exceeded a result, type or execution limit. Joined output allows up to 1,000 rows and 512 KiB. Both copies remain available."
+                            "The chart has more than 1,000 groups or 512 KiB of data. Choose a group column with fewer values. Both copies remain available."
                         }
                         (ErrorKind::Invalid, Op::Join) => {
                             "Choose matching join key types and an exact numeric measure from the two dataset copies."
