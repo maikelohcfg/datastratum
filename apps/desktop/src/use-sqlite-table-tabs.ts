@@ -1,4 +1,7 @@
 import {useCallback, useLayoutEffect, useRef, useState} from "react";
+
+/** A tab with a read or save running is not closed from its × (the window says why). */
+const BUSY_CLOSE="Cancel the running read, or wait for the save to finish, before closing this tab.";
 import type {EditorCloseError, SqliteTableSnapshot} from "../../../packages/contracts/src/index";
 import type {FileReceipt} from "./sqlite-file-native";
 import {checkedData, sqliteTable, tableError, type TableSelection} from "./sqlite-table-native";
@@ -64,6 +67,6 @@ export function useSqliteTableTabs(file:FileReceipt, available:boolean, retired:
     } finally {gate.current=false;if(mounted.current)setBusy(false);}
   }
   return {docs,busy,error,review,selectionChanged,update,open,openExplorer:(s:TableSelection, stillCurrent?:()=>boolean)=>open(s,true,stillCurrent),close,cancelClose:()=>setReview(null),
-    askClose:(doc:DataTab)=>{if(!gate.current && !doc.busy){if(doc.atRisk)setReview(doc);else void close(doc);}},
+    askClose:(doc:DataTab)=>{if(doc.busy)setError(BUSY_CLOSE);else if(!gate.current){if(doc.atRisk)setReview(doc);else void close(doc);}},
     atRisk:docs.some(d=>d.atRisk)};
 }

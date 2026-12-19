@@ -191,7 +191,7 @@ impl Data {
         }
         self.reset_batch_review();
         if conflict {
-            self.read(Direction::Refresh).await?;
+            self.needs_rows();
         }
         Ok(())
     }
@@ -315,9 +315,7 @@ impl Data {
                 self.snapshot.batch.changes.clear();
                 self.snapshot.batch.version += 1;
                 self.snapshot.batch_review = None;
-                if let Err(error) = self.read(Direction::Refresh).await {
-                    self.withdraw(error);
-                }
+                self.needs_rows();
             }
             TableApplyState::CommitUnknown => {
                 self.page = None;

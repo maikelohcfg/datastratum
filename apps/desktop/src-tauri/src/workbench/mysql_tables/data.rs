@@ -17,6 +17,7 @@ pub(super) struct Data {
     // The active page owns the only browsable row images; its cursors continue both ways.
     origin: Origin,
     place: Place,
+    closed: Option<Result<()>>,
 }
 
 impl Data {
@@ -37,6 +38,7 @@ impl Data {
             column_selection: None,
             origin: Origin::First,
             place: Place::Start(0),
+            closed: None,
             snapshot: Snapshot {
                 source,
                 data_id: id.to_string(),
@@ -49,6 +51,7 @@ impl Data {
                 page: 1,
                 row_start: Some(0),
                 from_end: false,
+                needs_read: true,
                 estimate: None,
                 row_count: None,
                 has_next: false,
@@ -114,7 +117,12 @@ impl Data {
         self.snapshot.read_only_reason = Some(issue.message.clone());
         self.snapshot.read_error = Some(issue);
     }
+    /// Close the session once; a second close, such as the window's close after the
+    /// page-load release, returns the first result.
     pub async fn close(&mut self) -> Result<()> {
+        if let Some(done) = &self.closed {
+            return done.clone();
+        }
         let socket = if let Some(client) = self.client.take() {
             client
                 .close()
@@ -124,8 +132,23 @@ impl Data {
             Ok(())
         };
         let lease = self.audit.close().await.map_err(|_| journal_error());
-        socket.and(lease)
+        let done = socket.and(lease);
+        self.closed = Some(done.clone());
+        done
     }
+    /// Drop the rows after the table changed. The window reads them again
+    /// with a read token, at the same place, so the read has no deadline and
+    /// Cancel reaches it.
+    pub(super) fn needs_rows(&mut self) {
+        self.page = None;
+        self.snapshot.rows.clear();
+        self.snapshot.row_count = None;
+        self.snapshot.has_next = false;
+        self.snapshot.has_previous = false;
+        self.snapshot.needs_read = true;
+    }
+    /// A read without a read token, for tests: it keeps the 10 second limit.
+    #[cfg(test)]
     pub async fn read_page(&mut self, obj: &CatalogObject, direction: Direction) -> Result<()> {
         self.read_query(obj, direction, None, None, None).await
     }
@@ -458,6 +481,7 @@ impl Data {
                     .collect();
                 self.snapshot.rows = page.rows.clone();
                 self.snapshot.read_error = None;
+                self.snapshot.needs_read = false;
                 self.page = Some(page);
             }
             Err(error) if error.kind == Kind::Closed => {

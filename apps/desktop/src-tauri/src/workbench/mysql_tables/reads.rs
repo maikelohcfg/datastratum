@@ -27,21 +27,14 @@ fn page(data: &Data) -> (i64, i64, bool) {
     (id(&rows[0]), id(rows.last().unwrap()), previous)
 }
 
-#[tokio::test]
-#[ignore = "requires the manage.py MySQL or MariaDB fixture, after grid_reads"]
-async fn previous_reaches_the_first_page_with_a_read_token() {
+/// A Data tab on the fixture's `datastratum_fixture` database, without rows.
+async fn fixture_data(obj: &CatalogObject, state: &tempfile::TempDir) -> Data {
     let family = match std::env::var("DS_GRID_FAMILY").unwrap().as_str() {
         "mysql" => Family::Mysql,
         _ => Family::Mariadb,
     };
     let port: u16 = std::env::var("DS_GRID_PORT").unwrap().parse().unwrap();
     let secret = std::fs::read_to_string(std::env::var("DS_GRID_SECRET").unwrap()).unwrap();
-    let obj = CatalogObject {
-        name: "grid_num".into(),
-        object_type: "BASE TABLE".into(),
-        engine: Some("InnoDB".into()),
-    };
-    let state = tempfile::tempdir().unwrap();
     let source = MysqlCatalogSource {
         connection_id: Uuid::nil().to_string(),
         connection_revision: 1,
@@ -67,7 +60,19 @@ async fn previous_reaches_the_first_page_with_a_read_token() {
     )
     .await
     .unwrap();
-    let mut data = Data::new(source, id, &obj, client, audit);
+    Data::new(source, id, obj, client, audit)
+}
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture, after grid_reads"]
+async fn previous_reaches_the_first_page_with_a_read_token() {
+    let obj = CatalogObject {
+        name: "grid_num".into(),
+        object_type: "BASE TABLE".into(),
+        engine: Some("InnoDB".into()),
+    };
+    let state = tempfile::tempdir().unwrap();
+    let mut data = fixture_data(&obj, &state).await;
     data.read_page(&obj, Direction::Refresh).await.unwrap();
     let hundred = TableQuery {
         limit: 100,
@@ -111,4 +116,51 @@ async fn previous_reaches_the_first_page_with_a_read_token() {
     assert_eq!(page(&data), (1, 100, false));
     read(&mut data, &obj, Direction::Next).await.unwrap();
     assert_eq!(page(&data), (101, 200, true));
+}
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture, after grid_reads"]
+async fn a_slow_first_read_runs_past_the_old_limit_and_cancel_stops_it() {
+    // `grid_slow` sleeps 0.2 s for each of its 70 rows, so its first page
+    // takes about 14 s: past the 10 s limit the open's own read had.
+    let obj = CatalogObject {
+        name: "grid_slow".into(),
+        object_type: "VIEW".into(),
+        engine: None,
+    };
+    let state = tempfile::tempdir().unwrap();
+    let mut data = fixture_data(&obj, &state).await;
+    assert!(data.snapshot.needs_read && data.snapshot.rows.is_empty());
+    let token = Uuid::new_v4();
+    let cancel = data.client.as_ref().unwrap().table_cancel_handle();
+    cancel.arm(token).unwrap();
+    let began = std::time::Instant::now();
+    let (outcome, requested) = tokio::join!(
+        data.read_query(&obj, Direction::Refresh, None, None, Some((&cancel, token))),
+        async {
+            tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+            cancel.request(token).await
+        }
+    );
+    assert!(requested.unwrap(), "the cancel reached the server");
+    outcome.unwrap();
+    let took = began.elapsed();
+    assert!(took >= std::time::Duration::from_secs(11), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(14), "{took:?}");
+    // The tab shows the cancelled read and still needs its rows; Refresh
+    // rows reads them again on the same session.
+    assert!(data.snapshot.needs_read && data.snapshot.rows.is_empty());
+    let shown = data
+        .snapshot
+        .read_error
+        .as_ref()
+        .expect("the cancel is shown");
+    assert_eq!(shown.message, "The read was cancelled.");
+    let began = std::time::Instant::now();
+    read(&mut data, &obj, Direction::Refresh).await.unwrap();
+    let took = began.elapsed();
+    assert!(took > std::time::Duration::from_secs(10), "{took:?}");
+    assert!(!data.snapshot.needs_read);
+    assert!(data.snapshot.read_error.is_none());
+    assert_eq!(data.snapshot.rows.len(), 70);
 }

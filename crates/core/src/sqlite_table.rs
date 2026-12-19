@@ -83,6 +83,10 @@ pub struct SqliteTableSnapshot {
     /// The page was read from the end and is the final page; its distance
     /// from the start is unknown until a count.
     pub from_end: bool,
+    /// The tab holds no rows yet: it was opened, or a save, apply or
+    /// resolution changed the table. The window reads them with a read token,
+    /// so the read can run as long as it needs and be cancelled.
+    pub needs_read: bool,
     /// Approximate total from the database's statistics. Shown as "about",
     /// never used for page arithmetic.
     #[serde(skip_serializing_if = "Option::is_none")]

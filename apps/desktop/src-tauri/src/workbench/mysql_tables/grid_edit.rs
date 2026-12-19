@@ -147,13 +147,7 @@ impl Data {
         } else if state == OperationState::Completed {
             self.snapshot.batch = None;
             self.batch = None;
-            if tab.owner.current().await.is_ok()
-                && let Err(error) = self.read_page(&tab.object, Direction::Refresh).await
-            {
-                self.page = None;
-                self.snapshot.rows.clear();
-                self.snapshot.read_error = Some(error);
-            }
+            self.needs_rows();
         }
         Ok(())
     }
@@ -179,7 +173,7 @@ impl Data {
                 )?;
                 batch.discard(id, false).map_err(diagnostic)?;
                 self.publish_batch(batch);
-                self.read_page(&tab.object, Direction::Refresh).await?;
+                self.needs_rows();
             }
             Resolution::Rebase => {
                 let receipt = self
@@ -200,7 +194,7 @@ impl Data {
                     .ok_or_else(|| invalid("The conflicting row no longer exists."))?;
                 batch.rebase(id, row).map_err(diagnostic)?;
                 self.publish_batch(batch);
-                self.read_page(&tab.object, Direction::Refresh).await?;
+                self.needs_rows();
             }
             Resolution::Discard if !self.uncertain() => {
                 let refresh = self
@@ -213,7 +207,7 @@ impl Data {
                 self.batch = None;
                 self.snapshot.version += 1;
                 if refresh {
-                    self.read_page(&tab.object, Direction::Refresh).await?;
+                    self.needs_rows();
                 }
             }
             Resolution::Resume

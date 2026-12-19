@@ -6,7 +6,12 @@ pub(crate) mod edit;
 pub(crate) mod grid_edit;
 #[cfg(test)]
 mod reads;
-use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
+use super::{
+    State, Workbench,
+    catalog::source_matches,
+    mysql::MysqlSession,
+    table_release::{Closing, Release, Settle},
+};
 use crate::{activity::journal, profiles::Profiles};
 use data::Data;
 use datastratum_activity::Action;
@@ -151,6 +156,9 @@ struct Tab {
     data: Mutex<Data>,
     /// The running count or read that Cancel can stop: its token, version and handle.
     count: std::sync::Mutex<Option<(Uuid, u32, TableCancel)>>,
+    /// A Cancel that arrived before its read was armed, such as while the read waited
+    /// for the tab. Taken under the `count` lock, so the read sees it or Cancel sees the read.
+    early: std::sync::Mutex<Option<Uuid>>,
 }
 #[derive(PartialEq, Eq)]
 enum OpenOrigin {
@@ -164,9 +172,27 @@ pub(super) struct Tables {
     closed: VecDeque<(Uuid, Uuid, Result<()>)>,
 }
 impl Tables {
+    /// Record a tab closed outside the state lock, as the window's close records it.
+    fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
+        if !self
+            .open
+            .get(&id)
+            .is_some_and(|open| Arc::ptr_eq(open, tab))
+        {
+            return;
+        }
+        self.open.remove(&id);
+        if self.closed.len() == 512 {
+            self.closed.pop_front();
+        }
+        self.closed.push_back((id, tab.request, result));
+    }
+    /// Retire every tab and tell its running read or count to stop, as the session closes.
     pub(super) fn retire_all(&self) {
         for tab in self.open.values() {
-            tab.owner.retired.store(true, Ordering::Release);
+            if let Some(stop) = tab.retire() {
+                tokio::spawn(stop);
+            }
         }
     }
     pub(super) async fn close_all(self) -> std::result::Result<(), String> {
@@ -214,6 +240,9 @@ impl Workbench {
         request: Uuid,
         origin: OpenOrigin,
     ) -> Result<Snapshot> {
+        // Read before the state lock: a page replaced while this open waits or connects
+        // cannot address the tab it makes.
+        let page = self.releases.page();
         let mut state = self.state.lock().await;
         let session = self.table_source(&mut state, &source).await?;
         if let Some(tab) = session.tables.open.values().find(|t| t.request == request) {
@@ -257,33 +286,73 @@ impl Workbench {
         let (client, audit) = owner.connect().await?;
         let id = audit.session_id();
         let mut data = Data::new(source, id, &object, client, audit);
-        let opened = async {
-            owner.current().await?;
-            data.read_page(&object, Direction::Refresh).await?;
-            owner.current().await
-        }
-        .await;
+        // The open reads no rows: the window reads them with a read token, so
+        // the first read has no deadline and Cancel reaches it.
+        let opened = owner.current().await;
         if let Err(e) = opened {
             let _ = data.close().await;
             return Err(e);
         }
         let snapshot = data.snapshot.clone();
-        session.tables.open.insert(
+        let tab = Arc::new(Tab {
+            owner,
+            request,
+            origin,
+            object,
+            data: Mutex::new(data),
+            count: std::sync::Mutex::new(None),
+            early: std::sync::Mutex::new(None),
+        });
+        if !self.releases.list(
+            page,
             id,
-            Arc::new(Tab {
-                owner,
-                request,
-                origin,
-                object,
-                data: Mutex::new(data),
-                count: std::sync::Mutex::new(None),
-            }),
-        );
+            Arc::downgrade(&tab) as std::sync::Weak<dyn Release>,
+        ) {
+            tab.owner.retired.store(true, Ordering::Release);
+            let _ = tab.data.lock().await.close().await;
+            return Err(closed());
+        }
+        session.tables.open.insert(id, tab);
         Ok(snapshot)
     }
 }
 
+impl Release for Tab {
+    fn release(self: Arc<Self>, id: Uuid) -> Closing {
+        let stop = self.retire();
+        Box::pin(async move {
+            if let Some(stop) = stop {
+                tokio::spawn(stop);
+            }
+            let result = self.close().await;
+            Box::new(move |state: &mut State| {
+                if let State::Mysql(session) = state {
+                    session.tables.released(id, &self, result);
+                }
+            }) as Settle
+        })
+    }
+}
+
 impl Tab {
+    /// Retire the tab and record the stop of its running read or count before this
+    /// returns. The future asks the server to stop the statement.
+    fn retire(&self) -> Option<impl std::future::Future<Output = ()> + Send + use<>> {
+        self.owner.retired.store(true, Ordering::Release);
+        let stop = self
+            .count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(token, _, cancel)| cancel.stop(*token))?;
+        Some(async move {
+            let _ = stop.await;
+        })
+    }
+    /// Close the tab's session once its running request has ended.
+    async fn close(&self) -> Result<()> {
+        self.data.lock().await.close().await
+    }
     async fn snapshot(&self) -> Result<Snapshot> {
         let data = self.data.lock().await;
         self.owner.current().await?;
@@ -351,13 +420,18 @@ pub(crate) async fn mysql_table_page(
         // Cancels the running count or read with this token.
         tab.owner.current().await?;
         let token = uuid(token)?;
-        let cancel = tab
-            .count
-            .lock()
-            .map_err(|_| closed())?
-            .as_ref()
-            .filter(|(id, active_version, _)| *id == token && *active_version == version)
-            .map(|(_, _, cancel)| cancel.clone());
+        let cancel = {
+            let running = tab.count.lock().map_err(|_| closed())?;
+            let cancel = running
+                .as_ref()
+                .filter(|(id, active_version, _)| *id == token && *active_version == version)
+                .map(|(_, _, cancel)| cancel.clone());
+            if cancel.is_none() {
+                // The read has not been armed yet: it may still wait for the tab.
+                *tab.early.lock().map_err(|_| closed())? = Some(token);
+            }
+            cancel
+        };
         if let Some(cancel) = cancel {
             cancel.request(token).await.map_err(|e| Error {
                 kind: Kind::Read,
@@ -381,7 +455,23 @@ pub(crate) async fn mysql_table_page(
         cancel
             .arm(token)
             .map_err(|_| invalid("The database operation could not be started."))?;
-        *tab.count.lock().map_err(|_| closed())? = Some((token, version, cancel.clone()));
+        let mut running = tab.count.lock().map_err(|_| closed())?;
+        *running = Some((token, version, cancel.clone()));
+        // A release that retired the tab before the handle was listed did not see it.
+        if tab.owner.retired.load(Ordering::Acquire) {
+            *running = None;
+            return Err(closed());
+        }
+        // A Cancel that came while this read waited for the tab stops it before it is sent.
+        if tab
+            .early
+            .lock()
+            .map_err(|_| closed())?
+            .take_if(|early| *early == token)
+            .is_some()
+        {
+            tokio::spawn(cancel.stop(token));
+        }
         Ok(cancel)
     };
     match direction {
@@ -424,27 +514,34 @@ pub(crate) async fn mysql_table_close(
     let unconfirmed = |e: Error| EditorCloseError::Unconfirmed { message: e.message };
     let released = |e: Error| EditorCloseError::Released { message: e.message };
     let id = uuid(&data_id).map_err(unconfirmed)?;
+    let tab = {
+        let mut state = workbench.state.lock().await;
+        let tables = &mut workbench
+            .table_source(&mut state, &source)
+            .await
+            .map_err(unconfirmed)?
+            .tables;
+        if let Some((_, _, result)) = tables.closed.iter().find(|(done, _, _)| *done == id) {
+            return result.clone().map_err(released);
+        }
+        let tab = tables
+            .open
+            .get(&id)
+            .cloned()
+            .ok_or_else(closed)
+            .map_err(unconfirmed)?;
+        // Stop a running read or count; the server is asked off the state lock.
+        if let Some(stop) = tab.retire() {
+            tokio::spawn(stop);
+        }
+        tab
+    };
+    // The state lock is free while the tab's request ends, so other commands, and the
+    // Cancel of another tab, are not held behind it.
+    let result = tab.close().await;
     let mut state = workbench.state.lock().await;
-    let tables = &mut workbench
-        .table_source(&mut state, &source)
-        .await
-        .map_err(unconfirmed)?
-        .tables;
-    if let Some((_, _, result)) = tables.closed.iter().find(|(done, _, _)| *done == id) {
-        return result.clone().map_err(released);
+    if let Ok(session) = workbench.table_source(&mut state, &source).await {
+        session.tables.released(id, &tab, result.clone());
     }
-    let tab = tables
-        .open
-        .get(&id)
-        .cloned()
-        .ok_or_else(closed)
-        .map_err(unconfirmed)?;
-    tab.owner.retired.store(true, Ordering::Release);
-    let result = tab.data.lock().await.close().await;
-    tables.open.remove(&id);
-    if tables.closed.len() == 512 {
-        tables.closed.pop_front();
-    }
-    tables.closed.push_back((id, tab.request, result.clone()));
     result.map_err(released)
 }

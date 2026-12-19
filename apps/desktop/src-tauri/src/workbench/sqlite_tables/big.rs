@@ -48,7 +48,7 @@ impl Step<'_> {
     }
 }
 
-fn snapshot(name: &str, version: i32) -> Snapshot {
+pub(super) fn snapshot(name: &str, version: i32) -> Snapshot {
     Snapshot {
         session_id: Uuid::nil().to_string(),
         request_id: Uuid::nil().to_string(),
@@ -66,6 +66,7 @@ fn snapshot(name: &str, version: i32) -> Snapshot {
         page: 1,
         row_start: Some(0),
         from_end: false,
+        needs_read: true,
         estimate: None,
         row_count: None,
         has_next: false,
