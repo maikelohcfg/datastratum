@@ -343,7 +343,11 @@ fn closing_the_window_asks_and_the_table_export_publishes() {
                         .await
                         .unwrap()
                         .unwrap();
-                    if !matches!(record.phase, ExportPhase::Queued | ExportPhase::Streaming) {
+                    // Publishing is not an end: wait until the file is saved or the job ends.
+                    if !matches!(
+                        record.phase,
+                        ExportPhase::Queued | ExportPhase::Streaming | ExportPhase::Publishing
+                    ) {
                         break record;
                     }
                     sleep(Duration::from_millis(25)).await;
@@ -388,7 +392,9 @@ fn closing_the_last_window_is_asked_as_a_quit() {
         println!(
             "closing the only window with export backend {pid} waiting: held {held}, question {question:?}"
         );
-        // The person closes the window; with no workbench window left, Tauri requests the exit.
+        // The person answers Stop and quit, and the window closes; with no workbench window
+        // left, Tauri requests the exit. An exit no answer named is held (exit_tests.rs).
+        crate::workbench_windows::changes::approve_shown(app.handle());
         crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
         let exit_held = crate::workbench_windows::exit_held(app.handle());
         crate::workbench_windows::exiting(app.handle());
