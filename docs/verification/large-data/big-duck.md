@@ -1,4 +1,4 @@
-# Large tables on DuckDB and MongoDB (big-duck, stage 1)
+# Large tables on DuckDB and MongoDB, and DuckDB analytics (big-duck)
 
 This records how Table Data in DuckDB files and Parquet, and the MongoDB document browser behave on tables of 10 million rows after key paging in both directions was added. Branch `claude/big-duck-bb89ae`, 19 December 2026.
 
@@ -198,3 +198,28 @@ Notes:
 - A sort on an unindexed field (`label` descending) is a full collection scan and sort on the server: 5–10 s per page. The browser shows Keep waiting and Cancel after 5 s.
 - Cancel finds the read by its `comment` tag through `$currentOp` with `$ownOps` and stops it with `killOp`. A sorted Last on `uuid_key` cancelled after 500 ms ended 35 ms later with one operation stopped.
 - The filtered walks use `flag = true` (3,333,333 matches). The filtered exact count ran only on `numeric_key` (8.9 s).
+
+## SQL Server
+
+Not measured. No SQL Server ran during this work. Unit tests in `crates/sqlserver/src/grid/tests.rs` check the generated statements for forward and reverse key reads, empty values in both directions, composite keys with mixed directions, go to key, and offset paging for tables without a key; the desktop test `sqlserver-browser.mjs` checks Last before a count, the estimate, go to key, and Keep waiting and Cancel against a mocked host.
+
+## DuckDB analytics on disk (stage 2)
+
+The analytics workspace is a DuckDB file in a private folder under the state folder. Run with `python3 scripts/fixtures/big/duckdb.py analytics`, which runs `tests::big_fixture::big_analytics_measure` in a release build with the values the desktop sets at startup: memory limit an eighth of the machine (4 GiB here, the ceiling), threads half the cores (6), disk budget 64 GiB. Same machine and DuckDB 1.4.2 as above. The sources are the fixture's `numeric_key` table and its Parquet file, 10,000,000 rows each.
+
+| Step | Time | Peak memory so far | Result |
+|---|---:|---:|---|
+| Estimate · DuckDB table | 7 ms | 31 MiB | 10,000,000 rows, about 287 MB |
+| Estimate · Parquet file | 3 ms | 32 MiB | 10,000,000 rows, about 454 MB |
+| Copy · DuckDB table `numeric_key` | 3,792 ms | 230 MiB | 10,000,000 rows, 84 MB stored |
+| Copy · Parquet file | 4,113 ms | 324 MiB | 10,000,000 rows, 105 MB stored |
+| Join `id = id`, sum `id` by `note` | 494 ms | 740 MiB | 10,000,000 matched, first 1,000 shown, 998 groups |
+| Cancel a Parquet copy after 1 s | stopped 35 ms after the request | 740 MiB | 2,607,104 rows appended, then `DUCKDB_ERROR_INTERRUPT`; folder 14 MiB after the rollback |
+
+- The workspace folder held 180 MiB after both copies and the same after the join, which did not spill.
+- The whole run took 16 s with a maximum resident size of 740 MiB (`/usr/bin/time -l`), including both source files.
+- After both workspaces were dropped, no workspace folder was left (`workspace folders left: 0`).
+- The estimates are upper bounds: the Parquet estimate is the uncompressed column size, and the table estimate is its share of its database file's used blocks, which include the primary-key index. Both copies took less than a third of their estimate.
+- The first run asked to sum the Parquet file's `amount`, which is a DOUBLE in that file. The join refused it as not an exact measure, as designed, so the run used `id`.
+
+Folder removal after a crash is covered by `on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind` (a folder named for a process that no longer runs is removed at the next start), and the disk budget by the same test with a 2 MiB budget. The desktop entry point was exercised with the small fixtures through `exported_parquet_and_base_table_join_exactly_then_reopen_without_grants` (on-disk workspace, rows, stored bytes and storage in the snapshot) and the `analytics` browser suite.
