@@ -16,9 +16,20 @@ Choose **Rows per page** beside **Previous** and **Next**. The default is 100. C
 
 The footer shows positions in the current sort order. Use **First**, **Previous** or **Next** to browse. When a table has a stable key, type a page number and press **Enter** or choose **Go**. A jump does not count rows.
 
-Choose **Count matching rows** to get an exact total for the current filters. You can **Cancel count** while it runs. On keyed tables the footer then shows the page total and enables **Last** when it can reach the last page. Direct jumps and **Last** can skip at most 500,000 rows. For tables without a stable key, browse sequentially. To see the newest records first, sort by a creation timestamp in descending order.
+Choose **Count matching rows** to get an exact total for the current filters. You can **Cancel count** while it runs. On keyed tables the footer then shows the page total and enables **Last** when it can reach the last page. Typing a page number skips at most 500,000 rows. On engines other than PostgreSQL, **Last** can also skip at most 500,000 rows. For tables without a stable key, browse sequentially. To see the newest records first, sort by a creation timestamp in descending order.
 
 The count describes the data when the count ran. Other sessions can change the table. Refresh and count again for an updated total.
+
+### Large tables on PostgreSQL
+
+PostgreSQL Table Data has no ceiling on how far you can browse. Every page is one bounded read, however deep it is in the table.
+
+- **Last** reads the final rows from the end of the table without counting. The footer says **Last 100 rows** and leaves the page number empty until you count. **Previous** then reads backwards from the first row on the page, and **Next** reads forwards from its last row, at any depth and in any sort order. When **Previous** reaches the start of the table, it shows the full first page, so some rows of the page you came from can appear again.
+- **Go to** beside the page controls jumps to a value of the table's key, such as an `id`. With the default order, or a sort that starts with that column, the page starts at the first row at or after the value. With another sort, it starts at the row whose key equals the value. For a key of several columns, type a value of its first column. PostgreSQL reads the value as the column's own type, so a value it cannot read shows its error.
+- On opening, the footer shows **about N rows**, PostgreSQL's estimate from its statistics for the current filters. It is never used to number pages. A table that has never been analyzed shows no estimate. When the estimate is 100,000 rows or fewer, Table Data counts the rows exactly by itself; otherwise choose **Count matching rows**.
+- A read or count that takes longer than 10 seconds shows the elapsed time with **Keep waiting** and **Cancel**. **Cancel** asks PostgreSQL to stop the statement. When PostgreSQL confirms the stop, the Data tab stays open on the rows you were viewing. When it does not confirm within a few seconds, for example while the read waits for a lock, Table Data abandons the read, closes the tab's database session and says so. Nothing ends a read because of time alone.
+- A table without a primary key or eligible unique index is ordered by its physical row location (`ctid`) on PostgreSQL 14 and later, and the footer says **Ordered by row location**. Browsing is then fast at any depth, **Last** and **Previous** work, and a sort or filter is applied in the same way. A row that is updated between two pages can appear twice or not at all. Views, partitioned tables, tables with inheritance, roles with only column privileges, and servers before PostgreSQL 14 page by position instead (**Best-effort paging**): **Next** has no limit but deep pages read more slowly, and **Last** needs a count.
+- Typing a page number still skips at most 500,000 rows. Use **Last**, **Go to** or a sort to reach rows further in.
 
 When Table Data shows **Best-effort paging**, each page reads the current source at a bounded offset. Tied sort values or changes to the source between reads can repeat or skip rows. Sorting on distinguishing columns helps. Keyless tables and views support browsing, filtering and sorting. Table Data explains why row changes are disabled. Parquet sources are read-only.
 

@@ -1702,7 +1702,22 @@ export type TableDataPage = {
 /**
  * Exact filtered count, returned only for an explicit count request.
  */
-rowCount?: string, rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null, };
+rowCount?: string, rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null,
+/**
+ * Reads the rows before this page, backwards. Absent when the page starts at the first row.
+ */
+previousCursor?: string,
+/**
+ * The page starts at the first row of the query.
+ */
+atStart: boolean, paging?: TablePaging,
+/**
+ * About how many rows the query returns, from the database's statistics. Shown only,
+ * never used to number pages. First pages only, where statistics exist.
+ */
+estimate?: string, };
+
+export type TablePaging = "key" | "row_id" | "offset";
 
 export type TableReadError = { "kind": "session_closed", message: string, } | { "kind": "read_failed", message: string, };
 

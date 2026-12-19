@@ -27,6 +27,12 @@ export function TableDataPager(props: {
   last?: () => void;
   /** The page was read from the end and its position is unknown. */
   fromEnd?: boolean;
+  /**
+   * The page's position is unknown, but it is not the final page, for example after
+   * Last then Previous or after going to a key value. The page number is empty, the
+   * range shows only the row count, and Last stays available while Next is.
+   */
+  positionUnknown?: boolean;
   /** Approximate total from statistics, as a decimal string. Shown only, never used for page arithmetic. */
   estimate?: string | null;
   /** Jump to a key value. The database parses and compares the value. */
@@ -35,7 +41,8 @@ export function TableDataPager(props: {
   slow?: SlowRead | null;
   disabled?: boolean; pageSizeDisabled?: boolean; children?: ReactNode; pageSizeLabel?: string;
 }) {
-  const current = props.fromEnd || props.page === null ? "" : String(props.page);
+  const unknown = props.fromEnd || props.positionUnknown;
+  const current = unknown || props.page === null ? "" : String(props.page);
   const [input, setInput] = useState(current);
   const [keyInput, setKeyInput] = useState("");
   const [problem, setProblem] = useState("");
@@ -73,7 +80,7 @@ export function TableDataPager(props: {
   const finalPage = total === null ? null : total === 0n ? 1n : (total - 1n) / size + 1n;
   const lastStart = finalPage === null ? null : (finalPage - 1n) * size;
   const seekLimit = BigInt(props.seekLimit ?? 0);
-  const start = props.fromEnd ? null : props.rowStart;
+  const start = unknown ? null : props.rowStart;
   const end = start == null ? null : start + props.rowCount;
   const rows = props.rowCount.toLocaleString() + (props.rowCount === 1 ? " row" : " rows");
   const range = props.fromEnd ? "Last " + rows
@@ -134,7 +141,7 @@ export function TableDataPager(props: {
           aria-invalid={!!problem} onChange={event => { setInput(event.target.value); setProblem(""); }}/></label>
         {finalPage !== null && <span>of {finalPage.toLocaleString()}</span>}
         <button className="mc-button" type="submit" aria-label="Go to page" disabled={props.disabled}>Go</button>
-      </form> : !props.fromEnd && props.page !== null && <span>Page {props.page}</span>}
+      </form> : !unknown && props.page !== null && <span>Page {props.page}</span>}
       <PagerButton label="Next" disabled={props.disabled || !props.canNext} action={props.next}/>
       {(props.seek || props.last) && <PagerButton label="Last" disabled={props.disabled || !canLast} hint={lastHint}
         action={() => { if (!canLast) return; if (props.last) props.last(); else props.seek?.(Number(lastStart)); }}/>}
