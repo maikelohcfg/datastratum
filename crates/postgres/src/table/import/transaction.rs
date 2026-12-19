@@ -1,4 +1,4 @@
-use super::{Plan, Prepared, Target, table_problem};
+use super::{LOCK_WAIT_SETTING, Plan, Prepared, Target, bounded, table_problem};
 use crate::table::{
     ReadTransaction, TableError, catalog_rows,
     changes::{ActiveBatch, ApplyOutcome, MutationError, MutationErrorKind},
@@ -479,6 +479,7 @@ pub async fn verify_rows(
     // PostgreSQL chooses a repeatable-read snapshot on the first query. Prove
     // the writer ended before opening the snapshot that will compare its rows.
     {
+        let cancel = fresh.backend_cancel();
         let mut probe = ReadTransaction::begin_for_import(fresh)
             .await
             .map_err(table_problem)?;
@@ -488,6 +489,7 @@ pub async fn verify_rows(
                 "SET LOCAL search_path TO pg_catalog, pg_temp",
             )
             .await?;
+            command(probe.session, LOCK_WAIT_SETTING).await?;
             target.recheck(probe.session, false).await?;
             let sql = "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid=$1 AND
                 (backend_start IS NULL OR EXTRACT(epoch FROM backend_start)::pg_catalog.numeric(30,6)::pg_catalog.text=$2))";
@@ -503,9 +505,7 @@ pub async fn verify_rows(
                 _ => Err(TableError::Catalog),
             }
         };
-        let status = timeout(Duration::from_secs(30), active)
-            .await
-            .unwrap_or(Err(TableError::QueryLimit));
+        let status = bounded(cancel, active).await;
         if probe.finish(status).await.map_err(table_problem)? {
             return Ok(Verification {
                 original_active: true,

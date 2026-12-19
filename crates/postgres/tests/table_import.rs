@@ -610,3 +610,75 @@ async fn cancel_during_the_end_of_copy_reaches_the_server() {
     })
     .await
 }
+
+/// A table held under ACCESS EXCLUSIVE ends the target inspection and the
+/// writer probe of a verification after the 3 s lock wait, with a lock
+/// message, and leaves no import statement waiting on the server.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn a_locked_table_ends_inspection_and_verification_in_seconds() {
+    with_schema(|schema| async move {
+        let mut locker = session().await;
+        let mut watcher = session().await;
+        let mut job = session().await;
+        let mut writer = session().await;
+        let q = format!("{schema}.held");
+        rows(
+            &mut locker,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY)"),
+        )
+        .await;
+        let table = Table::describe(&mut job, &schema, "held").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let data = target
+            .prepare(&decode(ExportFormat::Csv, b"id\n1").unwrap(), &[Some(1)])
+            .unwrap();
+        let original = Original::capture(&mut writer).await.unwrap();
+        rows(&mut locker, "BEGIN").await;
+        rows(
+            &mut locker,
+            &format!("LOCK TABLE {q} IN ACCESS EXCLUSIVE MODE"),
+        )
+        .await;
+        let waiting = format!(
+            "SELECT count(*) FROM pg_catalog.pg_locks WHERE NOT granted \
+             AND relation = '{q}'::regclass"
+        );
+
+        let started = Instant::now();
+        let refused = Target::inspect(&mut job, &table).await;
+        let took = started.elapsed();
+        assert!(
+            matches!(&refused, Err(e) if import::lock_refused(e)),
+            "{refused:?}"
+        );
+        assert!(
+            took >= Duration::from_millis(2_500) && took < Duration::from_secs(8),
+            "the inspection took {took:?}"
+        );
+        assert_eq!(
+            rows(&mut watcher, &waiting).await[0][0],
+            Value::Int64("0".into())
+        );
+
+        let started = Instant::now();
+        let probe = import::verify(&mut job, &target, &data, &original).await;
+        let took = started.elapsed();
+        let problem = probe.expect_err("the locked probe fails");
+        assert_eq!(problem.message, import::LOCKED);
+        assert_eq!(problem.sqlstate.as_deref(), Some("55P03"));
+        assert!(
+            took >= Duration::from_millis(2_500) && took < Duration::from_secs(8),
+            "the probe took {took:?}"
+        );
+        assert_eq!(
+            rows(&mut watcher, &waiting).await[0][0],
+            Value::Int64("0".into())
+        );
+
+        rows(&mut locker, "ROLLBACK").await;
+        // Once the lock is gone, the same session inspects the table again.
+        assert!(Target::inspect(&mut job, &table).await.is_ok());
+    })
+    .await
+}

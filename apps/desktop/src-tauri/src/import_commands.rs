@@ -58,7 +58,9 @@ fn decode_problem(p: DecodeProblem) -> Problem {
 }
 fn target_problem(e: TableError) -> Problem {
     // Native error detail can contain row contents. The SQLSTATE remains actionable.
-    let mut issue = if matches!(e, TableError::Native(_)) {
+    let mut issue = if datastratum_postgres::table::import::lock_refused(&e) {
+        problem(datastratum_postgres::table::import::LOCKED)
+    } else if matches!(e, TableError::Native(_)) {
         problem("PostgreSQL could not inspect the reviewed target.")
     } else {
         problem(&e.to_string())
