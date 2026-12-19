@@ -9,6 +9,11 @@ repository.workspace = true
 publish.workspace = true
 description = "Bounded native MongoDB collection and document reads for DataStratum"
 
+[features]
+# Test builds only: lets tests hold a collection read past its time bound, through a
+# hook the test installs. With nothing installed it does nothing.
+test-hooks = []
+
 [dependencies]
 datastratum-core.workspace = true
 mongodb = "3.10.2"

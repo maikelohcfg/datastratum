@@ -588,17 +588,19 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
     drop(ws);
     assert!(!folder.exists(), "the workspace folder is removed on close");
 
-    // A copy stops while the folder plus the memory limit, which DuckDB may still write
-    // at COMMIT, would pass the budget, and rolls back. DuckDB keeps the discarded blocks
-    // in the file, so the workspace then refuses further copies until it closes.
-    let mut small = Workspace::on_disk(&settings(24 << 20, 16 << 20)).unwrap();
+    // A copy stops while the folder plus what DuckDB holds in memory, which it may still
+    // write at COMMIT, would pass the budget, and rolls back. The copy above keeps
+    // 10 MiB; DuckDB writes full row groups compressed, so it holds little in memory.
+    // DuckDB keeps the discarded blocks in the file, so the workspace then refuses
+    // further copies until it closes.
+    let budget = 8 << 20;
+    let mut small = Workspace::on_disk(&settings(budget, 16 << 20)).unwrap();
     let folder = small.folder().unwrap().to_path_buf();
     assert_eq!(copy(&mut small, &pq, None, "samples").unwrap().rows, 2);
-    assert_eq!(
-        copy(&mut small, &db, table, "numbers").unwrap_err().kind,
-        Kind::Limit
-    );
-    assert_eq!(small.refusal(), Some(crate::analytics::Refusal::Space));
+    let (copied, largest) = largest_while(&folder, || copy(&mut small, &db, table, "numbers"));
+    assert_eq!(copied.unwrap_err().kind, Kind::Limit);
+    assert!(largest <= budget, "the folder reached {largest} bytes");
+    assert_eq!(small.refusal(), Some(crate::analytics::Refusal::Budget));
     let space = small.space().unwrap();
     assert!(space.used <= space.budget, "{space:?}");
     assert_eq!(
@@ -661,7 +663,7 @@ fn wide_rows_stop_within_the_budget() {
         assert_eq!(error.kind, Kind::Limit, "{name}: {error:?}");
         assert_eq!(
             ws.refusal(),
-            Some(crate::analytics::Refusal::Space),
+            Some(crate::analytics::Refusal::Budget),
             "{name}: {error:?}"
         );
         assert!(
@@ -717,7 +719,7 @@ fn a_join_that_spills_keeps_to_the_space_left() {
     copy(&mut tight, &pq, None, "samples").unwrap();
     copy(&mut tight, &db, table, "regions").unwrap();
     let space = tight.space().unwrap();
-    assert!(space.available() < spilled, "{space:?}, spilled {spilled}");
+    assert!(space.left() < spilled, "{space:?}, spilled {spilled}");
     let (joined, largest) = join(&mut tight);
     let error = joined.unwrap_err();
     assert_eq!(error.kind, Kind::Limit, "{error:?}");
@@ -808,4 +810,256 @@ fn on_disk_copies_keep_typed_values_and_a_70_kb_value() {
     let result = ws.join(&spec("big", "n"), &AtomicBool::new(false));
     assert_eq!(result.unwrap_err().kind, Kind::Limit);
     assert_eq!(ws.refusal(), Some(crate::analytics::Refusal::ChartValue));
+}
+
+/// N1: a small copy is not refused for a memory limit it never uses. With less free disk
+/// than the reserve plus the memory limit, the old rule refused every copy; the review
+/// figure and the copy now follow the same rule.
+#[test]
+fn a_small_copy_fits_with_little_free_disk() {
+    let f = Fixture::new();
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "samples");
+    let root = f.root.path().join("analytics");
+    let memory = 512 << 20;
+    // 100 MiB above the reserve: far less than the reserve plus the memory limit.
+    let mut ws = Workspace::on_disk(&disk(&root, 4 << 30, memory)).unwrap();
+    ws.free_disk = Some(crate::analytics::DISK_RESERVE_BYTES + (100 << 20));
+    let space = ws.space().unwrap();
+    assert!(space.available() > 1 << 20, "{space:?}");
+    assert!(space.available() < 100 << 20, "{space:?}");
+    copy(&mut ws, &pq, None, "samples").unwrap();
+    copy(&mut ws, &db, table, "numbers").unwrap();
+    assert_eq!(ws.refusal(), None);
+
+    // Under the reserve, the refusal names free disk and what the copy needed.
+    let mut short = Workspace::on_disk(&disk(&root, 4 << 30, memory)).unwrap();
+    short.free_disk = Some(crate::analytics::DISK_RESERVE_BYTES - 1);
+    assert_eq!(short.space().unwrap().available(), 0);
+    assert_eq!(
+        copy(&mut short, &pq, None, "samples").unwrap_err().kind,
+        Kind::Limit
+    );
+    assert!(
+        matches!(
+            short.refusal(),
+            Some(crate::analytics::Refusal::FreeDisk { needed }) if needed >= crate::analytics::DISK_RESERVE_BYTES
+        ),
+        "{:?}",
+        short.refusal()
+    );
+}
+
+/// N3: a copy that ends just under the budget. Everything stays in memory and the spill
+/// folder until COMMIT, which writes it, and the checkpoint after it writes it again
+/// before the log is truncated. The folder is sampled through COMMIT and CHECKPOINT; its
+/// peak must stay within the most the copy's own checks reserved.
+#[test]
+fn the_end_of_a_copy_stays_within_what_its_checks_reserved() {
+    let f = Fixture::new();
+    // About 100 MiB in 100,000 rows of 1 KiB: under one row group, so nothing reaches
+    // the file before COMMIT.
+    setup(
+        &f,
+        "CREATE TABLE sample.main.tail AS SELECT i::BIGINT AS id,
+            (SELECT string_agg(md5((i * 64 + j)::VARCHAR), '') FROM range(32) s(j)) AS v FROM range(100000) r(i)",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "tail");
+    let root = f.root.path().join("analytics");
+    let mut most = 0;
+    for checkpoint in ["SELECT 1", "CHECKPOINT"] {
+        let mut ws = Workspace::on_disk(&disk(&root, 4 << 30, 64 << 20)).unwrap();
+        let folder = ws.folder().unwrap().to_path_buf();
+        ws.record_reserved = true;
+        ws.checkpoint = checkpoint;
+        let (copied, largest) = largest_while(&folder, || copy(&mut ws, &db, table, "tail"));
+        copied.unwrap();
+        // The checkpoint's own check covers its peak; the copy's checks cover the rest.
+        let reserved = if checkpoint == "CHECKPOINT" {
+            ws.reserved.get().max(ws.checkpoint_reserved.get())
+        } else {
+            ws.reserved.get()
+        };
+        let after = ws.space().unwrap().used;
+        assert!(
+            after <= reserved,
+            "{checkpoint}: {after} after, {reserved} reserved"
+        );
+        eprintln!(
+            "N3 {checkpoint}: peak {largest}, copy reserved {}, checkpoint reserved {}, after {:?}",
+            ws.reserved.get(),
+            ws.checkpoint_reserved.get(),
+            ws.space()
+        );
+        assert!(
+            largest <= reserved,
+            "{checkpoint}: the folder reached {largest} bytes, past the {reserved} the checks reserved"
+        );
+        most = most.max(ws.reserved.get());
+    }
+
+    // Just under the budget: the copy's checks pass, and the checkpoint, which needs
+    // the log's size again, does not fit, so the copy stays in the log. The folder stays
+    // within the budget through COMMIT, and the copy can be read.
+    let budget = most + (8 << 20);
+    let mut ws = Workspace::on_disk(&disk(&root, budget, 64 << 20)).unwrap();
+    let folder = ws.folder().unwrap().to_path_buf();
+    ws.record_reserved = true;
+    let (copied, largest) = largest_while(&folder, || copy(&mut ws, &db, table, "tail"));
+    let copied = copied.unwrap();
+    eprintln!(
+        "N3 budget {budget}: peak {largest}, checkpoint needed {}, after {:?}",
+        ws.checkpoint_reserved.get(),
+        ws.space()
+    );
+    assert!(ws.checkpoint_reserved.get() > budget);
+    assert!(
+        largest <= budget,
+        "the folder reached {largest} of {budget} bytes"
+    );
+    assert!(ws.space().unwrap().used <= budget);
+    assert_eq!(copied.rows, 100_000);
+    let (rows, _) = ws
+        .engine
+        .strings("SELECT count(*)::VARCHAR FROM \"tail\"", 1, 1, 32)
+        .unwrap();
+    assert_eq!(rows[0][0].as_deref(), Some("100000"));
+    eprintln!(
+        "N3 kept in the log: duckdb_memory {} bytes, memory limit {}",
+        ws.buffered().unwrap(),
+        64 << 20
+    );
+    // Closing does not write the kept copy into the file: the folder stays within the
+    // budget until it is removed.
+    let (_, closing) = largest_while(&folder, || drop(ws));
+    eprintln!("N3 close: peak {closing} of {budget} bytes");
+    assert!(
+        closing <= budget,
+        "closing reached {closing} of {budget} bytes"
+    );
+}
+
+/// N5: a COMMIT that fails and ends the transaction itself reports its own error, not
+/// the ROLLBACK's "no transaction is active".
+#[test]
+fn a_failed_commit_reports_its_own_error() {
+    let f = Fixture::new();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let mut ws =
+        Workspace::on_disk(&disk(&f.root.path().join("analytics"), 4 << 30, 64 << 20)).unwrap();
+    // DuckDB ends the transaction, then the statement fails, as on a full disk.
+    ws.commit = "ROLLBACK; SELECT error('the commit failed')";
+    let error = copy(&mut ws, &pq, None, "samples").unwrap_err();
+    assert_eq!(
+        error.native_type.as_deref(),
+        Some("DUCKDB_ERROR_INVALID_INPUT"),
+        "{error:?}"
+    );
+    // Nothing was kept: the same source copies again under the same name.
+    ws.commit = "COMMIT";
+    copy(&mut ws, &pq, None, "samples").unwrap();
+}
+
+/// N2: where the file system does not support locks, a source still gets its spill
+/// folder. It has no owner lock and is named by this process, so startup cleanup keeps
+/// it while this process runs.
+#[test]
+fn a_folder_without_lock_support_is_kept_by_its_process_id() {
+    let root = tempfile::tempdir().unwrap();
+    let folder =
+        crate::resources::Folder::create_with(root.path(), crate::resources::PREFIX, |_| {
+            Err(std::fs::TryLockError::Error(std::io::Error::from(
+                std::io::ErrorKind::Unsupported,
+            )))
+        })
+        .unwrap();
+    let path = folder.path().to_path_buf();
+    assert!(path.is_dir());
+    assert!(!path.join("owner.lock").exists());
+    assert!(!path.join("owner.claiming").exists());
+    assert!(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(&format!(
+                "{}{}-",
+                crate::resources::PREFIX,
+                std::process::id()
+            ))
+    );
+    assert_eq!(crate::resources::remove_leftover_spill(root.path()), 0);
+    assert!(path.is_dir());
+    drop(folder);
+    assert!(!path.exists());
+
+    // A lock refused once, as by a briefly unreachable lock daemon, is tried again.
+    let refused = std::cell::Cell::new(false);
+    let folder =
+        crate::resources::Folder::create_with(root.path(), crate::resources::PREFIX, |file| {
+            if refused.replace(true) {
+                file.try_lock()
+            } else {
+                Err(std::fs::TryLockError::Error(std::io::Error::other(
+                    "no locks available",
+                )))
+            }
+        })
+        .unwrap();
+    assert!(folder.path().join("owner.lock").is_file());
+}
+
+/// A copy left in the log holds memory that the next copy's checks count, so the review
+/// counts it too: review and copy agree. Once the checkpoint fits, it runs before the
+/// next copy and corrects the stored size of the copy it writes into the file.
+#[test]
+fn review_and_copy_agree_after_a_copy_left_in_the_log() {
+    let f = Fixture::new();
+    setup(
+        &f,
+        "CREATE TABLE sample.main.tail AS SELECT i::BIGINT AS id,
+            (SELECT string_agg(md5((i * 64 + j)::VARCHAR), '') FROM range(32) s(j)) AS v FROM range(100000) r(i)",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "tail");
+    let reserve = crate::analytics::DISK_RESERVE_BYTES;
+    let mut ws =
+        Workspace::on_disk(&disk(&f.root.path().join("analytics"), 4 << 30, 512 << 20)).unwrap();
+    // The first copy stays in the log, as when its checkpoint does not fit.
+    ws.checkpoint = "SELECT 1";
+    let first = copy(&mut ws, &db, table, "tail").unwrap();
+    let logged = first.stored_bytes.unwrap();
+    let space = ws.space().unwrap();
+    eprintln!("B2 kept in the log: {logged} bytes, {space:?}");
+    assert!(space.held > 50 << 20, "{space:?}");
+
+    // Little free disk: the review shows no room for even a tiny copy, and the copy is
+    // refused. Before the fix the review showed about 53 MiB.
+    ws.checkpoint = "CHECKPOINT";
+    ws.free_disk = Some(reserve + (60 << 20));
+    let space = ws.space().unwrap();
+    let fits = space.available() > 0;
+    let copied = copy(&mut ws, &pq, None, "samples");
+    eprintln!(
+        "B2 tight: available {}, copied {:?}",
+        space.available(),
+        copied.as_ref().map(|d| d.rows)
+    );
+    assert_eq!(fits, copied.is_ok(), "{space:?} {:?}", copied.err());
+    assert!(!fits);
+
+    // Room again: the deferred checkpoint runs before the copy, which then goes through,
+    // and the first copy's stored size becomes its size in the file.
+    ws.free_disk = Some(reserve + (2 << 30));
+    let space = ws.space().unwrap();
+    assert!(space.available() > 1 << 20, "{space:?}");
+    copy(&mut ws, &pq, None, "samples").unwrap();
+    let stored = ws.datasets()[0].stored_bytes.unwrap();
+    eprintln!("B2 after the deferred checkpoint: first copy {stored} bytes (was {logged})");
+    assert!(stored < logged, "{stored} of {logged}");
+    // DuckDB keeps the written blocks cached, and the checks count them: cautious, and
+    // the review counts the same figure.
+    eprintln!("B2 held after the checkpoint: {}", ws.space().unwrap().held);
 }

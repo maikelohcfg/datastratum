@@ -242,7 +242,8 @@ def main():
                   f"2 preserved partial-page boundaries, native permission code 13, {receipts} redacted receipts.",
                   flush=True)
             if args.desktop_ipc:
-                groups = {"mongo_ipc_tests": ("live_cursor_ownership", "live_saved_profile_revision"),
+                groups = {"mongo_ipc_tests": ("live_cursor_ownership", "live_saved_profile_revision",
+                                              "live_collection_open_runs_until_cancelled_and_keeps_its_bound"),
                           "mongo_profile_race_tests": ("live_changed_during_denied_read",
                                                        "live_revision_changed_while_aggregation_waited_for_admission"),
                           "mongo_aggregation_ipc_tests": ("live_aggregation_ownership_and_audit",)}

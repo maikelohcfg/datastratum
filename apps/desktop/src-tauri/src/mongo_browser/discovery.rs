@@ -170,8 +170,16 @@ impl MongoBrowser {
                 crate::database_discovery::NAME_PAGE_SIZE as u16,
             )
             .map_err(|e| e.message)?;
-            slot.begin(&connection, session_id, generation, request)
-                .await
+            // A catalog page is a browse read with its own time limits.
+            slot.begin(
+                &connection,
+                session_id,
+                generation,
+                request,
+                "",
+                datastratum_mongodb::keyset::Stop::Bounded,
+            )
+            .await
         };
         drop(slot);
         self.validate(&connection).await.map_err(|e| e.message)?;

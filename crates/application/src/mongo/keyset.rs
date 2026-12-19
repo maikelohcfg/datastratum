@@ -1,11 +1,12 @@
 //! Table Data reads of one collection by key in both directions. Unlike a browse
 //! session, no cursor stays open between pages: every page is its own bounded read,
-//! journalled as a document browse, with no time limit and a server-side cancel.
+//! journalled as a document browse. A read a person can cancel has no time limit and a
+//! server-side cancel; a read nobody can cancel keeps the server and client time limits.
 use super::Error;
 use crate::{Activity, ObservedTerminal};
 use datastratum_activity::{Action, Actor, SessionLease};
 use datastratum_core::{MongoEqualityFilter, MongoGridQuery, OperationContext, OperationState};
-use datastratum_mongodb::keyset::{Grid, Page, Window};
+use datastratum_mongodb::keyset::{Grid, Page, Stop, Window};
 use mongodb::Database;
 use std::sync::{
     Arc,
@@ -99,27 +100,22 @@ impl GridReader {
         window: &Window,
         limit: u16,
         comment: &str,
-        cancelled: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<Page, Error> {
         self.journal(
             actor,
-            cancelled,
+            stop.flag(),
             self.grid
-                .read(&self.database, window, limit, comment, cancelled),
+                .read_until(&self.database, window, limit, comment, stop),
         )
         .await
     }
 
-    pub async fn count(
-        &self,
-        actor: Actor,
-        comment: &str,
-        cancelled: &AtomicBool,
-    ) -> Result<u64, Error> {
+    pub async fn count(&self, actor: Actor, comment: &str, stop: Stop<'_>) -> Result<u64, Error> {
         self.journal(
             actor,
-            cancelled,
-            self.grid.count(&self.database, comment, cancelled),
+            stop.flag(),
+            self.grid.count_until(&self.database, comment, stop),
         )
         .await
     }
