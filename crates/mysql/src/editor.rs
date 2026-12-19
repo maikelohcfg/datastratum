@@ -90,9 +90,13 @@ impl fmt::Display for EditorError {
             EditorFailure::Interrupted if self.code.is_none() => {
                 "The cancellation stopped the statement before dispatch."
             }
-            EditorFailure::Interrupted => "The server interrupted the statement.",
+            // A CALL's inner statements commit one by one, so only the one that
+            // was running is undone.
+            EditorFailure::Interrupted => {
+                "The server interrupted the statement. If it called a stored procedure, the procedure's statements that had already finished keep their changes."
+            }
             EditorFailure::TimeLimit => {
-                "The statement reached its time limit and was stopped on the server."
+                "The statement reached its time limit and was stopped on the server. If it called a stored procedure, the procedure's statements that had already finished keep their changes."
             }
             EditorFailure::Unknown => {
                 "The terminal reply was lost. The statement outcome is unknown."
@@ -190,6 +194,10 @@ struct Active {
     kill_unconfirmed: bool,
 }
 
+/// A process-list row: ID, whether `INFO` starts with the marker, `COMMAND`,
+/// and the holder of the editor session's lock.
+type Seen = (u32, Option<i64>, Option<String>, Option<u64>);
+
 #[derive(Clone)]
 pub struct EditorCancel {
     opts: Opts,
@@ -197,6 +205,11 @@ pub struct EditorCancel {
     _forward: Option<std::sync::Arc<datastratum_ssh::Forward>>,
     report: Report,
     thread: u32,
+    /// A named lock the editor session holds for its whole life, taken when
+    /// the server reported that session's own connection ID as `thread`. The
+    /// lock's holder proves, on whatever server the control connection
+    /// reaches, which thread is the editor session.
+    identity: Option<Arc<str>>,
     slot: Arc<std::sync::Mutex<Option<Active>>>,
     control_gate: Arc<Mutex<()>>,
 }
@@ -208,6 +221,7 @@ impl EditorCancel {
             _forward: client.forward.clone(),
             report: client.report.clone(),
             thread: client.conn.id(),
+            identity: None,
             slot: Default::default(),
             control_gate: Default::default(),
         }
@@ -369,13 +383,41 @@ impl EditorCancel {
                     return Ok(false);
                 }
             }
-            let found:Option<u32>=control.exec_first(
-                "SELECT ID FROM information_schema.PROCESSLIST WHERE ID=? AND LEFT(CAST(INFO AS BINARY),?)=CAST(? AS BINARY)",
-                (self.thread,expected.len() as u32,expected.as_bytes()),
-            ).await.map_err(|e|EditorError::driver(e,EditorFailure::Control))?;
-            if found == Some(self.thread) {
-                // The server-reported thread ID and private per-execution marker
-                // must both match on this physical backend, including behind a router.
+            let target = match self.identity.as_deref() {
+                None => {
+                    let found:Option<u32>=control.exec_first(
+                        "SELECT ID FROM information_schema.PROCESSLIST WHERE ID=? AND LEFT(CAST(INFO AS BINARY),?)=CAST(? AS BINARY)",
+                        (self.thread,expected.len() as u32,expected.as_bytes()),
+                    ).await.map_err(|e|EditorError::driver(e,EditorFailure::Control))?;
+                    // The server-reported thread ID and private per-execution marker
+                    // must both match on this physical backend, including behind a router.
+                    found == Some(self.thread)
+                }
+                Some(lock) => {
+                    let found:Option<Seen>=control.exec_first(
+                        "SELECT ID, LEFT(CAST(INFO AS BINARY),?)=CAST(? AS BINARY), COMMAND, IS_USED_LOCK(?) FROM information_schema.PROCESSLIST WHERE ID=?",
+                        (expected.len() as u32,expected.as_bytes(),lock,self.thread),
+                    ).await.map_err(|e|EditorError::driver(e,EditorFailure::Control))?;
+                    found.filter(|(id, ..)| *id == self.thread).is_some_and(
+                        |(_, marked, command, holder)| {
+                            // The marker matches, as above.
+                            marked == Some(1)
+                            // Inside a stored procedure, function or trigger the
+                            // process list shows the routine's current statement,
+                            // not the marked one. The thread is then known by the
+                            // editor session's lock: on this server its holder is
+                            // that session, which runs only this dispatched
+                            // statement until the control gate is released. The
+                            // display-cap stop keeps to the marker.
+                            || (!stop
+                                && holder == Some(u64::from(self.thread))
+                                && matches!(command.as_deref(), Some("Query" | "Execute"))
+                                && self.slot().as_ref().is_some_and(|a| a.dispatched))
+                        },
+                    )
+                }
+            };
+            if target {
                 if let Some(active) = self.slot().as_mut() {
                     active.kill_unconfirmed = true;
                 }
@@ -403,6 +445,25 @@ pub struct MysqlEditor {
     /// statement runs; Cancel stays available.
     time_limit: Option<Duration>,
 }
+/// Take a named lock that only this session holds and check that the server
+/// reports the session's own connection ID as its holder. Without it, the
+/// editor stops only statements it can see by their marker.
+async fn identity_lock(conn: &mut Conn) -> Option<Arc<str>> {
+    let name = format!("datastratum_editor_{}", Uuid::new_v4().simple());
+    // The name is ASCII letters, digits and underscores only.
+    let taken: Option<(Option<i64>, Option<u64>, u64)> = timeout(
+        IO_TIMEOUT,
+        conn.query_first(format!(
+            "SELECT GET_LOCK('{name}', 0), IS_USED_LOCK('{name}'), CONNECTION_ID()"
+        )),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let id = u64::from(conn.id());
+    (taken? == (Some(1), Some(id), id)).then(|| name.into())
+}
+
 impl MysqlConnection {
     pub async fn into_editor(mut self) -> Result<MysqlEditor, EditorError> {
         let database = self
@@ -410,6 +471,8 @@ impl MysqlConnection {
             .database
             .as_deref()
             .ok_or_else(|| EditorError::new(EditorFailure::StateUnavailable))?;
+        // Before the state check, which fails if this left the session unusable.
+        let identity = identity_lock(&mut self.conn).await;
         let state = timeout(IO_TIMEOUT, session_state(&mut self.conn, database))
             .await
             .map_err(|_| EditorError::new(EditorFailure::StateUnavailable))
@@ -423,7 +486,8 @@ impl MysqlConnection {
                     .unwrap_or_else(|| EditorError::new(EditorFailure::StateUnavailable)));
             }
         };
-        let cancel = EditorCancel::for_connection(&self);
+        let mut cancel = EditorCancel::for_connection(&self);
+        cancel.identity = identity;
         Ok(MysqlEditor {
             client: self,
             state,
