@@ -416,6 +416,30 @@ impl Shape {
         Ok(self)
     }
 
+    /// Take the transaction-duration metadata lock on the object. The statement
+    /// can wait behind pending DDL, so a cancellable read passes its marker:
+    /// `KILL QUERY` then reaches the wait. A later lock in the same transaction
+    /// does not wait again.
+    pub(crate) async fn lock(
+        conn: &mut Conn,
+        db: &str,
+        object: &CatalogObject,
+        marker: &str,
+    ) -> Res<()> {
+        if !valid(db)
+            || !valid(&object.name)
+            || !matches!(object.object_type.as_str(), "BASE TABLE" | "VIEW")
+        {
+            return Err(TableFailure::Invalid.into());
+        }
+        let path = format!("{}.{}", quoted(db), quoted(&object.name));
+        conn.query_drop(format!(
+            "{marker}SELECT /* datastratum_table_lock */ 1 FROM {path} LIMIT 0"
+        ))
+        .await?;
+        Ok(())
+    }
+
     async fn load_bounded(
         conn: &mut Conn,
         db: &str,
@@ -430,13 +454,10 @@ impl Shape {
         {
             return Err(TableFailure::Invalid.into());
         }
-        let path = format!("{}.{}", quoted(db), quoted(&object.name));
         // Resolve the actual object and take a transaction-duration metadata lock before
         // reading its column definitions. DDL cannot change it between this and the DML.
-        conn.query_drop(format!(
-            "SELECT /* datastratum_table_lock */ 1 FROM {path} LIMIT 0"
-        ))
-        .await?;
+        Self::lock(conn, db, object, "").await?;
+        let path = format!("{}.{}", quoted(db), quoted(&object.name));
         let name = object.name.as_str();
         let meta: Vec<Row> = conn
             .exec(FIELDS, (db, name, db, name, capacity + 1))

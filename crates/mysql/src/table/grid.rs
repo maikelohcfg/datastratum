@@ -502,6 +502,10 @@ pub(super) async fn page(
     if remaining_rows == 0 {
         return Err(TableFailure::Invalid.into());
     }
+    // A keyless page toward an offset boundary may not hold more rows than
+    // one wire page carries, so the rows it keeps end at the boundary.
+    let wire_rows = (WIRE_PAGE_BYTES / wire_row_bytes).saturating_sub(1).max(1);
+    let toward = |rows: usize| remaining_rows.min(rows).min(wire_rows);
     // Plan the read: its direction, its boundary and how many rows it may return.
     let (backward, mut position, mut offset, mut inclusive, take) = match read {
         TableGridRead::First => (false, None, 0, false, remaining_rows),
@@ -513,7 +517,7 @@ pub(super) async fn page(
             }
             Position::Offset(skip) if !keyed => (false, None, skip, false, remaining_rows),
             Position::EndOffset(end) if !keyed && end > 0 => {
-                let take = remaining_rows.min(end);
+                let take = toward(end);
                 (true, None, end - take, false, take)
             }
             _ => return Err(TableFailure::Changed.into()),
@@ -523,7 +527,7 @@ pub(super) async fn page(
                 (true, Some(Position::Key(values)), 0, false, remaining_rows)
             }
             Position::Offset(skip) if !keyed && skip > 0 => {
-                let take = remaining_rows.min(skip);
+                let take = toward(skip);
                 (false, None, skip - take, false, take)
             }
             Position::EndOffset(end) if !keyed => (true, None, end, false, remaining_rows),
@@ -553,6 +557,13 @@ pub(super) async fn page(
             (false, Some(Position::Key(target)), 0, true, remaining_rows)
         }
     };
+    // A keyless read toward the current page's offset boundary.
+    let boundary_last = !keyed
+        && matches!(
+            (&read, backward),
+            (TableGridRead::Before(_), false) | (TableGridRead::After(_), true)
+        );
+    let mut evicted = 0;
     let order = if backward {
         inverted(&forward)
     } else {
@@ -689,9 +700,29 @@ pub(super) async fn page(
             wire_left = wire_left
                 .checked_sub(wire_size(&row)?)
                 .ok_or(TableFailure::Limit)?;
-            if !more
-                && (page.rows.len() == limit || !page.push(row, shape, Some(&cursor_columns))?)
-            {
+            if more {
+                continue;
+            }
+            if boundary_last {
+                // The rows next to the boundary arrive last. When the page
+                // budget fills, drop the earliest rows instead of the latest.
+                if received > limit {
+                    more = true;
+                    continue;
+                }
+                let mut row = row;
+                loop {
+                    let copy = row.clone();
+                    if page.push(row, shape, Some(&cursor_columns))? {
+                        break;
+                    }
+                    if !page.evict_first() {
+                        return Err(TableFailure::Limit.into());
+                    }
+                    evicted += 1;
+                    row = copy;
+                }
+            } else if page.rows.len() == limit || !page.push(row, shape, Some(&cursor_columns))? {
                 more = true;
             }
         }
@@ -704,6 +735,8 @@ pub(super) async fn page(
         offset = 0;
         inclusive = false;
     };
+    // Dropped earliest rows move the page's start toward the boundary.
+    offset += evicted;
     let mut rows = page.rows;
     if backward {
         rows.reverse();
@@ -834,6 +867,8 @@ fn wire_size(row: &Row) -> Res<usize> {
 
 struct RowBuffer {
     rows: Vec<Vec<Option<Value>>>,
+    /// Each kept row's JSON and memory bytes, so the first row can be dropped.
+    sizes: Vec<(usize, usize)>,
     json_bytes: usize,
     memory_bytes: usize,
     json_limit: usize,
@@ -845,6 +880,7 @@ impl RowBuffer {
     fn new(limit: usize, json_limit: usize, memory_limit: usize) -> Self {
         Self {
             rows: Vec::with_capacity(limit),
+            sizes: Vec::with_capacity(limit),
             json_bytes: 2,
             memory_bytes: limit * size_of::<Vec<Option<Value>>>(),
             json_limit,
@@ -900,7 +936,20 @@ impl RowBuffer {
         self.json_bytes += size;
         self.memory_bytes += memory;
         self.rows.push(values);
+        self.sizes.push((size, memory));
         Ok(true)
+    }
+
+    /// Drop the earliest kept row and release its budget.
+    fn evict_first(&mut self) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        self.rows.remove(0);
+        let (size, memory) = self.sizes.remove(0);
+        self.json_bytes -= size;
+        self.memory_bytes -= memory;
+        true
     }
 }
 

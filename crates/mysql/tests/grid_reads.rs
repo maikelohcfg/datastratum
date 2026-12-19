@@ -425,3 +425,181 @@ async fn cancels_a_slow_read_on_the_server() {
     assert!(estimate.is_some_and(|rows| rows > 0), "{estimate:?}");
     assert_eq!(client.table_grid_estimate(&view).await.unwrap(), None);
 }
+
+/// The `n` column of each row.
+fn numbers(rows: &Rows) -> Vec<i64> {
+    rows.iter()
+        .map(|row| match &row[0] {
+            Some(Value::Int64(n)) => n.parse().unwrap(),
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture"]
+async fn keyless_pages_cut_by_bytes_keep_the_rows_next_to_the_boundary() {
+    let fixture = Fixture::from_env();
+    let _serial = SERIAL.lock().await;
+    setup(&fixture).await;
+    // Sixteen TEXT cells of 12–16 KB a row: one wire page carries 62 rows and
+    // the 8 MiB page about 37, so a page of 100 is cut short both ways.
+    let columns = (1..=16).map(|c| format!("c{c} TEXT")).collect::<Vec<_>>();
+    let values = (1..=16).map(|_| "REPEAT('x', w)").collect::<Vec<_>>();
+    fixture
+        .admin(&[
+            "DROP TABLE IF EXISTS grid_wide".into(),
+            format!(
+                "CREATE TABLE grid_wide (n INT NOT NULL, {}) ENGINE=InnoDB",
+                columns.join(", ")
+            ),
+            format!(
+                "INSERT INTO grid_wide SELECT n, {} FROM (SELECT id AS n, 12000 + (id * 7 % 5) * 1000 AS w FROM grid_num WHERE id <= 200) s",
+                values.join(", ")
+            ),
+        ])
+        .await;
+    let mut client = fixture.client().await;
+    let wide = table("grid_wide");
+    let q = query(100, &[], vec![]);
+    let all: Vec<i64> = (1..=200).collect();
+    assert_eq!(numbers(&forward(&mut client, &wide, &q).await), all);
+    // Previous after walking forward: every page ends right before the page
+    // it came from.
+    let mut page = read(&mut client, &wide, &q, TableGridRead::First).await;
+    while let Some(next) = page.grid_next.clone() {
+        page = read(&mut client, &wide, &q, TableGridRead::After(&next)).await;
+    }
+    let mut pages = vec![numbers(&page.rows)];
+    while let Some(previous) = page.grid_previous.clone() {
+        let before = read(&mut client, &wide, &q, TableGridRead::Before(&previous)).await;
+        assert!(before.rows.len() < 100, "a byte-limited page");
+        let first = pages.last().unwrap()[0];
+        assert_eq!(
+            numbers(&before.rows).last().copied(),
+            Some(first - 1),
+            "the page ends next to the boundary"
+        );
+        pages.push(numbers(&before.rows));
+        page = before;
+    }
+    assert_eq!(pages.into_iter().rev().flatten().collect::<Vec<_>>(), all);
+    // Next after walking back from Last: every page starts right after the
+    // page it came from.
+    let mut page = read(&mut client, &wide, &q, TableGridRead::Last).await;
+    while let Some(previous) = page.grid_previous.clone() {
+        page = read(&mut client, &wide, &q, TableGridRead::Before(&previous)).await;
+    }
+    let mut rows = numbers(&page.rows);
+    while let Some(next) = page.grid_next.clone() {
+        let after = read(&mut client, &wide, &q, TableGridRead::After(&next)).await;
+        assert_eq!(
+            numbers(&after.rows).first().copied(),
+            rows.last().map(|n| n + 1),
+            "the page starts next to the boundary"
+        );
+        rows.extend(numbers(&after.rows));
+        page = after;
+    }
+    assert_eq!(rows, all);
+    fixture.admin(&["DROP TABLE grid_wide".into()]).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the manage.py MySQL or MariaDB fixture"]
+async fn cancels_a_read_and_a_count_waiting_for_a_metadata_lock() {
+    let fixture = Fixture::from_env();
+    let _serial = SERIAL.lock().await;
+    setup(&fixture).await;
+    let admin = || {
+        mysql_async::Conn::new(
+            mysql_async::OptsBuilder::default()
+                .ip_or_hostname("127.0.0.1")
+                .tcp_port(fixture.port)
+                .user(Some("root"))
+                .pass(Some(fixture.secret.clone()))
+                .db_name(Some("datastratum_fixture")),
+        )
+    };
+    // An open transaction holds a shared metadata lock, and a pending ALTER
+    // queues for the exclusive one. Every new statement on the table then
+    // waits behind the ALTER.
+    let mut holder = admin().await.unwrap();
+    holder.query_drop("BEGIN").await.unwrap();
+    holder
+        .query_drop("SELECT * FROM grid_num LIMIT 1")
+        .await
+        .unwrap();
+    let mut alter = admin().await.unwrap();
+    let pending = tokio::spawn(async move {
+        let result = alter
+            .query_drop("ALTER TABLE grid_num ADD COLUMN waiting INT")
+            .await;
+        let _ = alter.disconnect().await;
+        result
+    });
+    sleep(Duration::from_millis(500)).await;
+    let mut client = fixture.client().await;
+    let cancel = client.table_cancel_handle();
+    let object = table("grid_num");
+    let q = query(10, &[], vec![]);
+    // A page read waits for the lock; Cancel reaches it on the server.
+    let operation = uuid::Uuid::new_v4();
+    cancel.arm(operation).unwrap();
+    let started = Instant::now();
+    let (result, requested) = tokio::join!(
+        client.table_grid_read(
+            &object,
+            &q,
+            TableGridRead::First,
+            None,
+            10,
+            Some((&cancel, operation)),
+        ),
+        async {
+            sleep(Duration::from_millis(1000)).await;
+            // The read waits at its marked metadata-lock statement.
+            let mut probe = admin().await.unwrap();
+            let waiting: Option<u64> = probe
+                .query_first(
+                    "SELECT COUNT(*) FROM information_schema.PROCESSLIST
+                     WHERE STATE = 'Waiting for table metadata lock'
+                       AND INFO LIKE '/*ds_editor_%datastratum_table_lock%'",
+                )
+                .await
+                .unwrap();
+            probe.disconnect().await.unwrap();
+            assert_eq!(waiting, Some(1), "the read waits for the lock");
+            cancel.request(operation).await
+        }
+    );
+    assert!(requested.unwrap(), "the cancel reached the waiting read");
+    let Err(error) = result else {
+        panic!("the read finished before it was cancelled");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // So does a count.
+    let operation = uuid::Uuid::new_v4();
+    cancel.arm(operation).unwrap();
+    let started = Instant::now();
+    let (result, requested) = tokio::join!(
+        client.table_grid_count(&object, &q, None, Some((&cancel, operation))),
+        async {
+            sleep(Duration::from_millis(1000)).await;
+            cancel.request(operation).await
+        }
+    );
+    assert!(requested.unwrap(), "the cancel reached the waiting count");
+    let Err(error) = result else {
+        panic!("the count finished before it was cancelled");
+    };
+    assert_eq!(error.kind, TableFailure::Cancelled, "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // Once the transaction ends, the ALTER runs and the session reads again.
+    holder.query_drop("ROLLBACK").await.unwrap();
+    pending.await.unwrap().unwrap();
+    holder.disconnect().await.unwrap();
+    let page = read(&mut client, &object, &q, TableGridRead::First).await;
+    assert_eq!(page.rows.len(), 10);
+}

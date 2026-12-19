@@ -418,12 +418,17 @@ impl MysqlConnection {
         self.table_begin(false).await?;
         let mut prepared = None;
         let work = async {
+            // Dispatch before the metadata lock, whose wait behind pending DDL
+            // only a marked statement lets Cancel reach.
+            if let (Some((cancel, operation)), Some(marker)) = (cancellation, &marker) {
+                cancel.dispatch(operation)?;
+                Shape::lock(&mut self.conn, &db, object, marker).await?;
+            }
             let (shape, _) =
                 Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
             let (sql, parameters) = grid::count_statement(&shape, query)?;
-            if let (Some((cancel, operation)), Some(marker)) = (cancellation, &marker) {
+            if let Some(marker) = &marker {
                 prepared = Some(self.conn.prep(format!("{marker}{sql}")).await?);
-                cancel.dispatch(operation)?;
             }
             let value = if let Some(statement) = prepared.as_ref() {
                 self.conn.exec_first(statement, parameters).await?
@@ -483,20 +488,40 @@ impl MysqlConnection {
                     .query_drop("SET SESSION information_schema_stats_expiry = 0")
                     .await;
             }
+            // The server stops a slow statistics read itself, well within the
+            // client bound, so the session stays usable without an estimate.
+            let limit = if mysql {
+                "SELECT /*+ MAX_EXECUTION_TIME(3000) */"
+            } else {
+                "SET STATEMENT max_statement_time=3 FOR SELECT"
+            };
             let rows: Option<Option<u64>> = conn
                 .exec_first(
-                    "SELECT TABLE_ROWS FROM information_schema.TABLES
+                    format!(
+                        "{limit} TABLE_ROWS FROM information_schema.TABLES
                      WHERE TABLE_SCHEMA=? AND BINARY TABLE_SCHEMA=BINARY ?
                        AND TABLE_NAME=? AND BINARY TABLE_NAME=BINARY ?
-                       AND TABLE_TYPE='BASE TABLE' LIMIT 1",
+                       AND TABLE_TYPE='BASE TABLE' LIMIT 1"
+                    ),
                     (&db, &db, &object.name, &object.name),
                 )
                 .await?;
             Ok(rows.flatten())
         })
-        .await?;
-        self.usable = true;
-        Ok(estimate)
+        .await;
+        match estimate {
+            Ok(rows) => {
+                self.usable = true;
+                Ok(rows)
+            }
+            // The server answered with an error, so the protocol is in step:
+            // keep the session and show no estimate.
+            Err(error) if error.kind != TableFailure::Connection => {
+                self.usable = true;
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn table_grid_window(
@@ -549,11 +574,14 @@ impl MysqlConnection {
         self.table_begin_with_snapshot(false, object.engine.as_deref() == Some("InnoDB"))
             .await?;
         let work = async {
-            let (shape, column_options) =
-                Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
+            // Dispatch before the metadata lock, whose wait behind pending DDL
+            // only a marked statement lets Cancel reach.
             if let Some((cancel, operation)) = cancellation {
                 cancel.dispatch(operation)?;
+                Shape::lock(&mut self.conn, &db, object, &marker).await?;
             }
+            let (shape, column_options) =
+                Shape::load_grid(&mut self.conn, &db, object, self.report.family, columns).await?;
             let page = grid::page(
                 &mut self.conn,
                 &source,
@@ -733,7 +761,8 @@ impl MysqlConnection {
 
 /// Cancels one Table Data read or count. The server stops the statement
 /// through `KILL QUERY` on a separate verified connection. When the server
-/// cannot be reached to cancel, the read is abandoned and its session ends.
+/// cannot be reached to cancel, the read is abandoned and its session is
+/// closed; the statement can keep running on the server until it finishes.
 #[derive(Clone)]
 pub struct TableCancel {
     server: EditorCancel,
