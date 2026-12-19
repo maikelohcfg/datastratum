@@ -35,6 +35,15 @@ fn fixture() -> Connect {
         ca_pem: Some(file_from_env("DS_SQLSERVER_FIXTURE_CA_FILE", 256 * 1024)),
     }
 }
+/// The runner's disposable login that owns the fixture database, and so is its `dbo`:
+/// only for cases whose setup creates schemas, functions, security policies or users,
+/// which the limited login cannot. Their checks of limited rights use users they create.
+fn owner_fixture() -> Connect {
+    let mut input = fixture();
+    input.user = env::var("DS_SQLSERVER_FIXTURE_OWNER_USER")
+        .expect("DS_SQLSERVER_FIXTURE_OWNER_USER names the runner's owner login");
+    input
+}
 fn read_fixture() -> Option<Connect> {
     let user = env::var("DS_SQLSERVER_FIXTURE_READONLY_USER").ok()?;
     let mut input = fixture();

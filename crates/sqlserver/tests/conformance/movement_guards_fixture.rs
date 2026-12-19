@@ -1,7 +1,10 @@
-//! Transfer guards for foreign keys, triggers and row-level security. These
-//! were written without a SQL Server on hand: run them on the project-owned
-//! fixture before relying on the visibility rules they encode.
-use super::{fixture, run};
+//! Transfer guards for foreign keys, triggers and row-level security. The setup
+//! runs as the fixture database's owner (`dbo`), because it creates a schema, a
+//! function, a security policy and users; the limited checks run as users it
+//! creates. On the x64 SQL Server 2022 image under emulation, the setup and the
+//! owner's checks run, and the limited checks do not yet: the driver retires a
+//! connection whose identity changes, so `EXECUTE AS USER` ends the session.
+use super::{owner_fixture, run};
 use datastratum_sqlserver::{Session, grid::GridTable};
 
 async fn table(session: &mut Session, schema: &str, name: &str) -> GridTable {
@@ -15,19 +18,21 @@ async fn table(session: &mut Session, schema: &str, name: &str) -> GridTable {
 }
 
 #[tokio::test]
-#[ignore = "requires the project-owned TLS SQL Server fixture; not yet run on a real server"]
+#[ignore = "requires the project-owned TLS SQL Server fixture; does not pass yet: EXECUTE AS retires the session"]
 async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() {
-    let mut owner = Session::connect(fixture()).await.unwrap();
+    let mut owner = Session::connect(owner_fixture()).await.unwrap();
     let schema = format!("movement_guard_{}", owner.identity().spid);
     let user = format!("{schema}_limited");
     for statement in [
         format!("CREATE SCHEMA {schema}"),
         format!(
-            "CREATE TABLE {schema}.parent (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL UNIQUE, region INT NOT NULL, part INT NOT NULL, note NVARCHAR(20), CONSTRAINT pair UNIQUE (region, part))"
+            "CREATE TABLE {schema}.parent (id BIGINT PRIMARY KEY, code NVARCHAR(20) NOT NULL UNIQUE, region INT NOT NULL, part INT NOT NULL, note NVARCHAR(20), CONSTRAINT pair UNIQUE (part, region))"
         ),
         format!(
             "CREATE TABLE {schema}.follows (id BIGINT PRIMARY KEY, code NVARCHAR(20) CONSTRAINT follows_code REFERENCES {schema}.parent(code) ON UPDATE CASCADE)"
         ),
+        // SQL Server needs a foreign key to name the referenced key's columns in that
+        // key's order; it still differs from the table's column order (region, part).
         format!(
             "CREATE TABLE {schema}.clears (id BIGINT PRIMARY KEY, region INT, part INT, CONSTRAINT clears_pair FOREIGN KEY (part, region) REFERENCES {schema}.parent(part, region) ON UPDATE SET NULL)"
         ),
