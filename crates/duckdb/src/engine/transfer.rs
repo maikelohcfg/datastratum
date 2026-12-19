@@ -1,9 +1,12 @@
-//! Move typed DuckDB vectors directly between two isolated databases. The second half
-//! of the source projection contains bounded VARCHAR representations for counting the
-//! exact encoded rows. Only the original typed vectors are appended.
+//! Move typed DuckDB vectors directly between two isolated databases. Each chunk the
+//! source query yields is appended as it is, so a copy holds one chunk in memory.
 use super::{Chunk, Engine, Output, native_error};
-use crate::{Error, Kind, Result, Value, analytics, ffi, preview::Format};
-use std::{ffi::CString, ptr};
+use crate::{Error, Kind, Result, Value, ffi};
+use std::{
+    ffi::CString,
+    ptr,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 struct Statement(ffi::Handle);
 impl Drop for Statement {
@@ -32,15 +35,6 @@ impl Appender {
         let code = unsafe { ffi::duckdb_error_data_error_type(detail) };
         unsafe { ffi::duckdb_destroy_error_data(&mut detail) };
         native_error(code)
-    }
-}
-
-struct Types(Vec<ffi::Handle>);
-impl Drop for Types {
-    fn drop(&mut self) {
-        for ty in &mut self.0 {
-            unsafe { ffi::duckdb_destroy_logical_type(ty) };
-        }
     }
 }
 
@@ -119,31 +113,22 @@ impl Engine {
         Ok(result)
     }
 
+    /// Appends every row of `sql` on `reader` to `table`, chunk by chunk. `copied`
+    /// counts appended rows; `check` runs before each chunk and can stop the copy.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transfer(
         &self,
         reader: &Engine,
         sql: &str,
         table: &str,
-        formats: &[Format],
+        width: usize,
+        copied: &AtomicU64,
         check: impl Fn() -> Result<()>,
         #[cfg(test)] after_chunk: Option<&(dyn Fn() + Send)>,
-    ) -> Result<(usize, usize)> {
+    ) -> Result<u64> {
         let mut output = reader.streaming(sql)?;
-        let width = formats.len();
-        if unsafe { ffi::duckdb_column_count(&mut output.0) } != (2 * width) as u64 {
+        if unsafe { ffi::duckdb_column_count(&mut output.0) } != width as u64 {
             return Err(Kind::Invalid.into());
-        }
-        let mut types = Types(Vec::with_capacity(width));
-        for col in 0..width {
-            // The copy projection uses the first half as native scalars, the second as VARCHAR.
-            if unsafe { ffi::duckdb_column_type(&mut output.0, (col + width) as u64) } != 17 {
-                return Err(Kind::Invalid.into());
-            }
-            let ty = unsafe { ffi::duckdb_column_logical_type(&mut output.0, col as u64) };
-            if ty.is_null() {
-                return Err(Kind::Invalid.into());
-            }
-            types.0.push(ty);
         }
         let table = CString::new(table).map_err(|_| Kind::Invalid)?;
         let mut target = Appender(ptr::null_mut());
@@ -158,8 +143,7 @@ impl Engine {
         {
             return Err(target.error());
         }
-        let mut rows = 0usize;
-        let mut encoded = 2usize; // JSON array delimiters.
+        let mut rows = 0u64;
         loop {
             check()?;
             let input = Chunk(unsafe { ffi::duckdb_fetch_chunk(output.0) });
@@ -171,74 +155,17 @@ impl Engine {
                 break;
             }
             let count = unsafe { ffi::duckdb_data_chunk_get_size(input.0) };
-            if rows + count as usize > analytics::COPY_ROWS {
-                return Err(Kind::Limit.into());
-            }
-            let native =
-                Chunk(unsafe { ffi::duckdb_create_data_chunk(types.0.as_mut_ptr(), width as u64) });
-            if native.0.is_null() {
-                return Err(Kind::Unavailable.into());
-            }
-            let mut columns = Vec::with_capacity(width);
-            for (index, format) in formats.iter().enumerate() {
-                let column = index as u64;
-                let vector = unsafe { ffi::duckdb_data_chunk_get_vector(input.0, column) };
-                let text =
-                    unsafe { ffi::duckdb_data_chunk_get_vector(input.0, column + width as u64) };
-                let copied = unsafe { ffi::duckdb_data_chunk_get_vector(native.0, column) };
-                // All three vectors are owned by their respective chunks for this iteration.
-                unsafe { ffi::duckdb_vector_reference_vector(copied, vector) };
-                columns.push((
-                    *format,
-                    unsafe { ffi::duckdb_vector_get_validity(vector) },
-                    unsafe { ffi::duckdb_vector_get_validity(text) },
-                    unsafe { ffi::duckdb_vector_get_data(text).cast::<ffi::StringValue>() },
-                ));
-            }
-            for row in 0..count {
-                let mut values = Vec::with_capacity(width);
-                let mut raw_bytes = 0;
-                for &(format, valid, text_valid, strings) in &columns {
-                    let present = |mask: *mut u64| {
-                        mask.is_null() || unsafe { ffi::duckdb_validity_row_is_valid(mask, row) }
-                    };
-                    let value = if present(valid) {
-                        if !present(text_valid) {
-                            return Err(Kind::Invalid.into());
-                        }
-                        let string = unsafe { strings.add(row as usize) };
-                        let len = unsafe { ffi::duckdb_string_t_length(*string) } as usize;
-                        raw_bytes += len;
-                        if len > analytics::CELL_BYTES || raw_bytes > analytics::ROW_BYTES {
-                            return Err(Kind::Limit.into());
-                        }
-                        let data = unsafe { ffi::duckdb_string_t_data(string) };
-                        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
-                        Some(
-                            std::str::from_utf8(bytes)
-                                .map_err(|_| Kind::Invalid)?
-                                .to_owned(),
-                        )
-                    } else if present(text_valid) {
-                        return Err(Kind::Limit.into());
-                    } else {
-                        None
-                    };
-                    values.push(format.value(value)?);
-                }
-                let size = serde_json::to_vec(&values)
-                    .map_err(|_| Kind::Invalid)?
-                    .len();
-                encoded += size + usize::from(rows > 0);
-                if size > analytics::ROW_BYTES || encoded > analytics::COPY_BYTES {
-                    return Err(Kind::Limit.into());
-                }
-                rows += 1;
-            }
-            unsafe { ffi::duckdb_data_chunk_set_size(native.0, count) };
-            if unsafe { ffi::duckdb_append_data_chunk(target.0, native.0) } != 0 {
+            // The source chunk holds the typed vectors in the table's column order.
+            if unsafe { ffi::duckdb_append_data_chunk(target.0, input.0) } != 0 {
                 return Err(target.error());
             }
+            // Hand each chunk to the table at once, so the workspace file grows a row
+            // group at a time and the next check sees it.
+            if unsafe { ffi::duckdb_appender_flush(target.0) } != 0 {
+                return Err(target.error());
+            }
+            rows += count;
+            copied.store(rows, Ordering::Release);
             #[cfg(test)]
             if let Some(observe) = after_chunk {
                 observe();
@@ -247,6 +174,6 @@ impl Engine {
         if unsafe { ffi::duckdb_appender_close(target.0) } != 0 {
             return Err(target.error());
         }
-        Ok((rows, encoded))
+        Ok(rows)
     }
 }

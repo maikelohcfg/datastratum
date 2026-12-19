@@ -41,7 +41,7 @@ export function JoinForm({left,right,config,change,busy,run,output}:{left:Analyt
     </div><div className="an-line">
       {!compatible?<span className="an-warning">Choose join columns with the same native type.</span>
         :!measures.length?<span className="an-warning">The Parquet copy has no exact numeric column to sum.</span>
-        :<small>1,000 joined rows / 512 KiB max.</small>}
+        :<small>Shows the first 1,000 joined rows · up to 1,000 groups.</small>}
       <button className="an-button primary" disabled={!compatible || !measures.some(c=>c.name===config.measure) || !right.columns.some(c=>c.name===config.group)}
         onClick={run}>Run join</button>
     </div></fieldset>

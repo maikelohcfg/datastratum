@@ -471,6 +471,8 @@ fn writer_lock_is_retryable_and_a_read_session_holds_the_file() {
 }
 
 mod analytics;
+// The measurements read peak memory with getrusage, which only Unix has.
+#[cfg(unix)]
 mod big_fixture;
 mod browse;
 mod editor;

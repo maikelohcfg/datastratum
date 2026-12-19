@@ -288,7 +288,7 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     let source = selection.open().unwrap();
     crate::resources::configure_browsing(Default::default());
     // Other tests may open sources meanwhile; follow this source's own folder.
-    let folder = source.engine.spill_dir().unwrap().to_path_buf();
+    let folder = source.engine.folder().unwrap().to_path_buf();
     assert!(folder.is_dir() && folder.starts_with(&spill));
     let table = source
         .data_tables()
@@ -339,16 +339,35 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     assert!(largest > 1 << 20, "spilled {largest} bytes");
     drop(source);
     assert!(!folder.exists());
-    // No process has the largest id; the current process keeps its own folders.
-    fs::create_dir(spill.join(format!("duckdb-spill-{}-0", i32::MAX))).unwrap();
-    fs::create_dir(spill.join(format!("duckdb-spill-{}-999", std::process::id()))).unwrap();
+    // A folder whose owner lock can be taken has no owner left, whatever its name says:
+    // here one with this process's own id, as after a crash and a reused process id.
+    let reused = spill.join(format!("duckdb-spill-{}-left", std::process::id()));
+    fs::create_dir(&reused).unwrap();
+    fs::write(reused.join("owner.lock"), b"").unwrap();
+    // A folder without a lock was made by an earlier version, or is being made now. It
+    // is removed only on Unix, and only when the process named in it has ended.
+    let old = spill.join(format!("duckdb-spill-{}-0", i32::MAX));
+    let starting = spill.join(format!("duckdb-spill-{}-starting", std::process::id()));
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&starting).unwrap();
+    // A folder in use stays, also in this same process.
+    let (live, _) = crate::resources::Spill {
+        root: spill.clone(),
+        budget_bytes: 1 << 30,
+    }
+    .reserve()
+    .unwrap();
+    let live_path = live.path().to_path_buf();
     fs::create_dir(spill.join("unrelated")).unwrap();
-    assert!(crate::resources::remove_leftover_spill(&spill) >= 1);
-    assert!(!spill.join(format!("duckdb-spill-{}-0", i32::MAX)).exists());
-    assert!(
-        spill
-            .join(format!("duckdb-spill-{}-999", std::process::id()))
-            .exists()
+    // Folders of other tests' open sources are locked too, so the count is exact.
+    assert_eq!(
+        crate::resources::remove_leftover_spill(&spill),
+        if cfg!(unix) { 2 } else { 1 }
     );
+    assert!(!reused.exists());
+    assert_eq!(old.exists(), !cfg!(unix));
+    assert!(starting.exists() && live_path.join("owner.lock").exists());
     assert!(spill.join("unrelated").exists());
+    drop(live);
+    assert!(!live_path.exists());
 }

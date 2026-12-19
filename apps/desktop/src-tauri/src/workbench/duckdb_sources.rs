@@ -67,13 +67,31 @@ pub(crate) const SOURCE_SPILL_BUDGET_BYTES: u64 = 8 << 30;
 /// Memory one DuckDB source may use: a sixteenth of the machine, within these bounds.
 const SOURCE_MEMORY_FLOOR_BYTES: u64 = 256 << 20;
 const SOURCE_MEMORY_CEILING_BYTES: u64 = 2 << 30;
+/// The most disk one analytics workspace may use for its copies, log and spill files.
+/// Copies also stop before free disk falls under the reserve the driver keeps.
+pub(crate) const ANALYTICS_DISK_BUDGET_BYTES: u64 = 64 << 30;
+/// Memory an analytics workspace may use: an eighth of the machine, within these bounds.
+const ANALYTICS_MEMORY_FLOOR_BYTES: u64 = 512 << 20;
+const ANALYTICS_MEMORY_CEILING_BYTES: u64 = 4 << 30;
 
-/// Sets the browsing resources for DuckDB sources and removes spill folders an earlier
-/// run left behind. Spill files live in the private state folder, never next to the source.
+/// Sets the resources for DuckDB sources and analytics workspaces, and removes the spill
+/// and workspace folders an earlier run left behind. Both live in the private state
+/// folder, never next to a source.
 pub(crate) fn configure_resources(state: &std::path::Path) {
     use driver::resources;
     let root = state.join("duckdb-spill");
     resources::remove_leftover_spill(&root);
+    let analytics = state.join("analytics-workspaces");
+    resources::remove_leftover_spill(&analytics);
+    resources::configure_analytics(resources::Analytics {
+        root: analytics,
+        memory_bytes: resources::machine_memory_bytes().map_or(1 << 30, |total| {
+            (total / 8).clamp(ANALYTICS_MEMORY_FLOOR_BYTES, ANALYTICS_MEMORY_CEILING_BYTES)
+        }),
+        threads: std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 2).clamp(1, 8) as u32),
+        disk_budget_bytes: ANALYTICS_DISK_BUDGET_BYTES,
+    });
     let memory_bytes = resources::machine_memory_bytes().map_or(512 << 20, |total| {
         (total / 16).clamp(SOURCE_MEMORY_FLOOR_BYTES, SOURCE_MEMORY_CEILING_BYTES)
     });

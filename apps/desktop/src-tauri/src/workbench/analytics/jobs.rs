@@ -9,7 +9,7 @@ use datastratum_core::{
 };
 use datastratum_duckdb::{
     Session, Table,
-    analytics::{JoinSpec, Workspace},
+    analytics::{JoinSpec, Refusal, Workspace},
 };
 use sha2::{Digest, Sha256};
 use std::sync::{
@@ -38,7 +38,7 @@ enum Work {
     Copy {
         source: Box<Session>,
         table: Option<Table>,
-        review: AnalyticsReview,
+        review: Box<AnalyticsReview>,
         alias: String,
     },
     Join(AnalyticsConfig),
@@ -86,8 +86,8 @@ impl Work {
                     kind: copy.kind,
                     alias: copy.alias,
                     columns: copy.columns,
-                    rows: copy.rows as u32,
-                    encoded_bytes: copy.encoded_bytes as u32,
+                    rows: copy.rows.to_string(),
+                    stored_bytes: copy.stored_bytes.map(|bytes| bytes.to_string()),
                     name: review.name,
                     path: review.path,
                     table: review.table,
@@ -107,6 +107,8 @@ impl Work {
                     joined_rows: output.joined.rows,
                     chart_columns: output.chart.columns,
                     chart_rows: output.chart.rows,
+                    matched_rows: output.matched.to_string(),
+                    joined_value_too_large: output.value_too_large,
                     joined_sql: output.joined_sql,
                     chart_sql: output.chart_sql,
                 }))
@@ -149,6 +151,8 @@ impl Local {
             ));
         }
         let permit = jobs.admit().map_err(|s| error(ErrorKind::Limit, s))?;
+        // For a copy: the rows the source was expected to hold, when its metadata said.
+        let mut expected: Option<Option<String>> = None;
         let work = match intent {
             Intent::Copy { review_id, alias } => {
                 let (review, _) = self
@@ -189,10 +193,11 @@ impl Local {
                 }
                 let picked = self.picked.take().expect("checked choice");
                 let (review, table) = picked.review.expect("checked review");
+                expected = Some(review.estimated_rows.clone());
                 Work::Copy {
                     source: Box::new(picked.source),
                     table,
-                    review,
+                    review: Box::new(review),
                     alias,
                 }
             }
@@ -290,6 +295,8 @@ impl Local {
             state: JobState::Running,
             kind,
             message: None,
+            copied_rows: expected.as_ref().map(|_| "0".to_owned()),
+            expected_rows: expected.flatten(),
         });
         self.snapshot.output = None;
         self.requests.insert(request, digest);
@@ -332,7 +339,10 @@ impl Local {
             Ok(product) => {
                 match product {
                     Product::Output(a) => self.snapshot.output = Some(a),
-                    Product::Dataset(d) => self.snapshot.datasets.push(d),
+                    Product::Dataset(d) => {
+                        job.copied_rows = Some(d.rows.clone());
+                        self.snapshot.datasets.push(d)
+                    }
                 }
                 job.state = JobState::Completed;
                 if requested {
@@ -354,12 +364,35 @@ impl Local {
                     self.snapshot.output = None;
                     "The temporary workspace was lost. Close it, then open a new workspace and choose the source files again."
                 } else {
+                    let refusal = self.native.as_ref().and_then(Workspace::refusal);
+                    let native = e.native_type.as_deref();
                     match (e.kind, job.operation) {
-                        (ErrorKind::Limit, Op::Copy) => {
-                            "The copy exceeded an input, type or execution limit. Each input allows up to 100,000 rows and 16 MiB. The pending copy was discarded."
+                        _ if refusal == Some(Refusal::Space) => match job.operation {
+                            Op::Copy => {
+                                "The copy reached the workspace's disk budget, or free disk fell to the reserve. The pending copy was discarded; its disk stays in use until you close the workspace."
+                            }
+                            Op::Join => {
+                                "The join needs more temporary disk than the workspace's budget and the free disk leave. Free disk space, or close the workspace and open a new one. Both copies remain available."
+                            }
+                        },
+                        (ErrorKind::Limit, Op::Copy)
+                            if native == Some("DUCKDB_ERROR_OUT_OF_MEMORY") =>
+                        {
+                            "DuckDB ran out of memory, or out of the temporary disk the workspace allows, during the copy. The pending copy was discarded."
+                        }
+                        (ErrorKind::Limit, Op::Join)
+                            if native == Some("DUCKDB_ERROR_OUT_OF_MEMORY") =>
+                        {
+                            "The join needed more memory, or more temporary disk than the workspace has left. Both copies remain available."
+                        }
+                        _ if native == Some("DUCKDB_ERROR_IO") => {
+                            "DuckDB could not read or write a file; the disk may be full. Nothing partial was kept."
+                        }
+                        (ErrorKind::Limit, Op::Join) if refusal == Some(Refusal::ChartValue) => {
+                            "A chart value is too large to show. Choose another group column. Both copies remain available."
                         }
                         (ErrorKind::Limit, Op::Join) => {
-                            "The join exceeded a result, type or execution limit. Joined output allows up to 1,000 rows and 512 KiB. Both copies remain available."
+                            "The chart has more than 1,000 groups or 512 KiB of data. Choose a group column with fewer values. Both copies remain available."
                         }
                         (ErrorKind::Invalid, Op::Join) => {
                             "Choose matching join key types and an exact numeric measure from the two dataset copies."
