@@ -298,6 +298,89 @@ async fn column_insert_grant_locks_target_before_writing_only_the_mapped_key() {
     .await;
 }
 
+/// Every character COPY escapes reaches the table as the reviewed text, and
+/// the fresh-session verification matches every row.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn copy_stores_the_reviewed_text_of_values_it_escapes() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        let mut job = session().await;
+        let q = format!("{schema}.escapes");
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY, amount numeric(38,18), note text)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "escapes").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        // The largest field a file may hold, with escaped characters throughout.
+        let long = "a\\b\tc\r\nd".repeat(64 * 1024 / 8);
+        assert_eq!(long.len(), 64 * 1024);
+        let cases: Vec<(&str, Option<String>)> = vec![
+            ("\"back\\slash\"", Some("back\\slash".into())),
+            ("\"tab\there\"", Some("tab\there".into())),
+            ("\"line\nfeed\"", Some("line\nfeed".into())),
+            ("\"carriage\rreturn\"", Some("carriage\rreturn".into())),
+            ("\"crlf\r\ninside\"", Some("crlf\r\ninside".into())),
+            ("\\.", Some("\\.".into())),
+            ("\\N", Some("\\N".into())),
+            ("\\\\N", Some("\\\\N".into())),
+            // An unquoted empty amount (NULL) next to a quoted empty note ("").
+            ("\"\"", Some(String::new())),
+            ("\"Grüße, 東京, 😀\"", Some("Grüße, 東京, 😀".into())),
+            ("\"\\x41\\t\\\\\"", Some("\\x41\\t\\\\".into())),
+            // An unquoted empty note is SQL NULL.
+            ("", None),
+        ];
+        let mut csv = String::from("id,amount,note\n");
+        for (i, (field, _)) in cases.iter().enumerate() {
+            csv.push_str(&format!("{},,{field}\n", i + 1));
+        }
+        csv.push_str(&format!("{},1.5,\"{long}\"\n", cases.len() + 1));
+        let prepared = target
+            .prepare(
+                &decode(ExportFormat::Csv, csv.as_bytes()).unwrap(),
+                &[Some(1), Some(2), Some(3)],
+            )
+            .unwrap();
+        let original = Original::capture(&mut job).await.unwrap();
+        let outcome = import::append(&mut job, &target, &prepared, |_| ready(true)).await;
+        assert_eq!(outcome, Outcome::Committed);
+        job.close().await.unwrap();
+        let stored = rows(
+            &mut tab,
+            &format!("SELECT id::text AS key, amount::text, note::text FROM {q} ORDER BY id"),
+        )
+        .await;
+        let mut wanted = cases
+            .iter()
+            .enumerate()
+            .map(|(i, (_, note))| {
+                vec![
+                    Value::Text((i + 1).to_string()),
+                    Value::Null,
+                    note.clone().map_or(Value::Null, Value::Text),
+                ]
+            })
+            .collect::<Vec<_>>();
+        wanted.push(vec![
+            Value::Text((cases.len() + 1).to_string()),
+            Value::Text("1.500000000000000000".into()),
+            Value::Text(long),
+        ]);
+        assert_eq!(stored, wanted);
+        let receipt = import::verify(&mut tab, &target, &prepared, &original)
+            .await
+            .unwrap();
+        assert_eq!(
+            (receipt.matched, receipt.absent, receipt.different),
+            (cases.len() + 1, 0, 0)
+        );
+    })
+    .await
+}
+
 /// A source that stops delivering rows, as a stalled network share would,
 /// still observes Cancel, and the transaction rolls back.
 #[tokio::test]

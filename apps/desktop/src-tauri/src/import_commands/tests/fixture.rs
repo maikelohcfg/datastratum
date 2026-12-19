@@ -136,6 +136,91 @@ fn import_commands_append_rollback_cancel_and_recover_using_real_sessions() {
         resume_unwind(panic);
     }
 }
+/// The text a stored row must have: `(id, amount, note)`.
+type Stored = (i64, Option<&'static str>, Option<String>);
+
+/// A CSV file whose `note` values contain every character COPY escapes, and
+/// the rows it must store.
+fn escapes() -> (Vec<u8>, Vec<Stored>) {
+    // The largest field a file may hold, with escaped characters throughout.
+    let long = "a\\b\tc\r\nd".repeat(64 * 1024 / 8);
+    assert_eq!(long.len(), 64 * 1024);
+    let quoted_long = format!("\"{long}\"");
+    let cases: Vec<(i64, &str, Option<String>)> = vec![
+        (1, "\"back\\slash\"", Some("back\\slash".into())),
+        (2, "\"tab\there\"", Some("tab\there".into())),
+        (3, "\"line\nfeed\"", Some("line\nfeed".into())),
+        (4, "\"carriage\rreturn\"", Some("carriage\rreturn".into())),
+        (5, "\"crlf\r\ninside\"", Some("crlf\r\ninside".into())),
+        (6, "\\.", Some("\\.".into())),
+        (7, "\\N", Some("\\N".into())),
+        (8, "\\\\N", Some("\\\\N".into())),
+        (9, "\"\"", Some(String::new())),
+        (10, "\"Grüße, 東京, 😀\"", Some("Grüße, 東京, 😀".into())),
+        (11, "\"\\x41\\t\\\\\"", Some("\\x41\\t\\\\".into())),
+        (12, &quoted_long, Some(long.clone())),
+    ];
+    let mut csv = String::from("id,amount,note\n");
+    let mut expected = Vec::new();
+    for (id, field, text) in &cases {
+        // Row 9 puts an unquoted empty field (NULL) next to a quoted one ("").
+        csv.push_str(&format!("{id},,{field}\n"));
+        expected.push((*id, None, text.clone()));
+    }
+    // An unquoted empty field alone is SQL NULL.
+    csv.push_str("13,1.5,\n");
+    expected.push((13, Some("1.500000000000000000"), None));
+    (csv.into_bytes(), expected)
+}
+
+#[test]
+#[ignore = "requires the repository's loopback development PostgreSQL fixture owner"]
+fn import_stores_the_reviewed_text_of_values_copy_escapes() {
+    let (mut s, _) = block_on(connect_from_environment(ConnectionMode::LoopbackFixture)).unwrap();
+    let schema = format!("ds_import_escape_{}", Uuid::new_v4().simple());
+    sql(&mut s, &format!("CREATE SCHEMA {schema}"));
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        sql(
+            &mut s,
+            &format!(
+                "CREATE TABLE {schema}.items(id bigint PRIMARY KEY,amount numeric(38,18),note text)"
+            ),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("escapes.csv");
+        let (data, expected) = escapes();
+        fs::write(&path, data).unwrap();
+        let host = Desktop::open(&tmp.path().join("state"), &schema);
+        let file = host.pick(&path);
+        let review = host.review(&file);
+        assert_eq!(review["rows"], expected.len(), "{review}");
+        let id = Uuid::new_v4();
+        host.start(&review, id).unwrap();
+        assert_eq!(host.receipt(id)["phase"], "committed");
+        let stored = sql(
+            &mut s,
+            &format!(
+                "SELECT id::text AS key,amount::text,note::text FROM {schema}.items ORDER BY id"
+            ),
+        );
+        let wanted = expected
+            .iter()
+            .map(|(id, amount, note)| {
+                vec![
+                    Cell::Text(id.to_string()),
+                    amount.map_or(Cell::Null, |a| Cell::Text(a.into())),
+                    note.clone().map_or(Cell::Null, Cell::Text),
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(stored, wanted);
+    }));
+    sql(&mut s, &format!("DROP SCHEMA {schema} CASCADE"));
+    if let Err(panic) = result {
+        resume_unwind(panic);
+    }
+}
+
 fn exercise(s: &mut Session, schema: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let private = tmp.path().join("state");
