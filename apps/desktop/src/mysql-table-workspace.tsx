@@ -442,7 +442,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
         toggle:(key,range)=>{if(!readLocked)selectedRows.toggle(key,selectable,range);},
         togglePage:()=>{if(!readLocked)selectedRows.togglePage(selectable);}} : undefined}/> :
       <div className="mt-row-body mt-unavailable">{retired || closedRead ? "The original Data session has ended." : "Row data unavailable."}</div>}
-    {readable && (rich ? <TableDataPager page={s.rowStart==null && !s.fromEnd ? null : s.page} rowCount={s.rows.length} pageSize={s.query.limit}
+    {readable && (rich ? <TableDataPager page={s.page} positionUnknown={s.rowStart==null && !s.fromEnd} rowCount={s.rows.length} pageSize={s.query.limit}
       disabled={readLocked} pageSizeDisabled={!!batch}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}
       cancelCount={counting ? ()=>void mysqlTable.page(expected,{cancel_count:counting}).catch(reason=>setError(dataError(reason))) : undefined}
