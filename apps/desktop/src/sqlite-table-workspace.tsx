@@ -394,7 +394,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
         } }}
       selection={useBatch && s.keyColumns.length ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
       : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":"Rows withdrawn."}</div>}
-    {useBatch ? <TableDataPager page={s.page} rowCount={s.rows.length} pageSize={s.query.limit}
+    {useBatch ? <TableDataPager page={s.rowStart==null && !s.fromEnd ? null : s.page} rowCount={s.rows.length} pageSize={s.query.limit}
       disabled={locked || !readable || !!inline || batchConflict || pendingBatch} pageSizeDisabled={!!stagedCount}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}
       cancelCount={counting ? ()=>void sqliteTable.page(versioned,{cancel_count:counting}).catch(reason=>setError(tableError(reason))) : undefined}

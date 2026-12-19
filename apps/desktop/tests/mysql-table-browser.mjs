@@ -26,7 +26,7 @@ function tableHost() {
       const columns=[["id",maria?"int(11)":"int"],["unsigned_value","bigint unsigned"],["exact_value","decimal(38,18)"],
         ["binary_value","varbinary(8)"],["local_time","datetime(6)"],["notes","varchar(40)"]];
       f.docs[id]={source:args.source,objectName:name,dataId:id,version:1,columns:columns.map(([name,nativeType],c)=>({name,nativeType,editable:[2,4,5].includes(c)&&!f.reader,nullable:c===5,editKind:["int64","uint64","decimal",null,"datetime","text"][c]})),
-        rows:[row(1),row(2)],page:1,hasNext:!f.sample || f.rich,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"This table has no declared primary key. Row changes are disabled.":null,
+        rows:[row(1),row(2)],page:1,rowStart:0,hasNext:!f.sample || f.rich,hasPrevious:false,keyColumn:f.sample?null:0,readOnlyReason:f.reader?"This account has SELECT access.":f.sample?"This table has no declared primary key. Row changes are disabled.":null,
         draft:null,receipt:null,readError:null};
       if(f.rich) Object.assign(f.docs[id], {keyColumns:f.sample?[]:[0],canInsert:!f.sample,canDelete:!f.sample,batch:null,
         query:{filters:[],order:[],limit:100},
@@ -116,7 +116,7 @@ function tableHost() {
           return structuredClone(s);
         }
         if(args.query) s.query=args.query;
-        s.page=args.direction==="next"?2:1;s.hasNext=s.page===1;s.hasPrevious=s.page===2;
+        s.page=args.direction==="next"?2:1;s.rowStart=s.page===1?0:2;s.hasNext=s.page===1;s.hasPrevious=s.page===2;
         if(f.wide) projectWide(s,args.columns??s.columns.map(field=>field.name));
         else if(!f.wideEditable){s.rows=s.page===1?[row(1),row(2)]:[row(3)];if(f.concurrent)s.rows[0][5]=val("text","");}
       } else if(op==="stage"){
@@ -241,6 +241,8 @@ async function numberedPager(browser,origin,watch) {
     await page.getByText("Enter a valid value for id.",{exact:true}).waitFor();
     await key.fill("50");await button("Go to key value").click();
     await page.getByRole("gridcell",{name:/^id, row 1, 50$/}).waitFor();
+    // A page reached by key has no known position: the page number is empty.
+    assert.equal(await pager.getByRole("textbox",{name:"Page number",exact:true}).inputValue(),"");
     const calls=await page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="page").map(c=>c.args));
     assert.ok(calls.some(c=>c.direction==="last") && calls.some(c=>c.direction.go_to_key?.[0]?.value==="50"));
     assert.ok(calls.filter(c=>!c.direction.count && !c.direction.cancel_count).every(c=>typeof c.readToken==="string"),

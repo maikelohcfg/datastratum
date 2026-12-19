@@ -24,7 +24,7 @@ function tableHost(){
       if(f.bytesKey)db[0][0]={kind:"native_binary",value:[255,0]};
       const s={
         sessionId:a.sessionId,requestId:a.requestId,dataId:"data-"+ ++seq,objectName:view?"summary":"orders",objectKind:view?"view":"table",
-        schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,
+        schemaVersion:window.catalog.version,access:window.files.current.receipt.access,version:1,page:1,rowStart:0,
         columns,keyColumns:view?[]:[0,1],rows:rows(db,1),hasNext:!view,hasPrevious:false,limited:false,readOnlyReason:view?"Views expose an unordered sample.":null,
         readError:null,draft:null,receipt:null};
       if(f.rich)Object.assign(s,{query:{filters:[],order:[],limit:100},columnOptions:columns.map(c=>c.name),columnLimit:64,
@@ -79,12 +79,12 @@ function tableHost(){
         if(d==="refresh")delete s.rowCount;
         s.version++;return copy(s);
       }
-      s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rows=rows(db,s.page);
+      s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rowStart=(s.page-1)*(s.query?.limit??25);s.rows=rows(db,s.page);
       s.hasNext=s.page===1 && !!s.keyColumns.length;s.hasPrevious=s.page===2;
     }else if(op==="grid"){
       const cmd=a.command;
       if(cmd.kind==="query"){
-        s.query=cmd.query;s.page=1;s.rows=rows(db,1);s.hasNext=true;s.hasPrevious=false;
+        s.query=cmd.query;s.page=1;s.rowStart=0;s.rows=rows(db,1);s.hasNext=true;s.hasPrevious=false;
       }else if(cmd.kind==="stage"){
         const edit=cmd.changes[0],record=s.rows.find(row=>row.rowId===edit.rowId);
         s.batch={version:s.batch.version+1,changes:[{id:"row-change",action:edit.kind,fields:edit.fields??[],
