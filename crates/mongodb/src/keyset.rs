@@ -5,6 +5,14 @@
 //!
 //! A sort field that holds an array is refused: find sorts an array by its smallest or
 //! largest element, while `$expr` compares the whole array, so the two orders disagree.
+//!
+//! `$expr` gives the index no bounds, so a page far from both ends of a sorted order
+//! would read every index entry before it. When the sort field has an index whose key
+//! pattern is exactly the field and `_id`, both ascending or both descending, with the
+//! simple collation and no multikey path, a page that starts at a boundary is hinted to
+//! that index and its scan starts at the boundary through `min` (inclusive) or `max`
+//! (exclusive), in the index's own key order. The `$expr` keyset stays the filter, so
+//! the bounds only shorten the scan and never decide which documents a page holds.
 use crate::{Error, SERVER_TIME, document, filter, grid, pages::Pages};
 use datastratum_core::{
     Document, MONGO_MAX_PAGE_ROWS, MongoEqualityFilter, MongoGridQuery, MongoPageEnd,
@@ -12,9 +20,12 @@ use datastratum_core::{
 use mongodb::{
     Database,
     bson::{Bson, Document as BsonDocument, RawDocument, doc, oid::ObjectId},
-    options::Collation,
+    options::{Collation, Hint},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 /// How a read ends if it runs long.
@@ -85,18 +96,89 @@ pub struct Grid {
     id_descending: bool,
     /// The sort field was found to hold no array in the matching documents.
     no_arrays: AtomicBool,
+    /// The index that bounds pages of this order, found by the same check.
+    key_index: Mutex<Option<KeyIndex>>,
+    /// Test builds only: read without bounds, as before they existed.
+    #[cfg(feature = "test-hooks")]
+    unbounded: AtomicBool,
 }
 
-/// A top-level field as an aggregation value, missing read as null. A sort field never
-/// contains a period or starts with `$`, so a plain field path reads it on any server
-/// version; a name with `$` elsewhere is read with `$getField` (MongoDB 5.0 or later).
+/// The server's refusals of a hinted, bounded find whose index went or changed after the
+/// check: BadValue (2), IndexNotFound (27) and NoQueryExecutionPlans (291).
+const INDEX_REFUSED: [i32; 3] = [2, 27, 291];
+
+/// One page's find. `index` is the hinted index and its `min` and `max`.
+struct Plan {
+    filter: BsonDocument,
+    sort: BsonDocument,
+    index: Option<(String, Option<BsonDocument>, Option<BsonDocument>)>,
+}
+
+/// An index whose key pattern is exactly the sort field and `_id`, both ascending or
+/// both descending (`{field: 1, _id: 1}` or `{field: -1, _id: -1}`), with the simple
+/// collation, that the array check found holding no multikey path for the field. Its
+/// keys are in the order the sort and the `$expr` keyset compare, so a page hinted to it
+/// can start its scan at the boundary.
+#[derive(Clone, Debug, PartialEq)]
+struct KeyIndex {
+    name: String,
+    /// The pattern is `{field: -1, _id: -1}`.
+    descending: bool,
+}
+
+/// The index of `index`'s listing that has the key pattern of a [`KeyIndex`] for `field`.
+fn key_index(index: &BsonDocument, field: &str) -> Option<KeyIndex> {
+    let direction = |value: &Bson| match value {
+        Bson::Int32(1) | Bson::Int64(1) => Some(false),
+        Bson::Int32(-1) | Bson::Int64(-1) => Some(true),
+        Bson::Double(n) if *n == 1.0 => Some(false),
+        Bson::Double(n) if *n == -1.0 => Some(true),
+        _ => None,
+    };
+    let key = index.get_document("key").ok()?;
+    let mut parts = key.iter();
+    let (first, first_direction) = parts.next()?;
+    let (second, second_direction) = parts.next()?;
+    if parts.next().is_some() || first != field || second != "_id" {
+        return None;
+    }
+    let descending = direction(first_direction)?;
+    if direction(second_direction)? != descending {
+        return None;
+    }
+    if let Ok(collation) = index.get_document("collation")
+        && collation.get_str("locale") != Ok("simple")
+    {
+        return None;
+    }
+    Some(KeyIndex {
+        name: index.get_str("name").ok()?.to_owned(),
+        descending,
+    })
+}
+
+/// The boundary's sort value as the keyset compares it: a missing field is null.
+fn sort_value(bound: &Bound) -> Bson {
+    bound.sort.clone().unwrap_or(Bson::Null)
+}
+
+/// A top-level field as an aggregation value, missing read as null, as find's sort and
+/// an index read it. A stored `undefined` stays `undefined`: the sort and the index order
+/// it below null, and so does `$expr`, while `$ifNull` would turn it into null and put
+/// those documents among the nulls. A sort field never contains a period or starts with
+/// `$`, so a plain field path reads it on any server version; a name with `$` elsewhere
+/// is read with `$getField` (MongoDB 5.0 or later).
 fn field(name: &str) -> Bson {
     let value = if name.contains('$') {
         Bson::Document(doc! { "$getField": { "field": { "$literal": name }, "input": "$$ROOT" } })
     } else {
         Bson::String(format!("${name}"))
     };
-    Bson::Document(doc! { "$ifNull": [value, Bson::Null] })
+    Bson::Document(doc! { "$cond": [
+        { "$eq": [{ "$type": value.clone() }, "missing"] },
+        Bson::Null,
+        value,
+    ] })
 }
 
 /// Test builds only: decides, from the collection's name, which page reads also wait a
@@ -171,7 +253,8 @@ fn covers_all(index: &BsonDocument, field: &str) -> bool {
 
 /// Collects the multikey answer of every scan of `index` in an explained plan: one per
 /// shard on a sharded collection, where each shard keeps its own multikey marks. An answer
-/// is None when the scan reports neither `multiKeyPaths` for `field` nor `isMultiKey`.
+/// is None when the scan's `multiKeyPaths` does not list `field`, or when the scan reports
+/// neither `multiKeyPaths` nor `isMultiKey`.
 /// The scan may sit at any depth, as the plan's shape differs between the classic and the
 /// slot-based engine.
 fn multikey_scans(plan: &Bson, index: &str, field: &str, found: &mut Vec<Option<bool>>) {
@@ -206,40 +289,41 @@ fn sharded(plan: &Bson) -> bool {
     }
 }
 
-/// Whether an explain of a query hinted to `index` proves that no document holds an array
-/// at `field`: it is not a sharded plan, it has at least one scan of the index, and every
-/// such scan reports the field as not multikey. Anything else keeps the probe.
 /// Explains, one by one, the listed indexes that cover every document with `field` as
-/// their first key, until one rules out arrays. An explain that fails or times out ends
-/// the check: a server that is stuck or refusing then costs one wait before the probe,
-/// not one per index.
-async fn indexes_rule_out_arrays<F, Explained>(
-    indexes: &[Bson],
+/// their first key, until one rules out arrays, and returns that index. Indexes with the
+/// key pattern of a [`KeyIndex`] go first, so the one that rules arrays out can also
+/// bound the pages. An explain that fails or times out ends the check: a server that is
+/// stuck or refusing then costs one wait before the probe, not one per index.
+async fn indexes_rule_out_arrays<'a, F, Explained>(
+    indexes: &'a [Bson],
     field: &str,
     mut explain: F,
-) -> bool
+) -> Option<&'a BsonDocument>
 where
     F: FnMut(&str) -> Explained,
     Explained: std::future::Future<Output = Option<BsonDocument>>,
 {
-    for index in indexes.iter().filter_map(Bson::as_document) {
-        let Some(index_name) = index
-            .get_str("name")
-            .ok()
-            .filter(|_| covers_all(index, field))
-        else {
+    let mut candidates: Vec<&BsonDocument> = indexes
+        .iter()
+        .filter_map(Bson::as_document)
+        .filter(|index| covers_all(index, field))
+        .collect();
+    candidates.sort_by_key(|index| key_index(index, field).is_none());
+    for index in candidates {
+        let Ok(index_name) = index.get_str("name") else {
             continue;
         };
-        let Some(explained) = explain(index_name).await else {
-            return false;
-        };
+        let explained = explain(index_name).await?;
         if explain_rules_out_arrays(&explained, index_name, field) {
-            return true;
+            return Some(index);
         }
     }
-    false
+    None
 }
 
+/// Whether an explain of a query hinted to `index` proves that no document holds an array
+/// at `field`: it is not a sharded plan, it has at least one scan of the index, and every
+/// such scan reports the field as not multikey. Anything else keeps the probe.
 fn explain_rules_out_arrays(explained: &BsonDocument, index: &str, field: &str) -> bool {
     let plan = Bson::Document(explained.clone());
     if sharded(&plan) {
@@ -279,7 +363,78 @@ impl Grid {
             sort,
             id_descending,
             no_arrays: AtomicBool::new(false),
+            key_index: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            unbounded: AtomicBool::new(false),
         })
+    }
+
+    /// Test builds only: read this order without index bounds, as before they existed.
+    #[cfg(feature = "test-hooks")]
+    pub fn read_unbounded(&self, unbounded: bool) {
+        self.unbounded.store(unbounded, Ordering::Release);
+    }
+
+    /// Test builds only: the index that bounds this order's pages, if any.
+    #[cfg(feature = "test-hooks")]
+    pub fn bounding_index(&self) -> Option<String> {
+        self.bounding().map(|index| index.name)
+    }
+
+    fn bounding(&self) -> Option<KeyIndex> {
+        #[cfg(feature = "test-hooks")]
+        if self.unbounded.load(Ordering::Acquire) {
+            return None;
+        }
+        self.sort.as_ref()?;
+        self.key_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn forget_index(&self) {
+        *self.key_index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The `min` or `max` that starts a scan of `index` at `bound`, for a page that reads
+    /// after (or with `inclusive`, at or after) it in reading order. `min` is inclusive and
+    /// `max` exclusive, both in the index's own key order, so:
+    /// - a scan up the index starts at `min` = the boundary; for a strict page the
+    ///   boundary document itself is read and left out by the keyset filter;
+    /// - a scan down the index starts below `max` = the boundary, which leaves the
+    ///   boundary out as a strict page needs; an inclusive page puts the top of the
+    ///   boundary's sort value in `max` instead (`_id` MaxKey, or MinKey in a descending
+    ///   index), so it also reads that value's documents above the boundary, which the
+    ///   keyset filter leaves out.
+    fn index_bounds(
+        &self,
+        index: &KeyIndex,
+        bound: &Bound,
+        reverse: bool,
+        inclusive: bool,
+    ) -> (Option<BsonDocument>, Option<BsonDocument>) {
+        let Some((name, descending)) = &self.sort else {
+            return (None, None);
+        };
+        // The reading order is ascending when the sort and the page agree.
+        let ascending = *descending == reverse;
+        let up = ascending != index.descending;
+        let key = |id: Bson| {
+            let mut key = BsonDocument::new();
+            key.insert(name.clone(), sort_value(bound));
+            key.insert("_id", id);
+            key
+        };
+        if up {
+            (Some(key(bound.id.clone())), None)
+        } else if !inclusive {
+            (None, Some(key(bound.id.clone())))
+        } else if index.descending {
+            (None, Some(key(Bson::MinKey)))
+        } else {
+            (None, Some(key(Bson::MaxKey)))
+        }
     }
 
     pub fn filtered(&self) -> bool {
@@ -309,7 +464,7 @@ impl Grid {
     fn values(&self, bound: &Bound) -> Vec<Bson> {
         let mut values = Vec::new();
         if self.sort.is_some() {
-            values.push(bound.sort.clone().unwrap_or(Bson::Null));
+            values.push(sort_value(bound));
         }
         values.push(bound.id.clone());
         values
@@ -381,10 +536,11 @@ impl Grid {
             return Ok(());
         }
         running(cancelled)?;
-        if self
+        if let Some(index) = self
             .index_rules_out_arrays(database, name, comment, stop)
             .await
         {
+            *self.key_index.lock().unwrap_or_else(|e| e.into_inner()) = key_index(&index, name);
             self.no_arrays.store(true, Ordering::Release);
             return Ok(());
         }
@@ -415,14 +571,14 @@ impl Grid {
     /// goes. An ascending or descending index whose first key is the field and that holds
     /// every document (not partial, not sparse, not hidden) qualifies when the explain of
     /// a query hinted to it reports no multikey path for the field. Anything else, an
-    /// error included, leaves the decision to the probe.
+    /// error included, leaves the decision to the probe. Returns the index that showed it.
     async fn index_rules_out_arrays(
         &self,
         database: &Database,
         name: &str,
         comment: &str,
         stop: Stop<'_>,
-    ) -> bool {
+    ) -> Option<BsonDocument> {
         // Each command has the server time limit and waits no longer than it here, goes
         // where the page read goes (the database's read preference), and does not start
         // once the read is cancelled; Cancel stops a running one by `comment`. Any
@@ -442,15 +598,11 @@ impl Grid {
                 tokio::time::timeout(SERVER_TIME, run).await.ok()?.ok()
             }
         };
-        let Some(listed) = run(doc! { "listIndexes": &self.collection }).await else {
-            return false;
-        };
-        let Ok(indexes) = listed
+        let listed = run(doc! { "listIndexes": &self.collection }).await?;
+        let indexes = listed
             .get_document("cursor")
             .and_then(|cursor| cursor.get_array("firstBatch"))
-        else {
-            return false;
-        };
+            .ok()?;
         indexes_rule_out_arrays(indexes, name, |index_name| {
             run(doc! {
                 "explain": {
@@ -463,6 +615,7 @@ impl Grid {
             })
         })
         .await
+        .cloned()
     }
 
     /// Reads one page. No time limit applies; `comment` tags the server operation so
@@ -510,45 +663,22 @@ impl Grid {
         }
         self.refuse_arrays(database, comment, stop).await?;
         let reverse = matches!(window, Window::Before(_) | Window::Last);
-        let extra = match window {
-            Window::First | Window::Last => None,
-            Window::After(bound) | Window::Before(bound) => {
-                Some(self.keyset(bound, reverse, false))
-            }
-            Window::From(bound) => Some(self.keyset(bound, false, true)),
-            Window::Key(id) => {
-                running(cancelled)?;
-                let found = self
-                    .find_one(database, doc! { "_id": id.clone() }, comment, stop)
-                    .await?;
-                Some(self.keyset(&found.ok_or(Error::KeyNotFound)?, false, true))
-            }
-        };
+        let start = self.start(database, window, comment, stop).await?;
+        let index = start.as_ref().and_then(|_| self.bounding());
         running(cancelled)?;
-        #[allow(unused_mut)]
-        let mut filter = self.filter(extra);
-        #[cfg(feature = "test-hooks")]
-        if SLOW_READ.get().is_some_and(|slow| slow(&self.collection)) {
-            filter = doc! { "$and": [filter, {
-                "$where": "function() { sleep(1000); return false; }"
-            }] };
-        }
-        let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
-        let mut find = collection
-            .find(filter)
-            .sort(self.ordering(reverse))
-            .collation(Collation::builder().locale("simple").build())
-            .limit(i64::from(limit) + 1)
-            .batch_size(u32::from(limit) + 1)
-            .allow_disk_use(false)
-            .comment(Bson::String(comment.to_owned()));
-        if let Some(time) = stop.max_time() {
-            find = find.max_time(time);
-        }
-        let cursor = find.await?;
-        let (mut documents, end) = Pages::new(cursor)
-            .read_unbounded(limit, document::project)
-            .await?;
+        let plan = self.plan(start.as_ref(), reverse, index.as_ref());
+        let (mut documents, end) = match self.find_page(database, plan, limit, comment, stop).await
+        {
+            Err(Error::Server(code)) if index.is_some() && INDEX_REFUSED.contains(&code) => {
+                // The index was dropped or changed after the check: this order reads
+                // without bounds from now on, as when no index qualified.
+                self.forget_index();
+                running(cancelled)?;
+                let plan = self.plan(start.as_ref(), reverse, None);
+                self.find_page(database, plan, limit, comment, stop).await?
+            }
+            read => read?,
+        };
         let more = end == MongoPageEnd::More;
         let edge = |doc: Option<&Document>| {
             doc.map(|d| {
@@ -587,6 +717,123 @@ impl Grid {
             first,
             last,
         })
+    }
+
+    /// The boundary a page starts at, and whether the page includes it.
+    async fn start(
+        &self,
+        database: &Database,
+        window: &Window,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<Option<(Bound, bool)>, Error> {
+        Ok(match window {
+            Window::First | Window::Last => None,
+            Window::After(bound) | Window::Before(bound) => Some((bound.clone(), false)),
+            Window::From(bound) => Some((bound.clone(), true)),
+            Window::Key(id) => {
+                running(stop.flag())?;
+                let found = self
+                    .find_one(database, doc! { "_id": id.clone() }, comment, stop)
+                    .await?;
+                Some((found.ok_or(Error::KeyNotFound)?, true))
+            }
+        })
+    }
+
+    /// The find of one page: the keyset filter from `start`, the order, and, with `index`,
+    /// the hint and the bound that starts the scan at the boundary.
+    fn plan(&self, start: Option<&(Bound, bool)>, reverse: bool, index: Option<&KeyIndex>) -> Plan {
+        let extra = start.map(|(bound, inclusive)| self.keyset(bound, reverse, *inclusive));
+        #[allow(unused_mut)]
+        let mut filter = self.filter(extra);
+        #[cfg(feature = "test-hooks")]
+        if SLOW_READ.get().is_some_and(|slow| slow(&self.collection)) {
+            filter = doc! { "$and": [filter, {
+                "$where": "function() { sleep(1000); return false; }"
+            }] };
+        }
+        let index = match (index, start) {
+            (Some(index), Some((bound, inclusive))) => {
+                let (min, max) = self.index_bounds(index, bound, reverse, *inclusive);
+                Some((index.name.clone(), min, max))
+            }
+            _ => None,
+        };
+        Plan {
+            filter,
+            sort: self.ordering(reverse),
+            index,
+        }
+    }
+
+    async fn find_page(
+        &self,
+        database: &Database,
+        plan: Plan,
+        limit: u16,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> Result<(Vec<Document>, MongoPageEnd), Error> {
+        let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
+        let mut find = collection
+            .find(plan.filter)
+            .sort(plan.sort)
+            .collation(Collation::builder().locale("simple").build())
+            .limit(i64::from(limit) + 1)
+            .batch_size(u32::from(limit) + 1)
+            .allow_disk_use(false)
+            .comment(Bson::String(comment.to_owned()));
+        if let Some((name, min, max)) = plan.index {
+            find = find.hint(Hint::Name(name));
+            if let Some(min) = min {
+                find = find.min(min);
+            }
+            if let Some(max) = max {
+                find = find.max(max);
+            }
+        }
+        if let Some(time) = stop.max_time() {
+            find = find.max_time(time);
+        }
+        let cursor = find.await?;
+        Pages::new(cursor)
+            .read_unbounded(limit, document::project)
+            .await
+    }
+
+    /// Test builds only: the `executionStats` explain of the find that reads this page.
+    #[cfg(feature = "test-hooks")]
+    pub async fn explain(
+        &self,
+        database: &Database,
+        window: &Window,
+        limit: u16,
+    ) -> Result<BsonDocument, Error> {
+        self.refuse_arrays(database, "explain", Stop::Bounded)
+            .await?;
+        let reverse = matches!(window, Window::Before(_) | Window::Last);
+        let start = self
+            .start(database, window, "explain", Stop::Bounded)
+            .await?;
+        let index = start.as_ref().and_then(|_| self.bounding());
+        let plan = self.plan(start.as_ref(), reverse, index.as_ref());
+        let mut find = doc! {
+            "find": &self.collection, "filter": plan.filter, "sort": plan.sort,
+            "collation": { "locale": "simple" }, "limit": i64::from(limit) + 1,
+        };
+        if let Some((name, min, max)) = plan.index {
+            find.insert("hint", name);
+            if let Some(min) = min {
+                find.insert("min", min);
+            }
+            if let Some(max) = max {
+                find.insert("max", max);
+            }
+        }
+        Ok(database
+            .run_command(doc! { "explain": find, "verbosity": "executionStats" })
+            .await?)
     }
 
     async fn find_one(
@@ -807,8 +1054,9 @@ mod multikey_tests {
         assert!(rules_out(&explained, "label_1", "label"));
     }
 
-    /// The explains of `label_1` and `label_id`, answered from `answers` in order.
-    async fn checked(answers: Vec<Option<BsonDocument>>) -> (bool, Vec<String>) {
+    /// The explains of `label_id` and `label_1`, answered from `answers` in order. The
+    /// index with the key pattern of a page bound is asked first.
+    async fn checked(answers: Vec<Option<BsonDocument>>) -> (Option<String>, Vec<String>) {
         let indexes: Vec<Bson> = vec![
             doc! { "name": "_id_", "key": { "_id": 1 } }.into(),
             doc! { "name": "label_1", "key": { "label": 1 } }.into(),
@@ -820,7 +1068,8 @@ mod multikey_tests {
             asked.borrow_mut().push(name.to_owned());
             std::future::ready(answers.borrow_mut().next().flatten())
         })
-        .await;
+        .await
+        .map(|index| index.get_str("name").unwrap().to_owned());
         (ruled_out, asked.into_inner())
     }
 
@@ -831,23 +1080,129 @@ mod multikey_tests {
     /// A failed or timed-out explain ends the check, so the next index is not explained.
     #[tokio::test]
     async fn a_failed_explain_stops_the_index_check() {
-        let (ruled_out, asked) = checked(vec![None, Some(plan("label_id", vec![]))]).await;
-        assert!(!ruled_out);
-        assert_eq!(asked, ["label_1"]);
+        let (ruled_out, asked) = checked(vec![None, Some(plan("label_1", vec![]))]).await;
+        assert_eq!(ruled_out, None);
+        assert_eq!(asked, ["label_id"]);
     }
 
     /// An explain that answers "multikey" or "unknown" moves on to the next index.
     #[tokio::test]
     async fn an_answered_explain_moves_to_the_next_index() {
         let (ruled_out, asked) = checked(vec![
-            Some(plan("label_1", vec!["label"])),
-            Some(plan("label_id", vec![])),
+            Some(plan("label_id", vec!["label"])),
+            Some(plan("label_1", vec![])),
         ])
         .await;
-        assert!(ruled_out);
-        assert_eq!(asked, ["label_1", "label_id"]);
-        let (ruled_out, asked) = checked(vec![Some(plan("label_1", vec![]))]).await;
-        assert!(ruled_out);
-        assert_eq!(asked, ["label_1"]);
+        assert_eq!(ruled_out.as_deref(), Some("label_1"));
+        assert_eq!(asked, ["label_id", "label_1"]);
+        let (ruled_out, asked) = checked(vec![Some(plan("label_id", vec![]))]).await;
+        assert_eq!(ruled_out.as_deref(), Some("label_id"));
+        assert_eq!(asked, ["label_id"]);
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::{Bound, Grid, KeyIndex, key_index};
+    use datastratum_core::{MongoGridQuery, MongoGridSort};
+    use mongodb::bson::{Bson, doc};
+
+    #[test]
+    fn only_the_field_and_id_in_one_direction_with_the_simple_collation_bound_pages() {
+        let index = |key| doc! { "name": "i", "key": key };
+        let up = Some(KeyIndex {
+            name: "i".into(),
+            descending: false,
+        });
+        let down = Some(KeyIndex {
+            name: "i".into(),
+            descending: true,
+        });
+        assert_eq!(key_index(&index(doc! { "v": 1, "_id": 1 }), "v"), up);
+        assert_eq!(key_index(&index(doc! { "v": 1_i64, "_id": 1.0 }), "v"), up);
+        assert_eq!(key_index(&index(doc! { "v": -1, "_id": -1 }), "v"), down);
+        for key in [
+            doc! { "v": 1 },
+            doc! { "v": 1, "_id": -1 },
+            doc! { "_id": 1, "v": 1 },
+            doc! { "v": 1, "_id": 1, "w": 1 },
+            doc! { "v": 1, "w": 1 },
+            doc! { "w": 1, "_id": 1 },
+            doc! { "v": "hashed", "_id": 1 },
+            doc! { "v": 2, "_id": 2 },
+        ] {
+            assert_eq!(key_index(&index(key.clone()), "v"), None, "{key}");
+        }
+        let mut simple = index(doc! { "v": 1, "_id": 1 });
+        simple.insert("collation", doc! { "locale": "simple" });
+        assert_eq!(key_index(&simple, "v"), up);
+        let mut english = index(doc! { "v": 1, "_id": 1 });
+        english.insert("collation", doc! { "locale": "en", "strength": 2 });
+        assert_eq!(key_index(&english, "v"), None);
+    }
+
+    /// The bound each read gets, for both key patterns and both sort directions: a scan up
+    /// the index starts at `min`, a scan down it at `max`.
+    #[test]
+    fn each_direction_starts_its_scan_at_the_boundary() {
+        let bound = Bound {
+            sort: Some(Bson::Int32(5)),
+            id: Bson::Int32(9),
+        };
+        let at = |id: Bson| Some(doc! { "v": 5, "_id": id });
+        let pattern = |descending| KeyIndex {
+            name: "i".into(),
+            descending,
+        };
+        for (sort_descending, index_descending, reverse, inclusive, min, max) in [
+            // {v: 1, _id: 1}, ascending sort: Next up from the boundary, Previous down.
+            (false, false, false, false, at(Bson::Int32(9)), None),
+            (false, false, true, false, None, at(Bson::Int32(9))),
+            (false, false, false, true, at(Bson::Int32(9)), None),
+            // {v: 1, _id: 1}, descending sort: Next down, Previous up; Go to and Refresh
+            // include the boundary, so `max` takes the top of its value.
+            (true, false, false, false, None, at(Bson::Int32(9))),
+            (true, false, true, false, at(Bson::Int32(9)), None),
+            (true, false, false, true, None, at(Bson::MaxKey)),
+            // {v: -1, _id: -1}: the same with the index's order reversed.
+            (false, true, false, false, None, at(Bson::Int32(9))),
+            (false, true, true, false, at(Bson::Int32(9)), None),
+            (false, true, false, true, None, at(Bson::MinKey)),
+            (true, true, false, false, at(Bson::Int32(9)), None),
+            (true, true, true, false, None, at(Bson::Int32(9))),
+            (true, true, false, true, at(Bson::Int32(9)), None),
+        ] {
+            let query = MongoGridQuery {
+                sort: Some(MongoGridSort {
+                    field: "v".into(),
+                    descending: sort_descending,
+                }),
+                comparison: None,
+            };
+            let grid = Grid::new("c", None, Some(&query)).unwrap();
+            let got = grid.index_bounds(&pattern(index_descending), &bound, reverse, inclusive);
+            assert_eq!(
+                got,
+                (min, max),
+                "sort descending {sort_descending}, index descending {index_descending}, reverse {reverse}, inclusive {inclusive}"
+            );
+        }
+        // A missing sort value is the index's null.
+        let missing = Bound {
+            sort: None,
+            id: Bson::Int32(1),
+        };
+        let query = MongoGridQuery {
+            sort: Some(MongoGridSort {
+                field: "v".into(),
+                descending: false,
+            }),
+            comparison: None,
+        };
+        let grid = Grid::new("c", None, Some(&query)).unwrap();
+        assert_eq!(
+            grid.index_bounds(&pattern(false), &missing, false, false).0,
+            Some(doc! { "v": Bson::Null, "_id": 1 })
+        );
     }
 }

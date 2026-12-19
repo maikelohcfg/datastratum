@@ -318,8 +318,9 @@ async fn examined(db: &Database, comment: &str) -> String {
 }
 
 /// Whether each page of a label order reads from one index on `{label: 1, _id: 1}`, in
-/// both directions and deep in the collection: Go to the 5,000,000th `_id`, then Next,
-/// Last and Previous from the end.
+/// both directions and deep in the collection: Go to the 5,000,000th `_id`, then Next and
+/// Previous from it, and Last and Previous from the end. Built with `test-hooks`, each
+/// order is also read without index bounds, as before they existed.
 #[tokio::test]
 #[ignore = "requires the large MongoDB browsing fixture"]
 async fn big_mongo_sort_deep() {
@@ -340,11 +341,19 @@ async fn big_mongo_sort_deep() {
     let _ = db.collection::<Document>("system.profile").drop().await;
     db.run_command(doc! {"profile": 2}).await.unwrap();
     println!("| step | ms | detail |\n|---|---:|---|");
-    for descending in [false, true] {
-        let order = if descending {
-            "descending"
-        } else {
-            "ascending"
+    #[cfg(feature = "test-hooks")]
+    let reads = [false, true];
+    #[cfg(not(feature = "test-hooks"))]
+    let reads = [false];
+    for (descending, unbounded) in [false, true]
+        .into_iter()
+        .flat_map(|descending| reads.map(|unbounded| (descending, unbounded)))
+    {
+        let order = match (descending, unbounded) {
+            (false, false) => "ascending",
+            (true, false) => "descending",
+            (false, true) => "ascending, without bounds",
+            (true, true) => "descending, without bounds",
         };
         let sorted = MongoGridQuery {
             sort: Some(MongoGridSort {
@@ -354,7 +363,10 @@ async fn big_mongo_sort_deep() {
             comparison: None,
         };
         let grid = Grid::new(collection, None, Some(&sorted)).unwrap();
-        let step = |name: &str| format!("deep-{order}-{name}");
+        #[cfg(feature = "test-hooks")]
+        grid.read_unbounded(unbounded);
+        let _ = unbounded;
+        let step = |name: &str| format!("deep-{}-{name}", order.replace([',', ' '], ""));
         let t = Instant::now();
         let first = grid
             .read(&db, &Window::First, PAGE, &step("first"), &GO)
@@ -382,7 +394,7 @@ async fn big_mongo_sort_deep() {
         let t = Instant::now();
         grid.read(
             &db,
-            &Window::After(gone.last.unwrap()),
+            &Window::After(gone.last.clone().unwrap()),
             PAGE,
             &step("next"),
             &GO,
@@ -393,6 +405,21 @@ async fn big_mongo_sort_deep() {
             &format!("label {order}: Next after it"),
             t,
             examined(&db, &step("next")).await,
+        );
+        let t = Instant::now();
+        grid.read(
+            &db,
+            &Window::Before(gone.first.unwrap()),
+            PAGE,
+            &step("before"),
+            &GO,
+        )
+        .await
+        .unwrap();
+        row(
+            &format!("label {order}: Previous before it"),
+            t,
+            examined(&db, &step("before")).await,
         );
         let t = Instant::now();
         let last = grid
