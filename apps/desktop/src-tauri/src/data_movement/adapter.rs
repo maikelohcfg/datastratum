@@ -466,6 +466,12 @@ pub(crate) trait Relational: Send + Sync {
     /// Revalidate original workspace/session/revision/file ownership immediately before dispatch.
     async fn check_current(&self) -> Result<(), String>;
 
+    /// Whether the engine keeps row statistics that `estimated_rows` reads. Only
+    /// then does a review say that a table had no estimate.
+    fn keeps_row_estimates(&self) -> bool {
+        false
+    }
+
     /// The row count the source's own statistics hold for a table, read without
     /// reading the table. `None` when the engine keeps no such estimate.
     async fn estimated_rows(&self, _table: &Table) -> Result<Option<u64>, String> {

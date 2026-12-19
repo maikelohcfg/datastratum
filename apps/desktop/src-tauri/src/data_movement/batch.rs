@@ -546,9 +546,9 @@ pub(super) async fn review(
             )
         }))
         .collect::<Vec<_>>();
-    match super::snapshot_issue(source.as_ref(), &sources).await {
-        Ok(Some(issue)) => review.issues.push(issue),
-        Ok(None) => {}
+    match super::snapshot_notes(source.as_ref(), &sources).await {
+        // Warnings come first in the review's steps.
+        Ok(notes) => drop(review.steps.splice(0..0, notes)),
         Err(error) => review.issues.push(error),
     }
     for result in &results {

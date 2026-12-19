@@ -380,42 +380,89 @@ async fn table(endpoint: &dyn Relational, name: &DiagramObjectRef) -> Result<Tab
 }
 
 /// A transfer saves every source row to a private snapshot before its first
-/// write. Refuse at review, before any source row is read, when the source's
-/// own statistics already show more rows than that snapshot can hold. Each
-/// table is given with the number of values its snapshot rows carry.
+/// write, and stops before any write when the snapshot reaches
+/// `worker::SNAPSHOT_LIMIT`. That stop is the exact refusal. At review, before
+/// any source row is read, the source's own statistics only warn: an estimate
+/// can be out of date in either direction (InnoDB's `TABLE_ROWS` after a large
+/// DELETE, on an account that may not run ANALYZE TABLE), so it must not keep a
+/// transfer that would fit from starting. Each table is given with the number
+/// of values its snapshot rows carry.
 ///
-/// Statistics can overstate a table: InnoDB's `TABLE_ROWS` was 15% high on a
-/// 50-million-row table. The refusal needs twice the snapshot limit, so a
-/// transfer that would fit is not refused unless the estimate is more than
-/// double the real count. A source between the two still stops at the limit
-/// while the snapshot is taken, before any write, as before.
-///
-/// A statistics read that does not answer within `ESTIMATE_WAIT` gives no
-/// estimate for that table, so a slow catalog cannot fail the review; the
-/// snapshot limit still bounds the transfer. Any other failure is an error.
-async fn snapshot_issue(
+/// The notes are listed in the review's steps: a warning when the estimates
+/// need more than the snapshot holds, and, for an engine that keeps row
+/// statistics, the tables that had no estimate. A table has none when the
+/// engine holds no statistics for it, the server's own time limit stopped the
+/// read, or the read did not answer within `ESTIMATE_WAIT`. A read that fails
+/// within that wait is an error and fails the review.
+async fn snapshot_notes(
     source: &dyn Relational,
     tables: &[(&adapter::Table, usize)],
-) -> Result<Option<String>> {
-    let (mut rows, mut least) = (0u64, 0u64);
+) -> Result<Vec<MovementStep>> {
+    let (mut estimated, mut missing, mut least) = (Vec::new(), Vec::new(), 0u64);
     for &(table, columns) in tables {
         let estimate = tokio::time::timeout(ESTIMATE_WAIT, source.estimated_rows(table))
             .await
             .unwrap_or(Ok(None))?;
-        if let Some(estimate) = estimate {
-            rows = rows.saturating_add(estimate);
-            least = least.saturating_add(adapter::minimum_snapshot_bytes(estimate, columns));
+        match estimate {
+            Some(rows) => {
+                least = least.saturating_add(adapter::minimum_snapshot_bytes(rows, columns));
+                estimated.push((table_label(&table.object), rows));
+            }
+            None => missing.push(table_label(&table.object)),
         }
     }
     let limit = worker::SNAPSHOT_LIMIT;
-    Ok((least > limit.saturating_mul(2)).then(|| {
-        format!(
-            "The source's statistics estimate about {} rows. A transfer first saves every source row to a private snapshot of at most {} GiB, and these rows need at least {:.1} GiB. Choose fewer or smaller tables. If the source's statistics are out of date, run ANALYZE TABLE on the source and review again.",
-            group(rows),
+    let mut notes = Vec::new();
+    if least > limit {
+        estimated.sort_by_key(|&(_, rows)| std::cmp::Reverse(rows));
+        let named = estimated
+            .iter()
+            .map(|(name, rows)| format!("about {} rows in {name}", group(*rows)))
+            .collect::<Vec<_>>();
+        notes.push(format!(
+            "Warning: the source's statistics estimate {}. These rows need at least {:.1} GiB, and a transfer first saves every source row to a private snapshot of at most {} GiB, so this transfer will probably stop at that limit before anything is written. Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it.",
+            listing(&named),
+            least as f64 / f64::from(1u32 << 30),
             limit >> 30,
-            least as f64 / f64::from(1u32 << 30)
-        )
-    }))
+        ));
+    }
+    if !missing.is_empty() && source.keeps_row_estimates() {
+        notes.push(format!(
+            "No row estimate for {}: the source has no statistics for {}, or they did not arrive in time. The transfer still stops at the {} GiB snapshot limit before anything is written.",
+            listing(&missing),
+            if missing.len() == 1 { "it" } else { "them" },
+            limit >> 30,
+        ));
+    }
+    Ok(notes
+        .into_iter()
+        .map(|description| MovementStep {
+            description,
+            statement: None,
+        })
+        .collect())
+}
+
+fn table_label(object: &DiagramObjectRef) -> String {
+    if object.schema.is_empty() {
+        object.name.clone()
+    } else {
+        format!("{}.{}", object.schema, object.name)
+    }
+}
+
+/// Names up to five items, then how many more there are.
+fn listing(items: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut named = items.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+    if items.len() > SHOWN {
+        named.push(format!("{} more tables", items.len() - SHOWN));
+    }
+    match named.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 fn group(n: u64) -> String {
@@ -522,11 +569,9 @@ async fn review_relational(
                 issues,
             );
             // A single-table copy spools every source column, mapped or not.
-            if let Some(issue) =
-                snapshot_issue(source.as_ref(), &[(&from, from.columns.len())]).await?
-            {
-                issues.push(issue);
-            }
+            review
+                .steps
+                .extend(snapshot_notes(source.as_ref(), &[(&from, from.columns.len())]).await?);
             if let Some(notice) = &from.source_notice {
                 review.steps.push(MovementStep {
                     description: notice.clone(),
@@ -594,9 +639,9 @@ async fn review_relational(
                     )
                 })
                 .collect::<Vec<_>>();
-            if let Some(issue) = snapshot_issue(source.as_ref(), &sources).await? {
-                issues.push(issue);
-            }
+            review
+                .steps
+                .extend(snapshot_notes(source.as_ref(), &sources).await?);
             for definition in &plan.tables {
                 destination.check_current().await?;
                 if destination

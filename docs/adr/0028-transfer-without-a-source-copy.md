@@ -1,6 +1,6 @@
 # ADR-028 · Transfers without a local copy of the source
 
-Status: proposed. Only the review-time refusal described under "Until then" is built. The design below is not implemented.
+Status: proposed. Only the review-time warning described under "Until then" is built. The design below is not implemented.
 
 ## Context
 
@@ -58,19 +58,20 @@ Consequences:
 
 ## Until then
 
-The review estimates the snapshot from the source's own statistics, without reading the source. Every row of the spool takes at least `{"values":[` and `]}`, and every value at least `{"kind":"null"}` and a comma, which is 12 + 16 × values bytes. When the estimated rows need more than twice the 2 GiB budget even at that minimum, the review lists an issue and the transfer cannot start.
+The review estimates the snapshot from the source's own statistics, without reading the source. Every row of the spool takes at least `{"values":[` and `]}`, and every value at least `{"kind":"null"}` and a comma, which is 12 + 16 × values bytes. When the estimated rows need more than the 2 GiB budget even at that minimum, the review shows a warning that names each table and its estimate. The warning says that the transfer will probably stop at the budget before anything is written, and that statistics can be out of date.
 
-The factor of two leaves room for statistics that overstate a table. InnoDB's `TABLE_ROWS` was 15% high on a 50-million-row table, and a table of mostly NULL values comes close to the minimum. A source between the budget and twice the budget passes review and stops when the snapshot reaches the budget, before any write, as it did before.
+The estimate only warns, and the transfer can still be started. Statistics can be wrong in either direction. InnoDB's `TABLE_ROWS` was 15% high on a 50-million-row table, and after a large `DELETE` it can stay far too high until the table is analysed again, which an account with only `SELECT` cannot do. The exact refusal is the snapshot's own stop at the budget, before any write.
 
-- MySQL and MariaDB report `information_schema.TABLES.TABLE_ROWS` for base tables. The message suggests `ANALYZE TABLE` on the source when its statistics are out of date.
-- A statistics read that does not answer within 5 seconds gives no estimate for that table. Any other failure of the read fails the review.
+- MySQL and MariaDB report `information_schema.TABLES.TABLE_ROWS` for base tables. The warning says that `ANALYZE TABLE` refreshes them where the account may run it.
+- A table without an estimate is named in the review. This covers a table without statistics, a read stopped by the server's own 3 second limit, and a read that does not finish in 5 seconds.
+- A failure within 5 seconds fails the review; a read that does not finish in 5 seconds gives no estimate. The reads run one table after another, so a batch of 64 tables on a slow catalog can spend up to about 5 minutes in review.
 - A single-table copy keeps every source column in its snapshot, so its bound counts every source column, not only the mapped ones.
-- The other engines report no estimate yet, so their transfers can still fail at the budget after reading the source.
+- The other engines report no estimate yet. Their reviews say nothing about the snapshot, and their transfers can still stop at the budget after reading the source.
 
 ## Verification
 
-For the review-time refusal:
-- Host tests run the single-table review and the table-batch review against a fake source that fails if any row is read. They use estimates on both sides of the refusal point, a statistics read that never answers, and one that fails.
+For the review-time warning:
+- Host tests run the single-table review and the table-batch review against a fake source that fails if any row is read. They use estimates on both sides of the warning point, a source without statistics, a statistics read that never answers, and one that fails. A warned review still gives a plan that can start.
 - The MySQL and MariaDB estimate is the same `information_schema` read that Table Data shows as its approximate total. It was measured on 50- and 10-million-row tables ([measurements](../verification/large-data/big-mysql.md)).
 - The transfer review itself was not run against a live server.
 

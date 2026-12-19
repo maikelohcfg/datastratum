@@ -312,6 +312,10 @@ impl Relational for MysqlMovement {
         }
     }
 
+    fn keeps_row_estimates(&self) -> bool {
+        true
+    }
+
     async fn estimated_rows(&self, table: &Table) -> Result<Option<u64>, String> {
         self.scoped(&table.object)?;
         let mut connection = self.fresh().await?;
