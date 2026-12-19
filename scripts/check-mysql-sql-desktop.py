@@ -22,7 +22,7 @@ def wait_for(child, check, label):
         time.sleep(0.025)
 
 
-def exercise(binary, fixture, forwarding):
+def exercise(binary, search, fixture, forwarding):
     root = fixture.root
     (root / "port").write_text(str(forwarding.server_address[1]))
     (root / "family").write_text(fixture.engine)
@@ -56,7 +56,14 @@ def exercise(binary, fixture, forwarding):
         f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('editor_kept SET n=n+1',argument)>0"
     )
     common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
-    env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}
+    # Run the test binary as `cargo test` would, with the native libraries it links
+    # (the desktop host loads DuckDB as a shared library).
+    env = {
+        **os.environ,
+        "DS_MYSQL_SQL_IPC": str(root),
+        "DYLD_FALLBACK_LIBRARY_PATH": search,
+        "LD_LIBRARY_PATH": search,
+    }
     with subprocess.Popen([binary, TEST, "--ignored", "--exact", "--nocapture"], env=env) as child:
         try:
             for checkpoint in (
@@ -312,13 +319,19 @@ if __name__ == "__main__":
         check=True,
         stdout=subprocess.PIPE,
     )
+    messages = [json.loads(line) for line in built.stdout.splitlines()]
     (binary,) = [
         r["executable"]
-        for line in built.stdout.splitlines()
-        if (r := json.loads(line)).get("executable")
-        and r["target"]["name"] == "datastratum-desktop"
+        for r in messages
+        if r.get("executable") and r["target"]["name"] == "datastratum-desktop"
     ]
+    search = os.pathsep.join(
+        path.split("=", 1)[-1]
+        for item in messages
+        if item.get("reason") == "build-script-executed"
+        for path in item.get("linked_paths", [])
+    )
     for engine in ("mysql", "mariadb"):
         with tempfile.TemporaryDirectory() as tmp, start(Path(tmp), engine) as fixture:
             with relay(fixture.port) as forwarding:
-                exercise(binary, fixture, forwarding)
+                exercise(binary, search, fixture, forwarding)
