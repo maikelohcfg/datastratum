@@ -170,7 +170,7 @@ pub(super) struct Tables {
 }
 impl Tables {
     /// Record a tab the page-load release closed, as a close from the window would.
-    pub(super) fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
+    fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
         if !self
             .open
             .get(&id)
