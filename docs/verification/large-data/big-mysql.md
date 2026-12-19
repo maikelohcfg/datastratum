@@ -107,13 +107,13 @@ Peak memory: 34 MB resident, 9.5 MB footprint. The run took 7 min 2 s.
 | `composite_key` | 2 | 10,000,000 | 1 ms | 2 |
 | `no_key` | 2 | 10,000,000 | 2 ms | 2 |
 
-The page in the middle of `uuid_key` in `label` descending order stopped after 8.1 s with "This read needs more than 512 MiB of memory". SQLite sorts in memory here, and a page five million rows deep keeps every row before it. A first run without that bound used 1.0 GB at this step. With it, the peak was 576 MB resident, 562 MB footprint; the other deep unindexed pages finished under the bound. The run took 2 min 22 s.
+The page in the middle of `uuid_key` in `label` descending order stopped after 8.1 s at the 512 MiB memory bound (SQLite memory in the whole desktop process). SQLite sorts in memory here, and a page five million rows deep keeps every row before it. A first run without that bound used 1.0 GB at this step. With it, the peak was 576 MB resident, 562 MB footprint; the other deep unindexed pages finished under the bound. The run took 2 min 22 s.
 
 ## What the results show
 
 - **Key order is fast at any depth.** First, Next, Last, Previous from the end, Go to key and Next after it each took at most 130 ms on MySQL, including the 50-million-row table, under 25 ms on MariaDB and under 30 ms on SQLite. None of them counts the table or remembers earlier pages.
 - **A page number far into the table is slow; Go to key is not.** Opening page 250,001 of the 50-million-row MySQL table took 46 s, because the server skips every row before it. Go to key on the same row took 115 ms. Five million rows deep took under 1 s on MariaDB, 0.2 s on SQLite by `rowid` and 3–6 s on SQLite text and composite keys.
-- **An order without an index sorts the table for every page.** Each page took 2–6 s on MariaDB, 1–4 s on SQLite and 10–26 s on MySQL. After 3 s the window offers Keep waiting and Cancel. A deep page in such an order took up to 4 min on MariaDB; SQLite stops it at 512 MiB.
+- **An order without an index sorts the table for every page.** Each page took 2–6 s on MariaDB, 1–4 s on SQLite and 10–26 s on MySQL. After 5 s the pager offers Keep waiting and Cancel. (These runs used a 3 s prompt; the prompt now appears after 5 s on every engine.) A deep page in such an order took up to 4 min on MariaDB; SQLite stops it at 512 MiB.
 - **Tables without a key page by offset in a full sort.** Every MySQL and MariaDB page sorted all columns: 1.6–6.4 s per page. SQLite reads them by `rowid` in under 5 ms.
 - **The estimate comes from statistics.** It was within 1% of the real count on most MySQL and MariaDB tables, 3% low on MariaDB `no_key`, 15% high on the MySQL 50-million-row table, and exact on SQLite after `ANALYZE`. Every estimate here is above 100,000, so the window did not count automatically. An exact count took 0.1–3 s on SQLite, 0.9–2.2 s on MariaDB and 1.2–90 s on MySQL.
 - **Cancel reaches the server.** MySQL and MariaDB reported "The read was cancelled on the server." 6–230 ms after Cancel, and SQLite reported "The read was cancelled." within 2 ms. The next read on the same session succeeded each time.
