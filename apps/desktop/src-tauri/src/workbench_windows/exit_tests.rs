@@ -11,6 +11,7 @@ fn desktop(dir: &Path) -> App<MockRuntime> {
         .manage(Workspaces::single(crate::workbench::Workbench::new(None)))
         .manage(Backups::open(dir))
         .manage(crate::export_commands::Exports::open(dir))
+        .manage(crate::import_commands::Imports::open(dir))
         .manage(super::WorkbenchWindows::default())
         .manage(crate::profiles::Profiles::new(dir.join("profiles")))
         .manage(crate::schedules::Schedules::new(dir.join("schedules")))
@@ -393,4 +394,123 @@ fn a_job_that_replaces_a_named_one_is_not_named() {
     close_all(&app);
     assert!(exit_held(handle), "the last-window answer named X, not Y");
     assert!(exports.running_jobs().is_empty());
+}
+
+/// A scheduled run is in progress and no workbench window is open, so the scheduled-jobs
+/// dialog has no window to ask in. The exit is asked about natively instead of ending
+/// the run without a question.
+#[test]
+fn a_scheduled_run_with_no_window_open_is_asked_about_natively() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    app.state::<crate::schedules::Schedules>()
+        .pretend_running("scheduled-run");
+    close_all(&app);
+    let held = exit_held(handle);
+    println!("a scheduled run with no window open, then the exit request: held {held}");
+    assert!(
+        held,
+        "the exit would end the scheduled run without a question"
+    );
+    let [[title, body, stop, keep]] = exit_question::shown(handle).try_into().unwrap();
+    assert_eq!(
+        (title.as_str(), stop.as_str(), keep.as_str()),
+        ("Quit DataStratum?", "Stop and quit", "Keep running")
+    );
+    assert!(body.contains("1 scheduled job is active."), "{body}");
+}
+
+/// Imports are a third kind, named by id like the others: two windows approved as not
+/// last, each with a running import, leave the exit to ask natively; Stop and quit names
+/// those imports, and an import that replaces one of them is asked about again.
+#[test]
+fn running_imports_are_asked_about_and_named_by_job() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    window(&app, "other");
+    let imports = app.state::<crate::import_commands::Imports>();
+    let first = imports.running_in(MAIN_WINDOW);
+    let _second = imports.running_in("other");
+    // Closing a window that started an import, not the last, asks: the import goes on.
+    assert!(changes::hold(handle, Some("other")));
+    changes::confirm_shown(handle);
+    let review = changes::shown(handle).pop().unwrap();
+    assert_eq!(
+        (
+            review["last"].clone(),
+            review["imports"].clone(),
+            review["edits"].clone()
+        ),
+        (false.into(), 1.into(), false.into())
+    );
+    changes::approve_shown(handle);
+    assert!(!changes::hold(handle, Some("other")));
+    destroyed(handle, "other");
+    // Closing the last window asks as a quit about both imports.
+    assert!(changes::hold(handle, Some(MAIN_WINDOW)));
+    changes::confirm_shown(handle);
+    let review = changes::shown(handle).pop().unwrap();
+    assert_eq!(
+        (review["last"].clone(), review["imports"].clone()),
+        (true.into(), 2.into())
+    );
+    // The window goes away without that answer, and the exit asks natively.
+    close_all(&app);
+    assert!(exit_held(handle));
+    let [[_, body, _, _]] = exit_question::shown(handle).try_into().unwrap();
+    assert_eq!(
+        body,
+        "No DataStratum window is open. Quitting cancels the running imports, and PostgreSQL \
+         rolls them back. An import already at its commit step is given up to 10 seconds to finish."
+    );
+    exit_question::answer_shown(handle, true);
+    assert_eq!(exit_question::exit_requests(handle), 1);
+    assert!(!exit_held(handle), "Stop and quit named both imports");
+    // One ends and another starts: still two, but the new one was never asked about.
+    drop(first);
+    let _third = imports.running_in(MAIN_WINDOW);
+    let held = exit_held(handle);
+    println!("an import replaced after Stop and quit: held {held}");
+    assert!(held, "the exit would cancel an import no question named");
+}
+
+/// Stop and quit with a scheduled run and no window open records the run as Exit now does,
+/// and lets the exit end it. A run that started while the question was open is asked
+/// about again; Keep running opens a window and leaves the runs alone.
+#[test]
+fn stop_and_quit_ends_only_the_scheduled_runs_it_named() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let schedules = app.state::<crate::schedules::Schedules>();
+    schedules.pretend_running("first");
+    close_all(&app);
+    // Keep running: a window opens, and the run is still unconfirmed.
+    assert!(exit_held(handle));
+    exit_question::answer_shown(handle, false);
+    assert_eq!(open_workbenches(&app).len(), 1);
+    assert_eq!(schedules.unconfirmed_runs().len(), 1);
+    close_all(&app);
+    // Stop and quit, after another run started while the question was open. The first
+    // run's stand-in has no worker to stop, so it is still listed when asked again.
+    assert!(exit_held(handle));
+    schedules.pretend_running("second");
+    exit_question::answer_shown(handle, true);
+    assert_eq!(exit_question::exit_requests(handle), 1);
+    assert!(!schedules.exit_confirmed(), "the second run was not named");
+    let held = exit_held(handle);
+    println!("a scheduled run that started while the question was open: held {held}");
+    assert!(held);
+    let [[_, body, _, _]] = exit_question::shown(handle).try_into().unwrap();
+    assert!(
+        body.ends_with(
+            "2 scheduled jobs are active. Quitting now can leave their outcomes unconfirmed."
+        ),
+        "{body}"
+    );
+    exit_question::answer_shown(handle, true);
+    assert!(schedules.unconfirmed_runs().is_empty());
+    assert!(!exit_held(handle), "both runs were named");
 }

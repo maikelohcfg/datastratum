@@ -1,8 +1,9 @@
-//! The exit's own question. Running table exports, backups and restores that no approved
-//! question named hold the exit. With a workbench window open, that window asks, through
-//! `changes::hold`. With none, nothing can show a page, so DataStratum asks with an
-//! app-modal native question that needs no window: **Stop and quit** or **Keep running**,
-//! as the quit question does.
+//! The exit's own question. Running table exports, backups, restores and imports that no
+//! approved question named hold the exit. With a workbench window open, that window asks,
+//! through `changes::hold`. With none, nothing can show a page, so DataStratum asks with
+//! an app-modal native question that needs no window: **Stop and quit** or **Keep
+//! running**, as the quit question does. With no window open it also asks about running
+//! scheduled runs, which a window's scheduled-jobs dialog asks about otherwise.
 //!
 //! **Keep running** cancels the exit that was held: no later code completes it. DataStratum
 //! then opens a new, empty workbench window at once, so it never runs on with no window and
@@ -16,31 +17,54 @@ use super::{
     changes::{self, Work},
     close_alert::{Alert, Done},
 };
-use std::sync::atomic::Ordering;
+use std::{collections::BTreeSet, sync::atomic::Ordering};
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Hold the exit for `work` and ask about it, once: a further exit request while the
-/// question is open is held without asking again.
-pub(super) fn ask<R: Runtime>(app: &AppHandle<R>, work: Work) {
+/// What the question is about: running work no approved answer named, if any, and the
+/// scheduled runs in progress.
+struct Asked {
+    work: Option<Work>,
+    runs: BTreeSet<String>,
+}
+
+/// Hold the exit for `work` and `runs` and ask about them, once: a further exit request
+/// while the question is open is held without asking again.
+pub(super) fn ask<R: Runtime>(app: &AppHandle<R>, work: Option<Work>, runs: BTreeSet<String>) {
     let windows = app.state::<WorkbenchWindows>();
     if windows.exit_asking.swap(true, Ordering::SeqCst) {
         return;
     }
-    show(app, work, false);
+    show(app, Asked { work, runs }, false);
 }
 
-fn show<R: Runtime>(app: &AppHandle<R>, work: Work, retry: bool) {
+/// What quitting does to scheduled runs, as the scheduled-jobs dialog says it.
+fn scheduled_note(runs: usize) -> String {
+    match runs {
+        0 => String::new(),
+        1 => "1 scheduled job is active. Quitting now can leave its outcome unconfirmed.".into(),
+        n => format!(
+            "{n} scheduled jobs are active. Quitting now can leave their outcomes unconfirmed."
+        ),
+    }
+}
+
+fn show<R: Runtime>(app: &AppHandle<R>, asked: Asked, retry: bool) {
+    let counts = asked.work.as_ref().map(Work::counts).unwrap_or_default();
     let alert = Alert {
         title: "Quit DataStratum?",
-        body: format!(
-            "{} {}",
+        body: [
             if retry {
-                "DataStratum could not open a new window."
+                "DataStratum could not open a new window.".into()
             } else {
-                "No DataStratum window is open."
+                "No DataStratum window is open.".into()
             },
-            changes::background_note(true, work.exports.len(), work.backups.len()),
-        ),
+            changes::background_note(true, counts),
+            scheduled_note(asked.runs.len()),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<String>>()
+        .join(" "),
         discard: "Stop and quit",
         keep: if retry { "Try again" } else { "Keep running" },
     };
@@ -48,16 +72,22 @@ fn show<R: Runtime>(app: &AppHandle<R>, work: Work, retry: bool) {
     prompt(
         app,
         alert,
-        Box::new(move |stop| answer(&answered, work, stop)),
+        Box::new(move |stop| answer(&answered, asked, stop)),
     );
 }
 
-fn answer<R: Runtime>(app: &AppHandle<R>, work: Work, stop: bool) {
+fn answer<R: Runtime>(app: &AppHandle<R>, asked: Asked, stop: bool) {
     let windows = app.state::<WorkbenchWindows>();
     if stop {
-        // The answer names the work it was asked about. Work that started while the
-        // question was open is asked about again when the exit is requested.
-        changes::name(app, work);
+        // The answer names the work and the runs it was asked about. What started while
+        // the question was open is asked about again when the exit is requested.
+        if let Some(work) = asked.work {
+            changes::name(app, work);
+        }
+        if !asked.runs.is_empty() {
+            app.state::<crate::schedules::Schedules>()
+                .exit_now(&asked.runs);
+        }
         windows.exit_asking.store(false, Ordering::SeqCst);
         quit(app);
         return;
@@ -71,7 +101,7 @@ fn answer<R: Runtime>(app: &AppHandle<R>, work: Work, stop: bool) {
             let windows = app.state::<WorkbenchWindows>();
             windows.exit_asking.store(false, Ordering::SeqCst);
         }
-        Err(_) => show(&app, work, true),
+        Err(_) => show(&app, asked, true),
     });
 }
 

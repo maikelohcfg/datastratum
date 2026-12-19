@@ -331,6 +331,11 @@ impl Ledger {
             Ok(r.job)
         })
     }
+    /// Tests: a job's phase, whatever its scope.
+    #[cfg(all(test, feature = "fixtures"))]
+    pub(super) fn phase(&self, id: Uuid) -> Result<Phase> {
+        self.transact(|tx| Ok(Self::get(tx, id)?.ok_or(STORAGE)?.job.phase))
+    }
     /// Whether a job is still waiting for its worker, not cancelled.
     pub(super) fn queued(&self, id: Uuid) -> Result<bool> {
         self.transact(|tx| Ok(Self::get(tx, id)?.ok_or(STORAGE)?.job.phase == Phase::Queued))
