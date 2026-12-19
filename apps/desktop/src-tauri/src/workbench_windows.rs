@@ -120,8 +120,8 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
     if !workspaces.is_window(caller.label()) {
         return Err(REFUSED.into());
     }
+    // The label counts as a window for the close question only once its window exists.
     let workspace = workspaces.register_window(&label)?;
-    changes::refresh_open(&app);
     let windows = app.state::<WorkbenchWindows>();
 
     if let Some(profile) = profile {
@@ -137,7 +137,6 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             Ok(draft) => draft,
             Err(error) => {
                 workspaces.revoke_window(&label);
-                changes::refresh_open(&app);
                 workspaces.close_window(&label).await;
                 return Err(error);
             }
@@ -176,6 +175,8 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             #[cfg(target_os = "macos")]
             let _ = _window
                 .with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
+            // Another workbench window now exists: an open last-window question says so.
+            changes::refresh_open(&app);
             Ok(())
         }
         Err(_) => {
@@ -185,7 +186,6 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
                 .expect("new workbench setup")
                 .remove(&label);
             workspaces.revoke_window(&label);
-            changes::refresh_open(&app);
             workspaces.close_window(&label).await;
             Err("The new workbench window could not be opened.".into())
         }

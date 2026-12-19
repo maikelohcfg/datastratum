@@ -375,11 +375,6 @@ impl Workspaces {
             .contains(owner)
     }
 
-    pub(crate) fn is_last_window(&self, owner: &str) -> bool {
-        let owners = self.owners.lock().expect("workspace owners");
-        owners.len() == 1 && owners.contains(owner)
-    }
-
     /// Register a native workbench and reserve its initial workspace before the page loads.
     pub(crate) fn register_window(&self, owner: &str) -> Result<Arc<Workspace>, String> {
         let mut owners = self.owners.lock().expect("workspace owners");

@@ -311,6 +311,9 @@ fn closing_the_window_asks_and_the_table_export_publishes() {
         app.state::<Workspaces>()
             .register_window("other-workbench")
             .unwrap();
+        WebviewWindowBuilder::new(&app, "other-workbench", Default::default())
+            .build()
+            .unwrap();
         let held = crate::workbench_windows::changes::hold(app.handle(), Some(MAIN_WINDOW));
         let question = crate::workbench_windows::changes::shown(app.handle());
         crate::workbench_windows::changes::confirm_shown(app.handle());
@@ -375,6 +378,10 @@ fn closing_the_last_window_is_asked_as_a_quit() {
         let destination = directory.path().join("export.csv");
         let job = block_on(start(&app, schema, &destination));
         let pid = block_on(reached(observer, owner));
+        // Open in New Window has registered a window that is still connecting (F3).
+        app.state::<Workspaces>()
+            .register_window("workbench-connecting")
+            .unwrap();
         let held = crate::workbench_windows::changes::hold(app.handle(), Some(MAIN_WINDOW));
         let question = crate::workbench_windows::changes::shown(app.handle());
         crate::workbench_windows::changes::confirm_shown(app.handle());
@@ -423,6 +430,9 @@ fn a_window_that_becomes_the_last_is_asked_again() {
         let pid = block_on(reached(observer, owner));
         app.state::<Workspaces>()
             .register_window("other-workbench")
+            .unwrap();
+        WebviewWindowBuilder::new(&app, "other-workbench", Default::default())
+            .build()
             .unwrap();
         let first = changes::hold(app.handle(), Some(MAIN_WINDOW));
         let asked = changes::shown(app.handle());

@@ -106,10 +106,16 @@ impl Unfinished {
 
     #[cfg(test)]
     fn request(&mut self, window: Option<&str>, now: Instant) -> Request {
-        self.ask(window, now, &Background::default())
+        self.ask(window, now, &Background::default(), Mode::Request)
     }
 
-    fn ask(&mut self, window: Option<&str>, now: Instant, background: &Background) -> Request {
+    fn ask(
+        &mut self,
+        window: Option<&str>,
+        now: Instant,
+        background: &Background,
+        mode: Mode,
+    ) -> Request {
         let edits = match window {
             Some(label) => self.owners.contains(label),
             None => !self.owners.is_empty(),
@@ -142,13 +148,22 @@ impl Unfinished {
             .reviews
             .iter()
             .position(|r| r.quit == quit && (quit || r.owner == owner));
+        if mode == Mode::Refresh && scope.is_none_or(|index| self.reviews[index].approved) {
+            // Answered meanwhile: a refresh must not bring the question back.
+            return Request::Pass;
+        }
         if let Some(index) = scope {
             let review = &mut self.reviews[index];
             if review.approved {
                 // An approval answered the question as it was asked. A close approved
                 // while another window was open is not a quit's approval, and the
                 // reverse, so a change of the last window asks again.
-                if review.owner == owner && review.last == background.last {
+                // Nor does it stop work that started after the question was answered.
+                if review.owner == owner
+                    && review.last == background.last
+                    && background.exports <= review.exports
+                    && background.backups <= review.backups
+                {
                     return Request::Pass;
                 }
                 self.reviews.remove(index);
@@ -292,10 +307,14 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
 }
 
 /// Whether closing `label` ends DataStratum: with no workbench window left, Tauri
-/// requests the exit, and the exit stops the running work.
-fn last_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
-    app.try_state::<crate::workspaces::Workspaces>()
-        .is_some_and(|workspaces| workspaces.is_last_window(label))
+/// requests the exit, and the exit stops the running work. Only windows that exist count:
+/// Open in New Window registers its label before it connects and builds the window.
+pub(crate) fn last_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    super::registered(app, label)
+        && !app
+            .webview_windows()
+            .keys()
+            .any(|other| other != label && super::registered(app, other))
 }
 
 /// A workbench window opened or closed. A close question still open in a window that
@@ -316,12 +335,26 @@ pub(crate) fn refresh_open<R: Runtime>(app: &AppHandle<R>) {
     };
     for (owner, last) in open {
         if last != last_window(app, &owner) {
-            hold(app, Some(&owner));
+            send(app, Some(&owner), Mode::Refresh);
         }
     }
 }
 
+/// How a question is asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    /// A close or quit request: ask, or ask again.
+    Request,
+    /// The scope of a question still open changed: send it again, or nothing if it was
+    /// answered meanwhile. A refresh never creates a question.
+    Refresh,
+}
+
 pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool {
+    send(app, label, Mode::Request)
+}
+
+fn send<R: Runtime>(app: &AppHandle<R>, label: Option<&str>, mode: Mode) -> bool {
     let last = label.is_some_and(|label| last_window(app, label));
     // Closing the last window quits: ask about everything a quit stops, in this window.
     let background = if last {
@@ -333,12 +366,12 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
         background(app, label)
     };
     let windows = app.state::<WorkbenchWindows>();
-    let request =
-        windows
-            .changes
-            .lock()
-            .expect("window changes")
-            .ask(label, Instant::now(), &background);
+    let request = windows.changes.lock().expect("window changes").ask(
+        label,
+        Instant::now(),
+        &background,
+        mode,
+    );
     let (review, native) = match request {
         Request::Pass => return false,
         Request::Wait => return true,
@@ -348,11 +381,15 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
     let Some(window) = app.get_webview_window(&review.owner) else {
         return true;
     };
-    if window.is_minimized().unwrap_or(false) {
-        let _ = window.unminimize();
-    }
-    if !window.is_focused().unwrap_or(false) {
-        let _ = window.set_focus();
+    // A refresh takes focus only when the question became a quit, never from a window
+    // that just opened.
+    if mode == Mode::Request || review.last {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if !window.is_focused().unwrap_or(false) {
+            let _ = window.set_focus();
+        }
     }
     if native {
         ask_natively(window, review);
@@ -628,6 +665,13 @@ mod tests {
         // same question, under the same ticket, now says the window closes alone.
         let workspaces = app.state::<crate::workspaces::Workspaces>();
         workspaces.register_window("other").unwrap();
+        // While the new window connects it does not exist yet: the question is unchanged.
+        refresh_open(app);
+        let [open] = shown(app).try_into().unwrap();
+        assert_eq!(open["last"], true);
+        tauri::WebviewWindowBuilder::new(app, "other", Default::default())
+            .build()
+            .unwrap();
         refresh_open(app);
         let [open] = shown(app).try_into().unwrap();
         assert_eq!(
@@ -647,12 +691,64 @@ mod tests {
         // Answered as shown, the close is not asked twice.
         approve_shown(app);
         assert!(!hold(app, Some(MAIN_WINDOW)));
+        // Work that starts after the answer was not named in it: the close is asked again.
+        let late = backups.running_in(MAIN_WINDOW);
+        assert!(hold(app, Some(MAIN_WINDOW)));
+        let [grown] = shown(app).try_into().unwrap();
+        assert_eq!(grown["backups"], 3);
+        assert_ne!(grown["ticket"], review["ticket"]);
+        confirm_shown(app);
+        approve_shown(app);
+        assert!(!hold(app, Some(MAIN_WINDOW)));
+        drop(late);
+        // Work that ended meanwhile does not ask again.
+        assert!(!hold(app, Some(MAIN_WINDOW)));
 
         // A dropped job, also one ended by a panic, leaves nothing to ask about.
         drop((job, orphan));
         assert!(backups.running_owners().is_empty());
         let quit = background(app, None);
         assert_eq!((quit.backups, quit.owners.len()), (0, 0));
+    }
+
+    /// Open in New Window registers the new window's label, then connects, and only then
+    /// builds the window. While it connects, the only window that exists is still the last.
+    #[test]
+    fn a_window_registered_but_not_built_does_not_count_as_open() {
+        use crate::workbench_windows::MAIN_WINDOW;
+        use tauri::Manager;
+        let directory = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(crate::workspaces::Workspaces::single(
+                crate::workbench::Workbench::new(None),
+            ))
+            .manage(crate::backup_commands::Backups::open(directory.path()))
+            .manage(WorkbenchWindows::default())
+            .build(crate::desktop_context())
+            .unwrap();
+        tauri::WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+            .build()
+            .unwrap();
+        let app = app.handle();
+        let backups = app.state::<crate::backup_commands::Backups>();
+        let workspaces = app.state::<crate::workspaces::Workspaces>();
+        let _job = backups.running_in(MAIN_WINDOW);
+        workspaces.register_window("workbench-connecting").unwrap();
+        let held = hold(app, Some(MAIN_WINDOW));
+        let asked = shown(app);
+        confirm_shown(app);
+        println!("closing the only built window while another connects: held {held}, {asked:?}");
+        assert!(held);
+        let [review] = asked.as_slice() else {
+            panic!("one question: {asked:?}")
+        };
+        assert_eq!(
+            review["last"], true,
+            "the close was asked as \"keeps running\": {review}"
+        );
+        // The connect fails and no window is built: nothing is left counting as open.
+        workspaces.revoke_window("workbench-connecting");
+        assert!(last_window(app, MAIN_WINDOW));
     }
 
     /// A window can become the last one, or stop being it, after its close was approved:
@@ -666,7 +762,7 @@ mod tests {
             exports: 1,
             ..Background::default()
         };
-        let Request::Page(first) = state.ask(Some("a"), now, &scope) else {
+        let Request::Page(first) = state.ask(Some("a"), now, &scope, Mode::Request) else {
             panic!("closing the exporting window asks");
         };
         assert!(!first.last);
@@ -676,7 +772,7 @@ mod tests {
         ));
         // Window B closes before A's approved close is carried out: A is now the last.
         scope.last = true;
-        let again = state.ask(Some("a"), now, &scope);
+        let again = state.ask(Some("a"), now, &scope, Mode::Request);
         let Request::Page(again) = again else {
             panic!("the close approved as \"keeps running\" was let through as a quit: {again:?}");
         };
@@ -686,16 +782,65 @@ mod tests {
             state.decide("a", again.ticket, true),
             Ok(Decision::Close)
         ));
-        assert!(matches!(state.ask(Some("a"), now, &scope), Request::Pass));
+        assert!(matches!(
+            state.ask(Some("a"), now, &scope, Mode::Request),
+            Request::Pass
+        ));
 
         // The reverse: another window opens after a last-window close was approved.
         scope.last = false;
-        let reverse = state.ask(Some("a"), now, &scope);
+        let reverse = state.ask(Some("a"), now, &scope, Mode::Request);
         let Request::Page(reverse) = reverse else {
             panic!("the close approved as a quit was let through as a close: {reverse:?}");
         };
         assert!(!reverse.last);
         assert_eq!(state.reviews.len(), 1, "the stale approval is dropped");
+
+        // A refresh never creates a question: not after Keep, nor for an approved one.
+        assert_eq!(state.decide("a", reverse.ticket, false), Ok(Decision::Keep));
+        assert!(matches!(
+            state.ask(Some("a"), now, &scope, Mode::Refresh),
+            Request::Pass
+        ));
+        assert!(
+            state.reviews.is_empty(),
+            "Keep was answered; the refresh brought it back"
+        );
+        let Request::Page(open) = state.ask(Some("a"), now, &scope, Mode::Request) else {
+            panic!("a close request asks");
+        };
+        scope.last = true;
+        let Request::Page(refreshed) = state.ask(Some("a"), now, &scope, Mode::Refresh) else {
+            panic!("an open question is sent again");
+        };
+        assert_eq!((refreshed.ticket, refreshed.last), (open.ticket, true));
+        assert_eq!(state.decide("a", open.ticket, true), Ok(Decision::Close));
+        assert!(matches!(
+            state.ask(Some("a"), now, &scope, Mode::Refresh),
+            Request::Pass
+        ));
+        assert!(
+            state.reviews[0].approved,
+            "a refresh leaves an approval alone"
+        );
+
+        // An approved quit that names fewer exports or backups than are now running
+        // is asked again.
+        let mut quit_scope = Background {
+            owners: BTreeSet::from(["a".to_owned()]),
+            exports: 1,
+            backups: 1,
+            ..Background::default()
+        };
+        let Request::Page(quit) = state.ask(None, now, &quit_scope, Mode::Request) else {
+            panic!("quitting asks");
+        };
+        assert_eq!(state.decide("a", quit.ticket, true), Ok(Decision::Quit));
+        quit_scope.backups = 2;
+        assert!(matches!(
+            state.ask(None, now, &quit_scope, Mode::Request),
+            Request::Page(_)
+        ));
     }
 
     #[test]
@@ -707,7 +852,8 @@ mod tests {
             backups: 1,
             ..Background::default()
         };
-        let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one) else {
+        let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one, Mode::Request)
+        else {
             panic!("closing the exporting window asks");
         };
         assert_eq!(
@@ -715,11 +861,16 @@ mod tests {
             (false, 2, 1, false)
         );
         assert!(matches!(
-            state.ask(Some("two"), Instant::now(), &Background::default()),
+            state.ask(
+                Some("two"),
+                Instant::now(),
+                &Background::default(),
+                Mode::Request
+            ),
             Request::Pass
         ));
         state.report("two", true);
-        let Request::Page(quit) = state.ask(None, Instant::now(), &one) else {
+        let Request::Page(quit) = state.ask(None, Instant::now(), &one, Mode::Request) else {
             panic!("quitting asks");
         };
         // "Unfinished work in N windows" counts only the window with edits, not "one",
@@ -732,7 +883,7 @@ mod tests {
             backups: 0,
             ..Background::default()
         };
-        let Request::Page(again) = state.ask(None, Instant::now(), &fewer) else {
+        let Request::Page(again) = state.ask(None, Instant::now(), &fewer, Mode::Request) else {
             panic!("the quit question is asked again");
         };
         assert_eq!(
