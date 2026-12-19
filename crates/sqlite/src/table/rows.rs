@@ -525,7 +525,8 @@ pub(super) fn estimate(db: &Connection, shape: &Shape) -> Result<Option<u64>> {
     let mut stmt = db.prepare(
         "SELECT substr(s.stat,1,32) FROM main.sqlite_stat1 s
          LEFT JOIN temp.pragma_index_list(?1,'main') i ON i.name=s.idx COLLATE BINARY
-         WHERE s.tbl=?1 COLLATE BINARY AND (s.idx IS NULL OR i.partial=0)
+         WHERE s.tbl=?1 COLLATE BINARY
+           AND (s.idx IS NULL OR i.partial=0 OR s.idx=?1 COLLATE BINARY)
          ORDER BY (s.idx IS NOT NULL),s.idx COLLATE BINARY LIMIT 1",
     )?;
     let mut rows = stmt.query([&shape.object.name])?;

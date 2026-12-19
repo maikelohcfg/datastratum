@@ -234,9 +234,12 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
          WITH RECURSIVE k(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM k WHERE x<2000)
            INSERT INTO side SELECT x FROM k;
          CREATE VIEW grid AS SELECT a.n AS a, b.n AS b FROM side a CROSS JOIN side b;
+         CREATE VIEW wide AS SELECT a, b, printf('%0100d', a * b) AS w FROM grid;
          CREATE TABLE stat(id INTEGER PRIMARY KEY, v INTEGER);
          CREATE INDEX stat_v ON stat(v);
          INSERT INTO stat SELECT n, n % 10 FROM side;
+         CREATE TABLE pairs(a INTEGER, b INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID;
+         INSERT INTO pairs SELECT n, n FROM side;
          ANALYZE;",
     );
     let mut t = open(&mut s, "grid");
@@ -262,9 +265,26 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
         Some(ffi::SQLITE_INTERRUPT)
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    // Without a cancel, a deep page in an unindexed order of 100-byte values
+    // keeps about four million rows in the in-memory sorter and stops at the
+    // memory bound.
+    let mut wide = open(&mut s, "wide");
+    let by_text = query(10, &[(2, true, false)], vec![]);
+    let error = match wide.read(&by_text, Read::Seek(3_999_000), 10, Default::default()) {
+        Err(error) => error,
+        Ok(_) => panic!("the sort stayed within the memory bound"),
+    };
+    assert_eq!(error.kind, Failure::Limit);
+    assert!(
+        error
+            .to_string()
+            .starts_with("This read needs more than 512 MiB of memory.")
+    );
     // The table stays usable, and the estimate comes from sqlite_stat1.
     assert_eq!(read(&mut t, &q, Read::First).rows.len(), 10);
     assert_eq!(t.estimate().unwrap(), None);
     assert_eq!(open(&mut s, "stat").estimate().unwrap(), Some(2000));
     assert_eq!(open(&mut s, "side").estimate().unwrap(), Some(2000));
+    // A WITHOUT ROWID table's statistics are named after the table itself.
+    assert_eq!(open(&mut s, "pairs").estimate().unwrap(), Some(2000));
 }

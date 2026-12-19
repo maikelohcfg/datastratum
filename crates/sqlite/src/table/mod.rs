@@ -375,6 +375,17 @@ fn read<T>(file: &mut Session, op: impl FnOnce(&Connection) -> Result<T>) -> Res
 }
 /// A Table Data read or count with no step or time budget. It ends when it
 /// completes or when `cancel` is set, which interrupts it within 1,000 steps.
+/// SQLite memory, across the process, beyond which a Table Data read stops.
+/// Sorts stay in memory (`temp_store=MEMORY`), and a deep page in an
+/// unindexed order keeps every row before it.
+#[cfg(not(test))]
+const READ_MEMORY: i64 = 512 * 1024 * 1024;
+#[cfg(test)]
+const READ_MEMORY: i64 = 128 * 1024 * 1024;
+const READ_MEMORY_DETAIL: &str = "This read needs more than 512 MiB of memory. Sort by an indexed column, add a filter, or go to an earlier page.";
+
+/// A read with no time or step budget: it runs until it finishes, the
+/// operator cancels it, or SQLite's memory use passes `READ_MEMORY`.
 fn unbounded_read<T>(
     file: &mut Session,
     cancel: Arc<AtomicBool>,
@@ -384,8 +395,23 @@ fn unbounded_read<T>(
     if !file.db.is_autocommit() {
         return Err(Failure::Unavailable.into());
     }
-    file.db
-        .progress_handler(1000, Some(move || cancel.load(Ordering::Acquire)))?;
+    let exceeded = Arc::new(AtomicBool::new(false));
+    let over = exceeded.clone();
+    file.db.progress_handler(
+        1000,
+        Some(move || {
+            if cancel.load(Ordering::Acquire) {
+                return true;
+            }
+            // SAFETY: sqlite3_memory_used only reads SQLite's own counter.
+            let used = unsafe { ffi::sqlite3_memory_used() };
+            if used > READ_MEMORY {
+                over.store(true, Ordering::Release);
+                return true;
+            }
+            false
+        }),
+    )?;
     let result = (|| {
         file.db.execute_batch("BEGIN")?;
         op(&file.db)
@@ -394,6 +420,13 @@ fn unbounded_read<T>(
     rollback(&file.db)?;
     cleanup?;
     file.status()?;
+    if result.is_err() && exceeded.load(Ordering::Acquire) {
+        return Err(Error {
+            kind: Failure::Limit,
+            code: None,
+            detail: Some(READ_MEMORY_DETAIL),
+        });
+    }
     result
 }
 fn cancellable_read<T>(
