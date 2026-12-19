@@ -496,7 +496,7 @@ impl MysqlConnection {
             } else {
                 "SET STATEMENT max_statement_time=3 FOR SELECT"
             };
-            let rows: Option<Option<u64>> = conn
+            let rows: Result<Option<Option<u64>>, _> = conn
                 .exec_first(
                     format!(
                         "{limit} TABLE_ROWS FROM information_schema.TABLES
@@ -506,8 +506,15 @@ impl MysqlConnection {
                     ),
                     (&db, &db, &object.name, &object.name),
                 )
-                .await?;
-            Ok(rows.flatten())
+                .await;
+            if mysql {
+                // Give later statements on this session the server's default
+                // statistics cache again.
+                let _ = conn
+                    .query_drop("SET SESSION information_schema_stats_expiry = DEFAULT")
+                    .await;
+            }
+            Ok(rows?.flatten())
         })
         .await;
         match estimate {

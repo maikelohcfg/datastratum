@@ -424,6 +424,29 @@ async fn cancels_a_slow_read_on_the_server() {
         .unwrap();
     assert!(estimate.is_some_and(|rows| rows > 0), "{estimate:?}");
     assert_eq!(client.table_grid_estimate(&view).await.unwrap(), None);
+    if fixture.family == Family::Mysql {
+        // The estimate turns MySQL's statistics cache off for its own read
+        // only: no open session, this one included, keeps it off.
+        let mut probe = mysql_async::Conn::new(
+            mysql_async::OptsBuilder::default()
+                .ip_or_hostname("127.0.0.1")
+                .tcp_port(fixture.port)
+                .user(Some("root"))
+                .pass(Some(fixture.secret.clone())),
+        )
+        .await
+        .unwrap();
+        let off: Option<u64> = probe
+            .query_first(
+                "SELECT COUNT(*) FROM performance_schema.variables_by_thread
+                 WHERE VARIABLE_NAME = 'information_schema_stats_expiry'
+                   AND VARIABLE_VALUE = '0'",
+            )
+            .await
+            .unwrap();
+        probe.disconnect().await.unwrap();
+        assert_eq!(off, Some(0), "a session kept the statistics cache off");
+    }
 }
 
 /// The `n` column of each row.
