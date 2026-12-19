@@ -32,6 +32,8 @@ struct Review {
     exports: usize,
     /// Running backups and restores in the same scope.
     backups: usize,
+    /// Running PostgreSQL imports in the same scope.
+    imports: usize,
     /// The running jobs the question is about. An approval names these jobs, not a count:
     /// a job that started after it, even in place of one that ended, is asked about again.
     #[serde(skip)]
@@ -74,21 +76,32 @@ struct Background {
     last: bool,
 }
 
-/// Running table exports, and running backups and restores, by job id per kind.
+/// Running table exports, running backups and restores, and running PostgreSQL imports,
+/// by job id per kind. No id is reused within a kind: backup ids are v4 UUIDs made in
+/// Rust; export and import ids are chosen by the page, and the export and import stores
+/// keep every job by its id, so an id that ran once is never run again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Work {
     pub(crate) exports: BTreeSet<Uuid>,
     pub(crate) backups: BTreeSet<Uuid>,
+    pub(crate) imports: BTreeSet<Uuid>,
 }
 
 impl Work {
     fn any(&self) -> bool {
-        !self.exports.is_empty() || !self.backups.is_empty()
+        self.counts() != (0, 0, 0)
+    }
+
+    /// Exports, backups and restores, and imports: what the questions say.
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        (self.exports.len(), self.backups.len(), self.imports.len())
     }
 
     /// An answer about `self` names `running`: every running job is one it was asked about.
     fn covers(&self, running: &Work) -> bool {
-        running.exports.is_subset(&self.exports) && running.backups.is_subset(&self.backups)
+        running.exports.is_subset(&self.exports)
+            && running.backups.is_subset(&self.backups)
+            && running.imports.is_subset(&self.imports)
     }
 
     /// Tests: `exports` and `backups` jobs with new ids.
@@ -98,6 +111,7 @@ impl Work {
         Self {
             exports: ids(exports),
             backups: ids(backups),
+            imports: BTreeSet::new(),
         }
     }
 }
@@ -221,12 +235,8 @@ impl Unfinished {
                 if review.native {
                     return Request::Wait;
                 }
-                (review.windows, review.exports, review.backups, review.edits) = (
-                    windows,
-                    background.work.exports.len(),
-                    background.work.backups.len(),
-                    edits,
-                );
+                (review.windows, review.edits) = (windows, edits);
+                (review.exports, review.backups, review.imports) = background.work.counts();
                 review.work = background.work.clone();
                 review.last = background.last;
                 if review.acknowledged {
@@ -247,6 +257,7 @@ impl Unfinished {
             windows,
             exports: background.work.exports.len(),
             backups: background.work.backups.len(),
+            imports: background.work.imports.len(),
             work: background.work.clone(),
             edits,
             last: background.last,
@@ -320,7 +331,7 @@ pub(crate) fn workbench_window_changes<R: Runtime>(
 /// in the windows that started it, or in another open workbench window when theirs
 /// have closed.
 fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background {
-    let (exports, backups) = running_jobs(app);
+    let (exports, backups, imports) = running_jobs(app);
     let in_scope = |jobs: &[(Uuid, String)]| {
         jobs.iter()
             .filter(|(_, owner)| label.is_none_or(|label| owner == label))
@@ -330,12 +341,14 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
     let work = Work {
         exports: in_scope(&exports),
         backups: in_scope(&backups),
+        imports: in_scope(&imports),
     };
     let mut owners: BTreeSet<String> = match label {
         Some(label) => BTreeSet::from([label.to_owned()]),
         None => exports
             .into_iter()
             .chain(backups)
+            .chain(imports)
             .map(|(_, owner)| owner)
             .collect(),
     };
@@ -365,10 +378,10 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
     }
 }
 
-/// The id and starting window of every running table export, and of every running backup
-/// and restore.
+/// The id and starting window of every running table export, of every running backup
+/// and restore, and of every running import.
 type Jobs = Vec<(Uuid, String)>;
-fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs) {
+fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs, Jobs) {
     (
         app.try_state::<crate::export_commands::Exports>()
             .map(|exports| exports.running_jobs())
@@ -376,16 +389,20 @@ fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs) {
         app.try_state::<crate::backup_commands::Backups>()
             .map(|backups| backups.running_jobs())
             .unwrap_or_default(),
+        app.try_state::<crate::import_commands::Imports>()
+            .map(|imports| imports.running_jobs())
+            .unwrap_or_default(),
     )
 }
 
-/// Every running table export, backup and restore, whichever window started it.
+/// Every running table export, backup, restore and import, whichever window started it.
 fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
-    let (exports, backups) = running_jobs(app);
+    let (exports, backups, imports) = running_jobs(app);
     let ids = |jobs: Jobs| jobs.into_iter().map(|(id, _)| id).collect();
     Work {
         exports: ids(exports),
         backups: ids(backups),
+        imports: ids(imports),
     }
 }
 
@@ -523,9 +540,12 @@ fn send<R: Runtime>(app: &AppHandle<R>, label: Option<&str>, mode: Mode) -> bool
     true
 }
 
-/// What closing or quitting does to running table exports, backups and restores, as
-/// the page also says it.
-pub(super) fn background_note(quit: bool, exports: usize, backups: usize) -> String {
+/// What closing or quitting does to running table exports, backups, restores and
+/// imports, as the page also says it.
+pub(super) fn background_note(
+    quit: bool,
+    (exports, backups, imports): (usize, usize, usize),
+) -> String {
     let exports = match (quit, exports) {
         (_, 0) => "",
         (false, 1) => {
@@ -553,7 +573,22 @@ pub(super) fn background_note(quit: bool, exports: usize, backups: usize) -> Str
             "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish."
         }
     };
-    [exports, backups]
+    let imports = match (quit, imports) {
+        (_, 0) => "",
+        (false, 1) => {
+            "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table."
+        }
+        (false, _) => {
+            "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table."
+        }
+        (true, 1) => {
+            "Quitting cancels the running import, and PostgreSQL rolls it back. An import already at its commit step is given up to 10 seconds to finish."
+        }
+        (true, _) => {
+            "Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish."
+        }
+    };
+    [exports, backups, imports]
         .into_iter()
         .filter(|note| !note.is_empty())
         .collect::<Vec<_>>()
@@ -640,7 +675,7 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             } else {
                 String::new()
             },
-            background_note(quit, review.exports, review.backups),
+            background_note(quit, (review.exports, review.backups, review.imports)),
         ),
         discard: match (quit, review.edits) {
             (true, true) => "Discard and quit",
@@ -1037,7 +1072,7 @@ mod tests {
             owners: BTreeSet::from(["one".to_owned()]),
             work: Work {
                 exports: one.work.exports.iter().take(1).copied().collect(),
-                backups: BTreeSet::new(),
+                ..Work::default()
             },
             ..Background::default()
         };
