@@ -34,6 +34,9 @@ struct Review {
     backups: usize,
     /// Whether a page reported unfinished work in the scope, besides the exports.
     edits: bool,
+    /// Closing the last workbench window: DataStratum then quits, so the scope and
+    /// the question are a quit's, while the decision is still this window's close.
+    last: bool,
     #[serde(skip)]
     owner: String,
     #[serde(skip)]
@@ -64,6 +67,8 @@ struct Background {
     owners: BTreeSet<String>,
     exports: usize,
     backups: usize,
+    /// The window being closed is the last workbench window.
+    last: bool,
 }
 
 #[derive(Default)]
@@ -124,7 +129,12 @@ impl Unfinished {
             },
         };
         let owner = owner.as_str();
-        let windows = if window.is_some() { 1 } else { owners.len() };
+        // Only windows with unfinished page work count in "unfinished work in N windows".
+        let windows = if window.is_some() {
+            1
+        } else {
+            self.owners.len()
+        };
         // Repeated OS requests must not stack dialogs or turn a one-window
         // decision into an application exit. A scheduled job can delay closing.
         let quit = window.is_none();
@@ -145,6 +155,7 @@ impl Unfinished {
                 }
                 (review.windows, review.exports, review.backups, review.edits) =
                     (windows, background.exports, background.backups, edits);
+                review.last = background.last;
                 if review.acknowledged {
                     // A page can stop listening after it confirmed, so every
                     // re-sent question needs a fresh confirmation.
@@ -164,6 +175,7 @@ impl Unfinished {
             exports: background.exports,
             backups: background.backups,
             edits,
+            last: background.last,
             owner: owner.to_owned(),
             approved: false,
             asked: now,
@@ -272,11 +284,28 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
         owners,
         exports: export_count,
         backups: backup_count,
+        last: false,
     }
 }
 
+/// Whether closing `label` ends DataStratum: with no workbench window left, Tauri
+/// requests the exit, and the exit stops the running work.
+fn last_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
+    app.try_state::<crate::workspaces::Workspaces>()
+        .is_some_and(|workspaces| workspaces.is_last_window(label))
+}
+
 pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool {
-    let background = background(app, label);
+    let last = label.is_some_and(|label| last_window(app, label));
+    // Closing the last window quits: ask about everything a quit stops, in this window.
+    let background = if last {
+        Background {
+            last,
+            ..background(app, None)
+        }
+    } else {
+        background(app, label)
+    };
     let windows = app.state::<WorkbenchWindows>();
     let request =
         windows
@@ -334,8 +363,12 @@ fn background_note(quit: bool, exports: usize, backups: usize) -> String {
         (false, _) => {
             "The table exports started in this window keep running and save their files after the window closes."
         }
-        (true, 1) => "Quitting stops the running table export. Its file is not saved.",
-        (true, _) => "Quitting stops the running table exports. Their files are not saved.",
+        (true, 1) => {
+            "Quitting stops the running table export. Its file is not saved unless it is already being saved."
+        }
+        (true, _) => {
+            "Quitting stops the running table exports. Their files are not saved unless they are already being saved."
+        }
     };
     let backups = match (quit, backups) {
         (_, 0) => "",
@@ -367,20 +400,39 @@ pub(crate) fn confirm_shown<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Tests: the open questions, as the page receives them.
+#[cfg(test)]
+pub(crate) fn shown<R: Runtime>(app: &AppHandle<R>) -> Vec<serde_json::Value> {
+    let windows = app.state::<WorkbenchWindows>();
+    let changes = windows.changes.lock().expect("window changes");
+    changes
+        .reviews
+        .iter()
+        .map(|review| serde_json::to_value(review).expect("review"))
+        .collect()
+}
+
 fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
+    // Closing the last window quits, and is asked as a quit.
+    let quit = review.quit || review.last;
     let scope = match (review.quit, review.windows) {
         (false, _) => "this window".to_owned(),
         (true, 1) => "one window".to_owned(),
         (true, count) => format!("{count} windows"),
     };
     let alert = close_alert::Alert {
-        title: if review.quit {
+        title: if quit {
             "Quit DataStratum?"
         } else {
             "Close this window?"
         },
         body: format!(
-            "The window is not responding to the close question. {}{}",
+            "The window is not responding to the close question. {}{}{}",
+            if review.last {
+                "Closing the last window quits DataStratum. "
+            } else {
+                ""
+            },
             if review.edits {
                 format!(
                     "You have unfinished work in {scope}. Unsaved queries, edits and plans will be lost. \
@@ -389,13 +441,18 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             } else {
                 String::new()
             },
-            background_note(review.quit, review.exports, review.backups),
+            background_note(quit, review.exports, review.backups),
         ),
-        discard: match (review.quit, review.edits) {
+        discard: match (quit, review.edits) {
             (true, true) => "Discard and quit",
             (false, true) => "Discard and close",
             (true, false) => "Stop and quit",
             (false, false) => "Close window",
+        },
+        keep: match (quit, review.edits) {
+            (_, true) => "Keep editing",
+            (true, false) => "Keep running",
+            (false, false) => "Keep window open",
         },
     };
     let (owner, ticket) = (review.owner, review.ticket);
@@ -484,6 +541,53 @@ mod tests {
         }
     }
 
+    /// Closing the only workbench window quits DataStratum, so its question covers what a
+    /// quit stops, says so, and still decides only this window's close.
+    #[test]
+    fn closing_the_last_window_with_a_running_backup_is_asked_as_a_quit() {
+        use crate::workbench_windows::MAIN_WINDOW;
+        use tauri::Manager;
+        let directory = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(crate::workspaces::Workspaces::single(
+                crate::workbench::Workbench::new(None),
+            ))
+            .manage(crate::backup_commands::Backups::open(directory.path()))
+            .manage(WorkbenchWindows::default())
+            .build(crate::desktop_context())
+            .unwrap();
+        let app = app.handle();
+        let backups = app.state::<crate::backup_commands::Backups>();
+        assert!(!last_window(app, "elsewhere"));
+        assert!(last_window(app, MAIN_WINDOW));
+        let job = backups.running_in(MAIN_WINDOW);
+        // An entry from a window that is no longer registered is still stopped by a quit.
+        let orphan = backups.running_in("closed-window");
+        let close = background(app, Some(MAIN_WINDOW));
+        assert_eq!((close.backups, close.owners.len()), (1, 1));
+        let quit = background(app, None);
+        assert_eq!(quit.backups, 2);
+        assert_eq!(quit.owners, BTreeSet::from([MAIN_WINDOW.to_owned()]));
+
+        assert!(hold(app, Some(MAIN_WINDOW)));
+        let [review] = shown(app).try_into().unwrap();
+        assert_eq!(
+            review["quit"], false,
+            "the decision is still this window's close"
+        );
+        assert_eq!(review["last"], true);
+        assert_eq!(review["backups"], 2);
+        assert_eq!(review["edits"], false);
+        assert_eq!(review["windows"], 1);
+        confirm_shown(app);
+
+        // A dropped job, also one ended by a panic, leaves nothing to ask about.
+        drop((job, orphan));
+        assert!(backups.running_owners().is_empty());
+        let quit = background(app, None);
+        assert_eq!((quit.backups, quit.owners.len()), (0, 0));
+    }
+
     #[test]
     fn running_exports_backups_and_restores_are_asked_about_in_their_scope() {
         let mut state = Unfinished::default();
@@ -491,6 +595,7 @@ mod tests {
             owners: BTreeSet::from(["one".to_owned()]),
             exports: 2,
             backups: 1,
+            ..Background::default()
         };
         let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one) else {
             panic!("closing the exporting window asks");
@@ -507,12 +612,15 @@ mod tests {
         let Request::Page(quit) = state.ask(None, Instant::now(), &one) else {
             panic!("quitting asks");
         };
-        assert_eq!((quit.windows, quit.exports, quit.edits), (2, 2, true));
+        // "Unfinished work in N windows" counts only the window with edits, not "one",
+        // which has only the running exports and backup.
+        assert_eq!((quit.windows, quit.exports, quit.edits), (1, 2, true));
         // The same question again carries the current counts.
         let fewer = Background {
             owners: BTreeSet::from(["one".to_owned()]),
             exports: 1,
             backups: 0,
+            ..Background::default()
         };
         let Request::Page(again) = state.ask(None, Instant::now(), &fewer) else {
             panic!("the quit question is asked again");

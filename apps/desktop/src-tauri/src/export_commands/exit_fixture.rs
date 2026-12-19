@@ -307,9 +307,20 @@ fn closing_the_window_asks_and_the_table_export_publishes() {
         let destination = directory.path().join("export.csv");
         let job = block_on(start(&app, schema, &destination));
         let pid = block_on(reached(observer, owner));
+        // Another workbench window stays open, so this close does not end DataStratum.
+        app.state::<Workspaces>()
+            .register_window("other-workbench")
+            .unwrap();
         let held = crate::workbench_windows::changes::hold(app.handle(), Some(MAIN_WINDOW));
+        let question = crate::workbench_windows::changes::shown(app.handle());
         crate::workbench_windows::changes::confirm_shown(app.handle());
-        println!("closing the window with export backend {pid} waiting: held {held}");
+        println!(
+            "closing the window with export backend {pid} waiting: held {held}, question {question:?}"
+        );
+        let [review] = question.as_slice() else {
+            panic!("one question: {question:?}")
+        };
+        assert_eq!(review["last"], false);
         crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
         // The export still waits after the window is gone; then the lock is released.
         std::thread::sleep(Duration::from_secs(1));
@@ -350,5 +361,49 @@ fn closing_the_window_asks_and_the_table_export_publishes() {
             published.message
         );
         assert_eq!(fs::read_to_string(&destination).unwrap().lines().count(), 4);
+    });
+}
+
+/// Closing the only workbench window ends DataStratum: Tauri then requests the exit, and
+/// the exit stops the export. The window's question must say so.
+#[test]
+#[ignore = "requires the DataStratum development PostgreSQL fixture owner"]
+fn closing_the_last_window_is_asked_as_a_quit() {
+    with_fixture(|observer, schema, owner| {
+        let directory = tempfile::tempdir().unwrap();
+        let app = desktop(directory.path());
+        let destination = directory.path().join("export.csv");
+        let job = block_on(start(&app, schema, &destination));
+        let pid = block_on(reached(observer, owner));
+        let held = crate::workbench_windows::changes::hold(app.handle(), Some(MAIN_WINDOW));
+        let question = crate::workbench_windows::changes::shown(app.handle());
+        crate::workbench_windows::changes::confirm_shown(app.handle());
+        println!(
+            "closing the only window with export backend {pid} waiting: held {held}, question {question:?}"
+        );
+        // The person closes the window; with no workbench window left, Tauri requests the exit.
+        crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
+        let exit_held = crate::workbench_windows::exit_held(app.handle());
+        crate::workbench_windows::exiting(app.handle());
+        let phase = app
+            .state::<Exports>()
+            .store()
+            .unwrap()
+            .get(id(&job).unwrap())
+            .unwrap()
+            .map(|job| job.phase);
+        println!("then the exit request: held {exit_held}; after the exit the export is {phase:?}");
+        assert!(held, "closing the window asked nothing");
+        let [review] = question.as_slice() else {
+            panic!("one question: {question:?}")
+        };
+        assert_eq!(
+            review["last"], true,
+            "the question says the window closes and the export keeps running: {review}"
+        );
+        assert_eq!(review["exports"], 1);
+        assert!(!exit_held, "the approved close was asked again as a quit");
+        assert_eq!(phase, Some(ExportPhase::Cancelled));
+        assert!(!destination.exists());
     });
 }

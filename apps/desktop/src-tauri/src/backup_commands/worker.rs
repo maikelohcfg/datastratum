@@ -71,6 +71,10 @@ pub(super) async fn launch(
     if let Ok(mut windows) = app.windows.lock() {
         windows.insert(id, window.to_owned());
     }
+    let entries = Entries {
+        backups: app.clone(),
+        id,
+    };
     let app = app.clone();
     let profiles = profiles.clone();
     let progress = app.progress.clone();
@@ -81,6 +85,7 @@ pub(super) async fn launch(
     };
     tauri::async_runtime::spawn(async move {
         let (_lease, _permit, _global) = (lease, permit, global);
+        let _entries = entries;
         let original_id = r.status.id.clone();
         let on_commit = || {
             // Held while the record is written, so an exit either stops this restore
@@ -136,20 +141,33 @@ pub(super) async fn launch(
         }
         // A failure to persist the terminal outcome leaves the durable intent available to recovery.
         let _ = app.ledger().and_then(|s| s.save(&mut r));
-        if let Ok(mut windows) = app.windows.lock() {
-            windows.remove(&id);
-        }
-        if let Ok(mut running) = app.running.lock() {
-            running.remove(&id);
-        }
-        if let Ok(mut committing) = app.committing.lock() {
-            committing.remove(&id);
-        }
-        if let Ok(mut progress) = app.progress.lock() {
-            progress.remove(&id);
-        }
     });
     Ok(response)
+}
+
+/// A running job's entries, removed when its worker ends, also by a panic, so an
+/// ended job never keeps the close and quit question asking or the exit waiting.
+pub(super) struct Entries {
+    pub(super) backups: Backups,
+    pub(super) id: Uuid,
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        let (backups, id) = (&self.backups, &self.id);
+        if let Ok(mut windows) = backups.windows.lock() {
+            windows.remove(id);
+        }
+        if let Ok(mut running) = backups.running.lock() {
+            running.remove(id);
+        }
+        if let Ok(mut committing) = backups.committing.lock() {
+            committing.remove(id);
+        }
+        if let Ok(mut progress) = backups.progress.lock() {
+            progress.remove(id);
+        }
+    }
 }
 async fn run(
     r: &mut Record,

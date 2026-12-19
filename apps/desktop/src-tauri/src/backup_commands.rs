@@ -119,6 +119,21 @@ impl Backups {
             inspections: Arc::new(tokio::sync::Semaphore::new(3)),
         }
     }
+    /// Tests: a running job started in `window`, until the returned entries drop.
+    #[cfg(test)]
+    pub(crate) fn running_in(&self, window: &str) -> impl Drop + use<> {
+        let id = Uuid::new_v4();
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(id, Arc::default());
+        }
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.insert(id, window.to_owned());
+        }
+        worker::Entries {
+            backups: self.clone(),
+            id,
+        }
+    }
     /// The window of each running backup and restore, one entry per job.
     pub(crate) fn running_owners(&self) -> Vec<String> {
         self.windows
