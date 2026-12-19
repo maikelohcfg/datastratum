@@ -1399,7 +1399,7 @@ impl MongoBrowser {
                     page_id,
                     turn,
                     &format!("datastratum:{token}"),
-                    &cancelled,
+                    cancelled,
                 )
                 .await
             }
