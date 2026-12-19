@@ -1,6 +1,6 @@
 # ADR-016 · PostgreSQL native utilities
 
-**Status** Adopted for desktop PostgreSQL backup and restore revision 1. Revision 2, which streams the archive, is proposed and needs review by someone other than its author. The PostgreSQL adapter owns archive handling. The desktop host owns credential access, target approval and recovery receipts.
+**Status** Adopted for desktop PostgreSQL backup and restore revision 1. Revision 2, which streams the archive, was accepted on 2026-12-19. The PostgreSQL adapter owns archive handling. The desktop host owns credential access, target approval and recovery receipts.
 
 Use an installed pair of matching-major PostgreSQL tools. The Rust adapter invokes the resolved executables directly with fixed options. A user can restore the resulting custom archive with compatible stock PostgreSQL tools. The backup captures a verification manifest and passes the same exported source snapshot to `pg_dump`. Private process resources supply authentication to the child. [Utility adapter](../../crates/postgres/src/backup/utility.rs)
 

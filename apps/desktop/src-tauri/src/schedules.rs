@@ -122,6 +122,21 @@ impl Schedules {
             .lock()
             .is_ok_and(|s| s.closing && (s.exiting || s.workers.is_empty()))
     }
+
+    /// Tests elsewhere: a scheduled run is in progress, without a ledger or a worker.
+    #[cfg(test)]
+    pub(crate) fn pretend_running(&self, run: &str) {
+        let mut s = self.state.lock().expect("schedules");
+        s.workers.insert(run.to_owned(), Arc::default());
+    }
+
+    /// Tests elsewhere: the person chose to exit from the scheduled-jobs dialog, as
+    /// **Exit now** records it.
+    #[cfg(test)]
+    pub(crate) fn pretend_exit_now(&self) {
+        let mut s = self.state.lock().expect("schedules");
+        (s.closing, s.exiting) = (true, true);
+    }
 }
 impl State {
     fn db(&self) -> Result<&ledger::Ledger> {
