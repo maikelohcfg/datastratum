@@ -199,6 +199,56 @@ Notes:
 - Cancel finds the read by its `comment` tag through `$currentOp` with `$ownOps` and stops it with `killOp`. A sorted Last on `uuid_key` cancelled after 500 ms ended 35 ms later with one operation stopped.
 - The filtered walks use `flag = true` (3,333,333 matches). The filtered exact count ran only on `numeric_key` (8.9 s).
 
+### Sorted reads and the array check
+
+Measured on 19 Dec 2026 with `big_mongo_sort_probe` in `crates/mongodb/tests/big.rs`, on `numeric_key` sorted by `label` (MongoDB 8.0.20, same machine, release build). Each first page uses a new grid, so the array check runs before it. "Tip" is main at `39dbec0b`. "Index check" skips the probe when an index whose first key is the sort field covers every document and the server reports it as not multikey for that field.
+
+The probe looks for a document whose sort field is an array (`{label: {$type: "array"}}`, limit 1). When there is none, it examines every document the filter matches. It took 2.9–3.3 s unindexed (10,000,000 documents examined) and 5.8–7.3 s with either index (10,000,000 keys and 10,000,000 documents), because an index cannot answer `$type: "array"` and the scan also fetches each document.
+
+| Index on `numeric_key` | Order | First page, tip | First page, index check | Next | Last |
+|---|---|---:|---:|---:|---:|
+| none | ascending | 8,476 ms | 7,873 ms | 6.3–7.6 s | 6.4–7.0 s |
+| none | descending | 9,320 ms | 10,321 ms | 8.4–10.1 s | 4.4–5.2 s |
+| `{label: 1}` | ascending | 10,124 ms | 5,772 ms | 6.1–6.5 s | 6.1–6.2 s |
+| `{label: 1}` | descending | 11,380 ms | 6,100 ms | 7.8–8.3 s | 4.0–4.2 s |
+| `{label: 1, _id: 1}` | ascending | 7,246 ms | 5 ms | 1 ms | 0 ms |
+| `{label: 1, _id: 1}` | descending | 13,400 ms | 6,846 ms | 8.7–8.9 s | 4.1–4.6 s |
+
+- Without an index the probe is about a third of a first page that sorts the whole collection anyway. The index check does not apply, and the timings vary by ±1 s between runs.
+- **`{label: 1}` alone.** The index check removes the 6 s probe. The page still sorts on the server, because the grid orders by `label` and then `_id` and this index has no `_id`.
+- **`{label: 1, _id: 1}`, ascending.** The index serves the order and the page boundaries, so the first page drops from 7.2 s to 5 ms and Next and Last take 0–1 ms.
+- **Descending.** In these runs the grid ordered `label` descending and `_id` ascending, which neither index serves, so the page still sorted on the server. Ties now follow the sort's direction (`label` descending, then `_id` descending); see below.
+- The index check reads `listIndexes`, then the explain of a query hinted to the index, which plans it without running it. It found no multikey path on MongoDB 8.0.20 and 7.0.48 in `crates/mongodb/tests/keyset.rs`. The cases there are a plain index, a compound index that is multikey only for another field, an index made multikey by an array that was later removed (the probe runs), and a partial index that leaves out the document with the array (the probe runs and refuses the order). The server's profiler confirms in each case whether the probe ran.
+
+#### Ties in the sort's direction, and deep pages
+
+Measured on 19 Dec 2026 on branch `claude/big-duck-probe-fixes`, where `_id` follows the sort field's direction, with the same fixture, server and machine. `big_mongo_sort_probe` again, one run:
+
+| Index on `numeric_key` | Order | First page | Next | Last |
+|---|---|---:|---:|---:|
+| none | ascending | 7,125 ms | 8,790 ms | 6,899 ms |
+| none | descending | 9,431 ms | 9,330 ms | 5,040 ms |
+| `{label: 1}` | ascending | 5,131 ms | 8,002 ms | 7,878 ms |
+| `{label: 1}` | descending | 8,201 ms | 10,710 ms | 6,310 ms |
+| `{label: 1, _id: 1}` | ascending | 4 ms | 0 ms | 0 ms |
+| `{label: 1, _id: 1}` | descending | 1 ms | 0 ms | 0 ms |
+
+With `{label: 1, _id: 1}` the descending order now reads backwards along the same index, so its first page drops from 6.8 s to 1 ms. The probe alone took 3.5 s unindexed and 7.6–9.7 s with an index, as before; the index check skipped it on both indexes.
+
+`big_mongo_sort_deep` asks whether every page reads from that index. It goes to the 5,000,000th `_id` in `label` order, reads Next, then Last and Previous from the end. The keys and documents examined come from the server's profiler, emptied at the start of the run. Three runs; the counts are from the run with an empty profile, the times the range over all three:
+
+| Step, `{label: 1, _id: 1}` | Ascending | Descending | Keys and documents examined |
+|---|---:|---:|---|
+| First page | 5–36 ms | 2–3 ms | 26 |
+| Go to `_id` at 5,000,000 | 4.9–6.8 s | 5.2–6.8 s | 5,000,026–5,000,027, in 2 finds |
+| Next after it | 4.0–4.7 s | 4.1–5.3 s | 5,000,050–5,000,051 |
+| Last | 1–3 ms | 1–4 ms | 26 |
+| Previous from the end | 1–2 ms | 1–3 ms | 51 |
+
+- **Deep pages do not use index bounds.** The page boundary is an `$expr` comparison of `$ifNull` of the sort field, which MongoDB cannot turn into bounds on the index. The server walks the index in order from the start (or, for Last and Previous near the end, from the end) and tests each entry, so a page in the middle of 10 million documents examines about 5 million of them. Only pages near either end are fast.
+- `$ifNull` stays: it reads a missing field as null, which keeps documents without the field in their place in the order and lets a bound compare them. Changing the boundary to a form with index bounds needs a proof that null, missing and mixed-type values keep the same order, and is not part of this branch.
+- By `_id` alone the boundary is a plain range on `_id`, and every step takes under 60 ms at any depth (above).
+
 ## DuckDB analytics on disk (stage 2)
 
 The analytics workspace is a DuckDB file in a private folder under the state folder. Run with `python3 scripts/fixtures/big/duckdb.py analytics`, which runs `tests::big_fixture::big_analytics_measure` in a release build with the values the desktop sets at startup: memory limit an eighth of the machine (4 GiB here, the ceiling), threads half the cores (6), disk budget 64 GiB. Same machine and DuckDB 1.4.2 as above. The sources are the fixture's `numeric_key` table and its Parquet file, 10,000,000 rows each.
