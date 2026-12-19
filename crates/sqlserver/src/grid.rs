@@ -408,24 +408,21 @@ impl Session {
         if table.key.is_empty() || key.len() != table.key.len() || key.contains(&Value::Null) {
             return Err(Error::new(Kind::Invalid));
         }
-        let boundary = if query.order.is_empty() {
-            key.clone()
-        } else {
-            let statement = key_statement(table, query, key)?;
-            let mut client = self.grid_client()?;
-            let mut stop = cancel.clone();
-            let result = tokio::select! { biased;
-                () = crate::cancel_signal(&mut stop) => Err(Error::new(Kind::Cancelled)),
-                result = async {
-                    verify_grid_table(&mut client, &self.budget, table).await?;
-                    select_rows(&mut client, &self.budget, &statement, 1).await
-                } => result,
-            };
-            let rows = self.settle_interruptible(client, result).await?;
-            match rows.rows.into_iter().next() {
-                Some(row) => row,
-                None => return Ok(None),
-            }
+        // Read the row first, in key order too: a key that no row has, or that the
+        // filters leave out, is reported as missing rather than paged from the next key.
+        let statement = key_statement(table, query, key)?;
+        let mut client = self.grid_client()?;
+        let mut stop = cancel.clone();
+        let result = tokio::select! { biased;
+            () = crate::cancel_signal(&mut stop) => Err(Error::new(Kind::Cancelled)),
+            result = async {
+                verify_grid_table(&mut client, &self.budget, table).await?;
+                select_rows(&mut client, &self.budget, &statement, 1).await
+            } => result,
+        };
+        let rows = self.settle_interruptible(client, result).await?;
+        let Some(boundary) = rows.rows.into_iter().next() else {
+            return Ok(None);
         };
         let position = GridPosition::From(boundary);
         self.grid_page_from(table, query, Some(&position), None, cancel)
