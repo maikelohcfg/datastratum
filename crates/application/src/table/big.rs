@@ -296,6 +296,7 @@ async fn deep_page_number() {
         .browse(request, query.clone(), PageMove::Seek(49_999_900), 100)
         .await;
     let sent = stopper.await.unwrap();
+    let available = tab.available().await;
     println!(
         "| numeric_key | default order | cancel page number after 0.5 s | {:.0} | returned {:.0} ms after Cancel: {} ; session {} |",
         started.elapsed().as_secs_f64() * 1000.0,
@@ -304,12 +305,15 @@ async fn deep_page_number() {
             Ok(_) => "finished before the cancel".to_string(),
             Err(error) => error.to_string(),
         },
-        if tab.available().await {
-            "kept"
-        } else {
-            "closed"
-        }
+        if available { "kept" } else { "closed" }
     );
+    // A run where the read finished before Cancel, or closed the session, is a failure.
+    assert!(
+        matches!(result, Err(TableDataError::Cancelled)),
+        "the deep read was not cancelled: {:?}",
+        result.map(|page| page.rows.len())
+    );
+    assert!(available, "Cancel closed the Data session");
     tab.close().await.unwrap();
 }
 
