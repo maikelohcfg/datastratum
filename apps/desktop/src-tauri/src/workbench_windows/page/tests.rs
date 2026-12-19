@@ -291,6 +291,26 @@ fn two_windows_keep_separate_numbers_and_a_destroyed_window_loses_its_own() {
     assert!(invoke_as(&d.main, Some(&reloaded), "workspaces_list", json!({})).is_ok());
 }
 
+/// The window the exit's question opens for Keep running is built by `open_fresh`: it gets
+/// its number on its first page like any other window, and loses it when destroyed.
+#[test]
+fn a_window_opened_for_keep_running_gets_its_number_and_loses_it_when_destroyed() {
+    let d = desktop();
+    let label = crate::workbench_windows::open_fresh(d.app.handle()).unwrap();
+    let pages = d.app.state::<WorkbenchWindows>().pages.clone();
+    // Negative control: before its page starts, the window has no number and is refused.
+    assert_eq!(pages.current(&label), None);
+    let fresh = d.app.get_webview_window(&label).unwrap();
+    assert_eq!(
+        invoke_as(&fresh, Some("1"), "workspaces_list", json!({})),
+        Err(refused("workspaces_list", &label))
+    );
+    let number = d.load(&label);
+    assert!(invoke_as(&fresh, Some(&number), "workspaces_list", json!({})).is_ok());
+    destroyed(d.app.handle(), &label);
+    assert_eq!(pages.current(&label), None);
+}
+
 #[test]
 fn the_page_extractor_says_when_a_reload_came_after_the_gate() {
     // `page_probe` is a test command, so this app has no packaged ACL; the gate is the

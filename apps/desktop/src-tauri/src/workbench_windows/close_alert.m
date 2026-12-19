@@ -18,6 +18,11 @@ void ds_close_alert(void *owner, const char *title, const char *body, const char
             finish(ctx, response == NSAlertSecondButtonReturn);
         }];
     } else {
+        // With no window (the exit's own question), bring DataStratum to the front first.
+        if (!parent) {
+            if (@available(macOS 14.0, *)) [NSApp activate];
+            else [NSApp activateIgnoringOtherApps:YES];
+        }
         finish(ctx, [alert runModal] == NSAlertSecondButtonReturn);
     }
 }
