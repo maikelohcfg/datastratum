@@ -230,7 +230,7 @@ async fn query_export_uses_original_session_and_streams_past_preview_quota() {
 }
 
 /// Rows that arrive slowly reach an export without waiting for a full page,
-/// so its stall check counts them as they arrive.
+/// so its progress counts them as they arrive.
 #[tokio::test]
 #[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
 async fn a_trickling_export_sends_rows_before_a_page_fills() {
@@ -278,6 +278,61 @@ async fn a_trickling_export_sends_rows_before_a_page_fills() {
     assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 12);
     // Without the page wait, all twelve rows would arrive in one page at the end.
     assert!(arrivals.len() >= 2, "{arrivals:?}");
+    assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
+    editor.close().await.unwrap();
+}
+
+/// A row followed by a long silence is sent once it has waited the page wait,
+/// not when the next row arrives.
+#[tokio::test]
+#[ignore = "requires a DataStratum PostgreSQL 16 loopback fixture"]
+async fn a_lone_row_is_sent_without_waiting_for_the_next() {
+    let fixture = Fixture::new();
+    let editor = fixture.editor(None).await;
+    let (prior, _) = run(&editor, "SELECT 1").await;
+    let input = QueryRunSource {
+        engine: QueryExportEngine::Postgres,
+        session_id: "fixture-workspace".into(),
+        editor_id: editor.peek().editor_id,
+        previous_run_id: Some(prior.to_string()),
+        // Rows 1 and 2 at once, row 3 after 6 s. Each row is wider than
+        // PostgreSQL's 8 KB send buffer, so row 2 pushes all of row 1 out and
+        // row 1 reaches DataStratum alone; the end of row 2 stays on the
+        // server until row 3.
+        sql: "SELECT g, repeat('x', 9000) AS pad, CASE WHEN g = 3 THEN length(pg_sleep(6)::text) END AS waited FROM generate_series(1, 3) AS g"
+            .into(),
+        start: 0,
+        end: 0,
+        bindings: vec![],
+        sequence: None,
+    };
+    let started = std::time::Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let output = arrivals.clone();
+    let pipe = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            if let QueryExportChunk::Rows(rows) = chunk {
+                output.lock().unwrap().push((started.elapsed(), rows.len()));
+            }
+            Box::pin(async { Ok(()) })
+        },
+        |_| unreachable!("PostgreSQL sends asynchronously"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    editor.start_export(input, pipe).await.unwrap();
+    let snapshot = finish(&editor).await;
+    assert_eq!(
+        snapshot.batch.unwrap().statements[0].state,
+        EditorState::Completed
+    );
+    let arrivals = arrivals.lock().unwrap().clone();
+    assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 3);
+    // Sent on the timer, about 2 s after it arrived. Sending it with the next
+    // row would take until row 3, after 6 s.
+    assert_eq!(arrivals[0].1, 1, "{arrivals:?}");
     assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
     editor.close().await.unwrap();
 }

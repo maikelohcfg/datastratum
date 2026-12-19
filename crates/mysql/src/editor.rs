@@ -476,14 +476,16 @@ impl ExportStream<'_> {
         if self.failure.is_none() {
             self.page.push(row);
             self.bytes += bytes;
-            let first = *self.first.get_or_insert_with(std::time::Instant::now);
-            if self.page.len() >= PAGE_ROWS
-                || self.bytes >= PAGE_BYTES
-                || first.elapsed() >= datastratum_core::EXPORT_PAGE_WAIT
-            {
+            self.first.get_or_insert_with(std::time::Instant::now);
+            if self.page.len() >= PAGE_ROWS || self.bytes >= PAGE_BYTES {
                 self.flush().await;
             }
         }
+    }
+
+    /// When the waiting page must be sent although it is not full.
+    fn send_at(&self) -> Option<std::time::Instant> {
+        Some(self.first? + datastratum_core::EXPORT_PAGE_WAIT)
     }
 
     async fn flush(&mut self) {
@@ -578,7 +580,29 @@ async fn execute_prepared(
                 }
             }
             let end = loop {
-                match result.next().await {
+                // An export sends a waiting page on a timer, so rows that arrive
+                // far apart are not held until the next one. The read of the next
+                // row is kept and polled again afterwards, never dropped: it can
+                // be partway through the packets of the next result set.
+                let next_row = {
+                    let next = result.next();
+                    tokio::pin!(next);
+                    loop {
+                        let Some(at) = export_set.as_deref().and_then(ExportStream::send_at) else {
+                            break next.await;
+                        };
+                        tokio::select! {
+                            biased;
+                            row = &mut next => break row,
+                            () = tokio::time::sleep_until(at.into()) => {
+                                if let Some(stream) = export_set.as_deref_mut() {
+                                    stream.flush().await;
+                                }
+                            }
+                        }
+                    }
+                };
+                match next_row {
                     Ok(Some(row)) => {
                         let retain = budget.can_retain(&mut set, &row, &fields);
                         if let Some(stream) =
@@ -618,6 +642,13 @@ async fn execute_prepared(
                     other => break other,
                 }
             };
+            // The exported result set ended: its last page goes out now, not
+            // after the statement's later result sets.
+            if matches!(end, Ok(None))
+                && let Some(stream) = export_set
+            {
+                stream.flush().await;
+            }
             // A plain read stopped at the display cap ends with error 1317. Its
             // retained rows are a complete prefix, marked limited, not incomplete.
             let stopped = matches!(&end, Err(mysql_async::Error::Server(error)) if error.code == 1317)

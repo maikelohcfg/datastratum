@@ -53,7 +53,12 @@ impl BlockingRows {
         }
         self.bytes += bytes;
         self.rows.push(row);
-        // Rows that arrive slowly still reach the export's progress.
+        // Rows that arrive slowly still reach the export's progress: a batch
+        // whose first row has waited is sent with the next row. This loop
+        // blocks in SQLite or DuckDB between rows, so a lone row waits for the
+        // next row or the end of the result. That is harmless: an export never
+        // stops on its own for lack of rows, and its progress says how long
+        // none were written.
         if self
             .first
             .get_or_insert_with(std::time::Instant::now)

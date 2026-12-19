@@ -764,7 +764,7 @@ async fn a_read_is_stopped_at_the_cap_only_outside_a_transaction() {
 }
 
 /// Rows that arrive slowly reach an export without waiting for a full page,
-/// so the export's stall check counts them as they arrive.
+/// so the export's progress counts them as they arrive.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
 async fn a_trickling_export_sends_rows_before_a_page_fills() {
@@ -802,5 +802,50 @@ async fn a_trickling_export_sends_rows_before_a_page_fills() {
     assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 12);
     assert!(arrivals.len() >= 2, "{arrivals:?}");
     assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
+    editor.close().await.unwrap();
+}
+
+/// A row followed by a long silence is sent once it has waited the page wait,
+/// not when the next row arrives.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn a_lone_row_is_sent_without_waiting_for_the_next() {
+    let Some((mut editor, other)) = root_sessions().await else {
+        return;
+    };
+    other.disconnect().await.unwrap();
+    let started = std::time::Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&arrivals);
+    let sink = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            if let QueryExportChunk::Rows(rows) = chunk {
+                output.lock().unwrap().push((started.elapsed(), rows.len()));
+            }
+            Box::pin(async { Ok(()) })
+        },
+        |_| panic!("SQL export uses the asynchronous sink"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    // Rows 1 and 2 at once, row 3 after 6 s, each wider than the server's
+    // send buffer, so row 1 reaches DataStratum alone well before row 3.
+    let sql = "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 3) SELECT n, REPEAT('x', 20000) AS pad, IF(n = 3, SLEEP(6), 0) AS waited FROM s";
+    let (out, exported) = editor
+        .execute_streaming(id, sql, 1 << 20, directory.path(), &sink)
+        .await;
+    assert!(out.error.is_none(), "{:?}", out.error);
+    exported.unwrap();
+    let arrivals = arrivals.lock().unwrap().clone();
+    assert_eq!(arrivals.iter().map(|(_, n)| n).sum::<usize>(), 3);
+    // Sent on the timer, about 2 s after it arrived. Sending it with the next
+    // row would take until row 3, after 6 s.
+    assert!(arrivals[0].0 < Duration::from_millis(4_000), "{arrivals:?}");
+    assert!(arrivals[0].1 <= 2, "{arrivals:?}");
     editor.close().await.unwrap();
 }

@@ -9,8 +9,8 @@ use crate::Error;
 pub struct PageLimits {
     rows: usize,
     bytes: usize,
-    /// When set, a page whose first row has waited this long is sent with the
-    /// next row, even if it is not full.
+    /// When set, a page whose first row has waited this long is sent, even if
+    /// it is not full and no further row has arrived.
     wait: Option<Duration>,
 }
 
@@ -30,8 +30,8 @@ impl PageLimits {
         self.bytes
     }
 
-    /// Send a partly filled page once its first row has waited `wait`, at the
-    /// next row. Used where rows that arrive slowly must still be seen.
+    /// Send a partly filled page once its first row has waited `wait`. The row
+    /// loop sends it on a timer, without waiting for the next row. Used where rows that arrive slowly must still be seen.
     pub fn sending_after(self, wait: Duration) -> Self {
         Self {
             wait: Some(wait),
@@ -85,11 +85,10 @@ impl Builder {
             first: None,
         }
     }
-    /// Whether the page's first row has waited longer than the limits allow.
-    pub fn waited(&self) -> bool {
-        self.limits
-            .wait
-            .is_some_and(|wait| self.first.is_some_and(|first| first.elapsed() >= wait))
+    /// When this page must be sent although it is not full: its first row's
+    /// arrival plus the wait the limits allow. `None` without a wait or a row.
+    pub fn send_at(&self) -> Option<Instant> {
+        Some(self.first? + self.limits.wait?)
     }
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
@@ -147,5 +146,28 @@ mod tests {
             builder.needs_flush(2 * size + 2),
             Err(Error::RowTooLarge)
         ));
+    }
+
+    #[test]
+    fn a_waiting_page_is_due_from_its_first_row_not_its_next() {
+        let wait = Duration::from_secs(2);
+        let limits = PageLimits::new(10, 1 << 20).unwrap();
+        let mut page = Builder::new(limits);
+        page.push(vec![Value::Int64("1".into())], 8);
+        // Without a wait, only a full page or the end of the result sends it.
+        assert_eq!(page.send_at(), None);
+        let mut page = Builder::new(limits.sending_after(wait));
+        assert_eq!(page.send_at(), None);
+        let before = Instant::now();
+        page.push(vec![Value::Int64("1".into())], 8);
+        let after = Instant::now();
+        // One row followed by silence: the page is due at its first row plus
+        // the wait, a time the row loop sleeps until, with no next row.
+        let due = page.send_at().unwrap();
+        assert!(due >= before + wait && due <= after + wait);
+        page.push(vec![Value::Int64("2".into())], 8);
+        assert_eq!(page.send_at(), Some(due));
+        page.take();
+        assert_eq!(page.send_at(), None);
     }
 }

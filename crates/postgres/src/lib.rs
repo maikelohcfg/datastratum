@@ -1124,12 +1124,32 @@ impl Operation<'_> {
             futures_util::pin_mut!(stream);
             let mut page = page::Builder::new(limits);
             let mut returned_rows = 0;
-            while let Some(row) = stream
-                .as_mut()
-                .try_next()
-                .await
-                .map_err(&mut native_error)?
-            {
+            loop {
+                // A page whose first row has waited is sent on a timer, so rows
+                // that arrive far apart are not held until the next one. The
+                // read of the next row is kept and polled again afterwards,
+                // never dropped.
+                let next = stream.try_next();
+                tokio::pin!(next);
+                let row = loop {
+                    let Some(at) = page.send_at() else {
+                        break next.await;
+                    };
+                    tokio::select! {
+                        biased;
+                        row = &mut next => break row,
+                        () = tokio::time::sleep_until(at.into()) => {
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel.wakeup.notified() => return Err(Error::OutcomeUnknown),
+                                result = sink(Event::Page(page.take())) => result.map_err(|_| Error::ConsumerClosed)?,
+                            }
+                        }
+                    }
+                };
+                let Some(row) = row.map_err(&mut native_error)? else {
+                    break;
+                };
                 let (values, size) = value::decode_row(&row, limits.max_bytes())?;
                 if page.needs_flush(size)? || page.full() {
                     tokio::select! {
@@ -1140,13 +1160,6 @@ impl Operation<'_> {
                 }
                 page.push(values, size);
                 returned_rows += 1;
-                if page.waited() {
-                    tokio::select! {
-                        biased;
-                        _ = self.cancel.wakeup.notified() => return Err(Error::OutcomeUnknown),
-                        result = sink(Event::Page(page.take())) => result.map_err(|_| Error::ConsumerClosed)?,
-                    }
-                }
             }
             let final_page = (!page.is_empty()).then(|| page.take());
             let command_tag = self.session.wire.command.lock().expect("command tag").take();
