@@ -15,8 +15,11 @@ import type { Target } from "./native";
 export const tableNative = {
   open: (sessionId: string, requestId: string, schema: string, name: string) =>
     invoke<TableDataInfo>("table_open", { sessionId, requestId, schema, name }),
-  page: (sessionId: string, tabId: string, requestId: string, query: TableQuery, after: string | null, seek: number | null, remaining: number) =>
-    invoke<TableDataPage>("table_page", { sessionId, tabId, requestId, query, after, seek, remaining }),
+  /** One position at most: the page after or before a cursor, an offset, the last rows, or a key value. */
+  page: (sessionId: string, tabId: string, requestId: string, query: TableQuery,
+    position: { after: string | null; before: string | null; seek: number | null; last: boolean; key: string | null },
+    remaining: number) =>
+    invoke<TableDataPage>("table_page", { sessionId, tabId, requestId, query, ...position, last: position.last || null, remaining }),
   count: (sessionId: string, tabId: string, requestId: string, query: TableQuery) =>
     invoke<TableDataPage>("table_page", { sessionId, tabId, requestId, query, count: true }),
   follow: (sessionId: string, requestId: string, tabId: string, rowId: string, foreignKey: number, limit = 100) =>

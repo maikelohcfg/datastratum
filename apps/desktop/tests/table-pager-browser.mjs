@@ -73,6 +73,15 @@ export async function verifyTablePager(browser, _origin, watch) {
     assert.equal(await button("Next row page").isDisabled(), true);
     await button("Previous row page").click();
     assert.deepEqual(await calls(), [{ name: "previous", args: [] }]);
+    // An unknown position that is not the final page keeps Last and shows only the row count.
+    await set({ page: 7, rowCount: 100, positionUnknown: true, canPrevious: true, canNext: true, rowStart: 600, callbacks: ["seek", "last", "first"] });
+    assert.equal(await status(), "100 rows on this page");
+    assert.equal(await pager.getByRole("textbox", { name: "Page number", exact: true }).inputValue(), "");
+    assert.equal(await button("Last row page").isDisabled(), false);
+    await button("Last row page").click();
+    assert.deepEqual(await calls(), [{ name: "last", args: [] }]);
+    await set({ page: 7, rowCount: 100, positionUnknown: true, canPrevious: true, canNext: true, callbacks: ["last"] });
+    assert.equal(await pager.getByText(/^Page/).count(), 0);
     // Without direct page navigation there is no page label to show.
     await set({ rowCount: 1, fromEnd: true, canPrevious: true, canNext: false, callbacks: ["last"] });
     assert.equal(await status(), "Last 1 row");

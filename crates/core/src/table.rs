@@ -125,6 +125,32 @@ pub struct TableDataPage {
     pub rows: Vec<TableDataRow>,
     pub has_more: bool,
     pub next_cursor: Option<String>,
+    /// Reads the rows before this page, backwards. Absent when the page starts at the first row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previous_cursor: Option<String>,
+    /// The page starts at the first row of the query.
+    pub at_start: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paging: Option<TablePaging>,
+    /// About how many rows the query returns, from the database's statistics. Shown only,
+    /// never used to number pages. First pages only, where statistics exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimate: Option<String>,
+}
+
+/// How Table Data pages a relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePaging {
+    /// A primary or unique key completes the order: pages read forwards and backwards by key.
+    Key,
+    /// The engine's row identifier completes the order, for example PostgreSQL `ctid`.
+    RowId,
+    /// Rows are skipped by position, which gets slower with depth.
+    Offset,
 }
 
 #[derive(Serialize, TS)]

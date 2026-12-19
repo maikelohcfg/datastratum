@@ -740,6 +740,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         TableDataInfo::decl(&config),
         TableDataRow::decl(&config),
         TableDataPage::decl(&config),
+        datastratum_core::TablePaging::decl(&config),
         datastratum_core::TableReadError::decl(&config),
         TableFieldEdit::decl(&config),
         TableEditRequest::decl(&config),

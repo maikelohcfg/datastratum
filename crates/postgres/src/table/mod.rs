@@ -10,7 +10,8 @@ mod movement;
 
 pub(crate) use browse::next_safe_xmin_cycle;
 pub use browse::{
-    ForeignTarget, PageCursor, RowIdentity, RowVersion, TablePage, TableRow, VerificationKey,
+    ForeignTarget, PageCursor, PageRequest, Paging, RowIdentity, RowVersion, TablePage, TableRow,
+    VerificationKey,
 };
 pub use builder::{BuilderCatalog, BuilderError};
 pub use movement::{MovementIdentity, START_IDENTITY, SYSTEM_IDENTITY, UpdateReference};
