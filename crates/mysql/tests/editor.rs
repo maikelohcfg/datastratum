@@ -1038,6 +1038,9 @@ async fn cancel_stops_a_procedure_and_keeps_what_it_finished() {
     };
     let lab = Lab::new(&mut other).await;
     let call = format!("CALL {}_wait()", lab.n);
+    // The person's own named locks leave the editor's in place.
+    success(&mut editor, "SELECT GET_LOCK('ds_user_lock', 0)").await;
+    success(&mut editor, "SELECT RELEASE_LOCK('ds_user_lock')").await;
     let holder = lab.hold().await;
     let (out, requested, answered, ended) =
         cancel_after(&mut editor, &call, Duration::from_secs(1)).await;
