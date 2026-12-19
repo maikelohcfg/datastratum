@@ -540,6 +540,7 @@ async function verifyLargeTable(browser, origin, watch) {
           if (args.last) return { ...page(total - limit + 1), hasMore: false, nextCursor: null };
           if (args.key != null) return /^\d+$/.test(args.key) && Number(args.key) <= total ? page(Number(args.key))
             : { rows: [], hasMore: false, nextCursor: null, atStart: false, paging: "key" };
+          if (args.seek != null) return page(args.seek + 1);
           if (args.before && window.splitBefore) {
             // A backward read cut by the page byte limit: only the rows nearest the cursor.
             const end = Number(args.before.slice(7)) - 1, count = window.splitBefore;
@@ -591,16 +592,25 @@ async function verifyLargeTable(browser, origin, watch) {
     await key.press("Enter");
     await pager.getByRole("alert").getByText("No row matches that key value with the current filters.").waitFor();
     await grid.getByText("label-3999900", { exact: true }).waitFor();
+    // A typed page number far past 500,000 rows is sent as one page read.
+    const number = pager.getByRole("textbox", { name: "Page number", exact: true });
+    await number.fill("250000");
+    await number.press("Enter");
+    await grid.getByText("label-24999901", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page").at(-1).args.seek), 24_999_900);
     // A slow read: Keep waiting, then Cancel keeps the rows shown and the tab usable.
     await page.evaluate(() => { window.holdNextRead = true; });
     await button("First row page").click();
-    await page.clock.fastForward(11_000);
-    await pager.getByRole("timer").getByText(/^Reading rows… 1[01] s$/).waitFor();
+    // The prompt appears after 5 seconds, as on every engine.
+    await page.clock.fastForward(4_000);
+    assert.equal(await button("Keep waiting").count(), 0);
+    await page.clock.fastForward(2_000);
+    await pager.getByRole("timer").getByText(/^Reading rows… [56] s$/).waitFor();
     await button("Keep waiting").click();
     assert.equal(await button("Keep waiting").count(), 0);
     await button("Cancel").click();
     await page.getByText("Read cancelled. The rows shown are from before it.", { exact: true }).waitFor();
-    await grid.getByText("label-3999900", { exact: true }).waitFor();
+    await grid.getByText("label-24999901", { exact: true }).waitFor();
     assert.equal(await pager.getByRole("timer").count(), 0);
     assert.ok(await page.evaluate(() => window.largeCalls.some(call => call.command === "table_cancel")));
     await button("First row page").click();

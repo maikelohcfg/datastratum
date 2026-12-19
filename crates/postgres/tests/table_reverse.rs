@@ -72,14 +72,19 @@ fn tags(table: &Table, page: &TablePage) -> Vec<String> {
         .collect()
 }
 
+/// Every read passes a live stop receiver, as the desktop does, so each page — including
+/// Previous reaching the start, which reads the first page with a second statement, and
+/// the ctid window loop — runs on the cancellable path. A stop is observed, never
+/// consumed: each statement takes a fresh cancel handle from its own operation.
 async fn read(
     s: &mut Session,
     table: &Table,
     query: &TableQuery,
     request: PageRequest<'_>,
 ) -> TablePage {
+    let (_stop, receiver) = tokio::sync::watch::channel(false);
     table
-        .browse(s, query, request, query.limit, None)
+        .browse(s, query, request, query.limit, Some(receiver))
         .await
         .unwrap()
 }
@@ -509,6 +514,75 @@ async fn a_stopped_read_is_cancelled_on_the_server_and_keeps_the_session() {
             .rows
             .len(),
         3
+    );
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn a_typed_page_number_has_no_row_stop() {
+    let mut s = session().await;
+    sql(&mut s, "CREATE TEMP TABLE temp_schema_marker ()").await;
+    let ns = schema(&mut s).await;
+    sql(
+        &mut s,
+        "CREATE TEMP TABLE deep (id bigint PRIMARY KEY, tag text)",
+    )
+    .await;
+    sql(
+        &mut s,
+        "INSERT INTO deep SELECT g, 'tag-' || g FROM generate_series(1, 600001) g",
+    )
+    .await;
+    let table = Table::describe(&mut s, &ns, "deep").await.unwrap();
+    let query = sorted(&[], 7, vec![]);
+    // Past the old 500,000-row stop, in key order.
+    let page = read(&mut s, &table, &query, PageRequest::Seek(550_000)).await;
+    assert_eq!(tags(&table, &page)[0], "tag-550001");
+    assert!(!page.at_start && page.previous.is_some() && page.next.is_some());
+    // The last, short page and a page past the end.
+    let page = read(&mut s, &table, &query, PageRequest::Seek(599_998)).await;
+    assert_eq!(
+        tags(&table, &page),
+        ["tag-599999", "tag-600000", "tag-600001"]
+    );
+    assert!(page.next.is_none());
+    let page = read(&mut s, &table, &query, PageRequest::Seek(700_000)).await;
+    assert!(page.rows.is_empty());
+    // PostgreSQL's OFFSET is a bigint.
+    assert!(matches!(
+        table
+            .browse(
+                &mut s,
+                &query,
+                PageRequest::Seek(usize::MAX),
+                query.limit,
+                None
+            )
+            .await,
+        Err(TableError::Unsupported)
+    ));
+    // A stop chosen before the read leaves the session as it was.
+    let (_stop, receiver) = tokio::sync::watch::channel(true);
+    assert!(
+        table
+            .browse(
+                &mut s,
+                &query,
+                PageRequest::Seek(550_000),
+                query.limit,
+                Some(receiver)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(s.transaction_status(), TransactionStatus::Idle);
+    assert_eq!(
+        read(&mut s, &table, &query, PageRequest::Seek(550_000))
+            .await
+            .rows
+            .len(),
+        7
     );
     s.close().await.unwrap();
 }

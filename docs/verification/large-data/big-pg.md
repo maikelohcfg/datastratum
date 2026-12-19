@@ -156,6 +156,20 @@ The times are wall-clock milliseconds measured in the client. "First" is the fir
 - **Cancel.** On each table, a full sort was cancelled one second after it started. The call returned 16–82 ms after **Cancel**, with "The read was cancelled on the server". The Data session stayed open and usable.
 - **Tables without a key.** They page by `ctid` through bounded block ranges. **Last**, **Previous** and **Next** take 18–45 ms anywhere in the table. With an unindexed sort, `ctid` is the final tie-breaker.
 
+## A deep page number
+
+A typed page number has no row stop. On 2026-12-19, at commit `e7e8890f` and on the same machine and server, the ignored test `table::big::deep_page_number` timed one jump at each offset on a freshly recreated `numeric_key`. It calls `TableTab::browse` with `PageMove::Seek` and `TableTab::cancel` (the desktop's `table_page` with `seek`, and `table_cancel`). This run used a release build, 100 rows per page, in the default order:
+
+| Step | ms | Result |
+|---|---:|---|
+| page 5,001 (offset 500,000) | 194 | first id 500,001 |
+| page 250,001 (offset 25,000,000) | 6,953 | first id 25,000,001 |
+| last page by number (offset 49,999,900) | 13,459 | first id 49,999,901 |
+| the same again, now cached | 13,796 | first id 49,999,901 |
+| Cancel the last page by number after 0.5 s | 508 | returned 4 ms after **Cancel**, cancelled on the server, session kept |
+
+The server skips every earlier row in key order, about 3.6 million rows a second here, so the time grows with depth. **Last** reaches the same page in 43 ms, and **Go to** a key value took 52 ms deep in the table (results above). The slow-read prompt appears after 5 seconds.
+
 ## Not covered
 
 - PostgreSQL 13 and earlier, where tables without a key page by offset. The offset fallback was tested only on views and on PostgreSQL 16.

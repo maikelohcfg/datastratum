@@ -11,7 +11,6 @@ use crate::{Event, PageLimits, Session, ToSql};
 const MAX_ROWS: u16 = 1000;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_FILTER_BYTES: usize = 64 * 1024;
-const MAX_OFFSET: usize = 500_000;
 
 /// Native handles contain actual database values and must never enter IPC or logs.
 #[derive(Clone, PartialEq, Eq)]
@@ -646,7 +645,11 @@ impl Reader<'_> {
                     .await
             }
             PageRequest::Seek(offset) => {
-                if self.paging != Paging::Key || offset > MAX_OFFSET {
+                // A typed page number has no row stop: the statement reads one bounded page
+                // after skipping `offset` rows in key order, and Stop cancels it on the
+                // server. Deep offsets are slow; Go to key and Last are the fast routes.
+                // PostgreSQL's OFFSET is a bigint.
+                if self.paging != Paging::Key || i64::try_from(offset).is_err() {
                     return Err(TableError::Unsupported);
                 }
                 let at_start = offset == 0;
