@@ -1,8 +1,20 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { GridValueInput, gridValueKind, type GridValueKind } from "./grid-edit-controls";
 import "./table-data-controls.css";
 
 import { tablePageSizes } from "./grid-column-order";
+
+/** A read that passed its time budget. The pager shows elapsed time with Keep waiting and Cancel. */
+export type SlowRead = {
+  /** `Date.now()` when the read started. */
+  startedAt: number;
+  /** What is running, for example "Reading rows" or "Counting rows". */
+  label?: string;
+  /** Hide the prompt and give the read another time budget. Omit when only Cancel applies. */
+  keepWaiting?: () => void;
+  /** Stop the read on the server. */
+  cancel: () => void;
+};
 
 export function TableDataPager(props: {
   page: number; rowCount: number; pageSize: number; onPageSize: (size: number) => void;
@@ -10,11 +22,23 @@ export function TableDataPager(props: {
   first?: () => void; seek?: (offset: number) => void; seekLimit?: number;
   rowStart?: number | null; total?: string | null; count?: () => void; cancelCount?: () => void;
   counting?: boolean; navigationProblem?: string;
+  /** Read the last page from the end. Enables Last without a count. */
+  last?: () => void;
+  /** The page was read from the end and its position is unknown. */
+  fromEnd?: boolean;
+  /** Approximate total from statistics, as a decimal string. Shown only, never used for page arithmetic. */
+  estimate?: string | null;
+  /** Jump to a key value. The database parses and compares the value. */
+  goToKey?: { label: string; go: (value: string) => void };
+  /** A read that passed its time budget. */
+  slow?: SlowRead | null;
   disabled?: boolean; pageSizeDisabled?: boolean; children?: ReactNode; pageSizeLabel?: string;
 }) {
-  const current = String(props.page);
+  const current = props.fromEnd ? "" : String(props.page);
   const [input, setInput] = useState(current);
+  const [keyInput, setKeyInput] = useState("");
   const [problem, setProblem] = useState("");
+  const [keyProblem, setKeyProblem] = useState("");
   const pager = useRef<HTMLDivElement>(null);
   const pageInput = useRef<HTMLInputElement>(null);
   const returnCountFocus = useRef(false);
@@ -27,6 +51,8 @@ export function TableDataPager(props: {
   }, []);
   useLayoutEffect(() => { setInput(current); setProblem(""); }, [current, props.pageSize]);
   const total = props.total != null && /^\d+$/.test(props.total) ? BigInt(props.total) : null;
+  const estimate = total === null && props.estimate != null && /^\d+$/.test(props.estimate) ? BigInt(props.estimate) : null;
+  const waiting = props.counting || !!props.slow;
   useLayoutEffect(() => {
     if (!returnCountFocus.current) return;
     const group = pager.current;
@@ -34,24 +60,29 @@ export function TableDataPager(props: {
       returnCountFocus.current = false;
       return;
     }
-    if (props.counting) {
+    if (waiting) {
       group.focus({preventScroll: true});
       return;
     }
     returnCountFocus.current = false;
     const input = pageInput.current;
     (input && !input.disabled ? input : group).focus({preventScroll: true});
-  }, [props.counting, props.disabled, total]);
+  }, [waiting, props.disabled, total]);
   const size = BigInt(props.pageSize);
   const finalPage = total === null ? null : total === 0n ? 1n : (total - 1n) / size + 1n;
   const lastStart = finalPage === null ? null : (finalPage - 1n) * size;
   const seekLimit = BigInt(props.seekLimit ?? 0);
-  const start = props.rowStart;
+  const start = props.fromEnd ? null : props.rowStart;
   const end = start == null ? null : start + props.rowCount;
-  const range = end != null && props.rowCount ? `${(start! + 1).toLocaleString()}–${end.toLocaleString()}`
-    : props.rowCount.toLocaleString() + (props.rowCount === 1 ? " row" : " rows");
+  const rows = props.rowCount.toLocaleString() + (props.rowCount === 1 ? " row" : " rows");
+  const range = props.fromEnd ? "Last " + rows
+    : end != null && props.rowCount ? `${(start! + 1).toLocaleString()}–${end.toLocaleString()}` : rows;
   const split = props.canNext && props.rowCount < (start == null ? props.pageSize : props.pageSize - start % props.pageSize);
-  const canLast = !!props.seek && lastStart !== null && lastStart <= seekLimit && Number(lastStart) !== start;
+  // Reading from the end needs no count. Without it, Last seeks to the counted final page.
+  const canLast = props.last ? !props.fromEnd && props.canNext
+    : !!props.seek && lastStart !== null && lastStart <= seekLimit && Number(lastStart) !== start;
+  const lastHint = props.last ? undefined
+    : finalPage === null ? "Count matching rows to enable Last" : lastStart! > seekLimit ? "Last exceeds the direct navigation limit" : undefined;
   function go() {
     if (!/^\d{1,16}$/.test(input) || Number(input) < 1) {
       setProblem("Enter a positive page number.");
@@ -65,17 +96,29 @@ export function TableDataPager(props: {
     setProblem("");
     props.seek?.(Number((page - 1n) * size));
   }
+  function goToKey() {
+    if (!props.goToKey) return;
+    if (!keyInput) {
+      setKeyProblem(`Enter a value for ${props.goToKey.label}.`);
+      return;
+    }
+    setKeyProblem("");
+    props.goToKey.go(keyInput);
+  }
   const countDisabled = props.disabled || props.counting;
   return <div ref={pager} tabIndex={-1} className="table-data-pager" role="group" aria-label="Table pagination">
     <span className="table-page-limit" role="status">
-      <strong>{range}{total !== null ? ` of ${total.toLocaleString()}` : ""}{end === null ? " on this page" : ""}</strong>
+      <strong>{range}{total !== null ? ` of ${total.toLocaleString()}` : ""}{end === null && !props.fromEnd ? " on this page" : ""}</strong>
+      {estimate !== null && <span className="table-page-estimate">about {estimate.toLocaleString()} {estimate === 1n ? "row" : "rows"}</span>}
       {split && <span>Page data limit reached. Select Next to continue{start != null ? " this page" : ""}.</span>}
     </span>
-    {props.count && total === null && <button ref={trackCountControl} className="mc-button" type="button" aria-disabled={countDisabled}
-      title="Count the rows matching the current filters. This may take time." onClick={() => { if (!countDisabled) props.count?.(); }}>
-      {props.counting ? "Counting rows…" : "Count matching rows"}
-    </button>}
-    {props.counting && props.cancelCount && <button ref={trackCountControl} className="mc-button" type="button" onClick={props.cancelCount}>Cancel count</button>}
+    {props.slow ? <SlowReadControls read={props.slow} track={trackCountControl}/> : <>
+      {props.count && total === null && <button ref={trackCountControl} className="mc-button" type="button" aria-disabled={countDisabled}
+        title="Count the rows matching the current filters. This may take time." onClick={() => { if (!countDisabled) props.count?.(); }}>
+        {props.counting ? "Counting rows…" : "Count matching rows"}
+      </button>}
+      {props.counting && props.cancelCount && <button ref={trackCountControl} className="mc-button" type="button" onClick={props.cancelCount}>Cancel count</button>}
+    </>}
     {props.children}
     <div className="table-page-controls">
       <label>{props.pageSizeLabel ?? "Rows per page"} <select value={props.pageSize}
@@ -90,14 +133,39 @@ export function TableDataPager(props: {
           aria-invalid={!!problem} onChange={event => { setInput(event.target.value); setProblem(""); }}/></label>
         {finalPage !== null && <span>of {finalPage.toLocaleString()}</span>}
         <button className="mc-button" type="submit" aria-label="Go to page" disabled={props.disabled}>Go</button>
-      </form> : <span>Page {props.page}</span>}
+      </form> : !props.fromEnd && <span>Page {props.page}</span>}
       <PagerButton label="Next" disabled={props.disabled || !props.canNext} action={props.next}/>
-      {props.seek && <PagerButton label="Last" disabled={props.disabled || !canLast}
-        hint={finalPage === null ? "Count matching rows to enable Last" : lastStart! > seekLimit ? "Last exceeds the direct navigation limit" : undefined}
-        action={() => { if (canLast) props.seek?.(Number(lastStart)); }}/>}
+      {(props.seek || props.last) && <PagerButton label="Last" disabled={props.disabled || !canLast} hint={lastHint}
+        action={() => { if (!canLast) return; if (props.last) props.last(); else props.seek?.(Number(lastStart)); }}/>}
+      {props.goToKey && <form className="table-page-key" onSubmit={event => { event.preventDefault(); goToKey(); }}>
+        <label>Go to <bdi>{props.goToKey.label}</bdi> <input aria-label={`Go to ${props.goToKey.label}`} value={keyInput}
+          disabled={props.disabled} spellCheck={false} autoComplete="off" aria-invalid={!!keyProblem}
+          onChange={event => { setKeyInput(event.target.value); setKeyProblem(""); }}/></label>
+        <button className="mc-button" type="submit" aria-label="Go to key value" disabled={props.disabled}>Go</button>
+      </form>}
     </div>
-    {(problem || props.navigationProblem) && <span className="table-page-problem" role="alert">{problem || props.navigationProblem}</span>}
+    {(problem || keyProblem || props.navigationProblem) && <span className="table-page-problem" role="alert">
+      {problem || keyProblem || props.navigationProblem}</span>}
   </div>;
+}
+
+function elapsedText(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`;
+}
+
+function SlowReadControls({read, track}: { read: SlowRead; track: (control: HTMLButtonElement | null) => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [read.startedAt]);
+  return <span className="table-page-slow">
+    <span role="timer" aria-live="off">{read.label ?? "Reading rows"}… {elapsedText(now - read.startedAt)}</span>
+    {read.keepWaiting && <button ref={track} className="mc-button" type="button" onClick={read.keepWaiting}>Keep waiting</button>}
+    <button ref={track} className="mc-button" type="button" onClick={read.cancel}>Cancel</button>
+  </span>;
 }
 
 function PagerButton({label, action, disabled, hint}: {
