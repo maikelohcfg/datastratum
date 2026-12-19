@@ -269,8 +269,9 @@ impl Data {
             .await
             .map_err(|_| journal_error())?;
         let client = self.client.as_mut().ok_or_else(closed)?;
-        let estimate = if refreshing {
-            // Statistics only describe the table. A failed read leaves no estimate.
+        let estimate = if refreshing && requested.filters.is_empty() {
+            // Statistics only describe the whole table, so a filtered read has
+            // no estimate. A failed read leaves no estimate.
             client.table_grid_estimate(obj).await.ok().flatten()
         } else {
             None

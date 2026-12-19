@@ -259,7 +259,8 @@ impl Data {
             .begin(Action::TableBrowse)
             .await
             .map_err(|_| journal_error())?;
-        let estimate = if refreshing {
+        let estimate = if refreshing && query.filters.is_empty() {
+            // sqlite_stat1 describes the whole table, so a filtered read has no estimate.
             self.native(|table| table.estimate()).await.ok().flatten()
         } else {
             None
