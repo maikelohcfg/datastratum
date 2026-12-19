@@ -586,3 +586,83 @@ async fn a_typed_page_number_has_no_row_stop() {
     );
     s.close().await.unwrap();
 }
+
+/// Rows of the view `gated` wait for advisory lock 4242, which a second session holds.
+async fn gated(s: &mut Session) -> (String, Session) {
+    sql(s, "CREATE TEMP TABLE temp_schema_marker ()").await;
+    let ns = schema(s).await;
+    sql(
+        s,
+        "CREATE TEMP TABLE gated_source (id int PRIMARY KEY, tag text)",
+    )
+    .await;
+    sql(s, "INSERT INTO gated_source VALUES (1, 'one')").await;
+    sql(
+        s,
+        "CREATE TEMP VIEW gated AS SELECT id, tag FROM gated_source \
+         WHERE pg_catalog.pg_advisory_xact_lock_shared(4242)::pg_catalog.text IS NOT NULL",
+    )
+    .await;
+    let mut holder = session().await;
+    sql(
+        &mut holder,
+        "SELECT pg_catalog.pg_advisory_lock(4242)::pg_catalog.text",
+    )
+    .await;
+    (ns, holder)
+}
+
+/// Backends waiting for advisory lock 4242.
+async fn waiting(holder: &mut Session) -> String {
+    match &sql(
+        holder,
+        "SELECT pg_catalog.count(*)::pg_catalog.text FROM pg_catalog.pg_locks \
+         WHERE locktype = 'advisory' AND objid = 4242 AND NOT granted",
+    )
+    .await[0][0]
+    {
+        Value::Text(count) => count.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture; takes about 2.5 minutes"]
+async fn a_read_nobody_can_stop_ends_at_its_deadline_and_is_cancelled_on_the_server() {
+    let mut s = session().await;
+    let (ns, mut holder) = gated(&mut s).await;
+    let view = Table::describe(&mut s, &ns, "gated").await.unwrap();
+    let query = sorted(&[], 10, vec![]);
+
+    // A count whose stop nobody can set: 25 seconds, then a cancel on the server.
+    let (gone, unstoppable) = tokio::sync::watch::channel(false);
+    drop(gone);
+    let started = std::time::Instant::now();
+    let error = view.count(&mut s, &query, unstoppable).await.unwrap_err();
+    let elapsed = started.elapsed();
+    // As before tonight: the server cancelled it (57014), nothing still waits for the
+    // lock, and the confirmed cancel left the session idle and usable.
+    assert_eq!(error.sqlstate(), Some("57014"), "{error:?}");
+    assert!(
+        elapsed >= Duration::from_secs(25) && elapsed < Duration::from_secs(33),
+        "{elapsed:?}"
+    );
+    assert_eq!(waiting(&mut holder).await, "0");
+    assert_eq!(s.transaction_status(), TransactionStatus::Idle);
+
+    // A page read with no stop: 120 seconds per statement, then a cancel on the server.
+    let started = std::time::Instant::now();
+    let error = view
+        .browse(&mut s, &query, PageRequest::First, query.limit, None)
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    // As before tonight: cancelled on the server, and the session retired.
+    assert_eq!(error.sqlstate(), Some("57014"), "{error:?}");
+    assert!(
+        elapsed >= Duration::from_secs(120) && elapsed < Duration::from_secs(128),
+        "{elapsed:?}"
+    );
+    assert_eq!(waiting(&mut holder).await, "0");
+    assert_eq!(s.transaction_status(), TransactionStatus::Unknown);
+}
