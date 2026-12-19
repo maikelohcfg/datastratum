@@ -709,7 +709,8 @@ async fn the_time_limit_ends_a_prepare_waiting_on_a_metadata_lock() {
 }
 
 /// A KILL QUERY that reaches a session between statements does not interrupt
-/// the session's next statement.
+/// the session's next statement. MySQL ends an interrupted SLEEP with 1 and no
+/// error, so the next statement's SLEEP must also have returned 0.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
 async fn a_kill_query_on_an_idle_session_does_not_reach_its_next_statement() {
@@ -727,6 +728,7 @@ async fn a_kill_query_on_an_idle_session_does_not_reach_its_next_statement() {
         .unwrap();
     let next = step(&mut editor, "SELECT SLEEP(0.2)").await;
     assert!(next.error.is_none(), "{:?}", next.error);
+    assert_eq!(next.sets[0].value(0, 0), Value::Int64("0".into()));
     editor.close().await.unwrap();
     other.disconnect().await.unwrap();
 }
@@ -1291,33 +1293,47 @@ async fn a_stop_at_the_end_of_a_procedure_never_reaches_the_next_statement() {
         return;
     };
     let lab = Lab::new(&mut other).await;
-    // A CALL of about a tenth of a second of work; the stops land from its
-    // start to twice its length, so around its end.
-    let call = format!("CALL {}_busy(300)", lab.n);
-    let started = std::time::Instant::now();
-    success(&mut editor, &call).await;
-    let length = started.elapsed();
-    let (mut finished, mut interrupted) = (0, 0);
-    for round in 0..60u32 {
-        let (out, requested, ..) =
-            cancel_after(&mut editor, &call, length * (round % 30) / 15).await;
-        assert!(requested.is_ok(), "{requested:?}");
-        match &out.error {
-            None => finished += 1,
-            // Stopped in the CALL, or before it was sent.
-            Some(error) if error.kind == EditorFailure::Interrupted => interrupted += 1,
-            Some(error) => panic!("round {round}: {error:?}"),
+    // Two runs: 60 stops spread over twice a longer CALL, then 400 stops packed
+    // more finely over twice a shorter one, so that some process-list reads
+    // see the CALL just before its answer and their KILL arrives after it ended.
+    for (k, rounds, spread) in [(300, 60u32, 15u32), (100, 400, 40)] {
+        let call = format!("CALL {}_busy({k})", lab.n);
+        let started = std::time::Instant::now();
+        success(&mut editor, &call).await;
+        let length = started.elapsed();
+        let (mut finished, mut interrupted, mut late) = (0, 0, 0);
+        for round in 0..rounds {
+            let after = length * (round % (2 * spread)) / spread;
+            let (out, requested, ..) = cancel_after(&mut editor, &call, after).await;
+            assert!(requested.is_ok(), "{requested:?}");
+            // The join ends with 1317 when a KILL reaches it, so a KILL that was
+            // sent while the CALL then ended without an error arrived after it
+            // ended: the window this test is about.
+            late += u32::from(requested == Ok(true) && out.error.is_none());
+            match &out.error {
+                None => finished += 1,
+                // Stopped in the CALL, or before it was sent.
+                Some(error) if error.kind == EditorFailure::Interrupted => interrupted += 1,
+                Some(error) => panic!("round {round}: {error:?}"),
+            }
+            assert!(
+                out.state.is_some(),
+                "round {round}: the session was not kept"
+            );
+            // MySQL ends an interrupted SLEEP with 1 and no error, so the value
+            // shows whether the KILL reached this statement.
+            let next = step(&mut editor, "SELECT SLEEP(0.01)").await;
+            assert!(next.error.is_none(), "round {round}: {:?}", next.error);
+            assert_eq!(
+                next.sets[0].value(0, 0),
+                Value::Int64("0".into()),
+                "round {round}: the next statement was interrupted"
+            );
         }
-        assert!(
-            out.state.is_some(),
-            "round {round}: the session was not kept"
+        println!(
+            "CALL of {length:?}, {rounds} stops: {finished} finished first ({late} of them after the KILL was sent) and {interrupted} were stopped; every next SLEEP returned 0"
         );
-        let next = step(&mut editor, "SELECT SLEEP(0.05)").await;
-        assert!(next.error.is_none(), "round {round}: {:?}", next.error);
     }
-    println!(
-        "CALL of {length:?}: {finished} finished first and {interrupted} were stopped; every next statement ran"
-    );
     lab.drop(&mut other).await;
     editor.close().await.unwrap();
     other.disconnect().await.unwrap();
