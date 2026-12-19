@@ -467,7 +467,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 ///
 /// The exit never stops a running table export, backup or restore that no approved
 /// question named: an approved quit, or an approved close of the last workbench window,
-/// names the work running then, per kind. Any other exit with such work running is held
+/// names the jobs running then, each by id. Any other exit with such work running is held
 /// and asked about: in a workbench window when one is open, otherwise natively.
 pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     if changes::hold(app, None) {

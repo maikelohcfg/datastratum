@@ -271,3 +271,126 @@ fn an_exit_with_nothing_running_is_not_asked() {
     assert!(!exit_held(handle));
     assert!(exit_question::shown(handle).is_empty());
 }
+
+/// The quit question stays open in one window while a backup it counted ends and another
+/// starts in a second window. Approving it names the first backup only: the exit it
+/// requests asks again, in a window, about the second.
+#[test]
+fn a_quit_answer_does_not_name_a_backup_started_while_it_was_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    window(&app, "other");
+    changes::report_unfinished(handle, MAIN_WINDOW, true);
+    let backups = app.state::<Backups>();
+    let first = backups.running_in("other");
+    // Cmd+Q: the quit question opens in the window with the unfinished work.
+    assert!(exit_held(handle));
+    changes::confirm_shown(handle);
+    let [asked] = changes::shown(handle).try_into().unwrap();
+    assert_eq!(
+        (asked["quit"].clone(), asked["backups"].clone()),
+        (true.into(), 1.into())
+    );
+    // In the other window the backup ends and another starts: one backup still runs.
+    drop(first);
+    let _second = backups.running_in("other");
+    // Discard and quit, then the exit that answer requests.
+    changes::approve_shown(handle);
+    let held = exit_held(handle);
+    println!("the quit question was answered after its backup was replaced: held {held}");
+    assert!(held, "the exit would stop a backup the answer never named");
+    assert!(
+        exit_question::shown(handle).is_empty(),
+        "asked in the window"
+    );
+    changes::confirm_shown(handle);
+    let [again] = changes::shown(handle).try_into().unwrap();
+    assert_ne!(again["ticket"], asked["ticket"]);
+    assert_eq!(again["backups"], 1);
+}
+
+/// Reviewer A's sequence: an approved quit is held by the scheduled-jobs dialog, the backup
+/// it counted ends, another starts in a second window, then Exit now. The exit asks again.
+#[test]
+fn an_approved_quit_held_by_scheduled_jobs_does_not_name_a_later_backup() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    window(&app, "other");
+    let schedules = app.state::<crate::schedules::Schedules>();
+    schedules.pretend_running("scheduled-run");
+    // 1. The first window has an unsaved draft and a running backup.
+    changes::report_unfinished(handle, MAIN_WINDOW, true);
+    let backups = app.state::<Backups>();
+    let counted = backups.running_in(MAIN_WINDOW);
+    // 2. Cmd+Q asks in the first window.
+    assert!(exit_held(handle));
+    changes::confirm_shown(handle);
+    // 3. Discard and quit. Its exit request is held by "Close with a running scheduled job?".
+    changes::approve_shown(handle);
+    assert!(
+        exit_held(handle),
+        "the scheduled job holds the approved quit"
+    );
+    assert!(exit_question::shown(handle).is_empty());
+    // 4. The counted backup ends; another starts in the second window.
+    drop(counted);
+    let _later = backups.running_in("other");
+    // 5. Exit now in the scheduled-jobs dialog requests the exit again.
+    schedules.pretend_exit_now();
+    let held = exit_held(handle);
+    println!("Exit now after the counted backup was replaced: held {held}");
+    assert!(held, "the exit would stop a backup no question named");
+    changes::confirm_shown(handle);
+    let open: Vec<_> = changes::shown(handle);
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        (open[0]["quit"].clone(), open[0]["backups"].clone()),
+        (true.into(), 1.into())
+    );
+}
+
+/// The plain case, through each answer that names work for the exit: it names {X}; X ends
+/// and Y starts; the exit is held.
+#[test]
+fn a_job_that_replaces_a_named_one_is_not_named() {
+    // Stop and quit in the native question.
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let backups = app.state::<Backups>();
+    let x = backups.running_in(MAIN_WINDOW);
+    close_all(&app);
+    assert!(exit_held(handle));
+    exit_question::answer_shown(handle, true);
+    assert!(!exit_held(handle), "the answer names X");
+    drop(x);
+    let _y = backups.running_in(MAIN_WINDOW);
+    assert!(exit_held(handle), "Stop and quit named X, not Y");
+
+    // An approved close of the last workbench window.
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let exports = app.state::<crate::export_commands::Exports>();
+    let backups = app.state::<Backups>();
+    let x = backups.running_in(MAIN_WINDOW);
+    assert!(changes::hold(handle, Some(MAIN_WINDOW)));
+    changes::confirm_shown(handle);
+    changes::approve_shown(handle);
+    drop(x);
+    let _y = backups.running_in(MAIN_WINDOW);
+    // The close request that carries the answer out asks again, in the window.
+    assert!(changes::hold(handle, Some(MAIN_WINDOW)));
+    changes::confirm_shown(handle);
+    let review = changes::shown(handle).pop().unwrap();
+    assert_eq!(
+        (review["last"].clone(), review["backups"].clone()),
+        (true.into(), 1.into())
+    );
+    // Even if the window went away before that, the exit holds Y.
+    close_all(&app);
+    assert!(exit_held(handle), "the last-window answer named X, not Y");
+    assert!(exports.running_jobs().is_empty());
+}

@@ -39,7 +39,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, work: Work, retry: bool) {
             } else {
                 "No DataStratum window is open."
             },
-            changes::background_note(true, work.exports, work.backups),
+            changes::background_note(true, work.exports.len(), work.backups.len()),
         ),
         discard: "Stop and quit",
         keep: if retry { "Try again" } else { "Keep running" },

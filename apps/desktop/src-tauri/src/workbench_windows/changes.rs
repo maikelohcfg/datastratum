@@ -32,6 +32,10 @@ struct Review {
     exports: usize,
     /// Running backups and restores in the same scope.
     backups: usize,
+    /// The running jobs the question is about. An approval names these jobs, not a count:
+    /// a job that started after it, even in place of one that ended, is asked about again.
+    #[serde(skip)]
+    work: Work,
     /// Whether a page reported unfinished work in the scope, besides the exports.
     edits: bool,
     /// Closing the last workbench window: DataStratum then quits, so the scope and
@@ -65,27 +69,36 @@ enum Request {
 #[derive(Debug, Default)]
 struct Background {
     owners: BTreeSet<String>,
-    exports: usize,
-    backups: usize,
+    work: Work,
     /// The window being closed is the last workbench window.
     last: bool,
 }
 
-/// Running table exports, and running backups and restores, counted per kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Running table exports, and running backups and restores, by job id per kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Work {
-    pub(crate) exports: usize,
-    pub(crate) backups: usize,
+    pub(crate) exports: BTreeSet<Uuid>,
+    pub(crate) backups: BTreeSet<Uuid>,
 }
 
 impl Work {
-    fn any(self) -> bool {
-        self.exports + self.backups > 0
+    fn any(&self) -> bool {
+        !self.exports.is_empty() || !self.backups.is_empty()
     }
 
-    /// An answer about `self` names `running`: no kind has more work running than it said.
-    fn covers(self, running: Work) -> bool {
-        running.exports <= self.exports && running.backups <= self.backups
+    /// An answer about `self` names `running`: every running job is one it was asked about.
+    fn covers(&self, running: &Work) -> bool {
+        running.exports.is_subset(&self.exports) && running.backups.is_subset(&self.backups)
+    }
+
+    /// Tests: `exports` and `backups` jobs with new ids.
+    #[cfg(test)]
+    fn of(exports: usize, backups: usize) -> Self {
+        let ids = |count| (0..count).map(|_| Uuid::new_v4()).collect();
+        Self {
+            exports: ids(exports),
+            backups: ids(backups),
+        }
     }
 }
 
@@ -95,7 +108,7 @@ pub(super) struct Unfinished {
     /// At most one question per window close, plus at most one for quitting.
     reviews: Vec<Review>,
     /// What the latest approved quit, or approved close of the last workbench window, said
-    /// the exit stops. Only an exit whose running work it covers, per kind, may pass.
+    /// the exit stops. Only an exit whose every running job it named may pass.
     named: Option<Work>,
 }
 
@@ -122,17 +135,14 @@ impl Unfinished {
 
     /// Whether an approved answer named all of `running`: the latest approved quit or
     /// last-window close, or an approved quit question still kept.
-    fn names(&self, running: Work) -> bool {
-        self.named.is_some_and(|named| named.covers(running))
-            || self.reviews.iter().any(|r| {
-                r.approved
-                    && r.quit
-                    && Work {
-                        exports: r.exports,
-                        backups: r.backups,
-                    }
-                    .covers(running)
-            })
+    fn names(&self, running: &Work) -> bool {
+        self.named
+            .as_ref()
+            .is_some_and(|named| named.covers(running))
+            || self
+                .reviews
+                .iter()
+                .any(|r| r.approved && r.quit && r.work.covers(running))
     }
 
     fn find(&mut self, owner: &str, ticket: Uuid) -> Option<usize> {
@@ -198,8 +208,7 @@ impl Unfinished {
                 // Nor does it stop work that started after the question was answered.
                 if review.owner == owner
                     && review.last == background.last
-                    && background.exports <= review.exports
-                    && background.backups <= review.backups
+                    && review.work.covers(&background.work)
                 {
                     return Request::Pass;
                 }
@@ -212,8 +221,13 @@ impl Unfinished {
                 if review.native {
                     return Request::Wait;
                 }
-                (review.windows, review.exports, review.backups, review.edits) =
-                    (windows, background.exports, background.backups, edits);
+                (review.windows, review.exports, review.backups, review.edits) = (
+                    windows,
+                    background.work.exports.len(),
+                    background.work.backups.len(),
+                    edits,
+                );
+                review.work = background.work.clone();
                 review.last = background.last;
                 if review.acknowledged {
                     // A page can stop listening after it confirmed, so every
@@ -231,8 +245,9 @@ impl Unfinished {
             ticket: Uuid::new_v4(),
             quit: window.is_none(),
             windows,
-            exports: background.exports,
-            backups: background.backups,
+            exports: background.work.exports.len(),
+            backups: background.work.backups.len(),
+            work: background.work.clone(),
             edits,
             last: background.last,
             owner: owner.to_owned(),
@@ -278,10 +293,7 @@ impl Unfinished {
         review.approved = true;
         if review.quit || review.last {
             // The exit that follows may stop what this answer was asked about.
-            self.named = Some(Work {
-                exports: review.exports,
-                backups: review.backups,
-            });
+            self.named = Some(review.work.clone());
         }
         Ok(if review.quit {
             Decision::Quit
@@ -308,27 +320,27 @@ pub(crate) fn workbench_window_changes<R: Runtime>(
 /// in the windows that started it, or in another open workbench window when theirs
 /// have closed.
 fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background {
-    let exports = app
-        .try_state::<crate::export_commands::Exports>()
-        .map(|exports| exports.running_owners())
-        .unwrap_or_default();
-    let backups = app
-        .try_state::<crate::backup_commands::Backups>()
-        .map(|backups| backups.running_owners())
-        .unwrap_or_default();
-    let in_scope = |owners: &[String]| {
-        owners
-            .iter()
-            .filter(|owner| label.is_none_or(|label| *owner == label))
-            .count()
+    let (exports, backups) = running_jobs(app);
+    let in_scope = |jobs: &[(Uuid, String)]| {
+        jobs.iter()
+            .filter(|(_, owner)| label.is_none_or(|label| owner == label))
+            .map(|(id, _)| *id)
+            .collect()
     };
-    let (export_count, backup_count) = (in_scope(&exports), in_scope(&backups));
+    let work = Work {
+        exports: in_scope(&exports),
+        backups: in_scope(&backups),
+    };
     let mut owners: BTreeSet<String> = match label {
         Some(label) => BTreeSet::from([label.to_owned()]),
-        None => exports.into_iter().chain(backups).collect(),
+        None => exports
+            .into_iter()
+            .chain(backups)
+            .map(|(_, owner)| owner)
+            .collect(),
     };
     owners.retain(|owner| super::registered(app, owner));
-    let running = export_count + backup_count > 0;
+    let running = work.any();
     if label.is_none() && running && owners.is_empty() {
         let windows = app.webview_windows();
         let mut open = windows
@@ -348,21 +360,32 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
     }
     Background {
         owners,
-        exports: export_count,
-        backups: backup_count,
+        work,
         last: false,
     }
 }
 
+/// The id and starting window of every running table export, and of every running backup
+/// and restore.
+type Jobs = Vec<(Uuid, String)>;
+fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs) {
+    (
+        app.try_state::<crate::export_commands::Exports>()
+            .map(|exports| exports.running_jobs())
+            .unwrap_or_default(),
+        app.try_state::<crate::backup_commands::Backups>()
+            .map(|backups| backups.running_jobs())
+            .unwrap_or_default(),
+    )
+}
+
 /// Every running table export, backup and restore, whichever window started it.
 fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
+    let (exports, backups) = running_jobs(app);
+    let ids = |jobs: Jobs| jobs.into_iter().map(|(id, _)| id).collect();
     Work {
-        exports: app
-            .try_state::<crate::export_commands::Exports>()
-            .map_or(0, |exports| exports.running_owners().len()),
-        backups: app
-            .try_state::<crate::backup_commands::Backups>()
-            .map_or(0, |backups| backups.running_owners().len()),
+        exports: ids(exports),
+        backups: ids(backups),
     }
 }
 
@@ -371,7 +394,7 @@ pub(crate) fn unnamed<R: Runtime>(app: &AppHandle<R>) -> Option<Work> {
     let running = running(app);
     let windows = app.state::<WorkbenchWindows>();
     let changes = windows.changes.lock().expect("window changes");
-    (running.any() && !changes.names(running)).then_some(running)
+    (running.any() && !changes.names(&running)).then_some(running)
 }
 
 /// The person approved stopping `work` from the exit's own question.
@@ -535,6 +558,17 @@ pub(super) fn background_note(quit: bool, exports: usize, backups: usize) -> Str
         .filter(|note| !note.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Tests: a window's page reports unfinished work, as `workbench_window_changes` does.
+#[cfg(test)]
+pub(crate) fn report_unfinished<R: Runtime>(app: &AppHandle<R>, label: &str, pending: bool) {
+    let windows = app.state::<WorkbenchWindows>();
+    windows
+        .changes
+        .lock()
+        .expect("window changes")
+        .report(label, pending);
 }
 
 /// Tests: confirm every open question as a page does once it shows it, so DataStratum
@@ -729,9 +763,9 @@ mod tests {
         // An entry from a window that is no longer registered is still stopped by a quit.
         let orphan = backups.running_in("closed-window");
         let close = background(app, Some(MAIN_WINDOW));
-        assert_eq!((close.backups, close.owners.len()), (1, 1));
+        assert_eq!((close.work.backups.len(), close.owners.len()), (1, 1));
         let quit = background(app, None);
-        assert_eq!(quit.backups, 2);
+        assert_eq!(quit.work.backups.len(), 2);
         assert_eq!(quit.owners, BTreeSet::from([MAIN_WINDOW.to_owned()]));
 
         assert!(hold(app, Some(MAIN_WINDOW)));
@@ -791,9 +825,9 @@ mod tests {
 
         // A dropped job, also one ended by a panic, leaves nothing to ask about.
         drop((job, orphan));
-        assert!(backups.running_owners().is_empty());
+        assert!(backups.running_jobs().is_empty());
         let quit = background(app, None);
-        assert_eq!((quit.backups, quit.owners.len()), (0, 0));
+        assert_eq!((quit.work.backups.len(), quit.owners.len()), (0, 0));
     }
 
     /// Open in New Window registers the new window's label, then connects, and only then
@@ -844,7 +878,7 @@ mod tests {
         let mut state = Unfinished::default();
         let mut scope = Background {
             owners: BTreeSet::from(["a".to_owned()]),
-            exports: 1,
+            work: Work::of(1, 0),
             ..Background::default()
         };
         let Request::Page(first) = state.ask(Some("a"), now, &scope, Mode::Request) else {
@@ -913,19 +947,57 @@ mod tests {
         // is asked again.
         let mut quit_scope = Background {
             owners: BTreeSet::from(["a".to_owned()]),
-            exports: 1,
-            backups: 1,
+            work: Work::of(1, 1),
             ..Background::default()
         };
         let Request::Page(quit) = state.ask(None, now, &quit_scope, Mode::Request) else {
             panic!("quitting asks");
         };
         assert_eq!(state.decide("a", quit.ticket, true), Ok(Decision::Quit));
-        quit_scope.backups = 2;
+        quit_scope.work.backups.insert(Uuid::new_v4());
         assert!(matches!(
             state.ask(None, now, &quit_scope, Mode::Request),
             Request::Page(_)
         ));
+    }
+
+    /// followups6's re-ask rule, by job: an approved close or quit passes only while every
+    /// job running in its scope is one it was asked about. A job that replaces one that
+    /// ended is asked about again, though the count is the same.
+    #[test]
+    fn an_approval_names_jobs_not_counts() {
+        let now = Instant::now();
+        for window in [Some("a"), None] {
+            let mut state = Unfinished::default();
+            let mut scope = Background {
+                owners: BTreeSet::from(["a".to_owned()]),
+                work: Work::of(1, 1),
+                ..Background::default()
+            };
+            let Request::Page(first) = state.ask(window, now, &scope, Mode::Request) else {
+                panic!("{window:?} asks");
+            };
+            assert!(state.decide("a", first.ticket, true).is_ok());
+            assert!(matches!(
+                state.ask(window, now, &scope, Mode::Request),
+                Request::Pass
+            ));
+            // The backup ends and another starts: still one backup.
+            scope.work.backups = BTreeSet::from([Uuid::new_v4()]);
+            let again = state.ask(window, now, &scope, Mode::Request);
+            let Request::Page(again) = again else {
+                panic!("{window:?}: a replaced backup was let through: {again:?}");
+            };
+            assert_ne!(again.ticket, first.ticket);
+            assert_eq!((again.exports, again.backups), (1, 1));
+            // Fewer jobs than were named still pass, as before.
+            assert!(state.decide("a", again.ticket, true).is_ok());
+            scope.work.exports.clear();
+            assert!(matches!(
+                state.ask(window, now, &scope, Mode::Request),
+                Request::Pass
+            ));
+        }
     }
 
     #[test]
@@ -933,8 +1005,7 @@ mod tests {
         let mut state = Unfinished::default();
         let one = Background {
             owners: BTreeSet::from(["one".to_owned()]),
-            exports: 2,
-            backups: 1,
+            work: Work::of(2, 1),
             ..Background::default()
         };
         let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one, Mode::Request)
@@ -964,8 +1035,10 @@ mod tests {
         // The same question again carries the current counts.
         let fewer = Background {
             owners: BTreeSet::from(["one".to_owned()]),
-            exports: 1,
-            backups: 0,
+            work: Work {
+                exports: one.work.exports.iter().take(1).copied().collect(),
+                backups: BTreeSet::new(),
+            },
             ..Background::default()
         };
         let Request::Page(again) = state.ask(None, Instant::now(), &fewer, Mode::Request) else {
