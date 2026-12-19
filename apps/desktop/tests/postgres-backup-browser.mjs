@@ -20,8 +20,13 @@ function backupBridge() {
   function store(s) {records[s.id]=structuredClone(s);sessionStorage.setItem("bk-receipts",JSON.stringify(records));return structuredClone(s);}
   const holding = (s,phase) => s.operation==="restore" && ["restoring","restored","failed","unknown","writer_active","unavailable"].includes(phase);
   function update(id,phase,data={}) {return store({...records[id],phase,stage:phase,message:"Native fixture · "+phase,holdsTarget:holding(records[id],phase),...data});}
-  window.__TAURI_INTERNALS__ = {async invoke(cmd,args={}) {
+  // The window's close question listens for its event and reports unfinished work.
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {unregisterListener() {}};
+  let callbackId = 0;
+  window.__TAURI_INTERNALS__ = {metadata:{currentWindow:{label:"main"},currentWebview:{label:"main"}}, transformCallback() {return ++callbackId;}, async invoke(cmd,args={}) {
     state.calls.push({cmd,args});
+    if (cmd==="plugin:event|listen") return args.handler;
+    if (["plugin:event|unlisten","workbench_window_changes"].includes(cmd)) return;
     if (cmd==="workbench_context") return {state:"connected",target:wp};
     if (["profiles_list","export_list"].includes(cmd)) return [];
     if (cmd==="shell_ready") return;

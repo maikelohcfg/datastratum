@@ -514,13 +514,6 @@ fn dump_child() -> Option<u32> {
         .parse()
         .ok()
 }
-fn signal(pid: u32, which: &str) {
-    let sent = std::process::Command::new("kill")
-        .args([which, &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success(), "kill {which} {pid}");
-}
 /// Whether a process runs: a zombie waiting to be reaped has ended.
 fn running(pid: u32) -> bool {
     std::process::Command::new("ps")
@@ -545,20 +538,18 @@ fn live_exit_stops_a_dump_held_behind_a_lock() {
     let choice = app.choose(&session, root.join("held.dump"));
     assert_eq!(choice.phase, Phase::Selected);
     app.call("backup_start", json!({"id":choice.id}));
-    // Pause pg_dump as soon as it starts, before it asks for its table locks.
+    // The harness's pg_dump gate marks its start, after the backup snapshot has taken
+    // its share locks, and waits before it runs the real pg_dump.
     let until = Instant::now() + Duration::from_secs(60);
-    let pid = loop {
-        if let Some(pid) = dump_child() {
-            break pid;
-        }
+    while !root.join("dump-started").exists() {
         assert!(Instant::now() < until, "pg_dump never started");
-    };
-    signal(pid, "-STOP");
-    // The fixture queues an ACCESS EXCLUSIVE lock behind the backup snapshot's share
-    // lock. Resumed, pg_dump's own lock request waits behind it and writes nothing.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The fixture queues an ACCESS EXCLUSIVE lock behind the snapshot's share lock and
+    // opens the gate. pg_dump's own lock request then waits behind it and writes nothing.
     barrier(&root, "queue-lock");
-    signal(pid, "-CONT");
     barrier(&root, "dump-waiting");
+    let pid = dump_child().expect("pg_dump runs as this process's child");
     assert!(running(pid));
     let started = Instant::now();
     crate::workbench_windows::exiting(app.app.handle());
