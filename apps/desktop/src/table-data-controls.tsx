@@ -17,7 +17,8 @@ export type SlowRead = {
 };
 
 export function TableDataPager(props: {
-  page: number; rowCount: number; pageSize: number; onPageSize: (size: number) => void;
+  /** The page number, or null when the page's position is unknown (after going to a key value). */
+  page: number | null; rowCount: number; pageSize: number; onPageSize: (size: number) => void;
   previous: () => void; next: () => void; canPrevious: boolean; canNext: boolean;
   first?: () => void; seek?: (offset: number) => void; seekLimit?: number;
   rowStart?: number | null; total?: string | null; count?: () => void; cancelCount?: () => void;
@@ -34,7 +35,7 @@ export function TableDataPager(props: {
   slow?: SlowRead | null;
   disabled?: boolean; pageSizeDisabled?: boolean; children?: ReactNode; pageSizeLabel?: string;
 }) {
-  const current = props.fromEnd ? "" : String(props.page);
+  const current = props.fromEnd || props.page === null ? "" : String(props.page);
   const [input, setInput] = useState(current);
   const [keyInput, setKeyInput] = useState("");
   const [problem, setProblem] = useState("");
@@ -133,7 +134,7 @@ export function TableDataPager(props: {
           aria-invalid={!!problem} onChange={event => { setInput(event.target.value); setProblem(""); }}/></label>
         {finalPage !== null && <span>of {finalPage.toLocaleString()}</span>}
         <button className="mc-button" type="submit" aria-label="Go to page" disabled={props.disabled}>Go</button>
-      </form> : !props.fromEnd && <span>Page {props.page}</span>}
+      </form> : !props.fromEnd && props.page !== null && <span>Page {props.page}</span>}
       <PagerButton label="Next" disabled={props.disabled || !props.canNext} action={props.next}/>
       {(props.seek || props.last) && <PagerButton label="Last" disabled={props.disabled || !canLast} hint={lastHint}
         action={() => { if (!canLast) return; if (props.last) props.last(); else props.seek?.(Number(lastStart)); }}/>}
