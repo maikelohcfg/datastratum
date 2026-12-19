@@ -30,7 +30,8 @@ const sameTarget = (table: TableDataInfo, target: Target) =>
   table.connectionId === target.connectionId && table.connectionRevision === target.connectionRevision;
 const awaitingReceipt = (watch: Watch | null) => !!watch && (!watch.receipt || watch.receipt.state === "applying");
 const firstPage = (query: TableQuery): Navigation => ({ query, start: 0, fromEnd: false, request: { kind: "first" } });
-const seekLimit = 500_000;
+/** A typed page number has no row stop: the read is one page and Cancel stops it. */
+const seekLimit = Number.MAX_SAFE_INTEGER;
 /** An estimate at or below this runs an exact count automatically. */
 const autoCountLimit = 100_000;
 /** A read or count that runs longer offers Keep waiting and Cancel. */
