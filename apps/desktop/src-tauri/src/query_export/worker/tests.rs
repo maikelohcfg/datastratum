@@ -237,6 +237,8 @@ async fn a_long_silence_is_reported_and_does_not_stop_the_export() {
     let (signal, mut cancelled) = tokio::sync::watch::channel(false);
     let after = Duration::from_millis(300);
     let (finish, finished) = tokio::sync::oneshot::channel();
+    // The monitor times the silence from its first check, which follows this.
+    let silent_since = std::time::Instant::now();
     let monitor = tokio::spawn(super::monitor_within(
         Arc::clone(&run),
         signal,
@@ -255,15 +257,43 @@ async fn a_long_silence_is_reported_and_does_not_stop_the_export() {
     let first = first.expect("an idle notice");
     assert!(first.starts_with("No rows written for "), "{first}");
     assert!(first.contains("may still be working"), "{first}");
-    // The silence goes on well past the notice: nothing stops the export.
+    // The silence goes on well past the notice: nothing stops the export, and the
+    // notice's figure grows with the silence. The figure is checked against bounds,
+    // not an exact second: a loaded machine runs the checks late. It must reach 2 s,
+    // grow past the first notice's, and never exceed the time this test measured
+    // since before the monitor started.
     let silence = tokio::time::timeout(Duration::from_millis(2_500), cancelled.changed()).await;
     assert!(silence.is_err(), "the export was stopped: {silence:?}");
+    let seconds = |notice: &str| -> u64 {
+        notice
+            .strip_prefix("No rows written for ")
+            .and_then(|rest| rest.split(" s.").next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("a notice in seconds: {notice}"))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let later = loop {
+        let notice = message().expect("the notice stays while nothing is written");
+        if seconds(&notice) >= 2 {
+            break notice;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the notice stayed at {notice}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        seconds(&later) <= silent_since.elapsed().as_secs(),
+        "{later} after {:?}",
+        silent_since.elapsed()
+    );
+    assert!(seconds(&later) > seconds(&first), "{first} then {later}");
+    assert!(!*cancelled.borrow(), "the export was stopped");
     assert!(!monitor.is_finished());
     let job = store.get(id).unwrap().unwrap();
     assert_eq!(job.phase, ExportPhase::Streaming);
     assert_eq!(job.rows, "1");
-    let later = job.message.unwrap();
-    assert!(later.starts_with("No rows written for 2 s."), "{later}");
     // The next written row clears the notice.
     run.record_written(2, 20);
     let mut cleared = false;
