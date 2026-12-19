@@ -1,0 +1,205 @@
+# Large tables on DuckDB, MongoDB and SQL Server (big-duck, stage 1)
+
+This records how Table Data in DuckDB files and Parquet, the MongoDB document browser and the SQL Server grid behave on tables of 10 million rows after key paging in both directions was added. Branch `claude/big-duck-bb89ae`, 19 December 2026.
+
+## Machine and versions
+
+- macOS on Apple M2 Max (arm64), Darwin 27.3.0, 12 cores, 32 GiB memory.
+- DuckDB 1.4.2 (the pinned native runtime). Release build of `datastratum-duckdb`.
+- MongoDB 8.0.20 in the project fixture container (`mongo:8.0`), reached at 127.0.0.1 through the fixture owner account. Release build of `datastratum-mongodb`, Rust driver as pinned in `Cargo.lock`.
+- SQL Server: **nothing ran against a real server.** The SQL Server grid changes are covered by unit tests of the generated statements and by the desktop browser test with a mocked host. The conformance suite in `crates/sqlserver/tests/conformance/` compiles but was not run.
+
+## Data
+
+The generators in `scripts/fixtures/big/` build four shapes of 10,000,000 rows each:
+
+| Shape | DuckDB key | MongoDB `_id` |
+|---|---|---|
+| `numeric_key` | `id BIGINT PRIMARY KEY` | Int64 |
+| `uuid_key` | `id UUID PRIMARY KEY` | UUID in a scattered order |
+| `composite_key` | `PRIMARY KEY(tenant INTEGER, seq BIGINT)` | embedded `{tenant, seq}` |
+| `no_key` | none, so Table Data pages by `rowid` | server `ObjectId` |
+
+Every row also has `label` (`row-` and a 12-digit number), `amount` (decimal), `created` (timestamp), `flag` (true in one row of three) and `note` (empty in one row of seven; in MongoDB also missing in one of eleven).
+
+DuckDB also has a 10-million-row Parquet file. DuckDB: `python3 scripts/fixtures/big/duckdb.py create` (3 min 24 s, 1.07 GiB database plus 0.19 GiB Parquet). MongoDB: `python3 scripts/fixtures/big/mongodb.py create` (about 9 min for the four collections, 2.5 GiB volume). Both were removed after measuring.
+
+## Method
+
+The timings come from release-build harnesses that call the same native page reads the desktop host calls, one step after another in one process:
+
+- DuckDB: `python3 scripts/fixtures/big/duckdb.py measure`, which runs `tests::big_fixture::big_browsing_measure` with the resources the desktop configures (memory = machine/16 clamped to 256 MiB–2 GiB, threads = cores/4 clamped to 1–4, spill folder with an 8 GiB budget). Page size 100.
+- MongoDB: `cargo test --release -p datastratum-mongodb --test big -- --ignored --nocapture` with `DS_BIG_MONGO_URI` set from the fixture owner password file. Page size 25.
+
+The desktop entry points were exercised separately with the small fixtures: the DuckDB, MongoDB and SQL Server desktop browser tests (`pnpm desktop:test`) and the MongoDB desktop IPC tests against the live fixture (`python3 scripts/check-mongo-browse.py --desktop-ipc`). Those do not time anything.
+
+"Peak memory" in the DuckDB table is the process's maximum resident size so far, so it only grows down the table: it shows the largest footprint reached by any earlier step, not the cost of that step.
+
+## DuckDB (10,000,000 rows per table, page of 100)
+
+| Step | Time | Peak memory so far | Result |
+|---|---:|---:|---|
+| numeric_key · key order · first page | 14 ms | 32 MiB | 100 rows |
+| numeric_key · key order · Last | 209 ms | 117 MiB | 100 rows |
+| numeric_key · key order · Previous from the end | 139 ms | 123 MiB | 100 rows |
+| numeric_key · key order · offset 5,000,000 | 1997 ms | 902 MiB | 100 rows |
+| numeric_key · key order · Next at 5,000,000 | 7 ms | 902 MiB | 100 rows |
+| numeric_key · key order · go to key | 9 ms | 902 MiB | 100 rows |
+| numeric_key · key order · exact count | 1 ms | 902 MiB | 10000000 |
+| numeric_key · sort label desc · first page | 150 ms | 902 MiB | 100 rows |
+| numeric_key · sort label desc · Last | 97 ms | 902 MiB | 100 rows |
+| numeric_key · sort label desc · Previous from the end | 99 ms | 902 MiB | 100 rows |
+| numeric_key · sort label desc · offset 5,000,000 | 2304 ms | 1757 MiB | 100 rows |
+| numeric_key · sort label desc · Next at 5,000,000 | 137 ms | 1757 MiB | 100 rows |
+| numeric_key · sort label desc · exact count | 1 ms | 1757 MiB | 10000000 |
+| numeric_key · filter flag · first page | 6 ms | 1757 MiB | 100 rows |
+| numeric_key · filter flag · Last | 79 ms | 1757 MiB | 100 rows |
+| numeric_key · filter flag · Previous from the end | 80 ms | 1757 MiB | 100 rows |
+| numeric_key · filter flag · offset 5,000,000 | 726 ms | 1757 MiB | 100 rows |
+| numeric_key · filter flag · Next at 5,000,000 | 6 ms | 1757 MiB | 100 rows |
+| numeric_key · filter flag · exact count | 7 ms | 1757 MiB | 3333333 |
+| numeric_key · estimate | 1 ms | 1757 MiB | Some(10000000) |
+| numeric_key · cancel deep sorted read after 200 ms | 2767 ms | 2342 MiB | Some("DUCKDB_ERROR_INTERRUPT") |
+| uuid_key · key order · first page | 172 ms | 2480 MiB | 100 rows |
+| uuid_key · key order · Last | 85 ms | 2480 MiB | 100 rows |
+| uuid_key · key order · Previous from the end | 486 ms | 2654 MiB | 100 rows |
+| uuid_key · key order · offset 5,000,000 | 1275 ms | 2686 MiB | 100 rows |
+| uuid_key · key order · Next at 5,000,000 | 86 ms | 2686 MiB | 100 rows |
+| uuid_key · key order · go to key | 80 ms | 2686 MiB | 100 rows |
+| uuid_key · key order · exact count | 2 ms | 2686 MiB | 10000000 |
+| uuid_key · sort label desc · first page | 145 ms | 2686 MiB | 100 rows |
+| uuid_key · sort label desc · Last | 96 ms | 2686 MiB | 100 rows |
+| uuid_key · sort label desc · Previous from the end | 105 ms | 2686 MiB | 100 rows |
+| uuid_key · sort label desc · offset 5,000,000 | 2007 ms | 3001 MiB | 100 rows |
+| uuid_key · sort label desc · Next at 5,000,000 | 123 ms | 3001 MiB | 100 rows |
+| uuid_key · sort label desc · exact count | 1 ms | 3001 MiB | 10000000 |
+| uuid_key · filter flag · first page | 45 ms | 3001 MiB | 100 rows |
+| uuid_key · filter flag · Last | 48 ms | 3001 MiB | 100 rows |
+| uuid_key · filter flag · Previous from the end | 51 ms | 3001 MiB | 100 rows |
+| uuid_key · filter flag · offset 5,000,000 | 496 ms | 3001 MiB | 100 rows |
+| uuid_key · filter flag · Next at 5,000,000 | 47 ms | 3001 MiB | 100 rows |
+| uuid_key · filter flag · exact count | 5 ms | 3001 MiB | 3333333 |
+| uuid_key · estimate | 0 ms | 3001 MiB | Some(10000000) |
+| uuid_key · cancel deep sorted read after 200 ms | 2574 ms | 3091 MiB | Some("DUCKDB_ERROR_INTERRUPT") |
+| composite_key · key order · first page | 129 ms | 3091 MiB | 100 rows |
+| composite_key · key order · Last | 91 ms | 3091 MiB | 100 rows |
+| composite_key · key order · Previous from the end | 110 ms | 3091 MiB | 100 rows |
+| composite_key · key order · offset 5,000,000 | 2242 ms | 3091 MiB | 100 rows |
+| composite_key · key order · Next at 5,000,000 | 80 ms | 3091 MiB | 100 rows |
+| composite_key · key order · go to key | 79 ms | 3091 MiB | 100 rows |
+| composite_key · key order · exact count | 1 ms | 3091 MiB | 10000000 |
+| composite_key · sort label desc · first page | 153 ms | 3091 MiB | 100 rows |
+| composite_key · sort label desc · Last | 95 ms | 3091 MiB | 100 rows |
+| composite_key · sort label desc · Previous from the end | 113 ms | 3091 MiB | 100 rows |
+| composite_key · sort label desc · offset 5,000,000 | 1929 ms | 3091 MiB | 100 rows |
+| composite_key · sort label desc · Next at 5,000,000 | 140 ms | 3091 MiB | 100 rows |
+| composite_key · sort label desc · exact count | 1 ms | 3091 MiB | 10000000 |
+| composite_key · filter flag · first page | 61 ms | 3091 MiB | 100 rows |
+| composite_key · filter flag · Last | 63 ms | 3091 MiB | 100 rows |
+| composite_key · filter flag · Previous from the end | 73 ms | 3091 MiB | 100 rows |
+| composite_key · filter flag · offset 5,000,000 | 766 ms | 3091 MiB | 100 rows |
+| composite_key · filter flag · Next at 5,000,000 | 59 ms | 3091 MiB | 100 rows |
+| composite_key · filter flag · exact count | 5 ms | 3091 MiB | 3333333 |
+| composite_key · estimate | 0 ms | 3091 MiB | Some(10000000) |
+| composite_key · cancel deep sorted read after 200 ms | 2674 ms | 3091 MiB | Some("DUCKDB_ERROR_INTERRUPT") |
+| no_key · key order · first page | 7 ms | 3091 MiB | 100 rows |
+| no_key · key order · Last | 167 ms | 3091 MiB | 100 rows |
+| no_key · key order · Previous from the end | 120 ms | 3091 MiB | 100 rows |
+| no_key · key order · offset 5,000,000 | 1866 ms | 3091 MiB | 100 rows |
+| no_key · key order · Next at 5,000,000 | 6 ms | 3091 MiB | 100 rows |
+| no_key · key order · exact count | 1 ms | 3091 MiB | 10000000 |
+| no_key · sort label desc · first page | 150 ms | 3091 MiB | 100 rows |
+| no_key · sort label desc · Last | 96 ms | 3091 MiB | 100 rows |
+| no_key · sort label desc · Previous from the end | 113 ms | 3091 MiB | 100 rows |
+| no_key · sort label desc · offset 5,000,000 | 1895 ms | 3091 MiB | 100 rows |
+| no_key · sort label desc · Next at 5,000,000 | 130 ms | 3091 MiB | 100 rows |
+| no_key · sort label desc · exact count | 1 ms | 3091 MiB | 10000000 |
+| no_key · filter flag · first page | 10 ms | 3091 MiB | 100 rows |
+| no_key · filter flag · Last | 76 ms | 3091 MiB | 100 rows |
+| no_key · filter flag · Previous from the end | 74 ms | 3091 MiB | 100 rows |
+| no_key · filter flag · offset 5,000,000 | 667 ms | 3091 MiB | 100 rows |
+| no_key · filter flag · Next at 5,000,000 | 9 ms | 3091 MiB | 100 rows |
+| no_key · filter flag · exact count | 5 ms | 3091 MiB | 3333333 |
+| no_key · estimate | 0 ms | 3091 MiB | Some(10000000) |
+| no_key · cancel deep sorted read after 200 ms | 3374 ms | 3091 MiB | Some("DUCKDB_ERROR_INTERRUPT") |
+| parquet · first page | 15 ms | 3091 MiB | 100 rows |
+| parquet · exact rows from footer | 3 ms | 3091 MiB | Some(10000000) |
+| parquet · last page by offset 9,999,900 | 29 ms | 3091 MiB | 100 rows |
+| parquet · offset 5,000,000 | 19 ms | 3091 MiB | 100 rows |
+| parquet · sort label desc, offset 5,000,000 | 3067 ms | 3091 MiB | 100 rows |
+| parquet · filter flag, count | 12 ms | 3091 MiB | 3333333 |
+
+Notes:
+
+- First page, Next, Last, Previous from the end and go to key read by key: each is one ordered read with a `LIMIT`, so they stay under about 0.5 s at any depth.
+- "offset 5,000,000" is the jump to a row number (the pager's page field). It has to sort or scan up to that row and takes about 2 s; Next after it is again a key read.
+- The exact count of a whole table comes from DuckDB's own row count and takes a few milliseconds; with a filter it is a scan (5–7 ms here because `flag` is a simple column).
+- The estimate is `duckdb_tables().estimated_size` for tables and the Parquet footer for Parquet; both are instant.
+- Cancelling a deep sorted read after 200 ms: the read ends with `DUCKDB_ERROR_INTERRUPT`. The measured time includes the 200 ms wait and DuckDB's own time to notice the interrupt inside a large sort, 2.4–3.2 s on these tables. Spill folders left after the run: 0.
+- Parquet has no key, so it pages by offset. The footer gives the exact row count in 3 ms, and the last page is a 29 ms offset read.
+
+## MongoDB (10,000,000 documents per collection, page of 25)
+
+| Step | Time (ms) | Result |
+|---|---:|---|
+| numeric_key estimate | 30 | 10000000 |
+| numeric_key server skip to 5,000,000 (for comparison) | 4784 |  |
+| numeric_key first page | 4 | 25 documents |
+| numeric_key go to key at 5,000,000 | 7 | 25 documents |
+| numeric_key Next after it | 1 | 25 documents |
+| numeric_key Last | 5 | 25 documents, has_next false |
+| numeric_key Previous from the end | 2 | 25 documents |
+| numeric_key exact count | 17083 | 10000000 |
+| numeric_key filtered flag = true first page | 8 | 25 documents |
+| numeric_key filtered flag = true Last | 1 | 25 documents, has_next false |
+| numeric_key filtered flag = true Previous from the end | 1 | 25 documents |
+| numeric_key filtered flag = true exact count | 8891 | 3333333 |
+| uuid_key estimate | 3 | 10000000 |
+| uuid_key server skip to 5,000,000 (for comparison) | 5947 |  |
+| uuid_key first page | 27 | 25 documents |
+| uuid_key go to key at 5,000,000 | 49 | 25 documents |
+| uuid_key Next after it | 34 | 25 documents |
+| uuid_key Last | 49 | 25 documents, has_next false |
+| uuid_key Previous from the end | 51 | 25 documents |
+| uuid_key exact count | 21232 | 10000000 |
+| uuid_key filtered flag = true first page | 9 | 25 documents |
+| uuid_key filtered flag = true Last | 5 | 25 documents, has_next false |
+| uuid_key filtered flag = true Previous from the end | 4 | 25 documents |
+| composite_key estimate | 0 | 10000000 |
+| composite_key server skip to 5,000,000 (for comparison) | 2435 |  |
+| composite_key first page | 30 | 25 documents |
+| composite_key go to key at 5,000,000 | 7 | 25 documents |
+| composite_key Next after it | 28 | 25 documents |
+| composite_key Last | 39 | 25 documents, has_next false |
+| composite_key Previous from the end | 41 | 25 documents |
+| composite_key exact count | 7363 | 10000000 |
+| composite_key filtered flag = true first page | 25 | 25 documents |
+| composite_key filtered flag = true Last | 2 | 25 documents, has_next false |
+| composite_key filtered flag = true Previous from the end | 2 | 25 documents |
+| no_key estimate | 0 | 10000000 |
+| no_key server skip to 5,000,000 (for comparison) | 1529 |  |
+| no_key first page | 1 | 25 documents |
+| no_key go to key at 5,000,000 | 1 | 25 documents |
+| no_key Next after it | 0 | 25 documents |
+| no_key Last | 1 | 25 documents, has_next false |
+| no_key Previous from the end | 0 | 25 documents |
+| no_key exact count | 4489 | 10000000 |
+| no_key filtered flag = true first page | 5 | 25 documents |
+| no_key filtered flag = true Last | 1 | 25 documents, has_next false |
+| no_key filtered flag = true Previous from the end | 1 | 25 documents |
+| numeric_key sorted label descending first page | 7623 | 25 documents |
+| numeric_key sorted label descending Last | 5040 | 25 documents, has_next false |
+| numeric_key sorted label descending Previous from the end | 9847 | 25 documents |
+| cancel a sorted Last on uuid_key after 500 ms | 535 | 1 operation stopped, read ended with an error: true |
+
+Notes:
+
+- Every key-ordered step (first page, go to `_id`, Next, Last, Previous from the end) uses the `_id` index and takes under 60 ms at any depth. The server-side `skip` to the 5,000,000th document is shown only for comparison: 1.5–6 s.
+- The estimate is `estimatedDocumentCount` (collection metadata, 0–30 ms). The exact count is `countDocuments`, 4.5–21 s on these collections. The browser asks for it automatically only when the estimate is at most 100,000 documents; otherwise the user starts it and can keep waiting or cancel it.
+- A sort on an unindexed field (`label` descending) is a full collection scan and sort on the server: 5–10 s per page. The browser shows Keep waiting and Cancel after 5 s.
+- Cancel finds the read by its `comment` tag through `$currentOp` with `$ownOps` and stops it with `killOp`. A sorted Last on `uuid_key` cancelled after 500 ms ended 35 ms later with one operation stopped.
+- The filtered walks use `flag = true` (3,333,333 matches). The filtered exact count ran only on `numeric_key` (8.9 s).
+
+## SQL Server
+
+Not measured. No SQL Server ran during this work. Unit tests in `crates/sqlserver/src/grid/tests.rs` check the generated statements for forward and reverse key reads, empty values in both directions, composite keys with mixed directions, go to key, and offset paging for tables without a key; the desktop test `sqlserver-browser.mjs` checks Last before a count, the estimate, go to key, and Keep waiting and Cancel against a mocked host.
