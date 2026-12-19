@@ -849,3 +849,88 @@ async fn a_lone_row_is_sent_without_waiting_for_the_next() {
     assert!(arrivals[0].1 <= 2, "{arrivals:?}");
     editor.close().await.unwrap();
 }
+
+/// A statement with several result sets exports its first set. That set's
+/// last page goes out when the set ends, not after the later sets, which can
+/// take long: here the export is past the first set within a moment, and the
+/// second set ends 6 s later. The page timer does not run while later sets
+/// are read.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn the_first_result_set_is_sent_when_it_ends_not_after_later_sets() {
+    use mysql_async::prelude::Queryable;
+    let Some((mut editor, mut other)) = root_sessions().await else {
+        return;
+    };
+    let procedure = format!("ds_sets_{}", Uuid::new_v4().simple());
+    let table = format!("ds_sets_t_{}", Uuid::new_v4().simple());
+    other
+        .query_drop(format!("CREATE TABLE {table} (n int)"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("INSERT INTO {table} VALUES (1), (2)"))
+        .await
+        .unwrap();
+    // The second set's first row is wide and comes at once, which pushes the
+    // end of the first set out of the server's send buffer; its second row
+    // comes after 6 s.
+    other
+        .query_drop(format!(
+            "CREATE PROCEDURE {procedure}() BEGIN SELECT 1 AS n, REPEAT('x', 20000) AS pad; SELECT n, REPEAT('y', 20000) AS pad, IF(n = 2, SLEEP(6), 0) AS waited FROM {table} ORDER BY n; END"
+        ))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let arrivals = Arc::new(Mutex::new(Vec::new()));
+    let output = Arc::clone(&arrivals);
+    let sink = QueryExportSink::new(
+        Uuid::new_v4().to_string(),
+        move |chunk| {
+            if let QueryExportChunk::Rows(rows) = chunk {
+                output.lock().unwrap().push((started.elapsed(), rows.len()));
+            }
+            Box::pin(async { Ok(()) })
+        },
+        |_| panic!("SQL export uses the asynchronous sink"),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let id = Uuid::new_v4();
+    editor.cancel_handle().arm(id).unwrap();
+    let (out, exported) = editor
+        .execute_streaming(
+            id,
+            &format!("CALL {procedure}()"),
+            1 << 20,
+            directory.path(),
+            &sink,
+        )
+        .await;
+    let total = started.elapsed();
+    other
+        .query_drop(format!("DROP PROCEDURE {procedure}"))
+        .await
+        .unwrap();
+    other
+        .query_drop(format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+    other.disconnect().await.unwrap();
+    assert!(out.error.is_none(), "{:?}", out.error);
+    exported.unwrap();
+    let arrivals = arrivals.lock().unwrap().clone();
+    // Only the first set is exported: one row.
+    assert_eq!(
+        arrivals.iter().map(|(_, n)| n).sum::<usize>(),
+        1,
+        "{arrivals:?}"
+    );
+    assert!(total >= Duration::from_secs(6), "{total:?}");
+    // Sent when the first set ended, well before the 2 s page wait and the
+    // end of the statement after 6 s.
+    assert!(arrivals[0].0 < Duration::from_millis(1_500), "{arrivals:?}");
+    editor.close().await.unwrap();
+}
