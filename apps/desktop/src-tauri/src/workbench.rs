@@ -188,6 +188,10 @@ struct Origin {
     source: EditorSource,
 }
 
+#[cfg(test)]
+static HOLD_DUCKDB_RELEASE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl Workbench {
     /// A standalone workbench with its own limits, for native tests.
     #[cfg(test)]
@@ -663,6 +667,13 @@ impl Workbench {
     /// stop before this returns, without waiting for any lock; the future closes the tabs
     /// once it has the source, so a save in flight ends first, as on a tab close. Tabs the
     /// new page opens are kept.
+    /// Tests: keeps the release from asking for the state lock, so that a command of
+    /// the new page reaches the lock first.
+    #[cfg(test)]
+    pub(crate) fn hold_duckdb_release(hold: bool) {
+        HOLD_DUCKDB_RELEASE.store(hold, std::sync::atomic::Ordering::Release);
+    }
+
     pub(crate) fn release_duckdb_tables(
         &self,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
@@ -677,6 +688,10 @@ impl Workbench {
         }
         let state = self.state.clone();
         async move {
+            #[cfg(test)]
+            while HOLD_DUCKDB_RELEASE.load(Ordering::Acquire) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             let mut state = state.lock().await;
             match &mut *state {
                 State::Duckdb(source) => source.release_tabs(replaced).await,
