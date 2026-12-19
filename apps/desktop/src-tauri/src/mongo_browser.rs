@@ -514,6 +514,21 @@ impl Slot {
         }
         self.generation = generation;
         self.retire().await?;
+        // The grid pages by `_id`, which only a plain collection keeps unique. The check
+        // runs without the client lock, which Cancel and close of other reads need.
+        if let Some(collection) = &request.collection {
+            if stop.flag().load(Ordering::Acquire) {
+                return Err(error(
+                    MongoErrorKind::Read,
+                    "Opening the collection was cancelled. Open it again to retry.",
+                ));
+            }
+            let check = {
+                let guard = connection.client.lock().await;
+                guard.as_ref().ok_or_else(stale)?.refuse_views(collection)
+            };
+            check.await.map_err(driver_error)?;
+        }
         let guard = connection.client.lock().await;
         let client = guard.as_ref().ok_or_else(stale)?;
         let reader = match &request.collection {
@@ -683,6 +698,30 @@ const EARLY_CANCELS: usize = 8;
 struct Reads {
     running: Vec<(Uuid, Arc<AtomicBool>)>,
     early: std::collections::VecDeque<Uuid>,
+}
+
+/// A registered read, removed from the registry when it ends, even by a panic.
+struct Registered<'a> {
+    reads: &'a std::sync::Mutex<Reads>,
+    token: Uuid,
+    flag: Arc<AtomicBool>,
+}
+
+impl<'a> Registered<'a> {
+    fn new(reads: &'a std::sync::Mutex<Reads>, token: Uuid) -> Result<Self, MongoDesktopError> {
+        let flag = reads.lock().map_err(|_| stale())?.register(token);
+        Ok(Self { reads, token, flag })
+    }
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        let mut reads = match self.reads.lock() {
+            Ok(reads) => reads,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        reads.finish(self.token, &self.flag);
+    }
 }
 
 impl Reads {
@@ -1294,17 +1333,15 @@ impl MongoBrowser {
             }
             _ => None,
         };
-        let cancelled = match token {
-            Some(token) => connection
-                .running
-                .lock()
-                .map_err(|_| stale())?
-                .register(token),
-            None => Arc::new(AtomicBool::new(false)),
-        };
-        let (comment, stop) = match token {
-            Some(token) => (format!("datastratum:{token}"), Stop::Cancel(&cancelled)),
-            None => (String::new(), Stop::Bounded),
+        let registered = token
+            .map(|token| Registered::new(&connection.running, token))
+            .transpose()?;
+        let (comment, stop) = match (token, &registered) {
+            (Some(token), Some(registered)) => (
+                format!("datastratum:{token}"),
+                Stop::Cancel(&registered.flag),
+            ),
+            _ => (String::new(), Stop::Bounded),
         };
         let outcome = match connection.lock_for_page_change(slot).await {
             Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
@@ -1315,13 +1352,7 @@ impl MongoBrowser {
             }
             Err(error) => Err(error),
         };
-        if let Some(token) = token {
-            connection
-                .running
-                .lock()
-                .map_err(|_| stale())?
-                .finish(token, &cancelled);
-        }
+        drop(registered);
         self.validate(&connection).await?;
         outcome
     }
@@ -1356,11 +1387,8 @@ impl MongoBrowser {
             .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
             .transpose()?
             .unwrap_or_else(Uuid::new_v4);
-        let cancelled = connection
-            .running
-            .lock()
-            .map_err(|_| stale())?
-            .register(token);
+        let registered = Registered::new(&connection.running, token)?;
+        let cancelled = &registered.flag;
         let outcome = connection.lock_for_page_change(MongoSlot::Collection).await;
         let outcome = match outcome {
             Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
@@ -1377,11 +1405,7 @@ impl MongoBrowser {
             }
             Err(error) => Err(error),
         };
-        connection
-            .running
-            .lock()
-            .map_err(|_| stale())?
-            .finish(token, &cancelled);
+        drop(registered);
         self.validate(&connection).await?;
         outcome
     }
@@ -1579,7 +1603,7 @@ pub async fn mongo_inspect(
 
 #[cfg(test)]
 mod reads_tests {
-    use super::{EARLY_CANCELS, Reads};
+    use super::{EARLY_CANCELS, Reads, Registered};
     use std::sync::atomic::Ordering;
     use uuid::Uuid;
 
@@ -1631,5 +1655,18 @@ mod reads_tests {
                 .register(tokens[EARLY_CANCELS])
                 .load(Ordering::Acquire)
         );
+    }
+
+    #[test]
+    fn a_read_that_panics_leaves_no_registration() {
+        let reads = std::sync::Mutex::new(Reads::default());
+        let token = Uuid::new_v4();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _registered = Registered::new(&reads, token).unwrap();
+            assert!(reads.lock().unwrap().holds(token));
+            panic!("the read failed");
+        }));
+        assert!(panicked.is_err());
+        assert!(!reads.lock().unwrap().holds(token));
     }
 }
