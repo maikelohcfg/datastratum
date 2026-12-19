@@ -35,18 +35,18 @@ impl Target {
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
+    /// Read the table's definition. A lock held on the table ends the read after
+    /// [`LOCK_WAIT`]; anything else that keeps it past 30 s is cancelled on
+    /// the server, so no statement of it is left waiting there.
     pub async fn inspect(session: &mut Session, table: &Table) -> Result<Self, TableError> {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            Self::inspect_session(session, table),
-        )
-        .await
-        .unwrap_or(Err(TableError::QueryLimit))
+        let cancel = session.backend_cancel();
+        bounded(cancel, Self::inspect_session(session, table)).await
     }
     async fn inspect_session(session: &mut Session, table: &Table) -> Result<Self, TableError> {
         let mut read = ReadTransaction::begin_for_import(session).await?;
         let result = async {
             command(read.session, "SET LOCAL search_path TO pg_catalog, pg_temp").await?;
+            command(read.session, LOCK_WAIT_SETTING).await?;
             let current = catalog::describe(read.session, &table.schema, &table.name).await?;
             current.verify_locked(read.session).await?;
             if table.definition != current.definition {
@@ -207,7 +207,43 @@ fn numeric_type(c: &TableColumn) -> Option<(usize, usize)> {
     (precision > 0 && precision <= 1000 && scale >= 0 && scale as usize <= precision)
         .then_some((precision, scale as usize))
 }
+/// How long an import's catalog reads wait for a lock on the table: the
+/// append's own `lock_timeout`.
+const LOCK_WAIT_SETTING: &str = "SET LOCAL lock_timeout TO '3s'";
+/// What a step reports when the table stayed locked for that long.
+pub const LOCKED: &str = "The table is locked by another session. Try again.";
+
+/// Run an import's catalog read for at most 30 s. At the deadline, ask the
+/// server to cancel the statement the session is running before it is
+/// dropped: a dropped statement would otherwise run on, for example waiting
+/// for a lock, until the server noticed the closed connection.
+async fn bounded<T>(
+    cancel: Option<crate::BackendCancel>,
+    read: impl std::future::Future<Output = Result<T, TableError>>,
+) -> Result<T, TableError> {
+    tokio::pin!(read);
+    match tokio::time::timeout(std::time::Duration::from_secs(30), &mut read).await {
+        Ok(result) => result,
+        Err(_) => {
+            if let Some(cancel) = cancel {
+                let _ = cancel.request().await;
+            }
+            Err(TableError::QueryLimit)
+        }
+    }
+}
+
+/// Whether PostgreSQL ended the statement because a lock was not granted in time.
+pub fn lock_refused(e: &TableError) -> bool {
+    e.sqlstate() == Some("55P03")
+}
+
 fn table_problem(e: TableError) -> Problem {
+    if lock_refused(&e) {
+        let mut p = Problem::new(LOCKED);
+        p.sqlstate = Some("55P03".into());
+        return p;
+    }
     let mut p = Problem::new(match e {
         TableError::Changed | TableError::Unavailable | TableError::WrongSession => {
             "The target identity or definition changed. Review the table again."

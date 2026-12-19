@@ -14,8 +14,18 @@ struct Fixture {
 
 impl Fixture {
     fn new(format: ExportFormat) -> Self {
+        Self::with_free_space(format, None)
+    }
+
+    fn with_free_space(
+        format: ExportFormat,
+        probe: Option<datastratum_export_jobs::FreeSpace>,
+    ) -> Self {
         let directory = tempdir().unwrap();
-        let store = Store::open(&directory.path().join("journal")).unwrap();
+        let mut store = Store::open(&directory.path().join("journal")).unwrap();
+        if let Some(probe) = probe {
+            store = store.with_free_space(probe);
+        }
         let id = Uuid::new_v4();
         let destination = directory
             .path()
@@ -177,4 +187,42 @@ async fn stalled_encoder_reports_once_and_interruption_retains_the_later_page() 
     .record(&fixture.run)
     .unwrap();
     fixture.assert_receipt(ExportPhase::Interrupted, 3, partial.len());
+}
+
+/// A table export keeps the destination volume's reserve free: once enough
+/// bytes are written and the volume is below it, the progress reporter ends
+/// the export with that reason, the way Cancel ends it, and no file is left.
+#[tokio::test]
+async fn a_full_destination_volume_stops_the_table_export() {
+    use datastratum_export_jobs::{RESERVE, SPACE_CHECK};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let free = Arc::new(AtomicU64::new(RESERVE * 4));
+    let probe = Arc::clone(&free);
+    let fixture = Fixture::with_free_space(
+        ExportFormat::Csv,
+        Some(Arc::new(move |_: &std::path::Path| {
+            Some(probe.load(Ordering::Acquire))
+        })),
+    );
+    let _file = fixture.run.start_file(Uuid::new_v4()).unwrap();
+    let owner = Arc::clone(&fixture.run);
+    let reporter =
+        tokio::spawn(async move { report_progress(&owner, Duration::from_millis(5)).await });
+    // Written bytes below one check interval are not checked.
+    free.store(RESERVE - 1, Ordering::Release);
+    fixture.run.record_written(1, SPACE_CHECK - 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!reporter.is_finished());
+    fixture.run.record_written(2, SPACE_CHECK);
+    let reason = tokio::time::timeout(Duration::from_secs(5), reporter)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reason.contains("has 1023 MiB free"), "{reason}");
+    assert!(reason.contains("keeps 1024 MiB free"), "{reason}");
+    Failure::Stopped(reason).record(&fixture.run).unwrap();
+    let receipt = fixture.store.get(fixture.id).unwrap().unwrap();
+    assert_eq!(receipt.phase, ExportPhase::Failed);
+    assert_eq!(fs::read(&fixture.destination).unwrap(), b"previous export");
+    assert!(!fixture.partial().exists());
 }

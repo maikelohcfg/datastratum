@@ -258,7 +258,7 @@ pub(super) async fn verify(
     } else {
         service.registry()?.remembered(id)
     };
-    let stop = service.reading(owner)?;
+    let stop = service.reading(owner, Reading::Verification)?;
     let observations = async {
         let file = file
             .ok_or_else(|| problem("Choose the original reviewed file to verify this import."))?;

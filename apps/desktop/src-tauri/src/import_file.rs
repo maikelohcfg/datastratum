@@ -181,6 +181,31 @@ mod tests {
                 .as_deref(),
             Some(STOPPED)
         );
+        // A capture stopped half-way through hashing leaves nothing behind in
+        // private state, and a later capture of the same file is whole.
+        let large = root.path().join("large.csv");
+        fs::write(&large, vec![b'x'; 1 << 20]).unwrap();
+        let listing = |dir: &Path| -> Vec<_> {
+            fs::read_dir(dir)
+                .map(|e| e.map(|e| e.unwrap().file_name()).collect())
+                .unwrap_or_default()
+        };
+        let before = listing(&state);
+        let blocks = std::cell::Cell::new(0);
+        let half = || {
+            blocks.set(blocks.get() + 1);
+            blocks.get() > 8
+        };
+        assert_eq!(
+            FileGrant::capture_until(&large, &state, &half)
+                .err()
+                .as_deref(),
+            Some(STOPPED)
+        );
+        assert_eq!(blocks.get(), 9, "stopped half-way through the 16 blocks");
+        assert_eq!(listing(&state), before);
+        assert!(FileGrant::capture(&large, &state).is_ok());
+        assert_eq!(listing(&state), before);
         fs::write(&path, b"id,name\n1,Anika\n").unwrap();
         assert!(grant.read().is_err());
         assert!(grant.unchanged().is_err());

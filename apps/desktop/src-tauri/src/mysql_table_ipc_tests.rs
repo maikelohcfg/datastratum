@@ -729,7 +729,7 @@ fn closing_stops_a_data_tab_read() {
     };
     let wait = Duration::from_secs(120);
     let quick = Duration::from_secs(2);
-    checkpoint(&dir, "hold");
+    checkpoint(&dir, "gate");
 
     // (a) The tab's close.
     let tab = open(&source, &pages, "fixture_gated");
@@ -740,7 +740,7 @@ fn closing_stops_a_data_tab_read() {
         json!({"direction":"refresh","readToken":token()}),
     );
     still(&read);
-    checkpoint(&dir, "close_waiting");
+    checkpoint(&dir, "tab_waiting");
     let closing = Instant::now();
     let closed = invoke(
         &main,
@@ -753,7 +753,7 @@ fn closing_stops_a_data_tab_read() {
     assert!(closed.is_ok(), "{closed:?}");
     assert!(result.is_err(), "{result:?}");
     assert!(took < quick, "{took:?}");
-    checkpoint(&dir, "close_stopped");
+    checkpoint(&dir, "tab_stopped");
     let repeated = invoke(
         &main,
         "mysql_table_close",

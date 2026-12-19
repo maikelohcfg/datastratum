@@ -453,7 +453,7 @@ fn exercise(s: &mut Session, schema: &str) {
             thread::sleep(Duration::from_millis(20));
         }
         let at = Instant::now();
-        imports.stop_reads(ids).unwrap();
+        imports.stop_reads(ids, Reading::Verification).unwrap();
         (w, at)
     });
     let stopped = host.call("import_verify", job.clone()).unwrap();
@@ -492,6 +492,25 @@ fn exercise(s: &mut Session, schema: &str) {
     assert!(!bytes.windows(16).any(|w| w == b"9007199254741101"));
     let list = host.call("import_list", json!({})).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 5);
+    // Through IPC, Stop names its kind and reaches only a tab of this window's
+    // workspace.
+    for kind in ["file", "verification"] {
+        host.call("import_stop", json!({ "kind": kind })).unwrap();
+    }
+    assert!(
+        host.call("import_stop", json!({ "kind": "append" }))
+            .is_err()
+    );
+    let elsewhere = test_invoke(
+        &host.window,
+        "import_stop",
+        json!({
+            "sessionId": host.ids.0.to_string(),
+            "tabId": uuid::Uuid::new_v4().to_string(),
+            "kind": "file",
+        }),
+    );
+    assert!(elsewhere.is_err(), "{elsewhere:?}");
 }
 
 /// Import a large CSV from scripts/fixtures/big/import_file.py through the
