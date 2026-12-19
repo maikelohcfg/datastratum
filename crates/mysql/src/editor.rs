@@ -29,6 +29,9 @@ pub enum EditorFailure {
     Rejected,
     Database,
     Interrupted,
+    /// The statement reached its time limit and the editor's KILL QUERY
+    /// stopped it on the server.
+    TimeLimit,
     Unknown,
     ResultPacketTooLarge,
     StateUnavailable,
@@ -88,6 +91,9 @@ impl fmt::Display for EditorError {
                 "The cancellation stopped the statement before dispatch."
             }
             EditorFailure::Interrupted => "The server interrupted the statement.",
+            EditorFailure::TimeLimit => {
+                "The statement reached its time limit and was stopped on the server."
+            }
             EditorFailure::Unknown => {
                 "The terminal reply was lost. The statement outcome is unknown."
             }
@@ -161,6 +167,15 @@ async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, 
         autocommit,
         in_transaction: flags.contains(StatusFlags::SERVER_STATUS_IN_TRANS),
     })
+}
+
+/// How a statement under a time limit ended.
+enum Ended {
+    Answered(Result<(), EditorError>),
+    /// It reached the limit; the KILL QUERY was sent and the server answered.
+    Limited(Result<(), EditorError>),
+    /// No answer could be had, so the session is retired.
+    Lost,
 }
 
 struct Active {
@@ -815,6 +830,7 @@ impl MysqlEditor {
         };
         let mut dispatched = false;
         let mut broken = false;
+        let canceller = self.cancel.clone();
         let run = async {
             if let Some(command) = transaction_literal(sql) {
                 self.cancel.dispatch(operation)?;
@@ -858,18 +874,46 @@ impl MysqlEditor {
             .await
             .map_err(|e| EditorError::driver(e, EditorFailure::Unknown))
         };
-        let result = match limit {
-            Some(limit) => timeout(limit, run).await,
-            None => Ok(run.await),
+        let ended = {
+            tokio::pin!(run);
+            match limit {
+                None => Ended::Answered((&mut run).await),
+                Some(limit) => match timeout(limit, &mut run).await {
+                    Ok(result) => Ended::Answered(result),
+                    // At the limit, stop the statement on the server as Cancel
+                    // does, through the control connection, and wait for its
+                    // answer. Dropped unanswered, the statement would run on
+                    // until the server next wrote to the closed socket.
+                    Err(_) => match canceller.request(operation).await {
+                        Ok(_) => match timeout(IO_TIMEOUT, &mut run).await {
+                            Ok(result) => Ended::Limited(result),
+                            Err(_) => Ended::Lost,
+                        },
+                        Err(_) => Ended::Lost,
+                    },
+                },
+            }
         };
-        let result = result.unwrap_or_else(|_| {
-            broken = true;
-            Err(EditorError::new(if dispatched {
-                EditorFailure::Unknown
-            } else {
-                EditorFailure::Rejected
-            }))
-        });
+        let result = match ended {
+            Ended::Answered(result) => result,
+            // A statement that ended with the KILL's interruption reached its
+            // limit; one that ended first keeps its own result.
+            Ended::Limited(Err(error)) if error.kind == EditorFailure::Interrupted => {
+                Err(EditorError {
+                    kind: EditorFailure::TimeLimit,
+                    ..error
+                })
+            }
+            Ended::Limited(result) => result,
+            Ended::Lost => {
+                broken = true;
+                Err(EditorError::new(if dispatched {
+                    EditorFailure::Unknown
+                } else {
+                    EditorFailure::Rejected
+                }))
+            }
+        };
         let interrupted = matches!(
             &result,
             Err(error) if error.kind == EditorFailure::Interrupted && error.code == Some(1317)
