@@ -309,10 +309,12 @@ impl Table {
         query: &TableQuery,
         after: Option<&PageCursor>,
     ) -> Result<TablePage, TableError> {
-        self.page_window(session, query, after, None, query.limit)
+        self.page_window(session, query, after, None, query.limit, None)
             .await
     }
 
+    /// A seek has no row stop, so it can read for a long time: it needs a `stop` that
+    /// someone can set, and is refused without one.
     pub async fn page_window(
         &self,
         session: &mut Session,
@@ -320,14 +322,19 @@ impl Table {
         after: Option<&PageCursor>,
         seek: Option<usize>,
         remaining: u16,
+        stop: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<TablePage, TableError> {
         let request = match (after, seek) {
             (Some(_), Some(_)) => return Err(TableError::Unsupported),
             (Some(cursor), None) => PageRequest::After(cursor),
+            // `has_changed` fails once the sender is gone: nobody can stop the read.
+            (None, Some(_)) if stop.as_ref().is_none_or(|stop| stop.has_changed().is_err()) => {
+                return Err(TableError::Unsupported);
+            }
             (None, Some(offset)) => PageRequest::Seek(offset),
             (None, None) => PageRequest::First,
         };
-        self.browse(session, query, request, remaining, None).await
+        self.browse(session, query, request, remaining, stop).await
     }
 
     /// Read one page. `stop` cancels the running statement on the server; the session is

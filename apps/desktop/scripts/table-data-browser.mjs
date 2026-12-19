@@ -143,6 +143,8 @@ export async function verifyTableData(browser, origin, watch) {
           };
         if (args.sessionId !== "catalog") throw Error("wrong owner");
         if (command === "table_open") return args.name === "orders" ? table : disabled;
+        if (command === "table_page" && args.tabId === disabled.tabId && args.count)
+          return { rows: [], hasMore: false, nextCursor: null, rowCount: "200" };
         if (command === "table_page" && args.tabId === disabled.tabId)
           return {
             rows: Array.from({ length: args.query.limit }, (_, index) => {
@@ -437,6 +439,16 @@ export async function verifyTableData(browser, origin, watch) {
     assert.ok((await grid.getByRole("row").count()) < 40);
     assert.ok((await grid.getByRole("columnheader").count()) < 30);
     await page.getByText("Best-effort paging", { exact: true }).waitFor();
+    // Paging by position offers no Last and no page number, even after a count.
+    const viewPager = page.getByRole("group", { name: "Table pagination", exact: true });
+    const noJumps = async () => {
+      assert.equal(await viewPager.getByRole("button", { name: "Last row page", exact: true }).count(), 0);
+      assert.equal(await viewPager.getByRole("textbox", { name: "Page number", exact: true }).count(), 0);
+    };
+    await noJumps();
+    await viewPager.getByRole("button", { name: "Count matching rows", exact: true }).click();
+    await viewPager.getByText("1–100 of 200", { exact: true }).waitFor();
+    await noJumps();
     assert.equal(await sizes.inputValue(), "100");
     await page.getByRole("button", { name: "Next row page", exact: true }).click();
     await grid.getByText("field_0/100", { exact: true }).waitFor();
