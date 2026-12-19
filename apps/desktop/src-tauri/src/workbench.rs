@@ -671,7 +671,9 @@ impl Workbench {
         Some(message)
     }
 
-    /// Stop this workspace's PostgreSQL Data tab requests at once, before an exit closes it.
+    /// Stop this workspace's Data tab requests at once, before an exit closes it: the
+    /// PostgreSQL requests here, and the MySQL, MariaDB and SQLite tabs through
+    /// `release_engine_tables`.
     pub(crate) fn stop_tables(&self) {
         self.tables.stop_all();
         // MySQL, MariaDB and SQLite Data tabs: their stops are recorded now, and the
