@@ -69,6 +69,12 @@ impl Desktop {
         let ids = (catalog, id(&tab.tab_id).unwrap());
         Self { app, window, ids }
     }
+    /// Open the table in a new Data tab, as a reloaded page does.
+    fn reopen(&mut self, schema: &str) {
+        let wb = self.app.state::<crate::workspaces::Workspaces>().sole();
+        let tab = block_on(wb.open_table(self.ids.0, Uuid::new_v4(), schema, "items")).unwrap();
+        self.ids.1 = id(&tab.tab_id).unwrap();
+    }
     fn pick(&self, path: &Path) -> ImportSelection {
         let wb = self.app.state::<crate::workspaces::Workspaces>().sole();
         let service = self.app.state::<Imports>();
@@ -234,7 +240,7 @@ fn exercise(s: &mut Session, schema: &str) {
         ),
     );
     fs::write(&path, data).unwrap();
-    let host = Desktop::open(&private, schema);
+    let mut host = Desktop::open(&private, schema);
     let file = host.pick(&path);
     assert_eq!(file.mapping, vec![Some(1), Some(2), Some(3)]);
     let review = host.review(&file);
@@ -483,7 +489,69 @@ fn exercise(s: &mut Session, schema: &str) {
         );
         thread::sleep(Duration::from_millis(20));
     }
+    // A replaced page has lost the tab id that Stop verification names. The
+    // page-load handler stops the window's import reads as Stop would, before it
+    // closes the Data tabs that own them.
+    let app = host.app.handle().clone();
+    let watched = waiters.clone();
+    let watcher = thread::spawn(move || {
+        let (mut w, _) =
+            block_on(connect_from_environment(ConnectionMode::LoopbackFixture)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while sql(&mut w, &watched) != vec![vec![Cell::Int64("1".into())]] {
+            assert!(
+                Instant::now() < deadline,
+                "the verification never waited for the lock"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let at = Instant::now();
+        crate::workbench_windows::page_loaded(&app, "main");
+        (w, at)
+    });
+    let stopped = host.call("import_verify", job.clone());
+    let returned = Instant::now();
+    let (mut w, at) = watcher.join().unwrap();
+    // The verification answers that it stopped, or fails once its tab is closing.
+    let message = match &stopped {
+        Ok(job) => job["problem"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        message.contains("verification was stopped") || message.contains("Data tab is closed"),
+        "{stopped:?}"
+    );
+    assert!(
+        returned - at < Duration::from_secs(2),
+        "{:?}",
+        returned - at
+    );
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while sql(&mut w, &waiters) != vec![vec![Cell::Int64("0".into())]] {
+        assert!(
+            Instant::now() < deadline,
+            "the replaced page's verification still waits on the server"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    println!(
+        "page_loaded: verification ended {:?} after the reload with {message}",
+        returned - at
+    );
+    assert!(
+        host.call("import_status", job.clone()).is_err(),
+        "the old tab is closed"
+    );
     sql(s, "ROLLBACK");
+    // The new page opens the table again and reaches the job by its table.
+    host.reopen(schema);
+    assert_eq!(
+        host.call("import_status", job.clone()).unwrap()["phase"],
+        "verification_pending"
+    );
     let matched = host.call("import_verify", job).unwrap();
     assert_eq!(matched["phase"], "verified_match");
     assert_eq!(matched["matched"], 2);

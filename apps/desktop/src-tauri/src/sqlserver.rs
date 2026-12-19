@@ -98,6 +98,19 @@ pub(crate) struct SqlServer {
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
     grids: grid::Grids,
 }
+/// Close the SQL Server editors of a replaced page; see
+/// `workbench_windows::page_loaded` and `SqlServer::release_page`.
+pub(crate) fn release_page_editors<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    owner: &str,
+) -> crate::workbench_windows::Release {
+    let exporting = crate::query_export::exporting_editors(app);
+    match app.try_state::<SqlServer>() {
+        Some(server) => crate::workbench_windows::release(server.release_page(owner, &exporting)),
+        None => crate::workbench_windows::release(std::future::ready(())),
+    }
+}
+
 impl SqlServer {
     #[cfg(test)]
     pub(crate) fn new(enabled: bool) -> Self {
@@ -136,6 +149,44 @@ impl SqlServer {
             });
         }
     }
+    /// A window's page was replaced and its editor ids went with it. Close the
+    /// window's editors as their Close does: the running statement is cancelled now
+    /// and the session ends, which rolls back an open transaction. An editor running
+    /// a query export stays until that export ends, since the export list can still
+    /// cancel it. Grid tabs are not touched here.
+    pub(crate) fn release_page(
+        &self,
+        owner: &str,
+        exporting: &crate::query_export::ExportingEditors,
+    ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let mut kept = Vec::new();
+        if let Ok(mut editors) = self.editors() {
+            editors.retain(|id, tab| {
+                if tab.owner != owner {
+                    return true;
+                }
+                if exporting.contains(*id) {
+                    kept.push(*id);
+                    return true;
+                }
+                if let Some((_, cancel)) = &tab.executing {
+                    cancel.send_replace(true);
+                }
+                false
+            });
+        }
+        let editors = self.editors.clone();
+        let exporting = exporting.clone();
+        async move {
+            for id in kept {
+                exporting.ended(id).await;
+                if let Ok(mut editors) = editors.lock() {
+                    editors.remove(&id);
+                }
+            }
+        }
+    }
+
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {
         self.editors.lock().map_err(|_| Failure::Local(GONE))
     }

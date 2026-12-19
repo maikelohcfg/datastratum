@@ -533,3 +533,42 @@ fn a_completed_native_query_keeps_its_receipt_when_cancellation_arrives_during_d
     );
     w.disconnect();
 }
+
+/// A replaced page loses its editor ids, and nothing lists editors. The page-load
+/// handler closes them as their Close would. A DuckDB tab admits only bounded
+/// statements on its one relation, so the test closes a tab between runs; the
+/// interruption a close sends is the one the interruption test exercises.
+#[test]
+fn a_replaced_page_closes_its_tabs() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let tab = w.tab(&w.table("samples"));
+    assert_eq!(
+        w.run(&tab, "SELECT COUNT(*) FROM main.samples")["batch"]["statements"][0]["state"],
+        "completed"
+    );
+    let context = invoke(&desktop.main, "workbench_context", json!({})).unwrap();
+    assert!(!context.to_string().contains(tab.as_str().unwrap()));
+
+    let reloaded = Instant::now();
+    crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
+    while w.call("status", &tab, json!({})).is_ok() {
+        assert!(
+            reloaded.elapsed() < Duration::from_secs(5),
+            "the tab was not closed"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!(
+        "page_loaded: DuckDB tab closed after {:?}",
+        reloaded.elapsed()
+    );
+    assert_eq!(
+        w.run(&w.tab(&w.table("samples")), "SELECT 9")["batch"]["statements"][0]["state"],
+        "completed",
+        "the source stays for the new page"
+    );
+    w.disconnect();
+}

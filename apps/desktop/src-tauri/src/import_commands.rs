@@ -193,6 +193,23 @@ pub struct Imports {
     picker: Arc<tokio::sync::Semaphore>,
     stops: Stops,
 }
+/// Stop the import file reads and verifications of one workspace of a replaced
+/// page, as their Stop buttons would; see `workbench_windows::page_loaded`. The
+/// stops are signalled before this returns. An append keeps going, and its
+/// Cancel import is still reached by table.
+pub(crate) fn release_page<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    workspace: &crate::workspaces::Workspace,
+) -> crate::workbench_windows::Release {
+    use tauri::Manager;
+    if let Some(imports) = app.try_state::<Imports>() {
+        // A Data tab that is closing is still listed until its close settles.
+        imports
+            .stop_owned(|(catalog, tab)| workspace.workbench.attached_table(catalog, tab).is_ok());
+    }
+    crate::workbench_windows::release(std::future::ready(()))
+}
+
 impl Imports {
     pub fn open(directory: &Path) -> Self {
         Self {
@@ -229,6 +246,21 @@ impl Imports {
             stop.stop();
         }
         Ok(())
+    }
+    /// Stop every file read and verification of the Data tabs `owned` accepts, as
+    /// their Stop buttons would. A replaced page has lost the tab ids it needs to
+    /// press them. An append keeps going: its Cancel import is reached by table.
+    pub(crate) fn stop_owned(&self, owned: impl Fn(Owner) -> bool) {
+        let Ok(stops) = self.stops.lock() else {
+            return;
+        };
+        for stop in stops
+            .iter()
+            .filter(|(owner, _, _)| owned(*owner))
+            .filter_map(|(_, _, s)| s.upgrade())
+        {
+            stop.stop();
+        }
     }
     fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
         self.registry

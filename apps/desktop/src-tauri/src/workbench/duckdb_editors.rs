@@ -144,6 +144,10 @@ impl Tab {
 }
 
 impl Editors {
+    pub(super) fn forget(&mut self, released: &[Uuid]) {
+        self.open.retain(|id, _| !released.contains(id));
+    }
+
     pub(super) async fn close_all(self) -> Result<(), String> {
         for tab in self.open.values() {
             tab.retire();
@@ -211,9 +215,10 @@ pub(crate) async fn duckdb_editor_open(
     // Admission outlives a dropped IPC response. Retrying the request therefore
     // observes the same tab even if the native open or journal admission was in flight.
     let owner = workbench.state.clone();
+    let pages = workbench.page_editors.clone();
     let directory = profiles.directory();
     tokio::spawn(open_tab(
-        owner, directory, session_id, request_id, opening, table_id,
+        owner, pages, directory, session_id, request_id, opening, table_id,
     ))
     .await
     .map_err(|_| "The query tab admission did not return its receipt.")?
@@ -221,6 +226,7 @@ pub(crate) async fn duckdb_editor_open(
 
 async fn open_tab(
     owner: super::state_cell::StateCell,
+    pages: super::page_editors::PageEditors,
     directory: std::path::PathBuf,
     session_id: String,
     request_id: String,
@@ -293,6 +299,9 @@ async fn open_tab(
     });
     match source(&mut state, &session_id).await {
         Ok(source) => {
+            let page = Arc::downgrade(&tab);
+            let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
+            pages.register(key, page);
             source.editors.open.insert(key, tab);
             Ok(snapshot)
         }

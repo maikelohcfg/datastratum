@@ -404,3 +404,16 @@ impl Tab {
         export_receipt
     }
 }
+
+impl crate::workbench::page_editors::PageEditor for Tab {
+    /// Retiring interrupts the running statement at once.
+    fn begin_close(&self) {
+        self.retire();
+    }
+
+    fn close_rest(self: Arc<Self>) -> crate::workbench::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
+    }
+}

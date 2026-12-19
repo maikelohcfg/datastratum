@@ -65,6 +65,10 @@ impl Tab {
     }
 }
 impl Editors {
+    pub(super) fn forget(&mut self, released: &[Uuid]) {
+        self.open.retain(|id, _| !released.contains(id));
+    }
+
     pub(super) async fn close_all(self) -> Result<(), String> {
         for tab in self.open.values() {
             tab.retire();
@@ -162,6 +166,9 @@ impl Workbench {
         });
         match source(&mut state, &session_id).await {
             Ok(current) => {
+                let page = Arc::downgrade(&tab);
+                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
+                self.page_editors.register(editor_id, page);
                 current.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }

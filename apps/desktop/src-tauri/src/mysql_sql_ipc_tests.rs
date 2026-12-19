@@ -482,6 +482,37 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         second.call("mysql_editor_status", json!({})).unwrap()["available"],
         true
     );
+    // A replaced page loses its editor ids, and nothing lists editors. The page-load
+    // handler closes the window's editors as their Close would: KILL QUERY stops the
+    // running statement and the session's end rolls back its open transaction.
+    let mut orphan = start_fresh();
+    orphan.run(
+        "START TRANSACTION; UPDATE editor_ledger SET amount=amount+100 WHERE id=1; SELECT SLEEP(30)",
+        "all",
+        0,
+        0,
+    );
+    checkpoint(&dir, "reload");
+    assert_eq!(
+        orphan.call("mysql_editor_status", json!({})).unwrap()["transaction"],
+        "active"
+    );
+    let reloaded = Instant::now();
+    crate::workbench_windows::page_loaded(app.handle(), "main");
+    while orphan.call("mysql_editor_status", json!({})).is_ok() {
+        assert!(
+            reloaded.elapsed() < Duration::from_secs(10),
+            "the editor was not closed"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    println!(
+        "page_loaded: {family} editor closed after {:?}",
+        reloaded.elapsed()
+    );
+    assert!(second.call("mysql_editor_status", json!({})).is_err());
+    checkpoint(&dir, "reloaded");
+    let mut second = start_fresh();
     second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "revise");
     let peer = Profiles::new(private.path().into());
@@ -505,7 +536,7 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(counts, (4, 0));
+    assert_eq!(counts, (6, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     checkpoint(&dir, "closed");
