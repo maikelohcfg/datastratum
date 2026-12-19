@@ -214,7 +214,14 @@ impl Tab {
         if let Some((_, op)) = active {
             let _ = self.cancel.request(op).await;
         }
-        let runtime = self.runtime.lock().await.take();
+        // A stopped statement gives the session back at once. One the KILL did not
+        // reach, for example because its connection could not be opened, runs on
+        // and holds it: the tab closes without it, and the run, which finds the tab
+        // retired, closes the session when its statement ends.
+        let Ok(mut runtime) = tokio::time::timeout(CLOSE_WAIT, self.runtime.lock()).await else {
+            return Err(UNCONFIRMED_CLOSE.into());
+        };
+        let runtime = runtime.take();
         let result = if let Some(runtime) = runtime {
             release(runtime).await
         } else {
@@ -433,6 +440,13 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
     closed.map_err(|_| "The database did not confirm closing the editor session.")?;
     journal.map_err(|_| "Could not release the local editor lease.".into())
 }
+
+/// How long a close waits, after its KILL QUERY, for the running statement to
+/// give the session back.
+pub(super) const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A close that ended its wait while the statement still held the session.
+pub(super) const UNCONFIRMED_CLOSE: &str = "The SQL tab closed, but the server did not confirm that its running statement stopped. The statement may still be running, and its outcome is unknown until it ends: it is then recorded in the activity journal, and the session closes. Check the data before you run it again.";
 
 /// The message on a statement stopped at the display limit. It is reported as
 /// cancelled and the batch stops.

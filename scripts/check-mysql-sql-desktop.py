@@ -31,10 +31,20 @@ def exercise(binary, fixture, forwarding):
         f"USE {DATABASE};\nCREATE TABLE fixture_numbers (seq INT PRIMARY KEY);\n"
         "INSERT INTO fixture_numbers(seq) VALUES "
         + ",".join(f"({n})" for n in range(1, 1061))
+        + f";\nINSERT INTO {DATABASE}.editor_ledger VALUES (2,0),(3,0)"
+    )
+    (host,) = fixture._admin(f"SELECT host FROM mysql.user WHERE user='{WRITER}'")
+    account = f"'{WRITER}'@'{host}'"
+    # A procedure the editor's KILL QUERY cannot find: the process list shows its
+    # sub-statement, not the editor's marked CALL, and the definer as its user.
+    fixture._admin(
+        f"USE {DATABASE};\nDELIMITER //\nCREATE PROCEDURE editor_slow_write() SQL SECURITY DEFINER "
+        "BEGIN DO SLEEP(16); UPDATE editor_ledger SET amount=amount+1 WHERE id=3; END//\n"
+        f"DELIMITER ;\nGRANT EXECUTE ON PROCEDURE {DATABASE}.editor_slow_write TO {account}"
     )
     common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
     env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}
-    with subprocess.Popen([binary, TEST, "--ignored", "--exact"], env=env) as child:
+    with subprocess.Popen([binary, TEST, "--ignored", "--exact", "--nocapture"], env=env) as child:
         try:
             for checkpoint in (
                 "unsent",
@@ -43,6 +53,10 @@ def exercise(binary, fixture, forwarding):
                 "commit",
                 "reload",
                 "reloaded",
+                "close-locked",
+                "close-unlocked",
+                "call-running",
+                "call-closed",
                 "revise",
                 "revision-saved",
                 "closed",
@@ -86,6 +100,84 @@ def exercise(binary, fixture, forwarding):
                     assert fixture._admin(
                         f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=1"
                     ) == ["7"], "the replaced page's transaction was not rolled back"
+                elif checkpoint == "close-locked":
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                                "AND INFO LIKE '%SLEEP(12)%'"
+                            )
+                            == ["1"]
+                        ),
+                        "the bounded close's statement",
+                    )
+                    fixture._admin(f"ALTER USER {account} ACCOUNT LOCK")
+                elif checkpoint == "close-unlocked":
+                    fixture._admin(f"ALTER USER {account} ACCOUNT UNLOCK")
+                    still = fixture._admin(
+                        f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                        "AND INFO LIKE '%SLEEP(12)%'"
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=2"
+                            )
+                            == ["1"]
+                        ),
+                        "the bounded close's write",
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                                "AND INFO LIKE '%SLEEP(12)%'"
+                            )
+                            == ["0"]
+                        ),
+                        "the bounded close's statement to end",
+                    )
+                    print(
+                        f"bounded close: statement still running after the close: {still[0]}; "
+                        "its write landed when it ended",
+                        flush=True,
+                    )
+                elif checkpoint == "call-running":
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DO SLEEP(16)%'"
+                            )
+                            == ["1"]
+                        ),
+                        "the procedure's sleep",
+                    )
+                elif checkpoint == "call-closed":
+                    still = fixture._admin(
+                        "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DO SLEEP(16)%'"
+                    )
+                    written = fixture._admin(
+                        f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=3"
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=3"
+                            )
+                            == ["1"]
+                        ),
+                        "the procedure's write",
+                    )
+                    print(
+                        f"close on a running CALL: procedure still running after the close: {still[0]}; "
+                        f"its write before the close: {written[0]}, then 1 when it ended",
+                        flush=True,
+                    )
                 elif checkpoint == "revision-saved":
                     wait_for(
                         child, forwarding.reply_held.is_set, "stale encrypted result"
