@@ -1,12 +1,13 @@
 use super::{
     adapter::{BatchWrite, Column, DataType, ReadError, Relational, Table},
+    batch,
     journal::{Boundary, Journal},
     mapping, review_relational,
 };
 use datastratum_core::{
     DiagramObjectRef, MovementEndpoint, MovementEndpointId, MovementEngine, MovementHistory,
     MovementMode, MovementObjects, MovementPhase, MovementReceipt, MovementRequest, MovementReview,
-    Row,
+    MovementTableAction, MovementTableRequest, Row,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -16,6 +17,18 @@ struct Catalog {
     endpoint: MovementEndpoint,
     table: Table,
     file_identity: Option<[u8; 24]>,
+    estimate: Option<u64>,
+    estimate_read: EstimateRead,
+    keeps_estimates: bool,
+}
+
+/// How the fake source answers a statistics read.
+#[derive(Clone, Copy, Default)]
+enum EstimateRead {
+    #[default]
+    Answers,
+    Fails,
+    NeverAnswers,
 }
 
 #[async_trait::async_trait]
@@ -30,6 +43,18 @@ impl Relational for Catalog {
 
     async fn check_current(&self) -> Result<(), String> {
         Ok(())
+    }
+
+    fn keeps_row_estimates(&self) -> bool {
+        self.keeps_estimates
+    }
+
+    async fn estimated_rows(&self, _: &Table) -> Result<Option<u64>, String> {
+        match self.estimate_read {
+            EstimateRead::Answers => Ok(self.estimate),
+            EstimateRead::Fails => Err("The source's statistics could not be read.".into()),
+            EstimateRead::NeverAnswers => std::future::pending().await,
+        }
     }
 
     async fn list(&self, _: Option<DiagramObjectRef>) -> Result<MovementObjects, String> {
@@ -66,6 +91,9 @@ impl Relational for Catalog {
 fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalog> {
     Arc::new(Catalog {
         file_identity: None,
+        estimate: None,
+        estimate_read: EstimateRead::Answers,
+        keeps_estimates: false,
         endpoint: MovementEndpoint {
             id: MovementEndpointId {
                 workspace_id: Uuid::new_v4().to_string(),
@@ -102,6 +130,18 @@ fn catalog(database_identity: &str, revision: &str, primary: bool) -> Arc<Catalo
             update_references: vec![],
             source_notice: None,
         },
+    })
+}
+
+/// The same source with a statistics read that answers, for building a review.
+fn answering(source: &Catalog) -> Arc<Catalog> {
+    Arc::new(Catalog {
+        endpoint: source.endpoint.clone(),
+        table: source.table.clone(),
+        file_identity: source.file_identity,
+        estimate: source.estimate,
+        estimate_read: EstimateRead::Answers,
+        keeps_estimates: source.keeps_estimates,
     })
 }
 
@@ -169,6 +209,193 @@ async fn unprovable_source_reads_are_stated_without_blocking_the_review() {
         review.steps[0].description,
         "This login cannot see SQL Server security policies."
     );
+}
+
+const WARNING: &str = "Warning: the source's statistics estimate";
+const MISSING: &str = "No row estimate for public.contacts";
+
+/// The review's statistics notes, which are listed in its steps.
+fn notes<'a>(review: &'a MovementReview, start: &str) -> Vec<&'a str> {
+    review
+        .steps
+        .iter()
+        .map(|step| step.description.as_str())
+        .filter(|description| description.starts_with(start))
+        .collect()
+}
+
+/// A batch review of the fake's one table, copied into the destination's.
+async fn batch_review(source: Arc<Catalog>, destination: Arc<Catalog>) -> (MovementReview, bool) {
+    let mut review = preview(answering(&source), destination.clone()).await;
+    review.issues.clear();
+    review.steps.clear();
+    review.request.tables = Some(vec![MovementTableRequest {
+        source: source.table.object.clone(),
+        destination: Some(destination.table.object.clone()),
+        action: MovementTableAction::Copy,
+        mappings: None,
+        write_mode: Default::default(),
+        match_columns: None,
+    }]);
+    let (plan, _) = batch::review(source, destination, &mut review)
+        .await
+        .unwrap();
+    (review, plan.is_some())
+}
+
+#[tokio::test]
+async fn a_source_beyond_the_snapshot_is_warned_from_statistics_without_reading_it() {
+    // One 64-bit column takes at least 28 snapshot bytes a row, so 2 GiB holds
+    // fewer than 77 million rows. Statistics only warn: an estimate can be out
+    // of date, and the snapshot's own stop at 2 GiB, before any write, is the
+    // refusal. The fake source panics if review reads rows.
+    let destination = catalog("cluster1.database43", "writer", true);
+    for (estimate, warned) in [
+        (None, false),
+        (Some(10_000_000), false),
+        (Some(76_000_000), false),
+        (Some(77_000_000), true),
+        (Some(154_000_000), true),
+        (Some(u64::MAX), true),
+    ] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        Arc::get_mut(&mut source).unwrap().estimate = estimate;
+        let mut review = preview(answering(&source), destination.clone()).await;
+        assert!(
+            review.issues.is_empty(),
+            "{estimate:?}: {:?}",
+            review.issues
+        );
+        let warnings = notes(&review, WARNING);
+        assert_eq!(
+            warnings.len(),
+            usize::from(warned),
+            "{estimate:?}: {:?}",
+            review.steps
+        );
+        if estimate == Some(154_000_000) {
+            assert!(warnings[0].starts_with(
+                "Warning: the source's statistics estimate about 154,000,000 rows in public.contacts. These rows need at least 4.0 GiB"
+            ), "{}", warnings[0]);
+            assert!(
+                warnings[0].contains("will probably stop at that limit before anything is written")
+            );
+            assert!(warnings[0].ends_with(
+                "Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it."
+            ));
+            assert_eq!(
+                review.steps[0].description, warnings[0],
+                "the warning comes first"
+            );
+        }
+        // A warned review can still be started.
+        review.steps.clear();
+        let plan = review_relational(source, destination.clone(), &mut review)
+            .await
+            .unwrap();
+        assert!(plan.is_some() && review.issues.is_empty(), "{estimate:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_table_batch_beyond_the_snapshot_is_warned_from_statistics() {
+    let destination = catalog("cluster1.database43", "writer", true);
+    for (estimate, warned) in [(Some(76_000_000), false), (Some(154_000_000), true)] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        Arc::get_mut(&mut source).unwrap().estimate = estimate;
+        let (review, startable) = batch_review(source, destination.clone()).await;
+        assert!(
+            review.issues.is_empty(),
+            "{estimate:?}: {:?}",
+            review.issues
+        );
+        assert!(startable, "a warned batch can still be started");
+        assert_eq!(
+            notes(&review, WARNING).len(),
+            usize::from(warned),
+            "{estimate:?}: {:?}",
+            review.steps
+        );
+        if warned {
+            assert!(review.steps[0].description.starts_with(WARNING));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_single_table_warning_counts_every_source_column() {
+    // The single-table snapshot keeps unmapped source columns too. With a
+    // second source column that no destination column takes, each row needs
+    // at least 44 bytes, so 60 million rows are warned about although the one
+    // mapped column alone (28 bytes a row) would fit.
+    let destination = catalog("cluster1.database43", "writer", true);
+    let mut source = catalog("cluster1.database42", "reader", true);
+    let catalog = Arc::get_mut(&mut source).unwrap();
+    let mut extra = catalog.table.columns[0].clone();
+    extra.name = "unmapped".into();
+    catalog.table.columns.push(extra);
+    catalog.estimate = Some(60_000_000);
+    let review = preview(source, destination).await;
+    assert!(review.issues.is_empty(), "{:?}", review.issues);
+    assert_eq!(notes(&review, WARNING).len(), 1, "{:?}", review.steps);
+}
+
+#[tokio::test]
+async fn a_missing_estimate_is_stated_and_a_failed_read_blocks() {
+    let destination = catalog("cluster1.database43", "writer", true);
+    // Single table, on a source that keeps row statistics: no statistics and a
+    // read that never answers both give no estimate, which the review states
+    // without blocking. A failed read fails the review.
+    for read in [EstimateRead::Answers, EstimateRead::NeverAnswers] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        let fake = Arc::get_mut(&mut source).unwrap();
+        fake.estimate_read = read;
+        fake.keeps_estimates = true;
+        let review = preview(source, destination.clone()).await;
+        assert!(review.issues.is_empty(), "{:?}", review.issues);
+        assert_eq!(
+            notes(&review, MISSING),
+            [
+                "No row estimate for public.contacts: the source has no statistics for it, or they did not arrive in time. The transfer still stops at the 2 GiB snapshot limit before anything is written."
+            ]
+        );
+    }
+    // An engine that keeps no row statistics says nothing about them.
+    let source = catalog("cluster1.database42", "reader", true);
+    let review = preview(source, destination.clone()).await;
+    assert!(notes(&review, MISSING).is_empty(), "{:?}", review.steps);
+    let mut source = catalog("cluster1.database42", "reader", true);
+    let mut review = preview(answering(&source), destination.clone()).await;
+    Arc::get_mut(&mut source).unwrap().estimate_read = EstimateRead::Fails;
+    let Err(error) = review_relational(source, destination.clone(), &mut review).await else {
+        panic!("a failed statistics read must fail the review");
+    };
+    assert_eq!(error, "The source's statistics could not be read.");
+    // Table batch: the same, with the failure listed as an issue.
+    for (read, blocked) in [
+        (EstimateRead::NeverAnswers, false),
+        (EstimateRead::Fails, true),
+    ] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        let fake = Arc::get_mut(&mut source).unwrap();
+        fake.estimate_read = read;
+        fake.keeps_estimates = true;
+        let (review, startable) = batch_review(source, destination.clone()).await;
+        assert_eq!(
+            review
+                .issues
+                .iter()
+                .any(|issue| issue == "The source's statistics could not be read."),
+            blocked,
+            "{:?}",
+            review.issues
+        );
+        assert_eq!(startable, !blocked);
+        if !blocked {
+            assert!(review.issues.is_empty(), "{:?}", review.issues);
+            assert_eq!(notes(&review, MISSING).len(), 1, "{:?}", review.steps);
+        }
+    }
 }
 
 #[tokio::test]

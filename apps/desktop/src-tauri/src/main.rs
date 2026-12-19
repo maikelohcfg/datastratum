@@ -406,6 +406,12 @@ fn main() {
             }
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // Started comes once the new document has replaced the old one.
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                workbench_windows::page_loaded(webview.app_handle(), webview.label());
+            }
+        })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 workbench_windows::destroyed(window.app_handle(), window.label());
@@ -799,6 +805,7 @@ fn main() {
             import_commands::import_status,
             import_commands::import_cancel,
             import_commands::import_verify,
+            import_commands::import_stop,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,

@@ -368,7 +368,7 @@ fn valid_page(rows: &[MovementRow], database: &str, table: &DiagramObjectRef) ->
     Ok(())
 }
 
-const SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+pub(super) const SNAPSHOT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const SNAPSHOT_ERROR: &str = "The desktop could not read or save the private transfer snapshot. Check available disk space and access to the local application data folder.";
 const MANIFEST_VERSION: &str = "v2:";
 

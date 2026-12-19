@@ -11,6 +11,25 @@ use crate::{Event, PageLimits, Session, ToSql};
 const MAX_ROWS: u16 = 1000;
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_FILTER_BYTES: usize = 64 * 1024;
+/// A page statement that nobody can stop keeps the deadline it had before reads became
+/// cancellable: `Operation::run`'s 120 seconds, then a cancel on the server.
+const UNSTOPPABLE_PAGE: Duration = Duration::from_secs(120);
+/// A count that nobody can stop keeps its earlier 25 seconds, then a cancel on the server.
+const UNSTOPPABLE_COUNT: Duration = Duration::from_secs(25);
+
+/// Whether someone can still set `stop`: once its sender is gone, nobody can.
+fn stoppable(stop: &tokio::sync::watch::Receiver<bool>) -> bool {
+    stop.has_changed().is_ok()
+}
+
+/// Resolve when the running statement must be cancelled: when `stop` is set, or, if its
+/// sender goes away first, once `fallback` has passed since then. From that moment nobody
+/// can stop the read, so it gets the deadline of a read that nobody can stop.
+async fn stopped_or_orphaned(stop: &mut tokio::sync::watch::Receiver<bool>, fallback: Duration) {
+    if stop.wait_for(|stopped| *stopped).await.is_err() {
+        tokio::time::sleep(fallback).await;
+    }
+}
 
 /// Native handles contain actual database values and must never enter IPC or logs.
 #[derive(Clone, PartialEq, Eq)]
@@ -337,8 +356,17 @@ impl Table {
         self.browse(session, query, request, remaining, stop).await
     }
 
-    /// Read one page. `stop` cancels the running statement on the server; the session is
-    /// kept when PostgreSQL confirms the cancel. No read has a deadline of its own.
+    /// Read one page. A live `stop` cancels the running statement on the server, and the
+    /// session is kept when PostgreSQL confirms the cancel; such a read has no deadline,
+    /// because the person reading can end it. A read that nobody can stop (`None`, or a
+    /// receiver whose sender is gone) keeps the earlier bound instead: each statement gets
+    /// [`UNSTOPPABLE_PAGE`], then a cancel on the server, which retires the session. If the
+    /// sender goes away during a statement, that statement gets [`UNSTOPPABLE_PAGE`] from
+    /// then on, then the same cancel.
+    ///
+    /// Pass a `stop` only when a person can set it (a Cancel they can reach, or closing
+    /// what started the read). A sender that is kept alive but never set looks live, and
+    /// such a read has no deadline.
     pub async fn browse(
         &self,
         session: &mut Session,
@@ -365,6 +393,7 @@ impl Table {
             None,
             remaining,
         )?;
+        let stoppable = stop.as_ref().is_some_and(stoppable);
         let mut stop = stop.unwrap_or_else(|| tokio::sync::watch::channel(false).1);
         if *stop.borrow() {
             return Err(crate::Error::CancelledBeforeDispatch.into());
@@ -378,6 +407,7 @@ impl Table {
                 query,
                 paging: facts.paging(self),
                 facts: &facts,
+                stoppable,
             };
             let mut page = reader
                 .read(read.session, request, remaining, &mut stop)
@@ -397,6 +427,11 @@ impl Table {
         read.finish(result).await
     }
 
+    /// Count the rows `query` selects. A live `stop` cancels the count on the server and
+    /// the count has no deadline. A count that nobody can stop (its sender is gone) keeps
+    /// the earlier bound, [`UNSTOPPABLE_COUNT`], then a cancel on the server; a sender that
+    /// goes away during the count gives it that bound from then on. Pass a `stop` only when
+    /// a person can set it: a sender that is kept alive but never set looks live.
     pub async fn count(
         &self,
         session: &mut Session,
@@ -409,6 +444,14 @@ impl Table {
         if *stop.borrow() {
             return Err(crate::Error::CancelledBeforeDispatch.into());
         }
+        // A count that someone can stop has no deadline; one that nobody can stop keeps
+        // its earlier bound and is cancelled on the server when it runs out.
+        let live = stoppable(&stop);
+        let deadline = if live {
+            Duration::MAX
+        } else {
+            UNSTOPPABLE_COUNT
+        };
         let plan = ReadPlan::build(
             self,
             query,
@@ -428,7 +471,7 @@ impl Table {
                 let operation = read.session.operation()?.recover_confirmed_read_cancel();
                 let cancel = operation.cancellation();
                 let mut run = std::pin::pin!(operation.run_with_deadline(
-                    &plan.sql, &parameters, PageLimits::new(1, 1024)?, Duration::MAX,
+                    &plan.sql, &parameters, PageLimits::new(1, 1024)?, deadline,
                     |event| {
                         if let Event::Page(page) = event {
                             count = match page.rows.as_slice() {
@@ -446,9 +489,11 @@ impl Table {
                     biased;
                     result = &mut run => result?,
                     _ = async {
-                        if stop.wait_for(|stopped| *stopped).await.is_err() {
+                        // A count nobody could stop already runs with its deadline.
+                        if !live {
                             std::future::pending::<()>().await;
                         }
+                        stopped_or_orphaned(&mut stop, UNSTOPPABLE_COUNT).await;
                     } => {
                         let (signal, outcome) = tokio::join!(cancel.request(), tokio::time::timeout(Duration::from_secs(5), &mut run));
                         signal?;
@@ -635,6 +680,8 @@ struct Reader<'a> {
     query: &'a TableQuery,
     paging: Paging,
     facts: &'a RelationFacts,
+    /// Without a live stop, each statement runs with [`UNSTOPPABLE_PAGE`].
+    stoppable: bool,
 }
 
 impl Reader<'_> {
@@ -868,7 +915,7 @@ impl Reader<'_> {
                 None,
                 limit,
             )?
-            .fetch(self.table, session, Some(stop))
+            .fetch(self.table, session, self.stoppable.then_some(stop))
             .await;
         }
         let reverse = position.reverse();
@@ -920,7 +967,7 @@ impl Reader<'_> {
                 Some(window),
                 limit,
             )?
-            .fetch(self.table, session, Some(stop))
+            .fetch(self.table, session, self.stoppable.then_some(stop))
             .await?;
             if fetched.has_more || last {
                 return Ok(fetched);
@@ -1407,7 +1454,12 @@ impl ReadPlan {
                 .operation()?
                 .expect_relation(table.oid, self.marker, table.row_type_oid);
         let completed = match stop {
-            None => operation.run(&self.sql, &params, limits, sink).await,
+            // Nobody can stop this read: it keeps the earlier deadline and its cancel.
+            None => {
+                operation
+                    .run_with_deadline(&self.sql, &params, limits, UNSTOPPABLE_PAGE, sink)
+                    .await
+            }
             Some(stop) => {
                 // No deadline: a read runs until it finishes or the person stops it. A stop
                 // asks the server to cancel; a confirmed cancel keeps the session.
@@ -1426,11 +1478,7 @@ impl ReadPlan {
                 tokio::select! {
                     biased;
                     result = &mut run => result,
-                    _ = async {
-                        if stop.wait_for(|stopped| *stopped).await.is_err() {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
+                    _ = stopped_or_orphaned(stop, UNSTOPPABLE_PAGE) => {
                         let (signal, outcome) = tokio::join!(
                             cancel.request(),
                             tokio::time::timeout(Duration::from_secs(5), &mut run)

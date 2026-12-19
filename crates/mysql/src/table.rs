@@ -464,6 +464,7 @@ impl MysqlConnection {
         TableCancel {
             server: EditorCancel::for_connection(self),
             abandon: Default::default(),
+            requested: Default::default(),
         }
     }
 
@@ -495,7 +496,7 @@ impl MysqlConnection {
             } else {
                 "SET STATEMENT max_statement_time=3 FOR SELECT"
             };
-            let rows: Option<Option<u64>> = conn
+            let rows: Result<Option<Option<u64>>, _> = conn
                 .exec_first(
                     format!(
                         "{limit} TABLE_ROWS FROM information_schema.TABLES
@@ -505,8 +506,15 @@ impl MysqlConnection {
                     ),
                     (&db, &db, &object.name, &object.name),
                 )
-                .await?;
-            Ok(rows.flatten())
+                .await;
+            if mysql {
+                // Give later statements on this session the server's default
+                // statistics cache again.
+                let _ = conn
+                    .query_drop("SET SESSION information_schema_stats_expiry = DEFAULT")
+                    .await;
+            }
+            Ok(rows?.flatten())
         })
         .await;
         match estimate {
@@ -773,6 +781,11 @@ impl MysqlConnection {
 pub struct TableCancel {
     server: EditorCancel,
     abandon: std::sync::Arc<tokio::sync::watch::Sender<Option<uuid::Uuid>>>,
+    /// The last operation Cancel was asked to stop. A read armed again with
+    /// the same token, such as the second read of a Previous that reached the
+    /// start, is refused before it is sent, even when the request arrived
+    /// while no read was armed.
+    requested: std::sync::Arc<std::sync::Mutex<Option<uuid::Uuid>>>,
 }
 
 impl TableCancel {
@@ -782,6 +795,9 @@ impl TableCancel {
 
     /// Ask the server to stop the operation. Returns whether a stop was sent.
     pub async fn request(&self, operation: uuid::Uuid) -> Result<bool, EditorError> {
+        // Recorded before the server is asked, so a read dispatched after
+        // this point sees it, and one dispatched before it is killed.
+        *self.requested() = Some(operation);
         let result = self.server.request(operation).await;
         if result.is_err() {
             self.abandon.send_replace(Some(operation));
@@ -789,7 +805,19 @@ impl TableCancel {
         result
     }
 
+    /// Whether Cancel was asked to stop this operation.
+    pub fn was_requested(&self, operation: uuid::Uuid) -> bool {
+        *self.requested() == Some(operation)
+    }
+
+    fn requested(&self) -> std::sync::MutexGuard<'_, Option<uuid::Uuid>> {
+        self.requested.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn dispatch(&self, operation: uuid::Uuid) -> Res<()> {
+        if self.was_requested(operation) {
+            return Err(TableFailure::Cancelled.into());
+        }
         self.server.dispatch(operation).map_err(|err| {
             if err.kind == EditorFailure::Interrupted {
                 TableFailure::Cancelled.into()

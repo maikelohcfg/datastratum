@@ -245,6 +245,11 @@ export default function ImportWorkspace({
       if (live.current) setReading(false);
     }
   }
+  function stopReading() {
+    void importApi.stop(owner).catch((e) => {
+      if (live.current) setMessage(importError(e));
+    });
+  }
   function selectFormat(f: ExportFormat) {
     if (f === format) return;
     clearSource();
@@ -449,6 +454,11 @@ export default function ImportWorkspace({
                   : "Awaiting receipt"}
         </span>
         <div>
+          {(reading || reviewing || jobs.verifying) && (
+            <button className="pi-button" disabled={!available} onClick={stopReading}>
+              {jobs.verifying ? "Stop verification" : "Stop reading file"}
+            </button>
+          )}
           {stage === 0 && (
             <button
               className="pi-button primary"
