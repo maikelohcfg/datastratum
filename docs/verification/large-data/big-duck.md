@@ -217,8 +217,37 @@ The probe looks for a document whose sort field is an array (`{label: {$type: "a
 - Without an index the probe is about a third of a first page that sorts the whole collection anyway. The index check does not apply, and the timings vary by ±1 s between runs.
 - **`{label: 1}` alone.** The index check removes the 6 s probe. The page still sorts on the server, because the grid orders by `label` and then `_id` and this index has no `_id`.
 - **`{label: 1, _id: 1}`, ascending.** The index serves the order and the page boundaries, so the first page drops from 7.2 s to 5 ms and Next and Last take 0–1 ms.
-- **Descending.** The grid orders `label` descending and `_id` ascending, which neither index serves, so the page still sorts on the server.
+- **Descending.** In these runs the grid ordered `label` descending and `_id` ascending, which neither index serves, so the page still sorted on the server. Ties now follow the sort's direction (`label` descending, then `_id` descending); see below.
 - The index check reads `listIndexes`, then the explain of a query hinted to the index, which plans it without running it. It found no multikey path on MongoDB 8.0.20 and 7.0.48 in `crates/mongodb/tests/keyset.rs`. The cases there are a plain index, a compound index that is multikey only for another field, an index made multikey by an array that was later removed (the probe runs), and a partial index that leaves out the document with the array (the probe runs and refuses the order). The server's profiler confirms in each case whether the probe ran.
+
+#### Ties in the sort's direction, and deep pages
+
+Measured on 19 Dec 2026 on branch `claude/big-duck-probe-fixes`, where `_id` follows the sort field's direction, with the same fixture, server and machine. `big_mongo_sort_probe` again, one run:
+
+| Index on `numeric_key` | Order | First page | Next | Last |
+|---|---|---:|---:|---:|
+| none | ascending | 7,125 ms | 8,790 ms | 6,899 ms |
+| none | descending | 9,431 ms | 9,330 ms | 5,040 ms |
+| `{label: 1}` | ascending | 5,131 ms | 8,002 ms | 7,878 ms |
+| `{label: 1}` | descending | 8,201 ms | 10,710 ms | 6,310 ms |
+| `{label: 1, _id: 1}` | ascending | 4 ms | 0 ms | 0 ms |
+| `{label: 1, _id: 1}` | descending | 1 ms | 0 ms | 0 ms |
+
+With `{label: 1, _id: 1}` the descending order now reads backwards along the same index, so its first page drops from 6.8 s to 1 ms. The probe alone took 3.5 s unindexed and 7.6–9.7 s with an index, as before; the index check skipped it on both indexes.
+
+`big_mongo_sort_deep` asks whether every page reads from that index. It goes to the 5,000,000th `_id` in `label` order, reads Next, then Last and Previous from the end. The keys and documents examined come from the server's profiler, emptied at the start of the run. Three runs; the counts are from the run with an empty profile, the times the range over all three:
+
+| Step, `{label: 1, _id: 1}` | Ascending | Descending | Keys and documents examined |
+|---|---:|---:|---|
+| First page | 5–36 ms | 2–3 ms | 26 |
+| Go to `_id` at 5,000,000 | 4.9–6.8 s | 5.2–6.8 s | 5,000,026–5,000,027, in 2 finds |
+| Next after it | 4.0–4.7 s | 4.1–5.3 s | 5,000,050–5,000,051 |
+| Last | 1–3 ms | 1–4 ms | 26 |
+| Previous from the end | 1–2 ms | 1–3 ms | 51 |
+
+- **Deep pages do not use index bounds.** The page boundary is an `$expr` comparison of `$ifNull` of the sort field, which MongoDB cannot turn into bounds on the index. The server walks the index in order from the start (or, for Last and Previous near the end, from the end) and tests each entry, so a page in the middle of 10 million documents examines about 5 million of them. Only pages near either end are fast.
+- `$ifNull` stays: it reads a missing field as null, which keeps documents without the field in their place in the order and lets a bound compare them. Changing the boundary to a form with index bounds needs a proof that null, missing and mixed-type values keep the same order, and is not part of this branch.
+- By `_id` alone the boundary is a plain range on `_id`, and every step takes under 60 ms at any depth (above).
 
 ## DuckDB analytics on disk (stage 2)
 

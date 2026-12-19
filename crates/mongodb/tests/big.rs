@@ -293,3 +293,136 @@ async fn big_mongo_sort_probe() {
         }
     }
 }
+
+/// Keys and documents the server examined for the finds tagged `comment`, from the
+/// profiler.
+async fn examined(db: &Database, comment: &str) -> String {
+    let mut entries = db
+        .collection::<Document>("system.profile")
+        .find(doc! {"op": "query", "command.comment": comment})
+        .await
+        .unwrap();
+    let (mut finds, mut keys, mut docs) = (0, 0_i64, 0_i64);
+    while entries.advance().await.unwrap() {
+        let entry = entries.deserialize_current().unwrap();
+        let number = |key: &str| match entry.get(key) {
+            Some(Bson::Int32(n)) => *n as i64,
+            Some(Bson::Int64(n)) => *n,
+            _ => 0,
+        };
+        finds += 1;
+        keys += number("keysExamined");
+        docs += number("docsExamined");
+    }
+    format!("{finds} finds, {keys} keys and {docs} documents examined")
+}
+
+/// Whether each page of a label order reads from one index on `{label: 1, _id: 1}`, in
+/// both directions and deep in the collection: Go to the 5,000,000th `_id`, then Next,
+/// Last and Previous from the end.
+#[tokio::test]
+#[ignore = "requires the large MongoDB browsing fixture"]
+async fn big_mongo_sort_deep() {
+    let client = Client::with_uri_str(std::env::var("DS_BIG_MONGO_URI").unwrap())
+        .await
+        .unwrap();
+    let db = client.database("datastratum_big");
+    let collection = "numeric_key";
+    let deep = deep_id(&db, collection, 5_000_000).await;
+    db.run_command(doc! {
+        "createIndexes": collection,
+        "indexes": [{"key": {"label": 1, "_id": 1}, "name": "measure_label"}],
+    })
+    .await
+    .unwrap();
+    // Start from an empty profile, so earlier runs do not add to the counts.
+    db.run_command(doc! {"profile": 0}).await.unwrap();
+    let _ = db.collection::<Document>("system.profile").drop().await;
+    db.run_command(doc! {"profile": 2}).await.unwrap();
+    println!("| step | ms | detail |\n|---|---:|---|");
+    for descending in [false, true] {
+        let order = if descending {
+            "descending"
+        } else {
+            "ascending"
+        };
+        let sorted = MongoGridQuery {
+            sort: Some(MongoGridSort {
+                field: "label".into(),
+                descending,
+            }),
+            comparison: None,
+        };
+        let grid = Grid::new(collection, None, Some(&sorted)).unwrap();
+        let step = |name: &str| format!("deep-{order}-{name}");
+        let t = Instant::now();
+        let first = grid
+            .read(&db, &Window::First, PAGE, &step("first"), &GO)
+            .await
+            .unwrap();
+        row(
+            &format!("label {order}: first page"),
+            t,
+            examined(&db, &step("first")).await,
+        );
+        let t = Instant::now();
+        let gone = grid
+            .read(&db, &Window::Key(deep.clone()), PAGE, &step("goto"), &GO)
+            .await
+            .unwrap();
+        row(
+            &format!("label {order}: go to _id at 5,000,000"),
+            t,
+            format!(
+                "{} documents; {}",
+                gone.documents.len(),
+                examined(&db, &step("goto")).await
+            ),
+        );
+        let t = Instant::now();
+        grid.read(
+            &db,
+            &Window::After(gone.last.unwrap()),
+            PAGE,
+            &step("next"),
+            &GO,
+        )
+        .await
+        .unwrap();
+        row(
+            &format!("label {order}: Next after it"),
+            t,
+            examined(&db, &step("next")).await,
+        );
+        let t = Instant::now();
+        let last = grid
+            .read(&db, &Window::Last, PAGE, &step("last"), &GO)
+            .await
+            .unwrap();
+        row(
+            &format!("label {order}: Last"),
+            t,
+            examined(&db, &step("last")).await,
+        );
+        let t = Instant::now();
+        grid.read(
+            &db,
+            &Window::Before(last.first.unwrap()),
+            PAGE,
+            &step("previous"),
+            &GO,
+        )
+        .await
+        .unwrap();
+        row(
+            &format!("label {order}: Previous from the end"),
+            t,
+            examined(&db, &step("previous")).await,
+        );
+        drop(first);
+    }
+    db.run_command(doc! {"profile": 0}).await.unwrap();
+    db.run_command(doc! {"dropIndexes": collection, "index": "measure_label"})
+        .await
+        .unwrap();
+}
