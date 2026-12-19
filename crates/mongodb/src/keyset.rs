@@ -80,6 +80,8 @@ pub struct Grid {
     collection: String,
     predicate: BsonDocument,
     sort: Option<(String, bool)>,
+    /// The direction of `_id`, which breaks ties: the sort field's direction, so one
+    /// index on the field and `_id` serves the order both ways.
     id_descending: bool,
     /// The sort field was found to hold no array in the matching documents.
     no_arrays: AtomicBool,
@@ -235,7 +237,7 @@ impl Grid {
         let (sort, id_descending) = match query.and_then(|query| query.sort.as_ref()) {
             Some(sort) if sort.field == "_id" => (None, sort.descending),
             Some(sort) if grid::editable_field(&sort.field) => {
-                (Some((sort.field.clone(), sort.descending)), false)
+                (Some((sort.field.clone(), sort.descending)), sort.descending)
             }
             Some(_) => return Err(Error::Sort),
             None => (None, false),

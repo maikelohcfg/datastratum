@@ -88,7 +88,9 @@ async fn keyset_pages_match_server_order_in_both_directions() {
             order.insert(&sort.field, if sort.descending { -1 } else { 1 });
         }
         if !order.contains_key("_id") {
-            order.insert("_id", 1);
+            // Ties on the sort field follow its direction.
+            let descending = sort.as_ref().is_some_and(|sort| sort.descending);
+            order.insert("_id", if descending { -1 } else { 1 });
         }
         let mut cursor = events
             .find(doc! {})
