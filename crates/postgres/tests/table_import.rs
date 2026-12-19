@@ -423,6 +423,78 @@ async fn a_source_that_stops_delivering_rows_can_be_cancelled() {
     .await
 }
 
+/// A Cancel seen between rows, after data was sent, reaches the server too:
+/// PostgreSQL stops storing the rows it already has, here through a slow
+/// CHECK constraint, instead of working through them before the queued
+/// ROLLBACK. (An import refuses tables with user triggers.)
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn cancel_between_rows_stops_the_rows_already_sent() {
+    with_schema(|schema| async move {
+        let mut tab = session().await;
+        let mut job = session().await;
+        let q = format!("{schema}.slow");
+        rows(
+            &mut tab,
+            &format!(
+                "CREATE FUNCTION {schema}.slow_ok(bigint) RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN PERFORM pg_catalog.pg_sleep(0.005); RETURN true; END $$"
+            ),
+        )
+        .await;
+        rows(
+            &mut tab,
+            &format!("CREATE TABLE {q} (id bigint PRIMARY KEY CHECK ({schema}.slow_ok(id)), pad text)"),
+        )
+        .await;
+        let table = Table::describe(&mut tab, &schema, "slow").await.unwrap();
+        let target = Target::inspect(&mut job, &table).await.unwrap();
+        let prepared = target
+            .prepare(&decode(ExportFormat::Csv, b"id,pad\n1,a").unwrap(), &[Some(1), Some(2)])
+            .unwrap();
+        // About 1 KiB a row, so a 256 KiB chunk is about 255 rows, which the
+        // check stores in about 1.3 s. Cancel comes between two rows after
+        // about four chunks were sent, which take about 5 s to store.
+        const STOP_AT: usize = 1_100;
+        let (send, receive) = tokio::sync::mpsc::channel(64);
+        let feeder = tokio::spawn(async move {
+            let pad = "p".repeat(1_000);
+            for id in 1..=20_000u32 {
+                let row = vec![Some(id.to_string()), Some(pad.clone())];
+                if send.send(SourceRow::Row(row)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let refused = Arc::new(Mutex::new(None::<(usize, Instant)>));
+        let at = refused.clone();
+        let outcome = import::append_rows(&mut job, &target, &prepared.plan, receive, |phase| {
+            let done = match phase {
+                Phase::Inserting { done } => done,
+                _ => 0,
+            };
+            let mut at = at.lock().unwrap();
+            if at.is_none() && done >= STOP_AT {
+                *at = Some((done, Instant::now()));
+            }
+            ready(at.is_none())
+        })
+        .await;
+        let ended = Instant::now();
+        feeder.abort();
+        let (done, cancelled_at) = refused.lock().unwrap().expect("the guard refused");
+        // Refused at the guard before row STOP_AT, not while a chunk was sent.
+        assert_eq!(done, STOP_AT);
+        assert!(matches!(outcome, Outcome::RolledBack(_)), "{outcome:?}");
+        // Without a server cancel PostgreSQL would first store the rows it
+        // already has, about 5 s, and the 3 s rollback would give up.
+        let after = ended - cancelled_at;
+        assert!(after < Duration::from_millis(1500), "{after:?}");
+        assert_eq!(job.transaction_status(), TransactionStatus::Idle);
+        assert!(rows(&mut tab, &format!("SELECT id FROM {q}")).await.is_empty());
+    })
+    .await
+}
+
 /// A Cancel while PostgreSQL runs the end of a COPY, here a foreign-key check
 /// that waits for a lock on the parent row, reaches the server: the COPY ends
 /// at once instead of at its lock timeout, and the append rolls back.
