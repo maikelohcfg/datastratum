@@ -489,6 +489,7 @@ struct Slot {
 }
 
 impl Slot {
+    #[allow(clippy::too_many_arguments)]
     async fn begin(
         &mut self,
         connection: &Connected,
