@@ -288,6 +288,16 @@ export async function verifyTableData(browser, origin, watch) {
     const backupClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
     assert.equal(await backupClose.locator("p").first().innerText(), "A backup or restore started in this window keeps running after the window closes.");
     await backupClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    // A running import keeps going after its window closes; quitting cancels it.
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-close", quit: false, windows: 1, exports: 0, backups: 0, imports: 1, edits: false }));
+    const importClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
+    assert.equal(await importClose.locator("p").first().innerText(), "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection.");
+    await importClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
+    await importClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-last", quit: false, last: true, windows: 1, exports: 0, backups: 0, imports: 2, edits: false }));
+    const importLast = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.equal(await importLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish.");
+    await importLast.getByRole("button", { name: "Keep running", exact: true }).click();
     await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
     const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running table exports\. Their files are not saved unless they are already being saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
@@ -300,7 +310,8 @@ export async function verifyTableData(browser, origin, watch) {
     await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
     await exportLast.getByRole("button", { name: "Keep running", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
-      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false }, { ticket: "export-quit", discard: false },
+      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false },
+      { ticket: "import-close", discard: false }, { ticket: "import-last", discard: false }, { ticket: "export-quit", discard: false },
       { ticket: "export-last", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();

@@ -192,6 +192,25 @@ pub struct Imports {
     reads: Arc<tokio::sync::Semaphore>,
     picker: Arc<tokio::sync::Semaphore>,
     stops: Stops,
+    /// Appends this process is running: the window that started each, and its scope.
+    running: Arc<Mutex<HashMap<Uuid, (String, String)>>>,
+}
+
+/// How long the exit waits for running imports to record their outcome: a cancel before
+/// COMMIT rolls back within `ROLLBACK_WAIT` twice, and a COMMIT that has been sent is
+/// given the rest. What has not ended by then is left to recovery at the next start: an
+/// import whose COMMIT was authorized is recorded as commit unknown, to be verified, and
+/// any other as stopped before its COMMIT.
+pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(10);
+
+/// Keeps an append in `Imports::running` until its worker has recorded its outcome.
+struct Running(Arc<Mutex<HashMap<Uuid, (String, String)>>>, Uuid);
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.0.lock() {
+            running.remove(&self.1);
+        }
+    }
 }
 /// Stop the import file reads and verifications of one workspace of a replaced
 /// page, as their Stop buttons would; see `workbench_windows::page_loaded`. The
@@ -219,7 +238,61 @@ impl Imports {
             reads: Arc::new(tokio::sync::Semaphore::new(3)),
             picker: Arc::new(tokio::sync::Semaphore::new(1)),
             stops: Default::default(),
+            running: Arc::default(),
         }
+    }
+    /// The id and starting window of each running append.
+    pub(crate) fn running_jobs(&self) -> Vec<(Uuid, String)> {
+        self.running
+            .lock()
+            .map(|running| {
+                running
+                    .iter()
+                    .map(|(id, (owner, _))| (*id, owner.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    /// Quitting: cancel every running append, as Cancel import does, and wait until their
+    /// workers have recorded an outcome. Before its COMMIT an append stops and rolls back
+    /// and is recorded as cancelled. An append whose COMMIT was authorized is not
+    /// cancelled: the wait lets its COMMIT settle. The caller bounds the wait.
+    pub(crate) fn stop_for_exit(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let running = Arc::clone(&self.running);
+        let ledger = self.store.as_ref().ok().cloned();
+        let jobs: Vec<(Uuid, String)> = running
+            .lock()
+            .map(|running| {
+                running
+                    .iter()
+                    .map(|(id, (_, scope))| (*id, scope.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        async move {
+            let Some(ledger) = ledger else { return };
+            for (job, scope) in &jobs {
+                let (job, scope) = (*job, scope.clone());
+                // A refused cancel leaves the append to finish, or to recovery.
+                let _ = ledger.call(move |s| s.cancel(&scope, job)).await;
+            }
+            while running
+                .lock()
+                .is_ok_and(|running| jobs.iter().any(|(job, _)| running.contains_key(job)))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    /// Tests elsewhere: an append is running for `owner` until the guard is dropped.
+    #[cfg(test)]
+    pub(crate) fn running_in(&self, owner: &str) -> impl Drop + use<> {
+        let id = Uuid::new_v4();
+        self.running
+            .lock()
+            .unwrap()
+            .insert(id, (owner.to_owned(), String::new()));
+        Running(Arc::clone(&self.running), id)
     }
     /// Register a read of `kind` for `owner` that [`Self::stop_reads`] can stop.
     fn reading(&self, owner: Owner, kind: Reading) -> Result<Arc<Stop>> {
@@ -565,12 +638,13 @@ pub async fn import_start(
     let (review, id) = (id(&review_id)?, id(&job_id)?);
     let source = capture(&workbench, owner).await?;
     let service = imports.inner().clone();
+    let window = workbench.workspace().owner().to_owned();
     // The dispatch owner outlives the renderer's acknowledgment of this command.
     let job = tauri::async_runtime::spawn(start(
         service,
         workbench.jobs.clone(),
         source,
-        owner,
+        (owner, window),
         review,
         id,
     ))
@@ -584,7 +658,7 @@ async fn start(
     service: Imports,
     jobs: crate::background_jobs::Jobs,
     source: TableExportSource,
-    owner: Owner,
+    (owner, window): (Owner, String),
     review: Uuid,
     id: Uuid,
 ) -> Result<Job> {
@@ -634,8 +708,13 @@ async fn start(
     match admission {
         (store::Admission::Existing(job), _) => Ok(service.decorate(job)),
         (store::Admission::New(lease, job), Some((source, file, record, permit))) => {
+            if let Ok(mut running) = service.running.lock() {
+                running.insert(id, (window, record.scope.clone()));
+            }
+            let running = Running(Arc::clone(&service.running), id);
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
+                let _running = running;
                 worker::run(service, id, source, file, record, lease).await;
             });
             Ok(job)

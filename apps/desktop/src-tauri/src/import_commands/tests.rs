@@ -220,3 +220,5 @@ async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
     let whole = source::scan(&file, ExportFormat::Csv, dir.path(), &|| false).unwrap();
     assert_eq!(whole.rows, 1_000);
 }
+#[cfg(feature = "fixtures")]
+mod exit_fixture;

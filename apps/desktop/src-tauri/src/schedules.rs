@@ -15,7 +15,7 @@ use datastratum_core::{ScheduleReview, ScheduleRun, ScheduleStep, ScheduleView};
 use datastratum_postgres::backup as pg;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -115,6 +115,52 @@ impl Schedules {
         };
         s.closing = true;
         !s.exiting && !s.workers.is_empty()
+    }
+
+    /// The scheduled runs in progress, unless **Exit now** already let the exit end them.
+    pub(crate) fn unconfirmed_runs(&self) -> BTreeSet<String> {
+        self.state
+            .lock()
+            .map(|s| {
+                if s.exiting {
+                    BTreeSet::new()
+                } else {
+                    s.workers.keys().cloned().collect()
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    /// **Stop and quit** in the exit question asked with no window open, for the runs it
+    /// named: as **Exit now** does, record them as uncertain and stop their workers. Only
+    /// when no other run is in progress may the exit end them without asking again. A run
+    /// that could not be recorded here is recorded as uncertain at the next start.
+    pub(crate) fn exit_now(&self, named: &BTreeSet<String>) {
+        let runs: Vec<String> = self.state.lock().map_or_else(
+            |_| Vec::new(),
+            |s| {
+                s.workers
+                    .keys()
+                    .filter(|run| named.contains(*run))
+                    .cloned()
+                    .collect()
+            },
+        );
+        if let Err(error) = self.access(|s| s.db()?.interrupt(&runs)) {
+            eprintln!(
+                "DataStratum could not record the scheduled runs stopped by quitting: {error}"
+            );
+        }
+        if let Ok(mut s) = self.state.lock() {
+            for run in &runs {
+                if let Some(stop) = s.workers.get(run) {
+                    stop.store(true, Ordering::Release);
+                }
+            }
+            if s.workers.keys().all(|run| named.contains(run)) {
+                (s.closing, s.exiting) = (true, true);
+            }
+        }
     }
 
     pub(crate) fn exit_confirmed(&self) -> bool {

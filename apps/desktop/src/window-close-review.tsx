@@ -5,12 +5,12 @@ import { invoke } from "./native";
 import { CloseReview } from "./workbench";
 import { useUnfinishedWork } from "./window-work";
 
-// `exports`, `backups`: running table exports, and backups and restores, in scope.
-// `edits`: other unfinished work in scope.
-type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; edits?: boolean; last?: boolean };
+// `exports`, `backups`, `imports`: running table exports, backups and restores, and
+// PostgreSQL imports, in scope. `edits`: other unfinished work in scope.
+type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; imports?: number; edits?: boolean; last?: boolean };
 
 // The native fallback question says the same.
-function backgroundNote(quit: boolean, exports: number, backups: number) {
+function backgroundNote(quit: boolean, exports: number, backups: number, imports: number) {
   const notes = [];
   if (exports) notes.push(quit
     ? (exports === 1 ? "Quitting stops the running table export. Its file is not saved unless it is already being saved." : "Quitting stops the running table exports. Their files are not saved unless they are already being saved.")
@@ -20,6 +20,11 @@ function backgroundNote(quit: boolean, exports: number, backups: number) {
     ? "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish."
     : (backups === 1 ? "A backup or restore started in this window keeps running after the window closes."
       : "The backups and restores started in this window keep running after the window closes."));
+  if (imports) notes.push(quit
+    ? (imports === 1 ? "Quitting cancels the running import, and PostgreSQL rolls it back. An import already at its commit step is given up to 10 seconds to finish."
+      : "Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish.")
+    : (imports === 1 ? "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection."
+      : "The imports started in this window keep running after the window closes. Each one's Cancel import is in a Data tab on its table, from the same saved connection."));
   return notes.join(" ");
 }
 
@@ -101,7 +106,7 @@ export function WindowCloseReview() {
       ? `You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`
       : "";
     return <CloseReview title={quit ? "Quit DataStratum?" : "Close this window?"}
-      body={[review.last ? "Closing the last window quits DataStratum." : "", work, backgroundNote(quit, review.exports ?? 0, review.backups ?? 0)].filter(Boolean).join(" ")}
+      body={[review.last ? "Closing the last window quits DataStratum." : "", work, backgroundNote(quit, review.exports ?? 0, review.backups ?? 0, review.imports ?? 0)].filter(Boolean).join(" ")}
       action={edits ? (quit ? "Discard and quit" : "Discard and close") : (quit ? "Stop and quit" : "Close window")}
       keep={edits ? undefined : (quit ? "Keep running" : "Keep window open")}
       note={unconfirmed === review ? "DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog." : undefined}
