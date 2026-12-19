@@ -72,14 +72,19 @@ fn tags(table: &Table, page: &TablePage) -> Vec<String> {
         .collect()
 }
 
+/// Every read passes a live stop receiver, as the desktop does, so each page — including
+/// Previous reaching the start, which reads the first page with a second statement, and
+/// the ctid window loop — runs on the cancellable path. A stop is observed, never
+/// consumed: each statement takes a fresh cancel handle from its own operation.
 async fn read(
     s: &mut Session,
     table: &Table,
     query: &TableQuery,
     request: PageRequest<'_>,
 ) -> TablePage {
+    let (_stop, receiver) = tokio::sync::watch::channel(false);
     table
-        .browse(s, query, request, query.limit, None)
+        .browse(s, query, request, query.limit, Some(receiver))
         .await
         .unwrap()
 }
