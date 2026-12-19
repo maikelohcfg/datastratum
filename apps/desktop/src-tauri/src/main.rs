@@ -71,6 +71,8 @@ mod mysql_profile_tests;
 #[cfg(test)]
 mod mysql_sql_ipc_tests;
 #[cfg(test)]
+mod mysql_table_exit_tests;
+#[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
 mod plugins;
