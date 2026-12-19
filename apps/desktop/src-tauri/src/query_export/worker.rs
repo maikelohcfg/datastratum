@@ -101,11 +101,20 @@ fn span(time: Duration) -> String {
     }
 }
 
+/// What one check of a running export found.
+enum Check {
+    /// Cancellation was requested.
+    Stopped,
+    /// The destination volume is below its reserve.
+    LowSpace(String),
+    Going(Option<(u64, u64)>, Option<String>),
+}
+
 async fn monitor(
     run: Arc<Run>,
     cancelled: watch::Sender<bool>,
     finished: tokio::sync::oneshot::Receiver<()>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     monitor_within(run, cancelled, IDLE_NOTICE, finished).await
 }
 
@@ -113,12 +122,15 @@ async fn monitor(
 /// writer has finished, the monitor clears its idle notice before it returns,
 /// so a stale "No rows written" does not show while the file is sealed. It
 /// stops between checks, never during one, so no write of its own follows.
+///
+/// Once the destination volume falls below its free-space reserve, the monitor
+/// stops the export as Cancel does and returns the reason.
 async fn monitor_within(
     run: Arc<Run>,
     cancelled: watch::Sender<bool>,
     notice_after: Duration,
     mut finished: tokio::sync::oneshot::Receiver<()>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut previous = None;
     let mut changed = std::time::Instant::now();
     let mut shown: Option<String> = None;
@@ -128,9 +140,14 @@ async fn monitor_within(
         let before = shown.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             if owner.stop_requested()? {
-                return Ok::<_, String>(None);
+                return Ok::<_, String>(Check::Stopped);
             }
             let current = owner.last_written();
+            if let Some((_, bytes)) = current
+                && let Err(low) = owner.check_space(bytes)
+            {
+                return Ok(Check::LowSpace(low));
+            }
             let notice = if current == previous {
                 idle_notice(since.elapsed(), notice_after)
             } else {
@@ -150,25 +167,29 @@ async fn monitor_within(
             })();
             if let Err(error) = step {
                 if owner.stop_requested()? {
-                    return Ok(None);
+                    return Ok(Check::Stopped);
                 }
                 return Err(error);
             }
-            Ok(Some((current, stored)))
+            Ok(Check::Going(current, stored))
         })
         .await
         .map_err(|_| "The export progress check stopped.")??;
         match outcome {
-            Some((current, stored)) => {
+            Check::Going(current, stored) => {
                 if current != previous {
                     changed = std::time::Instant::now();
                 }
                 previous = current;
                 shown = stored;
             }
-            None => {
+            Check::Stopped => {
                 cancelled.send_replace(true);
-                return Ok(());
+                return Ok(None);
+            }
+            Check::LowSpace(reason) => {
+                cancelled.send_replace(true);
+                return Ok(Some(reason));
             }
         }
         tokio::select! {
@@ -180,7 +201,7 @@ async fn monitor_within(
                         .await
                         .map_err(|_| "The export progress check stopped.")??;
                 }
-                return Ok(());
+                return Ok(None);
             }
             () = tokio::time::sleep(Duration::from_millis(125)) => {}
         }
@@ -274,20 +295,33 @@ pub(super) async fn write(
     // The rows are written. Let the monitor end between checks and clear its
     // idle notice; aborting it could leave a write of its own still running.
     let _ = finish.send(());
-    let monitor_error = check
+    let (low_space, monitor_error) = match check
         .await
         .map_err(|_| "The export progress check stopped.".to_owned())
         .and_then(|checked| checked)
-        .err();
+    {
+        Ok(low_space) => (low_space, None),
+        Err(error) => (None, Some(error)),
+    };
+    // Engine adapters report this sentinel only after the database has settled.
+    let settled = match &outcome {
+        Ok(_) => true,
+        Err(error) => error == OUTPUT_CLOSED && written.is_err(),
+    };
+    if dispatch && settled {
+        // Every later failure, including cancellation and a full volume, is
+        // recorded with this, so nobody runs a completed write again.
+        run.statement_acknowledged();
+    }
+    // The monitor stopped the statement for lack of space: say so, rather than
+    // the cancellation the engine reports.
+    if let Some(reason) = low_space {
+        return Err(reason);
+    }
     let expected = match outcome {
-        // Engine adapters report this sentinel only after the database has settled.
         Err(error) if error == OUTPUT_CLOSED && written.is_err() => None,
         outcome => outcome?,
     };
-    if dispatch {
-        // Every later failure, including cancellation, is recorded with this.
-        run.statement_acknowledged();
-    }
     let written = written?;
     if let Some(error) = monitor_error {
         return Err(error);

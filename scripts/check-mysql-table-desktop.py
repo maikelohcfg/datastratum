@@ -200,7 +200,21 @@ def closing(fixture, binary, search):
         deadline = time.monotonic() + seconds
         while not predicate():
             if time.monotonic() > deadline:
-                raise RuntimeError("Did not reach " + name)
+                threads = ",".join(str(int(t)) for t in [*waiting, *gated()]) or "0"
+                raise RuntimeError(
+                    f"Did not reach {name}: gated {gated()}, writer sessions "
+                    f"{fixture.sessions(WRITER)}, waiting {waiting}\n"
+                    + "\n".join(fixture._admin(
+                        "SELECT CONCAT_WS(' | ', ID, COMMAND, TIME, STATE, LEFT(INFO, 160)) "
+                        f"FROM information_schema.PROCESSLIST WHERE {writer}"
+                    ))
+                    + "\n"
+                    + "\n".join(fixture._admin(
+                        "SELECT CONCAT_WS(' | ', event_time, thread_id, command_type, "
+                        f"LEFT(argument, 160)) FROM mysql.general_log WHERE thread_id IN ({threads}) "
+                        "ORDER BY event_time"
+                    ))
+                )
             time.sleep(0.05)
 
     def logged(condition):
@@ -217,6 +231,27 @@ def closing(fixture, binary, search):
             "command_type='Execute' AND argument LIKE 'UPDATE /* datastratum_table_apply */ %'"
         )
 
+    phases = (
+        "gate",
+        "tab_waiting",
+        "tab_stopped",
+        "early_waiting",
+        "early_stopped",
+        "pend_read",
+        "pend_hold",
+        "pend_save",
+        "pend_cancelled",
+        "pend_release",
+        "pend_closed",
+        "disc_waiting",
+        "disc_stopped",
+        "ws_waiting",
+        "ws_stopped",
+    )
+    # A checkpoint an earlier proof left must not pass this one.
+    for phase in phases:
+        (root / phase).unlink(missing_ok=True)
+        (root / (phase + ".ok")).unlink(missing_ok=True)
     named = rows = None
     waiting = []
     before = {}
@@ -230,33 +265,17 @@ def closing(fixture, binary, search):
         },
     ) as child:
         try:
-            for phase in (
-                "hold",
-                "close_waiting",
-                "close_stopped",
-                "early_waiting",
-                "early_stopped",
-                "pend_read",
-                "pend_hold",
-                "pend_save",
-                "pend_cancelled",
-                "pend_release",
-                "pend_closed",
-                "disc_waiting",
-                "disc_stopped",
-                "ws_waiting",
-                "ws_stopped",
-            ):
+            for phase in phases:
                 wait_for(child, (root / phase).is_file, phase)
-                if phase == "hold":
+                if phase == "gate":
                     named = Holder(fixture, f"SELECT GET_LOCK('{GATE}', 0)")
                 elif phase.endswith(("_waiting", "_read")):
                     until(lambda: len(gated()) == 1, phase)
                     waiting = gated()
-                elif phase in ("close_stopped", "early_stopped", "pend_cancelled"):
+                elif phase in ("tab_stopped", "early_stopped", "pend_cancelled"):
                     # The statement left the server.
                     until(lambda: not gated(), phase, 10)
-                    if phase == "close_stopped":
+                    if phase == "tab_stopped":
                         until(lambda: waiting[0] not in fixture.sessions(WRITER), phase, 10)
                 elif phase == "pend_hold":
                     rows = Holder(fixture, f"BEGIN; SELECT id FROM {TABLE} FOR UPDATE")

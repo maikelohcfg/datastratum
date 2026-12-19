@@ -926,7 +926,8 @@ fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
     let (id, page) = (&new[0].0, new[0].1.as_ref().unwrap());
 
     // A save in flight when the page is replaced ends, then its tab closes. A tab opened
-    // after the reload is kept.
+    // after the reload is kept, and it opens even when it reaches the source before the
+    // release does, with all eight of the old page's tabs still listed.
     let staged = run(
         id,
         json!({"kind":"stage","version":page["version"],"changes":[
@@ -943,12 +944,16 @@ fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
             )
         });
         std::thread::sleep(Duration::from_secs(1));
+        let workspace = desktop.app.state::<crate::workspaces::Workspaces>().sole();
+        let hold = workspace.workbench.hold_duckdb_release();
         let took = reload();
         // Sent by the new page while the save still holds the source.
         let kept = threads.spawn(|| open_tab(&saves));
         let saved = saving.join().unwrap();
         HOLD_RELOAD_SAVES.store(false, Ordering::Release);
-        (saved, took, kept.join().unwrap())
+        let kept = kept.join().unwrap();
+        drop(hold);
+        (saved, took, kept)
     });
     assert!(took < Duration::from_millis(100), "{took:?}");
     let saved = saved.unwrap();
