@@ -31,10 +31,13 @@ def exercise(binary, fixture, forwarding):
         f"USE {DATABASE};\nCREATE TABLE fixture_numbers (seq INT PRIMARY KEY);\n"
         "INSERT INTO fixture_numbers(seq) VALUES "
         + ",".join(f"({n})" for n in range(1, 1061))
+        + f";\nINSERT INTO {DATABASE}.editor_ledger VALUES (2,0)"
     )
+    (host,) = fixture._admin(f"SELECT host FROM mysql.user WHERE user='{WRITER}'")
+    account = f"'{WRITER}'@'{host}'"
     common = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('/*ds_editor_',argument)>0"
     env = {**os.environ, "DS_MYSQL_SQL_IPC": str(root)}
-    with subprocess.Popen([binary, TEST, "--ignored", "--exact"], env=env) as child:
+    with subprocess.Popen([binary, TEST, "--ignored", "--exact", "--nocapture"], env=env) as child:
         try:
             for checkpoint in (
                 "unsent",
@@ -43,6 +46,8 @@ def exercise(binary, fixture, forwarding):
                 "commit",
                 "reload",
                 "reloaded",
+                "close-locked",
+                "close-unlocked",
                 "revise",
                 "revision-saved",
                 "closed",
@@ -86,6 +91,51 @@ def exercise(binary, fixture, forwarding):
                     assert fixture._admin(
                         f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=1"
                     ) == ["7"], "the replaced page's transaction was not rolled back"
+                elif checkpoint == "close-locked":
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                                "AND INFO LIKE '%SLEEP(12)%'"
+                            )
+                            == ["1"]
+                        ),
+                        "the bounded close's statement",
+                    )
+                    fixture._admin(f"ALTER USER {account} ACCOUNT LOCK")
+                elif checkpoint == "close-unlocked":
+                    fixture._admin(f"ALTER USER {account} ACCOUNT UNLOCK")
+                    still = fixture._admin(
+                        f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                        "AND INFO LIKE '%SLEEP(12)%'"
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT amount FROM {DATABASE}.editor_ledger WHERE id=2"
+                            )
+                            == ["1"]
+                        ),
+                        "the bounded close's write",
+                    )
+                    wait_for(
+                        child,
+                        lambda: (
+                            fixture._admin(
+                                f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='{WRITER}' "
+                                "AND INFO LIKE '%SLEEP(12)%'"
+                            )
+                            == ["0"]
+                        ),
+                        "the bounded close's statement to end",
+                    )
+                    print(
+                        f"bounded close: statement still running after the close: {still[0]}; "
+                        "its write landed when it ended",
+                        flush=True,
+                    )
                 elif checkpoint == "revision-saved":
                     wait_for(
                         child, forwarding.reply_held.is_set, "stale encrypted result"

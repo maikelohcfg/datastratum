@@ -512,6 +512,28 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     assert!(second.call("mysql_editor_status", json!({})).is_err());
     checkpoint(&dir, "reloaded");
+    // Closing a tab whose KILL QUERY cannot be sent: the script locks the editor's
+    // account, so the control connection is refused while the statement runs on.
+    // The close returns within its bound and says the outcome is unknown; the write
+    // lands when the statement ends, and the run then closes the session.
+    let bounded = start_fresh();
+    bounded
+        .call(
+            "mysql_editor_run",
+            json!({"sql":"UPDATE editor_ledger SET amount=amount+1 WHERE id=2 AND SLEEP(12)=0",
+            "scope":"all","start":0,"end":0,"previousRunId":bounded.last}),
+        )
+        .unwrap();
+    checkpoint(&dir, "close-locked");
+    let closing = Instant::now();
+    let closed = bounded.call("mysql_editor_close", json!({}));
+    let took = closing.elapsed();
+    println!("close with its KILL refused: {family} answered after {took:?}: {closed:?}");
+    assert!(took < Duration::from_secs(5), "the close waited {took:?}");
+    let refused = closed.unwrap_err().to_string();
+    assert!(refused.contains("outcome is unknown"), "{refused}");
+    assert!(bounded.call("mysql_editor_status", json!({})).is_err());
+    checkpoint(&dir, "close-unlocked");
     let mut second = start_fresh();
     second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "revise");
@@ -536,7 +558,7 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(counts, (6, 0));
+    assert_eq!(counts, (7, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     checkpoint(&dir, "closed");
