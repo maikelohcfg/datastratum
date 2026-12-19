@@ -18,6 +18,8 @@ use uuid::Uuid;
 
 #[cfg(all(test, feature = "fixtures"))]
 mod cancellation_fixture;
+#[cfg(all(test, feature = "fixtures"))]
+mod exit_fixture;
 
 struct Grant {
     catalog: Uuid,
@@ -34,6 +36,18 @@ pub struct Exports {
     // Job history on disk records column names and operators. Filter literals
     // are only shown during the desktop session that started the job.
     scopes: Mutex<VecDeque<(String, String)>>,
+    /// Table exports this process is running, with the window that started each.
+    /// Closing and quitting ask about them; quitting cancels them.
+    running: Arc<Mutex<HashMap<Uuid, String>>>,
+}
+/// Keeps a table export in `Exports::running` until its worker has recorded its outcome.
+struct Running(Arc<Mutex<HashMap<Uuid, String>>>, Uuid);
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.0.lock() {
+            running.remove(&self.1);
+        }
+    }
 }
 impl Exports {
     pub fn open(directory: &Path) -> Self {
@@ -42,6 +56,40 @@ impl Exports {
             grants: Mutex::default(),
             query_grants: Mutex::default(),
             scopes: Mutex::default(),
+            running: Arc::default(),
+        }
+    }
+    /// The window of each running table export, one entry per export.
+    pub(crate) fn running_owners(&self) -> Vec<String> {
+        self.running
+            .lock()
+            .map(|running| running.values().cloned().collect())
+            .unwrap_or_default()
+    }
+    /// Quitting: ask every running table export to stop, as Cancel export does, and
+    /// wait until their workers have recorded an outcome. Nothing blocks before the
+    /// future is polled: the journal writes run on blocking threads. The caller bounds
+    /// the wait; what has not ended by then is left to recovery at the next start.
+    pub(crate) fn stop_for_exit(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let running = Arc::clone(&self.running);
+        let store = self.store.as_ref().ok().cloned();
+        let jobs: Vec<Uuid> = running
+            .lock()
+            .map(|running| running.keys().copied().collect())
+            .unwrap_or_default();
+        async move {
+            let Some(store) = store else { return };
+            for &job in &jobs {
+                let store = store.clone();
+                // A refused cancel leaves the export to the recovery at the next start.
+                let _ = tokio::task::spawn_blocking(move || store.cancel(job)).await;
+            }
+            while running
+                .lock()
+                .is_ok_and(|running| jobs.iter().any(|job| running.contains_key(job)))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
     pub(crate) fn store(&self) -> Result<&Store, String> {
@@ -312,8 +360,14 @@ pub async fn export_start(
                 scopes.push_back((record.id.clone(), scope(&source.table, &query, true)));
             }
             let run = Arc::new(run);
+            let owner = workbench.workspace().owner().to_owned();
+            if let Ok(mut running) = exports.running.lock() {
+                running.insert(job, owner);
+            }
+            let running = Running(Arc::clone(&exports.running), job);
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
+                let _running = running;
                 if let Err(reason) =
                     crate::export_worker::write(&run, source, format, columns, query).await
                 {

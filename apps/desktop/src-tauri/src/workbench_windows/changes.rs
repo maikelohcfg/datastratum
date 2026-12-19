@@ -27,6 +27,11 @@ struct Review {
     ticket: Uuid,
     quit: bool,
     windows: usize,
+    /// Running table exports in the question's scope: the window's own when it
+    /// closes, every one when DataStratum quits.
+    exports: usize,
+    /// Whether a page reported unfinished work in the scope, besides the exports.
+    edits: bool,
     #[serde(skip)]
     owner: String,
     #[serde(skip)]
@@ -49,6 +54,13 @@ enum Request {
     Native(Review),
     /// A native question is already open.
     Wait,
+}
+
+/// Running table exports, by the window to ask about them.
+#[derive(Debug, Default)]
+struct Exporting {
+    owners: BTreeSet<String>,
+    count: usize,
 }
 
 #[derive(Default)]
@@ -84,15 +96,32 @@ impl Unfinished {
             .position(|r| r.owner == owner && r.ticket == ticket && !r.approved)
     }
 
+    #[cfg(test)]
     fn request(&mut self, window: Option<&str>, now: Instant) -> Request {
+        self.ask(window, now, &Exporting::default())
+    }
+
+    fn ask(&mut self, window: Option<&str>, now: Instant, exporting: &Exporting) -> Request {
+        let edits = match window {
+            Some(label) => self.owners.contains(label),
+            None => !self.owners.is_empty(),
+        };
+        let owners: BTreeSet<&str> = self
+            .owners
+            .iter()
+            .chain(&exporting.owners)
+            .map(String::as_str)
+            .collect();
         let owner = match window {
-            Some(label) if self.owners.contains(label) => label,
+            Some(label) if owners.contains(label) => label.to_owned(),
             Some(_) => return Request::Pass,
-            None => match self.owners.first() {
-                Some(owner) => owner.as_str(),
+            None => match self.owners.first().or(exporting.owners.first()) {
+                Some(owner) => owner.clone(),
                 None => return Request::Pass,
             },
         };
+        let owner = owner.as_str();
+        let windows = if window.is_some() { 1 } else { owners.len() };
         // Repeated OS requests must not stack dialogs or turn a one-window
         // decision into an application exit. A scheduled job can delay closing.
         let quit = window.is_none();
@@ -111,6 +140,7 @@ impl Unfinished {
                 if review.native {
                     return Request::Wait;
                 }
+                (review.windows, review.exports, review.edits) = (windows, exporting.count, edits);
                 if review.acknowledged {
                     // A page can stop listening after it confirmed, so every
                     // re-sent question needs a fresh confirmation.
@@ -126,11 +156,9 @@ impl Unfinished {
         let review = Review {
             ticket: Uuid::new_v4(),
             quit: window.is_none(),
-            windows: if window.is_some() {
-                1
-            } else {
-                self.owners.len()
-            },
+            windows,
+            exports: exporting.count,
+            edits,
             owner: owner.to_owned(),
             approved: false,
             asked: now,
@@ -192,13 +220,51 @@ pub(crate) fn workbench_window_changes<R: Runtime>(
     Ok(())
 }
 
+/// The running table exports a close of `label`, or a quit, asks about. A window
+/// asks about the exports it started. Quitting asks about all of them, in their
+/// windows, or in another open workbench window when theirs has closed.
+fn exporting<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Exporting {
+    let Some(exports) = app.try_state::<crate::export_commands::Exports>() else {
+        return Exporting::default();
+    };
+    let running = exports.running_owners();
+    let (count, mut owners) = match label {
+        Some(label) => {
+            let count = running.iter().filter(|owner| *owner == label).count();
+            (count, BTreeSet::from([label.to_owned()]))
+        }
+        None => (running.len(), running.into_iter().collect()),
+    };
+    owners.retain(|owner| super::registered(app, owner));
+    if label.is_none() && count > 0 && owners.is_empty() {
+        let windows = app.webview_windows();
+        let mut open = windows
+            .values()
+            .filter(|window| super::registered(app, window.label()));
+        if let Some(window) = open
+            .clone()
+            .find(|window| window.is_focused().unwrap_or(false))
+            .or_else(|| open.next())
+        {
+            owners.insert(window.label().to_owned());
+        }
+    }
+    if count == 0 || owners.is_empty() {
+        // With no workbench window open, nothing can ask: quitting stops them.
+        return Exporting::default();
+    }
+    Exporting { owners, count }
+}
+
 pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool {
+    let exporting = exporting(app, label);
     let windows = app.state::<WorkbenchWindows>();
-    let request = windows
-        .changes
-        .lock()
-        .expect("window changes")
-        .request(label, Instant::now());
+    let request =
+        windows
+            .changes
+            .lock()
+            .expect("window changes")
+            .ask(label, Instant::now(), &exporting);
     let (review, native) = match request {
         Request::Pass => return false,
         Request::Wait => return true,
@@ -238,6 +304,17 @@ pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool 
     true
 }
 
+/// What closing or quitting does to running table exports, as the page also says it.
+fn exports_note(quit: bool, exports: usize) -> String {
+    match (quit, exports) {
+        (_, 0) => String::new(),
+        (false, 1) => "A table export started in this window keeps running and saves its file after the window closes.".into(),
+        (false, n) => format!("{n} table exports started in this window keep running and save their files after the window closes."),
+        (true, 1) => "Quitting stops the running table export. Its file is not saved.".into(),
+        (true, n) => format!("Quitting stops {n} running table exports. Their files are not saved."),
+    }
+}
+
 fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
     let scope = match (review.quit, review.windows) {
         (false, _) => "this window".to_owned(),
@@ -251,14 +328,22 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             "Close this window?"
         },
         body: format!(
-            "The window is not responding to the close question. You have unfinished work in {scope}. \
-             Unsaved queries, edits and plans will be lost. If you were saving data, check the database \
-             before trying again."
+            "The window is not responding to the close question. {}{}",
+            if review.edits {
+                format!(
+                    "You have unfinished work in {scope}. Unsaved queries, edits and plans will be lost. \
+                     If you were saving data, check the database before trying again. "
+                )
+            } else {
+                String::new()
+            },
+            exports_note(review.quit, review.exports),
         ),
-        discard: if review.quit {
-            "Discard and quit"
-        } else {
-            "Discard and close"
+        discard: match (review.quit, review.edits) {
+            (true, true) => "Discard and quit",
+            (false, true) => "Discard and close",
+            (true, false) => "Stop and quit",
+            (false, false) => "Close window",
         },
     };
     let (owner, ticket) = (review.owner, review.ticket);
@@ -345,6 +430,37 @@ mod tests {
             Request::Pass => None,
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn running_table_exports_are_asked_about_in_their_scope() {
+        let mut state = Unfinished::default();
+        let one = Exporting {
+            owners: BTreeSet::from(["one".to_owned()]),
+            count: 2,
+        };
+        let Request::Page(close) = state.ask(Some("one"), Instant::now(), &one) else {
+            panic!("closing the exporting window asks");
+        };
+        assert_eq!((close.quit, close.exports, close.edits), (false, 2, false));
+        assert!(matches!(
+            state.ask(Some("two"), Instant::now(), &Exporting::default()),
+            Request::Pass
+        ));
+        state.report("two", true);
+        let Request::Page(quit) = state.ask(None, Instant::now(), &one) else {
+            panic!("quitting asks");
+        };
+        assert_eq!((quit.windows, quit.exports, quit.edits), (2, 2, true));
+        // The same question again carries the current counts.
+        let fewer = Exporting {
+            owners: BTreeSet::from(["one".to_owned()]),
+            count: 1,
+        };
+        let Request::Page(again) = state.ask(None, Instant::now(), &fewer) else {
+            panic!("the quit question is asked again");
+        };
+        assert_eq!((again.ticket, again.exports), (quit.ticket, 1));
     }
 
     #[test]

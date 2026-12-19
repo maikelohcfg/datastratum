@@ -5,7 +5,18 @@ import { invoke } from "./native";
 import { CloseReview } from "./workbench";
 import { useUnfinishedWork } from "./window-work";
 
-type Review = { ticket: string; quit: boolean; windows: number };
+// `exports`: running table exports in scope. `edits`: other unfinished work in scope.
+type Review = { ticket: string; quit: boolean; windows: number; exports?: number; edits?: boolean };
+
+function exportsNote(quit: boolean, exports: number) {
+  if (!exports) return "";
+  if (!quit) return exports === 1
+    ? "A table export started in this window keeps running and saves its file after the window closes."
+    : `${exports} table exports started in this window keep running and save their files after the window closes.`;
+  return exports === 1
+    ? "Quitting stops the running table export. Its file is not saved."
+    : `Quitting stops ${exports} running table exports. Their files are not saved.`;
+}
 
 export function WindowCloseReview() {
   const pending = useUnfinishedWork();
@@ -77,9 +88,15 @@ export function WindowCloseReview() {
     const scope = review.quit
       ? (review.windows === 1 ? "one window" : review.windows + " windows")
       : "this window";
+    // Without the counts, the question covers unfinished work only.
+    const edits = review.edits ?? true;
+    const work = edits
+      ? `You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`
+      : "";
     return <CloseReview title={review.quit ? "Quit DataStratum?" : "Close this window?"}
-      body={`You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`}
-      action={review.quit ? "Discard and quit" : "Discard and close"}
+      body={[work, exportsNote(review.quit, review.exports ?? 0)].filter(Boolean).join(" ")}
+      action={edits ? (review.quit ? "Discard and quit" : "Discard and close") : (review.quit ? "Stop and quit" : "Close window")}
+      keep={edits ? undefined : (review.quit ? "Keep running" : "Keep window open")}
       note={unconfirmed === review ? "DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog." : undefined}
       dismiss={() => void decide(false)} apply={() => void decide(true)}/>;
   }

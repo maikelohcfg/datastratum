@@ -278,6 +278,19 @@ export async function verifyTableData(browser, origin, watch) {
     await page.evaluate(() => window.closeReview.trigger({ ticket: "open-cell", quit: false, windows: 1 }));
     await page.getByRole("dialog", { name: "Close this window?", exact: true }).getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false }]);
+    // A running table export: closing the window lets it finish; quitting stops it.
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-close", quit: false, windows: 1, exports: 1, edits: false }));
+    const exportClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
+    assert.equal(await exportClose.locator("p").first().innerText(), "A table export started in this window keeps running and saves its file after the window closes.");
+    await exportClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
+    await exportClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, edits: true }));
+    const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops 2 running table exports\. Their files are not saved\.$/);
+    await exportQuit.getByRole("button", { name: "Discard and quit", exact: true }).waitFor();
+    await exportQuit.getByRole("button", { name: "Keep editing", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
+      { ticket: "export-close", discard: false }, { ticket: "export-quit", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");
