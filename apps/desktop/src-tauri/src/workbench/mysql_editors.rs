@@ -78,6 +78,10 @@ impl Tab {
 }
 
 impl MysqlEditors {
+    pub(super) fn forget(&mut self, released: &[Uuid]) {
+        self.open.retain(|id, _| !released.contains(id));
+    }
+
     pub(super) async fn close_all(self) -> Result<(), String> {
         let mut closing = tokio::task::JoinSet::new();
         for tab in self.open.into_values() {
@@ -214,6 +218,9 @@ impl Workbench {
         });
         match self.mysql_source(&mut state, &source).await {
             Ok(session) => {
+                let page = Arc::downgrade(&tab);
+                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
+                self.page_editors.register(editor_id, page);
                 session.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }

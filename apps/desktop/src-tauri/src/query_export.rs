@@ -164,6 +164,68 @@ pub(crate) struct Grant {
     created: Instant,
 }
 
+/// Close the SQL editors one workspace of a replaced page opened; see
+/// `workbench_windows::page_loaded`. Every stop is signalled before this
+/// returns; an editor running a query export is closed once that export ends.
+pub(crate) fn release_page_editors<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    workspace: &crate::workspaces::Workspace,
+) -> crate::workbench_windows::Release {
+    crate::workbench_windows::release(workspace.workbench.release_editors(&exporting_editors(app)))
+}
+
+/// The app's editors with a query export in flight; none before exports start.
+pub(crate) fn exporting_editors<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> ExportingEditors {
+    use tauri::Manager;
+    app.try_state::<crate::export_commands::Exports>()
+        .map(|exports| exports.editors.clone())
+        .unwrap_or_default()
+}
+
+/// The editors with a query export in flight, by editor id. A replaced page
+/// leaves such an editor to its export, which the export list can still cancel.
+#[derive(Clone)]
+pub(crate) struct ExportingEditors(Arc<tokio::sync::watch::Sender<Vec<Uuid>>>);
+
+impl Default for ExportingEditors {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::watch::Sender::new(Vec::new())))
+    }
+}
+
+impl ExportingEditors {
+    pub(crate) fn hold(&self, editor: Uuid) -> ExportHold {
+        self.0.send_modify(|editors| editors.push(editor));
+        ExportHold(self.clone(), editor)
+    }
+
+    pub(crate) fn contains(&self, editor: Uuid) -> bool {
+        self.0.borrow().contains(&editor)
+    }
+
+    /// Wait until no export holds the editor.
+    pub(crate) async fn ended(&self, editor: Uuid) {
+        let _ = self
+            .0
+            .subscribe()
+            .wait_for(|editors| !editors.contains(&editor))
+            .await;
+    }
+}
+
+pub(crate) struct ExportHold(ExportingEditors, Uuid);
+
+impl Drop for ExportHold {
+    fn drop(&mut self) {
+        let editor = self.1;
+        self.0.0.send_modify(|editors| {
+            if let Some(at) = editors.iter().position(|e| *e == editor) {
+                editors.swap_remove(at);
+            }
+        });
+    }
+}
+
 pub(crate) fn release_window(exports: &Exports, window: &str) {
     if let Ok(mut grants) = exports.query_grants.lock() {
         grants.retain(|_, grant| grant.window != window);
@@ -315,8 +377,8 @@ pub(crate) fn query_export_release_destination(
     clippy::too_many_arguments,
     reason = "Native job admission accepts an explicit source, scope, format and picker receipt."
 )]
-pub(crate) async fn query_export_start(
-    window: WebviewWindow,
+pub(crate) async fn query_export_start<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     workbench: Scoped<Workbench>,
     server: State<'_, SqlServer>,
     exports: State<'_, Exports>,
@@ -394,8 +456,12 @@ pub(crate) async fn query_export_start(
     match action {
         Admission::Existing(prior) => Ok(*prior),
         Admission::New(run) => {
+            let held = Uuid::parse_str(&job.source_tab_id)
+                .ok()
+                .map(|editor| exports.editors.hold(editor));
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
+                let _held = held;
                 let run = Arc::new(run);
                 if let Err(error) = worker::write(&run, captured, page, format, job_id).await {
                     let _ = tokio::task::spawn_blocking(move || record_failure(&run, error)).await;
@@ -404,6 +470,31 @@ pub(crate) async fn query_export_start(
             Ok(job)
         }
     }
+}
+
+/// A destination chosen for `request`, as the picker grants one.
+#[cfg(all(test, feature = "fixtures"))]
+pub(crate) fn grant_for_test(
+    exports: &Exports,
+    owner: Uuid,
+    window: &str,
+    request: &QueryExportRequest,
+    scope: QueryExportScope,
+    format: ExportFormat,
+    path: &std::path::Path,
+) -> Uuid {
+    let token = Uuid::new_v4();
+    exports.query_grants.lock().unwrap().insert(
+        token,
+        Grant {
+            owner,
+            window: window.into(),
+            signature: signature(&(request, scope, format)).unwrap(),
+            destination: Destination::capture(path, format).unwrap(),
+            created: Instant::now(),
+        },
+    );
+    token
 }
 
 #[cfg(test)]

@@ -25,6 +25,7 @@ mod movement_sqlite;
 mod mysql;
 pub(crate) mod mysql_editors;
 pub(crate) mod mysql_tables;
+mod page_editors;
 mod query_export_pg;
 mod row_pages;
 pub(crate) mod snapshots;
@@ -81,6 +82,7 @@ pub struct Workbench {
     duckdb_page: std::sync::atomic::AtomicU64,
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
+    page_editors: page_editors::PageEditors,
     tables: tables::TableHandles,
     /// MySQL and SQLite Data tabs, reachable without the state lock.
     releases: table_release::Releases,
@@ -128,6 +130,16 @@ enum State {
     ProfileClosed {
         changed: bool,
     },
+}
+
+/// Drop the closed editors of a replaced page from the source that kept them.
+fn forget_editors(state: &mut State, released: &[Uuid]) {
+    match state {
+        State::Mysql(session) => session.editors.forget(released),
+        State::Sqlite(session) => session.editors.forget(released),
+        State::Duckdb(source) => source.editors.forget(released),
+        _ => {}
+    }
 }
 
 /// What a committed workbench state holds, for registry-wide lookups.
@@ -217,6 +229,7 @@ impl Workbench {
             duckdb_page: Default::default(),
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
+            page_editors: Default::default(),
             tables: tables::TableHandles::default(),
             releases: Default::default(),
             draft_handoffs: builder::Handoffs::default(),
@@ -681,6 +694,28 @@ impl Workbench {
             match &mut *state {
                 State::Duckdb(source) => source.release_tabs(replaced).await,
                 _ => Ok(()),
+            }
+        }
+    }
+
+    /// Close this workspace's SQL editors; see `workbench_windows::page_loaded`.
+    /// Every stop is signalled before this returns, without the state lock. An
+    /// editor running a query export is closed once that export ends, and a
+    /// PostgreSQL hand-off the page has not adopted yet stays for the page that
+    /// adopts it.
+    pub(crate) fn release_editors(
+        &self,
+        exporting: &crate::query_export::ExportingEditors,
+    ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let mut editors = self.handles.take_adopted();
+        editors.extend(self.page_editors.take());
+        let released: Vec<Uuid> = editors.iter().map(|(id, _)| *id).collect();
+        let closing = page_editors::release(editors, exporting);
+        let state = self.state.downgrade();
+        async move {
+            closing.await;
+            if let Some(state) = state.upgrade() {
+                forget_editors(&mut *state.lock().await, &released);
             }
         }
     }

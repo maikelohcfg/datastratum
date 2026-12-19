@@ -546,3 +546,17 @@ fn apply_outcome(
         );
     }
 }
+
+impl crate::workbench::page_editors::PageEditor for Tab {
+    /// Retire the tab: its batch stops before its next statement.
+    fn begin_close(&self) {
+        self.retire();
+    }
+
+    /// The close sends the running statement's KILL QUERY, then ends the session.
+    fn close_rest(self: Arc<Self>) -> crate::workbench::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
+    }
+}

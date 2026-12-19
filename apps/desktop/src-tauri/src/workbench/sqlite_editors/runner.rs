@@ -421,3 +421,16 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
     closed.map_err(|_| "SQLite editor shutdown was interrupted.")??;
     journal.map_err(|_| "The local activity journal could not close the query session.".into())
 }
+
+impl crate::workbench::page_editors::PageEditor for Tab {
+    /// Retiring interrupts the running statement at once.
+    fn begin_close(&self) {
+        self.retire();
+    }
+
+    fn close_rest(self: Arc<Self>) -> crate::workbench::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
+    }
+}

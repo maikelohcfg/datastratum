@@ -39,6 +39,8 @@ On PostgreSQL, if the statement finishes at the moment DataStratum asks the serv
 
 **Run again and export all rows…** has no time limit, also on a Production connection, and never stops on its own for lack of rows: it ends when the result ends or when you choose **Cancel export**. It also stops, as **Cancel export** does, if the destination volume would have less than 1 GiB free; on Windows this check does not run. If no rows have been written for 30 seconds, its progress says how long and that the statement may still be working. A database can hold back rows before it sends them, PostgreSQL for example until it has a few kilobytes ready. Rows that do reach DataStratum are written within about two seconds on PostgreSQL, MySQL and MariaDB; on SQLite and DuckDB a single row can wait for the next row or the end of the result. On SQL Server the five-minute silence rule above also applies to an export, including before its first row.
 
+Reloading the window, including the reload after its page crashes, closes its SQL tabs as **Close** would: a running statement is stopped on the server and an open transaction is rolled back. An export that is running continues, and **Cancel export** in the exports list still stops it. Its SQL tab closes once the export ends.
+
 ### Export SQL results
 
 Open a completed result in PostgreSQL, MySQL, MariaDB, SQLite, DuckDB or SQL Server. Choose up to 1,000 rows per page and enter a page number to jump through a large result. Wide rows can reduce the number shown per page. DataStratum keeps captured rows in bounded native storage and spills larger captures to private temporary files.
