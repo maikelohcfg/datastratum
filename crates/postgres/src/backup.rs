@@ -1,8 +1,10 @@
 //! A custom PostgreSQL archive and its independently observed, bounded baseline.
 //! The external dumper imports the same exported snapshot as the baseline. The
 //! decoder never receives a writable database connection. The authenticated native
-//! backend checks the target and applies its decoded SQL in one transaction.
+//! backend checks the target and applies its decoded SQL in one transaction, one
+//! admitted statement or COPY block at a time (ADR-016 revision 2).
 mod catalog;
+mod stream;
 mod utility;
 
 use crate::{Session, TransactionStatus};
@@ -46,6 +48,57 @@ impl From<tokio_postgres::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Which part of a backup or restore is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Step {
+    /// pg_dump is writing the archive.
+    #[default]
+    Dumping,
+    /// The archive is copied to a private file and its fingerprint checked.
+    Copying,
+    /// pg_restore decodes the archive and every statement is checked.
+    Checking,
+    /// The checked statements are applied in the restore transaction.
+    Applying,
+}
+/// What a running backup or restore has done so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub step: Step,
+    /// Bytes written by pg_dump, copied from the archive, or decoded by pg_restore.
+    pub bytes: u64,
+    /// Statements checked or applied.
+    pub statements: u64,
+    /// Set when the utility has sent nothing for two minutes or more.
+    pub idle: Option<Duration>,
+}
+impl Progress {
+    /// A short description for the operator.
+    pub fn describe(&self) -> String {
+        let size = mebibytes(self.bytes);
+        let done = match self.step {
+            Step::Dumping => format!("pg_dump has written {size}."),
+            Step::Copying => format!("Copied and fingerprinted {size} of the archive."),
+            Step::Checking => format!(
+                "Checked {} statements in {size} of decoded SQL. Nothing has been applied yet.",
+                grouped(self.statements)
+            ),
+            Step::Applying => format!(
+                "Applied {} statements from {size} of decoded SQL in the restore transaction.",
+                grouped(self.statements)
+            ),
+        };
+        match self.idle {
+            Some(idle) => format!(
+                "{done} The utility has sent no data for {} min. Keep waiting, or stop.",
+                idle.as_secs() / 60
+            ),
+            None => done,
+        }
+    }
+}
+fn no_progress(_: &Progress) {}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Database {
     pub cluster: String,
@@ -59,8 +112,8 @@ pub struct Database {
     #[serde(default)]
     pub scale: Scale,
 }
-/// What a backup of the database would verify and write, from the catalog and the
-/// planner's statistics. Row-based figures are lower bounds for the current rows.
+/// What a backup of the database would verify, from the catalog and the planner's
+/// statistics. The archive itself has no size limit (ADR-016 revision 2).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Scale {
     pub schemas: u64,
@@ -74,9 +127,8 @@ pub struct Scale {
     pub definitions: u64,
     /// Manifest entries for sampled values, estimated from the statistics.
     pub sampled_values: u64,
+    /// Rows in all tables, from the statistics.
     pub rows: u64,
-    pub sql_bytes: u64,
-    pub sql_values: u64,
     /// False when a table has never been analyzed, so its rows are not counted.
     pub analyzed: bool,
 }
@@ -130,21 +182,6 @@ impl Scale {
                 grouped(self.definitions),
                 grouped(self.sampled_values),
                 grouped(entries)
-            ));
-        }
-        if self.sql_bytes > utility::DECODE_LIMIT {
-            reasons.push(format!(
-                "about {} rows, which decode to at least {} of SQL (at most {})",
-                grouped(self.rows),
-                mebibytes(self.sql_bytes),
-                mebibytes(utility::DECODE_LIMIT)
-            ));
-        } else if self.sql_values > utility::SQL_VALUES as u64 {
-            reasons.push(format!(
-                "about {} rows, which decode to at least {} SQL values (at most {})",
-                grouped(self.rows),
-                grouped(self.sql_values),
-                grouped(utility::SQL_VALUES as u64)
             ));
         }
         (!reasons.is_empty()).then(|| {
@@ -289,6 +326,19 @@ pub async fn dump(
     path: &Path,
     stop: &AtomicBool,
 ) -> Result<Archive> {
+    dump_with(s, origin, access, tools, path, stop, &no_progress).await
+}
+/// A backup that reports its progress. It has no time limit: it runs until it
+/// completes, fails or `stop` is set.
+pub async fn dump_with(
+    s: &mut Session,
+    origin: &Database,
+    access: &Access<'_>,
+    tools: &Utilities,
+    path: &Path,
+    stop: &AtomicBool,
+    report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<Archive> {
     let transport = s.transport.clone();
     let c = readonly(s).await?;
     let res = async {
@@ -313,7 +363,7 @@ pub async fn dump(
             .get(0);
         let baseline = capture(c).await?;
         let (bytes, sha256) =
-            utility::create(c, path, &snap, tools, access, stop, transport).await?;
+            utility::create(c, path, &snap, tools, access, stop, report, transport).await?;
         Ok(Archive {
             path: path.to_owned(),
             bytes,
@@ -325,7 +375,6 @@ pub async fn dump(
     let result = tokio::select! {
         biased;
         _=stopped(stop)=>{s.retire();return Err(Error::new("The backup was stopped."))},
-        _=tokio::time::sleep(Duration::from_secs(900))=>{s.retire();return Err(Error::new("The backup exceeded its execution deadline."))},
         r=res=>r
     };
     c.batch_execute("ROLLBACK").await?;
@@ -367,13 +416,6 @@ async fn admit(c: &Client, archive: &Archive, major: u32) -> Result<Database> {
     Ok(db)
 }
 pub async fn prepare(s: &mut Session, archive: &Archive, tools: &Utilities) -> Result<Database> {
-    if archive.bytes > utility::ARCHIVE_LIMIT {
-        return Err(Error::new(&format!(
-            "This archive is {}. This version restores archives of at most {}.",
-            mebibytes(archive.bytes),
-            mebibytes(utility::ARCHIVE_LIMIT)
-        )));
-    }
     utility::check_bytes(archive).await?;
     let c = readonly(s).await?;
     let r = admit(c, archive, tools.major).await;
@@ -426,33 +468,64 @@ pub async fn restore(
     stop: &AtomicBool,
     on_commit: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<()> {
+    restore_with(
+        s,
+        target,
+        tools,
+        archive,
+        writer,
+        stop,
+        on_commit,
+        &no_progress,
+    )
+    .await
+}
+/// A restore that reports its progress. The archive is checked completely before
+/// anything is applied, then decoded again and applied statement by statement in
+/// one transaction. It has no time limit: it runs until it completes, fails or
+/// `stop` is set, and a stop before COMMIT rolls back.
+#[allow(clippy::too_many_arguments)]
+pub async fn restore_with(
+    s: &mut Session,
+    target: &Database,
+    tools: &Utilities,
+    archive: &Archive,
+    writer: &str,
+    stop: &AtomicBool,
+    on_commit: &(dyn Fn() -> bool + Send + Sync),
+    report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<()> {
     check_writer(writer)?;
     check_stop(stop)?;
     // Decode only bytes verified against the original app receipt. No network or
-    // credentials are given to pg_restore. A partial decode can never be applied.
-    let sql = tokio::select! {
-        biased; _=stopped(stop)=>return Err(Error::new("The restore was stopped before database dispatch.")),
-        _=tokio::time::sleep(Duration::from_secs(900))=>return Err(Error::new("Archive validation exceeded its time limit.")),
-        checked=utility::restore_sql(archive, tools, stop)=>checked?
-    };
+    // credentials are given to pg_restore. Nothing is applied before every
+    // statement of the archive has passed the check.
+    let scratch = utility::checked_scratch(archive, stop, report).await?;
+    utility::check_decoded(&scratch, tools, stop, report).await?;
     if tools.major != target.major {
         return Err(Error::new(
             "The PostgreSQL utility major changed after target review.",
         ));
     }
-    let apply = apply(s, target, archive, writer, stop, &sql, on_commit).await;
+    let apply = apply(
+        s, target, archive, writer, stop, &scratch, tools, report, on_commit,
+    )
+    .await;
     apply.map_err(|mut e| {
-        e.exit_code = Some(0);
+        e.exit_code.get_or_insert(0);
         e
     })
 }
+#[allow(clippy::too_many_arguments)]
 async fn apply(
     s: &mut Session,
     target: &Database,
     archive: &Archive,
     writer: &str,
     stop: &AtomicBool,
-    sql: &str,
+    scratch: &std::fs::File,
+    tools: &Utilities,
+    report: &(dyn Fn(&Progress) + Send + Sync),
     on_commit: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<()> {
     if s.transaction_status() != TransactionStatus::Idle {
@@ -480,7 +553,7 @@ async fn apply(
         if !target.same(&admit(c, archive, target.major).await?) {
             return Err(Error::new("The restore target changed after approval."));
         }
-        c.batch_execute(sql).await?;
+        utility::apply_decoded(c, scratch, tools, stop, report).await?;
         c.batch_execute(SETTINGS).await?;
         if capture(c).await?.digest != archive.baseline.digest {
             return Err(Error::new(
@@ -489,7 +562,7 @@ async fn apply(
         }
         check_stop(stop)
     };
-    let result = tokio::select! { biased; _=stopped(stop)=>{ s.retire(); return Err(Error::new("The native writer was closed before COMMIT.")); }, _=tokio::time::sleep(Duration::from_secs(300))=>{s.retire();return Err(Error::new("The restore exceeded its execution deadline before COMMIT."));}, r=work=>r };
+    let result = tokio::select! { biased; _=stopped(stop)=>{ s.retire(); return Err(Error::new("The native writer was closed before COMMIT.")); }, r=work=>r };
     if let Err(e) = result {
         let _ = c.batch_execute("ROLLBACK").await;
         return Err(e);
@@ -628,9 +701,7 @@ mod tests {
             tables: 256,
             definitions: 6_000,
             sampled_values: 10_000,
-            rows: 1_000_000,
-            sql_bytes: 64 * 1024 * 1024,
-            sql_values: 1_500_000,
+            rows: 50_000_000,
             ..Scale::default()
         };
         assert_eq!(within.beyond_design(), None);
@@ -638,9 +709,6 @@ mod tests {
             tables: 1_234,
             widest: 300,
             sampled_values: 12_800,
-            rows: 50_004_500,
-            sql_bytes: 600_054_000,
-            sql_values: 250_022_500,
             ..within
         }
         .beyond_design()
@@ -651,15 +719,29 @@ mod tests {
             reason.contains("6,000 definitions and about 12,800 sampled values"),
             "{reason}"
         );
-        assert!(
-            reason.contains(
-                "about 50,004,500 rows, which decode to at least 573 MiB of SQL (at most 64 MiB)"
-            ),
-            "{reason}"
-        );
-        // The byte limit is reported instead of the value limit it implies.
-        assert!(!reason.contains("SQL values"), "{reason}");
+        // Rows alone never make a database too large.
+        assert!(!reason.contains("rows"), "{reason}");
         assert_eq!(grouped(999), "999");
         assert_eq!(grouped(1_000), "1,000");
+    }
+
+    #[test]
+    fn progress_says_what_ran_and_when_the_utility_is_idle() {
+        let mut p = Progress {
+            step: Step::Applying,
+            bytes: 3 * 1024 * 1024 + 1,
+            statements: 12_345,
+            idle: None,
+        };
+        assert_eq!(
+            p.describe(),
+            "Applied 12,345 statements from 4 MiB of decoded SQL in the restore transaction."
+        );
+        p.step = Step::Dumping;
+        p.idle = Some(Duration::from_secs(181));
+        assert_eq!(
+            p.describe(),
+            "pg_dump has written 4 MiB. The utility has sent no data for 3 min. Keep waiting, or stop."
+        );
     }
 }

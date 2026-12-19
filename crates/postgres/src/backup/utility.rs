@@ -1,5 +1,8 @@
+use super::stream::{Decoder, Item, Meter};
 use super::*;
 use crate::ssh::Route;
+use bytes::Bytes;
+use futures_util::SinkExt;
 use std::sync::Arc;
 use std::{
     fs::File,
@@ -13,11 +16,11 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub(super) const ARCHIVE_LIMIT: u64 = 1024 * 1024 * 1024;
-pub(super) const DECODE_LIMIT: u64 = 64 * 1024 * 1024;
-/// The most statement, list and value separators admitted in decoded SQL.
-pub(super) const SQL_VALUES: usize = 1_500_000;
-const UTILITY_DEADLINE: Duration = Duration::from_secs(900);
+/// Space that must stay free in the archive folder while pg_dump writes, and in
+/// the private temporary folder beyond a restore's copy of the archive.
+const RESERVE: u64 = 1024 * 1024 * 1024;
+/// How often a copy checks the free space while it writes.
+const SPACE_CHECK: u64 = 64 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Utilities {
     pub dump: PathBuf,
@@ -170,24 +173,60 @@ fn safe_path(p: &Path) -> Result<()> {
     }
     Ok(())
 }
-async fn copy_bounded<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+/// Free bytes for an unprivileged user in the file system holding `dir`, where the
+/// platform reports it.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut stat) } == 0)
+        .then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+#[cfg(not(unix))]
+fn free_space(_: &Path) -> Option<u64> {
+    None
+}
+fn ensure_space(dir: &Path, need: u64, what: &str) -> Result<()> {
+    match free_space(dir) {
+        Some(free) if free < need => Err(Error::new(&format!(
+            "{what} needs {} free and {} is free. Free some space, then try again.",
+            mebibytes(need),
+            mebibytes(free)
+        ))),
+        _ => Ok(()),
+    }
+}
+/// Copies and fingerprints a stream. `limit` bounds only listings; archives and
+/// decoded SQL have no size limit. With `space`, the folder must keep `RESERVE` free.
+async fn copy_metered<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
     r: &mut R,
     w: &mut W,
-    limit: u64,
+    limit: Option<u64>,
+    meter: &mut Meter<'_>,
+    space: Option<&Path>,
 ) -> Result<(u64, String)> {
     let mut buf = vec![0; 64 * 1024];
     let mut hash = Sha256::new();
     let mut n = 0;
+    let mut checked = 0;
     loop {
-        let size = r.read(&mut buf).await.map_err(io)?;
+        let size = meter.read(r, &mut buf).await?;
         if size == 0 {
             break;
         }
         n += size as u64;
-        if n > limit {
+        if limit.is_some_and(|limit| n > limit) {
             return Err(Error::new(
-                "The archive or decoded SQL exceeds the supported byte limit.",
+                "The utility output exceeds the supported byte limit.",
             ));
+        }
+        if let Some(dir) = space
+            && n - checked >= SPACE_CHECK
+        {
+            checked = n;
+            ensure_space(dir, RESERVE, "The archive folder")?;
         }
         hash.update(&buf[..size]);
         w.write_all(&buf[..size]).await.map_err(io)?;
@@ -205,7 +244,7 @@ async fn reader(archive: &Archive) -> Result<tokio::fs::File> {
     options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
     let f = options.open(&archive.path).await.map_err(io)?;
     let meta = f.metadata().await.map_err(io)?;
-    if !meta.is_file() || meta.len() != archive.bytes || archive.bytes > ARCHIVE_LIMIT {
+    if !meta.is_file() || meta.len() != archive.bytes {
         return Err(Error::new(
             "The archive changed or is no longer a regular file.",
         ));
@@ -215,15 +254,25 @@ async fn reader(archive: &Archive) -> Result<tokio::fs::File> {
 async fn checked_copy<W: tokio::io::AsyncWrite + Unpin>(
     archive: &Archive,
     sink: &mut W,
+    meter: &mut Meter<'_>,
 ) -> Result<()> {
-    let (bytes, digest) = copy_bounded(&mut reader(archive).await?, sink, archive.bytes).await?;
+    let (bytes, digest) = copy_metered(
+        &mut reader(archive).await?,
+        sink,
+        Some(archive.bytes),
+        meter,
+        None,
+    )
+    .await?;
     if bytes != archive.bytes || digest != archive.sha256 {
         return Err(Error::new("The archive fingerprint changed since backup."));
     }
     Ok(())
 }
 pub(super) async fn check_bytes(archive: &Archive) -> Result<()> {
-    checked_copy(archive, &mut tokio::io::sink()).await
+    let stop = AtomicBool::new(false);
+    let mut meter = Meter::new(Step::Copying, &stop, &no_progress);
+    checked_copy(archive, &mut tokio::io::sink(), &mut meter).await
 }
 
 fn passline(password: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
@@ -352,7 +401,9 @@ fn connection(c: &mut Command, a: &Access<'_>, tls: bool) -> Result<()> {
         .env("PGCLIENTENCODING", "UTF8")
         .env(
             "PGOPTIONS",
-            "-c default_transaction_read_only=on -c statement_timeout=120000",
+            // One table's COPY is one statement, so pg_dump has no statement
+            // time limit. The operator stops a backup instead.
+            "-c default_transaction_read_only=on -c statement_timeout=0",
         );
     if let Some(ip) = a.hostaddr {
         c.env("PGHOSTADDR", ip);
@@ -408,11 +459,13 @@ impl UtilityForward {
 async fn run<W: tokio::io::AsyncWrite + Unpin>(
     c: Command,
     w: &mut W,
-    max: u64,
-    stop: &AtomicBool,
+    limit: Option<u64>,
+    meter: &mut Meter<'_>,
     name: &str,
     forward: Option<UtilityForward>,
+    space: Option<&Path>,
 ) -> Result<(u64, String)> {
+    let stop = meter.stop;
     check_stop(stop)?;
     let mut cmd = tokio::process::Command::from(c);
     cmd.kill_on_drop(true).stdout(Stdio::piped());
@@ -432,9 +485,8 @@ async fn run<W: tokio::io::AsyncWrite + Unpin>(
         biased;
         _=stopped(stop)=>Err(Error::new("The local PostgreSQL utility was stopped.")),
         failure=relay=>failure,
-        _=tokio::time::sleep(UTILITY_DEADLINE)=>Err(Error::new("The PostgreSQL utility exceeded its time limit.")),
         res=async{
-            let result=copy_bounded(&mut stdout,w,max).await?;
+            let result=copy_metered(&mut stdout,w,limit,meter,space).await?;
             let status=child.wait().await.map_err(io)?;
             if !status.success(){
                 let mut e=Error::new(&format!("{name} could not complete the operation. Check access, utility compatibility and archive integrity."));
@@ -449,6 +501,7 @@ async fn run<W: tokio::io::AsyncWrite + Unpin>(
     }
     r
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn create(
     observer: &Client,
     path: &Path,
@@ -456,6 +509,7 @@ pub(super) async fn create(
     tools: &Utilities,
     access: &Access<'_>,
     stop: &AtomicBool,
+    report: &(dyn Fn(&Progress) + Send + Sync),
     transport: crate::Transport,
 ) -> Result<(u64, String)> {
     check_tools(tools).await?;
@@ -466,6 +520,7 @@ pub(super) async fn create(
     let parent = path
         .parent()
         .ok_or_else(|| Error::new("Choose a folder for the archive."))?;
+    ensure_space(parent, RESERVE, "The archive folder")?;
     #[cfg(unix)]
     let mut file = NamedTempFile::new_in(parent).map_err(io)?;
     #[cfg(windows)]
@@ -506,8 +561,8 @@ pub(super) async fn create(
         None
     };
     c.args(OPTIONS).args([
+        // Table data stays in COPY blocks, which restore passes on as data.
         "--format=custom",
-        "--rows-per-insert=100",
         "--no-password",
         "--lock-wait-timeout=5s",
         "--snapshot",
@@ -524,39 +579,52 @@ pub(super) async fn create(
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
+    let mut meter = Meter::new(Step::Dumping, stop, report);
     let result = {
-        let job = run(c, &mut out, ARCHIVE_LIMIT, stop, "pg_dump", forward);
+        let job = run(
+            c,
+            &mut out,
+            None,
+            &mut meter,
+            "pg_dump",
+            forward,
+            Some(parent),
+        );
         tokio::pin!(job);
         tokio::select! {
             seen=reader_seen=>{seen?;job.await?}
             r=&mut job=>{r?;return Err(Error::new("The backup utility could not be observed on the reviewed source database."))}
         }
     };
+    drop(meter);
     out.sync_all().await.map_err(io)?;
     drop(out);
     file.rewind().map_err(io)?;
     // An archive offered by the desktop must pass the identical admission that
-    // will be used on restore, including the decoded limit and SQL envelope.
-    decode_sql(file.as_file().try_clone().map_err(io)?, tools, stop).await?;
+    // will be used on restore: the SQL envelope and every statement.
+    check_decoded(file.as_file(), tools, stop, report).await?;
     check_stop(stop)?;
     file.persist_noclobber(path).map_err(|_| {
         Error::new("The checked archive could not be published at an unused filename.")
     })?;
     Ok(result)
 }
-pub(super) async fn restore_sql(
+/// Copies the archive into an unlinked private file and checks its fingerprint.
+/// Every later pass reads this copy, never the archive path.
+pub(super) async fn checked_scratch(
     archive: &Archive,
-    tools: &Utilities,
     stop: &AtomicBool,
-) -> Result<String> {
-    check_tools(tools).await?;
-    decode_sql(checked_scratch(archive).await?, tools, stop).await
-}
-
-async fn checked_scratch(archive: &Archive) -> Result<File> {
+    report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<File> {
+    ensure_space(
+        &std::env::temp_dir(),
+        archive.bytes.saturating_add(RESERVE),
+        "A private copy of the archive",
+    )?;
     let mut f = private_scratch()?;
     let mut output = tokio::fs::File::from_std(f.try_clone().map_err(io)?);
-    checked_copy(archive, &mut output).await?;
+    let mut meter = Meter::new(Step::Copying, stop, report);
+    checked_copy(archive, &mut output, &mut meter).await?;
     drop(output);
     f.rewind().map_err(io)?;
     Ok(f)
@@ -569,16 +637,18 @@ pub async fn verify_archive_toc(
     stop: &AtomicBool,
 ) -> Result<()> {
     check_tools(tools).await?;
-    let input = checked_scratch(archive).await?;
+    let input = checked_scratch(archive, stop, &no_progress).await?;
     let mut cmd = command(&tools.restore);
     cmd.args(["--format=custom", "--list"])
         .stdin(Stdio::from(input));
+    let mut meter = Meter::new(Step::Checking, stop, &no_progress);
     let (bytes, _) = run(
         cmd,
         &mut tokio::io::sink(),
-        16 * 1024 * 1024,
-        stop,
+        Some(16 * 1024 * 1024),
+        &mut meter,
         "pg_restore",
+        None,
         None,
     )
     .await?;
@@ -588,84 +658,111 @@ pub async fn verify_archive_toc(
     Ok(())
 }
 
-async fn decode_sql(f: File, tools: &Utilities, stop: &AtomicBool) -> Result<String> {
-    let token = Uuid::new_v4().simple().to_string();
-    let mut c = command(&tools.restore);
-    c.args(OPTIONS)
-        .args(["--format=custom", "--file=-", "--restrict-key", &token])
-        .stdin(Stdio::from(f));
-    let mut decoded = Vec::new();
-    run(c, &mut decoded, DECODE_LIMIT, stop, "pg_restore", None).await?;
-    let mut sql =
-        String::from_utf8(decoded).map_err(|_| Error::new("The decoded archive is not UTF-8."))?;
-    let open = format!("\\restrict {token}");
-    let close = format!("\\unrestrict {token}");
-    let markers: Vec<_> = sql.match_indices(&open).map(|(n, _)| n).collect();
-    let ends: Vec<_> = sql.match_indices(&close).map(|(n, _)| n).collect();
-    let ([start], [end]) = (markers.as_slice(), ends.as_slice()) else {
-        return Err(Error::new(
-            "The installed decoder did not emit a supported SQL wrapper.",
-        ));
-    };
-    if end <= start
-        || !sql[..*start]
-            .lines()
-            .chain(sql[*end + close.len()..].lines())
-            .all(|line| line.trim().is_empty() || line.starts_with("--"))
-    {
-        return Err(Error::new(
-            "Unexpected commands surround the decoded archive.",
-        ));
-    }
-    sql.truncate(*end);
-    sql.drain(..*start + open.len());
-    validate_sql(&sql)?;
-    Ok(sql)
+/// pg_restore decoding a private copy of the archive, read one item at a time.
+/// No network or credentials are given to it. The per-run key lets the reader
+/// recognize the decoder's own `\restrict` wrapper.
+struct Decoding<'a> {
+    child: tokio::process::Child,
+    decoder: Decoder<'a, tokio::process::ChildStdout>,
 }
-fn validate_sql(sql: &str) -> Result<()> {
-    if sql
-        .bytes()
-        .filter(|b| matches!(b, b';' | b',' | b'('))
-        .take(SQL_VALUES + 1)
-        .count()
-        > SQL_VALUES
-    {
-        return Err(Error::new(
-            "The decoded archive exceeds the SQL complexity limit.",
-        ));
+impl<'a> Decoding<'a> {
+    fn start(f: &File, tools: &Utilities, meter: Meter<'a>) -> Result<Self> {
+        let mut input = f.try_clone().map_err(io)?;
+        input.rewind().map_err(io)?;
+        let token = Uuid::new_v4().simple().to_string();
+        let mut c = command(&tools.restore);
+        c.args(OPTIONS)
+            .args(["--format=custom", "--file=-", "--restrict-key", &token])
+            .stdin(Stdio::from(input))
+            .stdout(Stdio::piped());
+        let mut cmd = tokio::process::Command::from(c);
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(io)?;
+        let stdout = child.stdout.take().expect("piped output");
+        Ok(Self {
+            child,
+            decoder: Decoder::new(stdout, &token, meter),
+        })
     }
-    let tokens = pgtk_sql::lex(sql);
-    if tokens.errors().next().is_some() {
-        return Err(Error::new(
-            "This archive requires SQL outside the decoder's supported dialect.",
-        ));
+    fn failed(code: Option<i32>) -> Error {
+        let mut e = Error::new(
+            "pg_restore could not complete the operation. Check access, utility compatibility and archive integrity.",
+        );
+        e.exit_code = code;
+        e
     }
-    let mut at_start = true;
-    for token in tokens.tokens() {
-        let word = &sql[token.span().range()];
-        if word.starts_with('\\') {
-            return Err(Error::new(
-                "Client commands cannot be applied in this restore.",
-            ));
+    async fn next(&mut self) -> Result<Item> {
+        match self.decoder.next().await {
+            Ok(Item::End) => {
+                let status = self.child.wait().await.map_err(io)?;
+                if !status.success() {
+                    return Err(Self::failed(status.code()));
+                }
+                Ok(Item::End)
+            }
+            Ok(item) => Ok(item),
+            Err(e) => {
+                // Output that ends early usually means the decoder failed: report its status.
+                match tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await {
+                    Ok(Ok(status)) if !status.success() => Err(Self::failed(status.code())),
+                    _ => Err(e),
+                }
+            }
         }
-        if word == ";" {
-            at_start = true;
-            continue;
-        }
-        if at_start
-            && ![
-                "SET", "SELECT", "CREATE", "ALTER", "INSERT", "COMMENT", "SECURITY",
-            ]
-            .iter()
-            .any(|verb| verb.eq_ignore_ascii_case(word))
-        {
-            return Err(Error::new(
-                "The archive contains an unsupported top-level SQL statement.",
-            ));
-        }
-        at_start = false;
     }
+}
+
+/// Decodes the private copy and checks every statement and the wrapper, without
+/// applying anything.
+pub(super) async fn check_decoded(
+    f: &File,
+    tools: &Utilities,
+    stop: &AtomicBool,
+    report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<()> {
+    check_tools(tools).await?;
+    let mut decoding = Decoding::start(f, tools, Meter::new(Step::Checking, stop, report))?;
+    while decoding.next().await? != Item::End {}
     Ok(())
+}
+
+/// Decodes the private copy again and applies it in the caller's transaction:
+/// each statement with the simple query protocol, each COPY block through the
+/// COPY protocol. Every statement passes the same check again first.
+pub(super) async fn apply_decoded(
+    c: &Client,
+    f: &File,
+    tools: &Utilities,
+    stop: &AtomicBool,
+    report: &(dyn Fn(&Progress) + Send + Sync),
+) -> Result<()> {
+    check_tools(tools).await?;
+    let mut decoding = Decoding::start(f, tools, Meter::new(Step::Applying, stop, report))?;
+    loop {
+        match decoding.next().await? {
+            Item::Sql(sql) => c.batch_execute(&sql).await?,
+            Item::Copy(sql) => {
+                let sink = c.copy_in::<_, Bytes>(sql.as_str()).await?;
+                futures_util::pin_mut!(sink);
+                loop {
+                    match decoding.next().await? {
+                        Item::Data(data) => sink.as_mut().send(data).await?,
+                        Item::CopyEnd => break,
+                        _ => {
+                            return Err(Error::new(
+                                "The decoded COPY data did not end before the next statement.",
+                            ));
+                        }
+                    }
+                }
+                sink.finish().await?;
+            }
+            Item::End => return Ok(()),
+            Item::Data(_) | Item::CopyEnd => {
+                return Err(Error::new("COPY data appeared outside a COPY statement."));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -709,16 +806,37 @@ mod tests {
         drop(attached);
         assert!(!path.exists());
     }
+    #[test]
+    fn too_little_free_space_is_refused_with_both_sizes() {
+        let dir = std::env::temp_dir();
+        assert!(ensure_space(&dir, 1, "The archive folder").is_ok());
+        #[cfg(unix)]
+        {
+            let error = ensure_space(&dir, u64::MAX, "The archive folder").unwrap_err();
+            assert!(
+                error.message.starts_with("The archive folder needs ")
+                    && error.message.contains(" is free. Free some space"),
+                "{}",
+                error.message
+            );
+            assert!(free_space(&dir).is_some_and(|free| free > 0));
+        }
+    }
+
     #[tokio::test]
-    async fn decoder_limit_includes_every_byte_and_never_writes_an_overflow() {
+    async fn a_listing_limit_includes_every_byte_and_never_writes_an_overflow() {
+        let stop = AtomicBool::new(false);
+        let mut meter = Meter::new(Step::Checking, &stop, &no_progress);
         let data = b"fixture";
         let mut input = &data[..];
         let mut output = Vec::new();
-        assert_eq!(copy_bounded(&mut input, &mut output, 7).await.unwrap().0, 7);
+        let copied = copy_metered(&mut input, &mut output, Some(7), &mut meter, None);
+        assert_eq!(copied.await.unwrap().0, 7);
         assert_eq!(output, data);
         let mut input = &data[..];
         let mut output = Vec::new();
-        assert!(copy_bounded(&mut input, &mut output, 6).await.is_err());
+        let copied = copy_metered(&mut input, &mut output, Some(6), &mut meter, None);
+        assert!(copied.await.is_err());
         assert!(output.is_empty());
     }
 }

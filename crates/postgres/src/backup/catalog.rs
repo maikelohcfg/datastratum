@@ -54,13 +54,10 @@ pub(super) async fn empty(c: &Client) -> Result<bool> {
        AND NOT EXISTS(SELECT FROM pg_catalog.pg_seclabel WHERE classoid='pg_catalog.pg_namespace'::regclass AND objoid=2200::oid)", &[]).await?;
     Ok(r.get(0))
 }
-/// Counts what the baseline verifies and the table data pg_dump will write, from the
-/// catalog and the planner's statistics, without reading any table. The caller sets
+/// Counts what the baseline verifies, from the catalog and the planner's statistics, without reading any table. The caller sets
 /// `search_path` to `pg_catalog,pg_temp` in a transaction it rolls back.
 pub(super) async fn scale(c: &Client) -> Result<Scale> {
-    // A row of an INSERT holds at least one byte per value, one separator between
-    // values and its parentheses. A table without dumped columns gets one
-    // `DEFAULT VALUES;` statement per row. reltuples is -1 before the first ANALYZE.
+    // reltuples is -1 before the first ANALYZE.
     // The baseline samples up to SAMPLE rows of every readable table whose columns
     // all have built-in types, one entry per value, plus its row count.
     let r = c
@@ -68,9 +65,9 @@ pub(super) async fn scale(c: &Client) -> Result<Scale> {
             &format!(
                 "WITH ns AS (SELECT n.oid FROM pg_namespace n WHERE {USER_NS}),
                  rel AS (SELECT t.oid,t.relnamespace,t.relkind,t.reltuples FROM pg_class t WHERE t.relnamespace IN (SELECT oid FROM ns)),
-                 tab AS (SELECT r.oid, greatest(r.reltuples,0)::float8 AS n, r.reltuples>=0 AS analyzed, a.cols, a.dumped,
+                 tab AS (SELECT r.oid, greatest(r.reltuples,0)::float8 AS n, r.reltuples>=0 AS analyzed, a.cols,
                            a.cols>0 AND a.native AND has_schema_privilege(r.relnamespace,'USAGE') AND has_table_privilege(r.oid,'SELECT') AS sampled
-                         FROM rel r CROSS JOIN LATERAL (SELECT count(*) AS cols, count(*) FILTER (WHERE x.attgenerated='') AS dumped,
+                         FROM rel r CROSS JOIN LATERAL (SELECT count(*) AS cols,
                              coalesce(bool_and(tn.nspname='pg_catalog' AND ty.oid<16384::oid AND ty.typtype<>'p'),true) AS native
                            FROM pg_attribute x JOIN pg_type ty ON ty.oid=x.atttypid JOIN pg_namespace tn ON tn.oid=ty.typnamespace
                            WHERE x.attrelid=r.oid AND x.attnum>0 AND NOT x.attisdropped) a
@@ -84,8 +81,6 @@ pub(super) async fn scale(c: &Client) -> Result<Scale> {
                      +(SELECT count(*) FROM pg_index i WHERE i.indrelid IN (SELECT oid FROM tab)))::int8,
                    (SELECT coalesce(sum(least(n,{SAMPLE})*cols) FILTER (WHERE sampled),0) FROM tab)::float8,
                    (SELECT coalesce(sum(n),0) FROM tab)::float8,
-                   (SELECT coalesce(sum(n*(2*dumped+2)),0) FROM tab)::float8,
-                   (SELECT coalesce(sum(n*greatest(dumped,1)),0) FROM tab)::float8,
                    (SELECT coalesce(bool_and(analyzed),true) FROM tab)"
             ),
             &[],
@@ -102,9 +97,7 @@ pub(super) async fn scale(c: &Client) -> Result<Scale> {
         definitions: count(5),
         sampled_values: estimate(6),
         rows: estimate(7),
-        sql_bytes: estimate(8),
-        sql_values: estimate(9),
-        analyzed: r.get(10),
+        analyzed: r.get(8),
     })
 }
 struct Builder {

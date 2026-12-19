@@ -51,7 +51,7 @@ async fn check(name: String) {
     assert_eq!(empty.scale.tables, 0);
     assert_eq!(empty.scale.beyond_design(), None);
 
-    // 800,000 rows of two values decode to at least 1,600,000 separators and values.
+    // Rows alone never make a database too large.
     for statement in [
         "CREATE SCHEMA wide",
         "CREATE TABLE wide.pairs(a int, b int)",
@@ -64,11 +64,24 @@ async fn check(name: String) {
     assert_eq!((origin.scale.schemas, origin.scale.tables), (2, 1));
     assert!(origin.scale.analyzed);
     assert!(origin.scale.rows > 700_000, "{:?}", origin.scale);
-    let reason = origin.scale.beyond_design().expect("too many values");
-    assert!(
-        reason.contains("SQL values (at most 1,500,000)"),
-        "{reason}"
-    );
+    assert_eq!(origin.scale.beyond_design(), None);
+    sql(&mut s, "DROP TABLE wide.pairs").await;
+
+    // 13 tables of 10 columns with 128 or more rows each sample 16,640 values.
+    sql(
+        &mut s,
+        "DO $$ BEGIN FOR i IN 1..13 LOOP
+           EXECUTE format('CREATE TABLE wide.s%s AS SELECT n c1,n c2,n c3,n c4,n c5,n c6,n c7,n c8,n c9,n c10 FROM generate_series(1,200) n', i);
+           EXECUTE format('ANALYZE wide.s%s', i);
+         END LOOP; END $$",
+    )
+    .await;
+    let origin = probe(&mut s).await.unwrap();
+    let reason = origin
+        .scale
+        .beyond_design()
+        .expect("too many sampled values");
+    assert!(reason.contains("about 16,640 sampled values"), "{reason}");
 
     // The driver refuses before it exports a snapshot or starts the utility.
     let tools = discover(origin.major).expect("matching pg_dump for the fixture");
@@ -104,18 +117,6 @@ async fn check(name: String) {
     );
 
     // Exact catalog counts need no statistics.
-    sql(&mut s, "DROP TABLE wide.pairs").await;
-    // 13 tables of 10 columns with 128 or more rows each sample 16,640 values.
-    sql(
-        &mut s,
-        "DO $$ BEGIN FOR i IN 1..13 LOOP
-           EXECUTE format('CREATE TABLE wide.s%s AS SELECT n c1,n c2,n c3,n c4,n c5,n c6,n c7,n c8,n c9,n c10 FROM generate_series(1,200) n', i);
-           EXECUTE format('ANALYZE wide.s%s', i);
-         END LOOP; END $$",
-    )
-    .await;
-    let reason = probe(&mut s).await.unwrap().scale.beyond_design().unwrap();
-    assert!(reason.contains("about 16,640 sampled values"), "{reason}");
     sql(&mut s, "DROP SCHEMA wide CASCADE").await;
     sql(&mut s, "CREATE SCHEMA wide").await;
     sql(

@@ -53,6 +53,8 @@ pub(crate) struct Backups {
     store: Result<Arc<store::Store>>,
     instance: Uuid,
     running: Arc<Mutex<HashMap<Uuid, Arc<AtomicBool>>>>,
+    /// The latest progress of each running utility, shown instead of its start message.
+    progress: Arc<Mutex<HashMap<Uuid, String>>>,
     workers: Arc<tokio::sync::Semaphore>,
     inspections: Arc<tokio::sync::Semaphore>,
 }
@@ -103,6 +105,7 @@ impl Backups {
             store: store::Store::open(dir).map(Arc::new),
             instance: Uuid::new_v4(),
             running: Default::default(),
+            progress: Default::default(),
             workers: Arc::new(tokio::sync::Semaphore::new(2)),
             inspections: Arc::new(tokio::sync::Semaphore::new(3)),
         }
@@ -145,6 +148,14 @@ impl Backups {
                     "Stop requested",
                     "Waiting for the operating system and PostgreSQL to report the outcome.",
                 );
+            } else if matches!(s.phase, Phase::Dumping | Phase::Restoring)
+                && let Some(progress) = self
+                    .progress
+                    .lock()
+                    .map_err(|_| "The backup service stopped.")?
+                    .get(&id)
+            {
+                s.message = progress.clone();
             }
             return Ok(s);
         };
@@ -398,7 +409,9 @@ pub(crate) async fn backup_prepare(
         db.check(&profiles)?;
         Ok(checked)
     };
-    let admission: Result<pg::Database> = tokio::time::timeout(INSPECTION_DEADLINE, admission)
+    // Checking the archive's fingerprint reads all of it. Allow one second per 64 MiB.
+    let deadline = INSPECTION_DEADLINE + Duration::from_secs(archive.bytes / (64 * 1024 * 1024));
+    let admission: Result<pg::Database> = tokio::time::timeout(deadline, admission)
         .await
         .unwrap_or_else(|_| {
             Err(
