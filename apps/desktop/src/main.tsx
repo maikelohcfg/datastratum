@@ -4,7 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { invoke } from "./native";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
-import { keyFamily, signalReady, useWorkbenchContext, type Target } from "./native";
+import { keyFamily, signalReady, startPage, usePageFailure, useWorkbenchContext, type Target } from "./native";
 import type { HeldDesigner } from "./use-designer-documents";
 import {usePortableWorkspace} from "./use-portable-workspace";
 import {ScheduleClose} from "./schedule-close";
@@ -234,7 +234,19 @@ function LaunchSurface(){
   return sqlServer ? <Suspense fallback={<WorkbenchOpening message="Opening SQL Server workbench…"/>}><SqlServerWorkbench/></Suspense>
     : <ConnectionShell single={<Desktop/>} pane={props => <Desktop {...props}/>}/>;
 }
+/** The window shows nothing that could send a command once its page cannot be confirmed. */
+function PageStart({ children }: { children: React.ReactNode }) {
+  const failure = usePageFailure();
+  if (!failure) return children;
+  return <main className="empty-workspace" aria-label="Window start">
+    <h2>This window could not start</h2>
+    <p role="alert">{failure}</p>
+    <p>Reload the window to try again. Open connections stay open.</p>
+    <button className="text-action" onClick={() => window.location.reload()}>Reload window</button>
+  </main>;
+}
 initializeAppearance();
+if (isTauri()) startPage().catch(() => {});
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/></>);
+createRoot(container).render(<PageStart><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/></PageStart>);

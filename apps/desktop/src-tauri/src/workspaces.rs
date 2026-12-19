@@ -989,6 +989,7 @@ pub(crate) fn test_headers<R: Runtime>(window: &tauri::WebviewWindow<R>) -> taur
     {
         headers.insert(HEADER, key.to_string().parse().expect("workspace header"));
     }
+    crate::workbench_windows::page::test_header(window, &mut headers);
     headers
 }
 

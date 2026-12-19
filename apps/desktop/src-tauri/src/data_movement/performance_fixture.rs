@@ -138,6 +138,7 @@ impl Desktop {
         let window = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        crate::workbench_windows::page_loaded(app.handle(), "main");
         let mut desktop = Self {
             window,
             _app: app,

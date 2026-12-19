@@ -60,6 +60,7 @@ fn main() {
         "connection_schemas",
         "workbench_window_open",
         "workbench_window_start",
+        "workbench_page",
         "workbench_window_close",
         "workbench_window_changes",
         "workbench_window_decide",

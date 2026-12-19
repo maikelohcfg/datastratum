@@ -75,10 +75,52 @@ export function invoke<T>(command: string, args?: InvokeArgs, options?: Partial<
   const { workspace, headers: given } = options ?? {};
   const id = boundId(args);
   const key = workspace ?? (id === undefined ? undefined : (owners.get(id) ?? retiredOwners.get(id))) ?? foreground;
-  if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
-  const headers = new Headers(given);
-  headers.set(workspaceHeader, key);
-  return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+  // Browser previews have no native host and no page number.
+  if (!isTauri()) {
+    if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
+    const headers = new Headers(given);
+    headers.set(workspaceHeader, key);
+    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+  }
+  return startPage().then(page => {
+    const headers = new Headers(given);
+    if (key) headers.set(workspaceHeader, key);
+    headers.set(pageHeader, page);
+    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+  });
+}
+
+// A reload keeps the window and its connections, so the host tells this page from the
+// one it replaced by a number it gives each page once. Every command carries it; the host
+// refuses one from a replaced page. This is not a security boundary: it only keeps a late
+// request of an old page from acting on the connections this page shows.
+export const pageHeader = "datastratum-page";
+const pageWait = 10_000;
+let page: Promise<string> | null = null;
+let pageFailure: string | null = null;
+const pageListeners = new Set<() => void>();
+const pageNotConfirmed = "DataStratum could not confirm this window’s page, so it sends nothing to your connections from it.";
+
+/** Ask the host for this page's number, once. Every command waits for it. */
+export function startPage(): Promise<string> {
+  page ??= new Promise<string>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("no answer")), pageWait);
+    nativeInvoke<unknown>("workbench_page").then(number => {
+      window.clearTimeout(timer);
+      if (typeof number === "number" && Number.isSafeInteger(number) && number > 0) resolve(String(number));
+      else reject(new Error("invalid page number"));
+    }, reason => { window.clearTimeout(timer); reject(reason); });
+  }).catch(() => {
+    pageFailure = pageNotConfirmed;
+    for (const listener of pageListeners) listener();
+    throw pageNotConfirmed;
+  });
+  return page;
+}
+
+/** Why this page could not start, or null while it is starting or has started. */
+export function usePageFailure() {
+  return useSyncExternalStore(listener => { pageListeners.add(listener); return () => { pageListeners.delete(listener); }; }, () => pageFailure);
 }
 
 /** Session and analytics ids a confirmed context owns. */

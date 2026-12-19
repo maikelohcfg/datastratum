@@ -76,6 +76,7 @@ import { verifySshRoutes } from "../tests/ssh-route-browser.mjs";
 import { verifyMultiConnection } from "../tests/multi-connection-browser.mjs";
 import { verifyMultiConnectionReview } from "../tests/multi-connection-review-browser.mjs";
 import { verifyWorkbenchNavigation } from "../tests/workbench-navigation-browser.mjs";
+import { verifyPageStart } from "../tests/page-start-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
@@ -93,7 +94,7 @@ const suites = [
   verifyAppearance, verifyEditorTokenContrast, verifyDeferredEditors, verifySqlserver, verifySavedSqlserver, verifyWorkbenchShortcuts,
   verifyLargeResult, verifyQueryExport, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
-  verifyMultiConnection, verifyMultiConnectionReview, verifyWorkbenchNavigation,
+  verifyMultiConnection, verifyMultiConnectionReview, verifyWorkbenchNavigation, verifyPageStart,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
@@ -114,6 +115,67 @@ const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const modifier = process.platform === "darwin" ? "Meta" : "Control";
 let browser;
 const errors = [];
+
+// The native host gives each page a number with `workbench_page`; `native.ts` sends it with
+// every command. Every page the suites open gets a stand-in for that host: it answers
+// `workbench_page` before the suite's own mock sees it, and reports any other command that
+// reaches the mock without the number. `window.__pageHost.fault` makes the answer a
+// refusal ("refuse") or never come ("silent").
+function pageHost() {
+  if ("__pageHost" in window) return;
+  const host = window.__pageHost = { number: 1, fault: null };
+  let inner;
+  const outer = new Proxy({}, {
+    get(_, key) {
+      if (key !== "invoke") return Reflect.get(inner, key);
+      // Wrap the invoke current now, so a mock that keeps an earlier one as its fallback
+      // reaches that one and not this wrapper again.
+      const current = inner.invoke;
+      return (command, args, options) => {
+        if (command === "workbench_page") {
+          if (host.fault === "refuse") return Promise.reject("This window's page could not be confirmed. Reload the window to continue.");
+          if (host.fault === "silent") return new Promise(() => {});
+          return Promise.resolve(host.number);
+        }
+        const headers = options?.headers;
+        const sent = headers instanceof Headers ? headers.get("datastratum-page") : headers?.["datastratum-page"];
+        // Plugin commands (events, windows) go to Tauri's plugins, not through `authorize`.
+        if (!command.startsWith("plugin:") && sent !== String(host.number)) console.error(`datastratum-page-header: ${command} carried ${sent}`);
+        return current.call(inner, command, args, options);
+      };
+    },
+    set: (_, key, value) => Reflect.set(inner, key, value),
+    has: (_, key) => key in inner,
+  });
+  Object.defineProperty(window, "__TAURI_INTERNALS__", {
+    configurable: true, get: () => inner === undefined ? undefined : outer, set: value => { inner = value; },
+  });
+}
+function pageHeaderErrors(target) {
+  target.on("console", message => {
+    if (message.type() === "error" && message.text().startsWith("datastratum-page-header:")) errors.push(message.text());
+  });
+}
+function withPageHost(launched) {
+  return new Proxy(launched, {
+    get(target, key) {
+      if (key === "newPage") return async (...options) => {
+        const page = await target.newPage(...options);
+        await page.addInitScript(pageHost);
+        pageHeaderErrors(page);
+        return page;
+      };
+      if (key === "newContext") return async (...options) => {
+        const context = await target.newContext(...options);
+        await context.addInitScript(pageHost);
+        pageHeaderErrors(context);
+        return context;
+      };
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 function watch(page, allowedOrigin = origin) {
   page.setDefaultTimeout(5000);
@@ -327,7 +389,7 @@ async function verifyShell() {
 }
 
 try {
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
+  browser = withPageHost(await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN }));
   for (const suite of selected) {
     await suite(browser, origin, watch);
     assert.deepEqual(errors, [], "Unexpected browser errors in " + suite.name);

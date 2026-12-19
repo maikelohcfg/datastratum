@@ -438,6 +438,7 @@ fn main() {
             database_discovery::connection_schemas,
             workbench_windows::workbench_window_open,
             workbench_windows::workbench_window_start,
+            workbench_windows::page::workbench_page,
             workbench_windows::workbench_window_close,
             workbench_windows::changes::workbench_window_changes,
             workbench_windows::changes::workbench_window_decide,
