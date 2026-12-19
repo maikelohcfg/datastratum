@@ -209,6 +209,37 @@ fn sharded(plan: &Bson) -> bool {
 /// Whether an explain of a query hinted to `index` proves that no document holds an array
 /// at `field`: it is not a sharded plan, it has at least one scan of the index, and every
 /// such scan reports the field as not multikey. Anything else keeps the probe.
+/// Explains, one by one, the listed indexes that cover every document with `field` as
+/// their first key, until one rules out arrays. An explain that fails or times out ends
+/// the check: a server that is stuck or refusing then costs one wait before the probe,
+/// not one per index.
+async fn indexes_rule_out_arrays<F, Explained>(
+    indexes: &[Bson],
+    field: &str,
+    mut explain: F,
+) -> bool
+where
+    F: FnMut(&str) -> Explained,
+    Explained: std::future::Future<Output = Option<BsonDocument>>,
+{
+    for index in indexes.iter().filter_map(Bson::as_document) {
+        let Some(index_name) = index
+            .get_str("name")
+            .ok()
+            .filter(|_| covers_all(index, field))
+        else {
+            continue;
+        };
+        let Some(explained) = explain(index_name).await else {
+            return false;
+        };
+        if explain_rules_out_arrays(&explained, index_name, field) {
+            return true;
+        }
+    }
+    false
+}
+
 fn explain_rules_out_arrays(explained: &BsonDocument, index: &str, field: &str) -> bool {
     let plan = Bson::Document(explained.clone());
     if sharded(&plan) {
@@ -420,15 +451,8 @@ impl Grid {
         else {
             return false;
         };
-        for index in indexes.iter().filter_map(Bson::as_document) {
-            let Some(index_name) = index
-                .get_str("name")
-                .ok()
-                .filter(|_| covers_all(index, name))
-            else {
-                continue;
-            };
-            let explained = run(doc! {
+        indexes_rule_out_arrays(indexes, name, |index_name| {
+            run(doc! {
                 "explain": {
                     "find": &self.collection,
                     "filter": {},
@@ -437,14 +461,8 @@ impl Grid {
                 },
                 "verbosity": "queryPlanner",
             })
-            .await;
-            if let Some(explained) = explained
-                && explain_rules_out_arrays(&explained, index_name, name)
-            {
-                return true;
-            }
-        }
-        false
+        })
+        .await
     }
 
     /// Reads one page. No time limit applies; `comment` tags the server operation so
@@ -691,8 +709,9 @@ pub fn key_value(text: &str) -> Result<Bson, Error> {
 
 #[cfg(test)]
 mod multikey_tests {
-    use super::explain_rules_out_arrays as rules_out;
-    use mongodb::bson::{Document as BsonDocument, doc};
+    use super::{explain_rules_out_arrays as rules_out, indexes_rule_out_arrays};
+    use mongodb::bson::{Bson, Document as BsonDocument, doc};
+    use std::cell::RefCell;
 
     /// An index scan as the explain reports it, with the given multikey fields.
     fn scan(fields: BsonDocument) -> BsonDocument {
@@ -786,5 +805,49 @@ mod multikey_tests {
             "stage": "OR", "inputStages": [plain.clone(), plain],
         } } };
         assert!(rules_out(&explained, "label_1", "label"));
+    }
+
+    /// The explains of `label_1` and `label_id`, answered from `answers` in order.
+    async fn checked(answers: Vec<Option<BsonDocument>>) -> (bool, Vec<String>) {
+        let indexes: Vec<Bson> = vec![
+            doc! { "name": "_id_", "key": { "_id": 1 } }.into(),
+            doc! { "name": "label_1", "key": { "label": 1 } }.into(),
+            doc! { "name": "label_id", "key": { "label": 1, "_id": 1 } }.into(),
+        ];
+        let asked = RefCell::new(vec![]);
+        let answers = RefCell::new(answers.into_iter());
+        let ruled_out = indexes_rule_out_arrays(&indexes, "label", |name| {
+            asked.borrow_mut().push(name.to_owned());
+            std::future::ready(answers.borrow_mut().next().flatten())
+        })
+        .await;
+        (ruled_out, asked.into_inner())
+    }
+
+    fn plan(index: &str, paths: Vec<&str>) -> BsonDocument {
+        classic(doc! { "stage": "IXSCAN", "indexName": index, "multiKeyPaths": { "label": paths } })
+    }
+
+    /// A failed or timed-out explain ends the check, so the next index is not explained.
+    #[tokio::test]
+    async fn a_failed_explain_stops_the_index_check() {
+        let (ruled_out, asked) = checked(vec![None, Some(plan("label_id", vec![]))]).await;
+        assert!(!ruled_out);
+        assert_eq!(asked, ["label_1"]);
+    }
+
+    /// An explain that answers "multikey" or "unknown" moves on to the next index.
+    #[tokio::test]
+    async fn an_answered_explain_moves_to_the_next_index() {
+        let (ruled_out, asked) = checked(vec![
+            Some(plan("label_1", vec!["label"])),
+            Some(plan("label_id", vec![])),
+        ])
+        .await;
+        assert!(ruled_out);
+        assert_eq!(asked, ["label_1", "label_id"]);
+        let (ruled_out, asked) = checked(vec![Some(plan("label_1", vec![]))]).await;
+        assert!(ruled_out);
+        assert_eq!(asked, ["label_1"]);
     }
 }
