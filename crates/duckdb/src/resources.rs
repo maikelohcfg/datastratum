@@ -53,7 +53,7 @@ pub struct Analytics {
 static BROWSING: RwLock<Option<Resources>> = RwLock::new(None);
 static ANALYTICS: RwLock<Option<Analytics>> = RwLock::new(None);
 /// Spill subfolders carry this prefix so leftovers can be recognised after a crash.
-const PREFIX: &str = "duckdb-spill-";
+pub(crate) const PREFIX: &str = "duckdb-spill-";
 /// Analytics workspace folders carry this prefix for the same reason.
 const WORKSPACE_PREFIX: &str = "analytics-";
 
@@ -94,6 +94,17 @@ const OWNER: &str = "owner.lock";
 
 impl Folder {
     fn create(root: &Path, prefix: &str) -> Result<Self> {
+        Self::create_with(root, prefix, |lock| lock.try_lock())
+    }
+    /// `lock` takes the owner lock. Where the file system does not support locks, the
+    /// folder is kept without `owner.lock`, named by this process's id like the folders
+    /// of earlier versions: startup cleanup then removes it only once that process has
+    /// ended, on Unix, and keeps it elsewhere.
+    pub(crate) fn create_with(
+        root: &Path,
+        prefix: &str,
+        lock: impl FnOnce(&std::fs::File) -> std::result::Result<(), std::fs::TryLockError>,
+    ) -> Result<Self> {
         private_dir(root)?;
         let dir = tempfile::Builder::new()
             .prefix(&format!("{prefix}{}-", std::process::id()))
@@ -104,20 +115,28 @@ impl Folder {
             // Lock under a temporary name, then rename: a cleanup that finds `owner.lock`
             // can never take the lock between its creation and its locking.
             let claiming = dir.join("owner.claiming");
-            let lock = std::fs::File::options()
+            let file = std::fs::File::options()
                 .read(true)
                 .write(true)
                 .create_new(true)
                 .open(&claiming)?;
-            lock.try_lock().map_err(std::io::Error::from)?;
-            std::fs::rename(&claiming, dir.join(OWNER))?;
-            Ok(lock)
+            match lock(&file) {
+                Ok(()) => {
+                    std::fs::rename(&claiming, dir.join(OWNER))?;
+                    Ok(Some(file))
+                }
+                // No other process knows this new file, so only a file system without
+                // locks refuses it.
+                Err(std::fs::TryLockError::Error(_)) => {
+                    drop(file);
+                    std::fs::remove_file(&claiming)?;
+                    Ok(None)
+                }
+                Err(e) => Err(std::io::Error::from(e).into()),
+            }
         });
         match claimed {
-            Ok(lock) => Ok(Self {
-                dir,
-                lock: Some(lock),
-            }),
+            Ok(lock) => Ok(Self { dir, lock }),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err(e)
@@ -285,7 +304,30 @@ pub fn free_disk_bytes(path: &Path) -> Option<u64> {
             return (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut available = 0u64;
+        // GetDiskFreeSpaceExW reads the NUL-terminated path and writes only the one
+        // counter it is given; the others may be null.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            return Some(available);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = path;
     None
 }

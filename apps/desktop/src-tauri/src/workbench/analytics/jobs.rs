@@ -359,6 +359,7 @@ impl Local {
             }
             Err(e) => {
                 job.state = JobState::Failed;
+                let free_disk;
                 let message = if self.native.is_none() {
                     self.snapshot.datasets.clear();
                     self.snapshot.output = None;
@@ -367,14 +368,27 @@ impl Local {
                     let refusal = self.native.as_ref().and_then(Workspace::refusal);
                     let native = e.native_type.as_deref();
                     match (e.kind, job.operation) {
-                        _ if refusal == Some(Refusal::Space) => match job.operation {
+                        _ if refusal == Some(Refusal::Budget) => match job.operation {
                             Op::Copy => {
-                                "The copy reached the workspace's disk budget, or free disk fell to the reserve. The pending copy was discarded; its disk stays in use until you close the workspace."
+                                "The copy reached the workspace's disk budget. The pending copy was discarded; its disk stays in use until you close the workspace."
                             }
                             Op::Join => {
-                                "The join needs more temporary disk than the workspace's budget and the free disk leave. Free disk space, or close the workspace and open a new one. Both copies remain available."
+                                "The join needs more temporary disk than the workspace's budget leaves. Close the workspace and open a new one. Both copies remain available."
                             }
                         },
+                        _ if let Some(Refusal::FreeDisk { needed }) = refusal => {
+                            free_disk = match job.operation {
+                                Op::Copy => format!(
+                                    "Free disk is too low: this copy needs {} free while it runs, the 2 GiB that DataStratum leaves for the computer and what DuckDB could still write. Free disk space and copy again. The pending copy was discarded; its disk stays in use until you close the workspace.",
+                                    gib(needed)
+                                ),
+                                Op::Join => format!(
+                                    "Free disk is too low: the join needs more than the {} that DataStratum leaves for the computer. Free disk space and run the join again. Both copies remain available.",
+                                    gib(needed)
+                                ),
+                            };
+                            &free_disk
+                        }
                         (ErrorKind::Limit, Op::Copy)
                             if native == Some("DUCKDB_ERROR_OUT_OF_MEMORY") =>
                         {
@@ -416,4 +430,9 @@ impl Local {
         }
         self.changed();
     }
+}
+
+/// A disk size in GiB with one decimal, as the analytics messages show it.
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
 }
