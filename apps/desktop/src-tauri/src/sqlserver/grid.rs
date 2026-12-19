@@ -121,6 +121,35 @@ impl SqlServer {
             .map_err(|_| Failure::Local(BUSY))
     }
 
+    /// The page of `owner` was replaced and its Data tab ids went with it. Each tab is
+    /// retired and its running read or count told to stop before this returns; the
+    /// future ends each tab's session once its request has ended.
+    pub(super) fn release_page_grids(
+        &self,
+        owner: &str,
+    ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let grids = self
+            .grids
+            .lock()
+            .map(|mut grids| {
+                grids
+                    .extract_if(|_, entry| entry.owner == owner)
+                    .map(|(_, entry)| entry)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for entry in &grids {
+            entry.cancel_count();
+        }
+        async move {
+            for entry in grids {
+                let mut grid = entry.data.lock().await;
+                let _ = grid.session.shutdown().await;
+                let _ = grid.audit.close().await;
+            }
+        }
+    }
+
     pub(super) async fn release_saved_grids(&self, catalog: Uuid) -> Result<()> {
         let grids = self
             .grids()?
@@ -438,8 +467,8 @@ pub(super) fn same_target(source: &Identity, actual: &Identity) -> bool {
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_grid_open(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_grid_open<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     object_id: i32,
@@ -584,8 +613,8 @@ pub(crate) async fn sqlserver_grid_open(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn sqlserver_grid_page(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_grid_page<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     version: u32,
@@ -634,8 +663,8 @@ pub(crate) async fn sqlserver_grid_page(
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_grid_count(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_grid_count<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     version: u32,
@@ -675,8 +704,8 @@ pub(crate) async fn sqlserver_grid_count(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_grid_cancel_count(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_grid_cancel_count<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     request_id: Uuid,
@@ -800,8 +829,8 @@ pub(crate) async fn sqlserver_grid_verify(
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_grid_close(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_grid_close<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
 ) -> Result<()> {

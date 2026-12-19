@@ -146,6 +146,7 @@ def qualify(directory, major, desktop):
             for case in (
                 "sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_before_publish",
                 "sqlserver_saved_profile_reuses_login_for_databases_and_windows",
+                "sqlserver_editors_and_data_tabs_stop_on_cancel_time_limit_reload_and_close",
             ):
                 subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-desktop", "--bin", "datastratum-desktop",
                                 case, "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
