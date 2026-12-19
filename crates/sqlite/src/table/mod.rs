@@ -373,19 +373,36 @@ fn rollback(db: &Connection) -> Result<()> {
 fn read<T>(file: &mut Session, op: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     cancellable_read(file, None, op)
 }
-/// A Table Data read or count with no step or time budget. It ends when it
-/// completes or when `cancel` is set, which interrupts it within 1,000 steps.
-/// SQLite memory, across the process, beyond which a Table Data read stops.
-/// Sorts stay in memory (`temp_store=MEMORY`), and a deep page in an
-/// unindexed order keeps every row before it.
-#[cfg(not(test))]
+/// SQLite memory in the whole desktop process, counting every open SQLite
+/// file and query, beyond which a cancellable Table Data read stops. Sorts
+/// stay in memory (`temp_store=MEMORY`), and a deep page in an unindexed
+/// order keeps every row before it.
 const READ_MEMORY: i64 = 512 * 1024 * 1024;
-#[cfg(test)]
-const READ_MEMORY: i64 = 128 * 1024 * 1024;
-const READ_MEMORY_DETAIL: &str = "This read needs more than 512 MiB of memory. Sort by an indexed column, add a filter, or go to an earlier page.";
+const READ_MEMORY_DETAIL: &str = "SQLite memory in the whole desktop process passed 512 MiB during this read. Sort by an indexed column, add a filter, or go to an earlier page.";
 
-/// A read with no time or step budget: it runs until it finishes, the
-/// operator cancels it, or SQLite's memory use passes `READ_MEMORY`.
+#[cfg(test)]
+thread_local! {
+    /// A lower bound for the reads of one test thread, so a test can reach it
+    /// without other tests' reads, which keep the product bound.
+    pub(crate) static TEST_READ_MEMORY: std::cell::Cell<Option<i64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A Table Data read or count. With a cancel flag the operator can stop, it
+/// has no step or time budget: it ends when it completes, when `cancel` is
+/// set, or when SQLite's memory use passes `READ_MEMORY`. Without one, it
+/// keeps the step and time budget of every other Data read.
+fn page_read<T>(
+    file: &mut Session,
+    cancel: Option<Arc<AtomicBool>>,
+    op: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    match cancel {
+        Some(cancel) => unbounded_read(file, cancel, op),
+        None => cancellable_read(file, None, op),
+    }
+}
+
 fn unbounded_read<T>(
     file: &mut Session,
     cancel: Arc<AtomicBool>,
@@ -397,6 +414,12 @@ fn unbounded_read<T>(
     }
     let exceeded = Arc::new(AtomicBool::new(false));
     let over = exceeded.clone();
+    #[cfg(test)]
+    let bound = TEST_READ_MEMORY
+        .with(|bound| bound.get())
+        .unwrap_or(READ_MEMORY);
+    #[cfg(not(test))]
+    let bound = READ_MEMORY;
     file.db.progress_handler(
         1000,
         Some(move || {
@@ -405,7 +428,7 @@ fn unbounded_read<T>(
             }
             // SAFETY: sqlite3_memory_used only reads SQLite's own counter.
             let used = unsafe { ffi::sqlite3_memory_used() };
-            if used > READ_MEMORY {
+            if used > bound {
                 over.store(true, Ordering::Release);
                 return true;
             }
@@ -514,20 +537,20 @@ impl Table {
         query: &datastratum_core::TableQuery,
         names: &[String],
     ) -> Result<Page> {
-        let page = self.preview_projection(query, names, Default::default())?;
+        let page = self.preview_projection(query, names, None)?;
         self.use_projection(&page)?;
         Ok(page)
     }
     /// Read the first page of a column selection without adopting it. Like
-    /// every page read it has no budget and ends when `cancel` is set.
+    /// every page read, it has no budget only when it can be cancelled.
     pub fn preview_projection(
         &mut self,
         query: &datastratum_core::TableQuery,
         names: &[String],
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Page> {
         self.active()?;
-        unbounded_read(&mut self.file, cancel, |db| {
+        page_read(&mut self.file, cancel, |db| {
             let shape = self.owner.shape.select(db, names)?;
             let owner = Arc::new(Owner {
                 loc: self.owner.loc.clone(),
@@ -580,22 +603,23 @@ impl Table {
             (None, Some(skip)) => Read::Seek(skip),
             (None, None) => Read::First,
         };
-        self.read(query, read, remaining, Default::default())
+        self.read(query, read, remaining, None)
     }
-    /// Read one bounded page in either direction. The read has no time or
-    /// step budget: it ends when it completes or when `cancel` is set.
+    /// Read one bounded page in either direction. With a cancel flag the read
+    /// has no time or step budget: it ends when it completes or when `cancel`
+    /// is set. Without one it keeps the Data read budget.
     pub fn read(
         &mut self,
         query: &datastratum_core::TableQuery,
         read: Read<'_>,
         remaining: usize,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<Page> {
         self.active()?;
         if remaining == 0 || remaining > usize::from(query.limit) {
             return Err(Failure::Invalid.into());
         }
-        unbounded_read(&mut self.file, cancel, |db| {
+        page_read(&mut self.file, cancel, |db| {
             self.owner.shape.validate(db)?;
             rows::window(db, &self.owner, query, read, remaining)
         })
@@ -603,10 +627,10 @@ impl Table {
     pub fn count(
         &mut self,
         query: &datastratum_core::TableQuery,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<u64> {
         self.active()?;
-        unbounded_read(&mut self.file, cancel, |db| {
+        page_read(&mut self.file, cancel, |db| {
             self.owner.shape.validate(db)?;
             rows::count(db, &self.owner.shape, query)
         })

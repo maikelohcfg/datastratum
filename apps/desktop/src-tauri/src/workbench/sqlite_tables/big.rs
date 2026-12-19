@@ -91,7 +91,7 @@ fn snapshot(name: &str, version: i32) -> Snapshot {
 }
 
 async fn read(data: &mut Data, direction: Direction, query: Option<TableQuery>) -> Result<()> {
-    data.read_query(direction, query, Arc::new(AtomicBool::new(false)))
+    data.read_query(direction, query, Some(Arc::new(AtomicBool::new(false))))
         .await
 }
 
@@ -261,7 +261,7 @@ async fn big_tables() {
         };
         let began = Instant::now();
         let outcome = data
-            .read_query(Direction::Refresh, Some(query), cancel)
+            .read_query(Direction::Refresh, Some(query), Some(cancel))
             .await;
         let asked = stop.await.unwrap();
         let message = match &outcome {

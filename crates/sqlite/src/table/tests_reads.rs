@@ -41,7 +41,8 @@ fn query(limit: u16, order: &[(i16, bool, bool)], filters: Vec<TableFilter>) -> 
 }
 
 fn read(t: &mut Table, q: &TableQuery, r: Read<'_>) -> Page {
-    t.read(q, r, q.limit.into(), Default::default()).unwrap()
+    t.read(q, r, q.limit.into(), Some(Default::default()))
+        .unwrap()
 }
 
 fn forward(t: &mut Table, q: &TableQuery) -> Rows {
@@ -138,7 +139,7 @@ fn every_shape_reads_the_same_rows_in_both_directions() {
         let mut t = open(&mut s, name);
         let ahead = forward(&mut t, &q);
         assert_eq!(ahead, backward(&mut t, &q), "{name} {q:?}");
-        let count = t.count(&q, Default::default()).unwrap();
+        let count = t.count(&q, Some(Default::default())).unwrap();
         assert_eq!(ahead.len() as u64, count, "{name}");
         if let Some(expected) = expected {
             assert_eq!(ahead.len(), expected, "{name}");
@@ -217,17 +218,17 @@ fn goes_to_a_declared_key() {
     );
     let wrong = [Value::Text("40".into()), Value::Text("é".into())];
     assert!(
-        t.read(&q, Read::Key(&wrong), 10, Default::default())
+        t.read(&q, Read::Key(&wrong), 10, Some(Default::default()))
             .is_err()
     );
     // A view has no key.
     let mut t = open(&mut s, "seen");
-    let refused = t.read(&q, Read::Key(&key), 10, Default::default());
+    let refused = t.read(&q, Read::Key(&key), 10, Some(Default::default()));
     assert!(matches!(refused, Err(e) if e.kind == Failure::Invalid));
 }
 
 #[test]
-fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
+fn cancellable_reads_and_counts_have_no_budget_and_stop_when_cancelled() {
     // Four million rows of a view: far beyond the old 1,000,000-step budget.
     let (_dir, mut s) = session(
         "CREATE TABLE side(n INTEGER PRIMARY KEY);
@@ -244,7 +245,9 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
     );
     let mut t = open(&mut s, "grid");
     let q = query(10, &[], vec![]);
-    assert_eq!(t.count(&q, Default::default()).unwrap(), 4_000_000);
+    assert_eq!(t.count(&q, Some(Default::default())).unwrap(), 4_000_000);
+    // Without a cancel flag, the same count keeps the Data read budget.
+    assert_eq!(t.count(&q, None).unwrap_err().kind, Failure::Limit);
     let page = read(&mut t, &q, Read::Last);
     assert_eq!(page.rows.len(), 10);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -255,7 +258,7 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
     });
     let sorted = query(10, &[(1, true, false)], vec![]);
     let started = Instant::now();
-    let error = match t.read(&sorted, Read::Seek(3_999_000), 10, cancel) {
+    let error = match t.read(&sorted, Read::Seek(3_999_000), 10, Some(cancel)) {
         Err(error) => error,
         Ok(_) => panic!("the read finished before the cancel"),
     };
@@ -265,12 +268,20 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
         Some(ffi::SQLITE_INTERRUPT)
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
-    // Without a cancel, a deep page in an unindexed order of 100-byte values
-    // keeps about four million rows in the in-memory sorter and stops at the
-    // memory bound.
+    // A deep page in an unindexed order of 100-byte values keeps about four
+    // million rows in the in-memory sorter and stops at the memory bound. This
+    // thread's bound is 128 MiB, so other tests keep the product bound.
     let mut wide = open(&mut s, "wide");
     let by_text = query(10, &[(2, true, false)], vec![]);
-    let error = match wide.read(&by_text, Read::Seek(3_999_000), 10, Default::default()) {
+    super::TEST_READ_MEMORY.with(|bound| bound.set(Some(128 * 1024 * 1024)));
+    let read_wide = wide.read(
+        &by_text,
+        Read::Seek(3_999_000),
+        10,
+        Some(Default::default()),
+    );
+    super::TEST_READ_MEMORY.with(|bound| bound.set(None));
+    let error = match read_wide {
         Err(error) => error,
         Ok(_) => panic!("the sort stayed within the memory bound"),
     };
@@ -278,7 +289,7 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
     assert!(
         error
             .to_string()
-            .starts_with("This read needs more than 512 MiB of memory.")
+            .starts_with("SQLite memory in the whole desktop process passed 512 MiB")
     );
     // The table stays usable, and the estimate comes from sqlite_stat1.
     assert_eq!(read(&mut t, &q, Read::First).rows.len(), 10);
@@ -287,4 +298,61 @@ fn reads_and_counts_have_no_budget_and_stop_when_cancelled() {
     assert_eq!(open(&mut s, "side").estimate().unwrap(), Some(2000));
     // A WITHOUT ROWID table's statistics are named after the table itself.
     assert_eq!(open(&mut s, "pairs").estimate().unwrap(), Some(2000));
+}
+
+#[test]
+fn keyless_pages_cut_by_bytes_keep_the_rows_next_to_the_boundary() {
+    // Rows of 20–60 KB: 512 KiB holds far fewer than 25 of them, and the rows
+    // a page keeps vary with their widths.
+    let (_dir, mut s) = session(
+        "CREATE TABLE w(n INTEGER PRIMARY KEY, body TEXT NOT NULL);
+         WITH RECURSIVE k(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM k WHERE x<90)
+           INSERT INTO w SELECT x, substr(replace(hex(zeroblob(32768)), '0', 'x'), 1, 20000 + (x * 7 % 5) * 10000) FROM k;
+         CREATE VIEW v AS SELECT n, body FROM w;",
+    );
+    let mut t = open(&mut s, "v");
+    let q = query(25, &[], vec![]);
+    let numbers = |rows: &Rows| -> Vec<String> {
+        rows.iter()
+            .map(|row| match &row[0] {
+                Some(Value::Int64(n)) => n.clone(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect()
+    };
+    let all: Vec<String> = (1..=90).map(|n| n.to_string()).collect();
+    assert_eq!(numbers(&forward(&mut t, &q)), all);
+    // Previous after walking forward: every page ends right before the page it
+    // came from, so the walk back sees every row once.
+    let mut page = read(&mut t, &q, Read::First);
+    while let Some(next) = page.next.clone() {
+        page = read(&mut t, &q, Read::After(&next));
+    }
+    let mut pages = vec![numbers(&page.rows)];
+    while let Some(previous) = page.previous.clone() {
+        let before = read(&mut t, &q, Read::Before(&previous));
+        assert!(before.rows.len() < 25, "a byte-limited page");
+        let first: usize = pages.last().unwrap()[0].parse().unwrap();
+        let last: usize = numbers(&before.rows).last().unwrap().parse().unwrap();
+        assert_eq!(last + 1, first, "the page ends next to the boundary");
+        pages.push(numbers(&before.rows));
+        page = before;
+    }
+    assert_eq!(pages.into_iter().rev().flatten().collect::<Vec<_>>(), all);
+    // Next after walking back from Last: every page starts right after the
+    // page it came from.
+    let mut page = read(&mut t, &q, Read::Last);
+    while let Some(previous) = page.previous.clone() {
+        page = read(&mut t, &q, Read::Before(&previous));
+    }
+    let mut rows = numbers(&page.rows);
+    while let Some(next) = page.next.clone() {
+        let after = read(&mut t, &q, Read::After(&next));
+        let first: usize = numbers(&after.rows)[0].parse().unwrap();
+        let last: usize = rows.last().unwrap().parse().unwrap();
+        assert_eq!(last + 1, first, "the page starts next to the boundary");
+        rows.extend(numbers(&after.rows));
+        page = after;
+    }
+    assert_eq!(rows, all);
 }

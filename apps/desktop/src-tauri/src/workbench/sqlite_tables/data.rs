@@ -131,7 +131,8 @@ impl Data {
         done
     }
     pub(super) async fn read(&mut self, direction: Direction) -> Result<()> {
-        self.read_query(direction, None, Default::default()).await
+        // No cancel flag: the read keeps the Data read budget.
+        self.read_query(direction, None, None).await
     }
 
     pub(super) async fn count(&mut self, cancel: Arc<AtomicBool>) -> Result<()> {
@@ -145,7 +146,7 @@ impl Data {
         let query = self.snapshot.query.clone();
         let worker_cancel = cancel.clone();
         let result = self
-            .native(move |table| table.count(&query, worker_cancel))
+            .native(move |table| table.count(&query, Some(worker_cancel)))
             .await;
         let cancelled = result
             .as_ref()
@@ -172,7 +173,7 @@ impl Data {
         &mut self,
         direction: Direction,
         replacement: Option<TableQuery>,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<()> {
         self.read_projected(direction, replacement, None, cancel)
             .await
@@ -181,7 +182,7 @@ impl Data {
         &mut self,
         query: TableQuery,
         columns: Vec<String>,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<()> {
         if self.review.is_some() || self.snapshot.draft.is_some() || !self.batch_changes.is_empty()
         {
@@ -198,7 +199,7 @@ impl Data {
         direction: Direction,
         replacement: Option<TableQuery>,
         columns: Option<Vec<String>>,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> Result<()> {
         if self.uncertain() {
             return Err(error(
@@ -286,7 +287,9 @@ impl Data {
         let cancelled = read
             .as_ref()
             .is_err_and(|e| e.code.is_some_and(|code| code & 255 == 9))
-            && cancel.load(Ordering::Acquire);
+            && cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(Ordering::Acquire));
         let terminal = if read.is_ok() {
             OperationState::Completed
         } else if cancelled {
@@ -450,7 +453,7 @@ impl Origin {
         table: &mut table::Table,
         query: &TableQuery,
         remaining: usize,
-        cancel: Arc<AtomicBool>,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> std::result::Result<table::Page, table::Error> {
         let read = match self {
             Origin::First => table::Read::First,

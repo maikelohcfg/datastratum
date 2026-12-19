@@ -108,15 +108,17 @@ struct Tab {
     lose_commit: AtomicBool,
 }
 impl Tab {
-    /// Register a cancel flag for a read the frontend can cancel with this token.
-    fn cancellable(&self, token: Option<&str>, version: u32) -> Result<Arc<AtomicBool>> {
+    /// Register a cancel flag for a read the frontend can cancel with this
+    /// token. A read without a token gets no flag, and keeps the Data read
+    /// budget, because nothing could stop it.
+    fn cancellable(&self, token: Option<&str>, version: u32) -> Result<Option<Arc<AtomicBool>>> {
+        let Some(token) = token else {
+            return Ok(None);
+        };
         let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(token) = token {
-            let token = Uuid::parse_str(token).map_err(|_| stale())?;
-            *self.count.lock().map_err(|_| worker_error())? =
-                Some((token, version, cancel.clone()));
-        }
-        Ok(cancel)
+        let token = Uuid::parse_str(token).map_err(|_| stale())?;
+        *self.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+        Ok(Some(cancel))
     }
     fn settle(&self, token: Option<&str>) {
         if token.is_some()

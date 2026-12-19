@@ -350,7 +350,7 @@ pub(super) fn window(
         }
     };
     // Plan the read: its direction, its boundary, offset and row budget.
-    let (backward, boundary, offset, inclusive, take) = match read {
+    let (backward, boundary, mut offset, inclusive, take) = match read {
         Read::First => (false, None, 0, false, remaining),
         Read::Seek(skip) => (false, None, skip, false, remaining),
         Read::Last => (true, None, 0, false, remaining),
@@ -402,18 +402,39 @@ pub(super) fn window(
     let mut stmt = db.prepare(&sql)?;
     let rowid_index = stmt.column_count() - 1;
     let mut cursor = stmt.query(params_from_iter(bound))?;
-    let mut rows = Vec::with_capacity(take);
+    // A keyless read toward the current page's offset boundary receives the
+    // rows next to that boundary last. When the page budget fills, it drops
+    // the earliest rows instead, so no row between this page and that one is
+    // skipped.
+    let boundary_last = !keyed
+        && match read {
+            Read::Before(cursor) => !cursor.end,
+            Read::After(cursor) => cursor.end,
+            _ => false,
+        };
+    let mut rows = std::collections::VecDeque::with_capacity(take);
+    let mut sizes = std::collections::VecDeque::with_capacity(take);
     let mut rowids = Vec::new();
     let mut budget = PAGE_BYTES - 2;
     let mut more = false;
+    let mut received = 0;
     while let Some(row) = cursor.next()? {
-        if rows.len() == take {
+        if received == take {
             more = true;
             break;
         }
+        received += 1;
         let mut row_budget = PAGE_BYTES - 2;
         let values = capture_ordered(row, shape, &mut row_budget, order)?;
         let used = PAGE_BYTES - 2 - row_budget;
+        while boundary_last && used > budget {
+            let Some(size) = sizes.pop_front() else {
+                break;
+            };
+            rows.pop_front();
+            budget += size;
+            offset += 1;
+        }
         if used > budget {
             more = true;
             break;
@@ -422,8 +443,10 @@ pub(super) fn window(
         if clauses.rowid.is_some() {
             rowids.push(row.get::<_, i64>(rowid_index)?);
         }
-        rows.push(values);
+        rows.push_back(values);
+        sizes.push_back(used);
     }
+    let mut rows = Vec::from(rows);
     if backward {
         rows.reverse();
         rowids.reverse();
