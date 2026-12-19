@@ -471,7 +471,10 @@ fn writer_lock_is_retryable_and_a_read_session_holds_the_file() {
 }
 
 mod analytics;
+mod big_fixture;
+mod browse;
 mod editor;
+mod interrupt;
 
 #[test]
 fn table_data_filters_and_sorts_exact_bound_values_in_database_and_parquet() {
@@ -645,7 +648,15 @@ fn wide_duckdb_grid_verifies_late_edits_and_retains_actual_page_offsets() {
         Value::Int64((first.rows.len() + 1).to_string())
     );
     let jump = data
-        .read_window(&query, first.rows.len(), None, 1, true)
+        .read_page(
+            &TableQuery {
+                limit: 1,
+                ..query.clone()
+            },
+            &data::Window::After(first.last.clone().unwrap()),
+            None,
+            &Default::default(),
+        )
         .unwrap();
     assert_eq!(jump.rows[0], next.rows[0]);
     assert_eq!(jump.rows.len(), 1);

@@ -1,0 +1,171 @@
+//! Memory, threads and spill space for DuckDB sources opened by this process.
+//!
+//! Each step of a browse stays bounded by the page limits. These settings decide how
+//! much memory a single native statement may use and how much it may spill to disk
+//! before DuckDB refuses it, so large sorts and deep reads finish instead of failing.
+use crate::{Kind, Result};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// The memory one source may use when nothing else is configured: DuckDB's own floor
+/// for a useful sort, and the value every source used before resources were configurable.
+pub const DEFAULT_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spill {
+    /// A private folder for spill files. Each source gets its own subfolder.
+    pub root: PathBuf,
+    /// The most spill space one source may use. Each open source has its own budget,
+    /// further limited to a quarter of the disk space free when it opens.
+    pub budget_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resources {
+    pub memory_bytes: u64,
+    pub threads: u32,
+    pub spill: Option<Spill>,
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Self {
+            memory_bytes: DEFAULT_MEMORY_BYTES,
+            threads: 1,
+            spill: None,
+        }
+    }
+}
+
+static BROWSING: RwLock<Option<Resources>> = RwLock::new(None);
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Spill subfolders carry this prefix so leftovers can be recognised after a crash.
+const PREFIX: &str = "duckdb-spill-";
+
+/// Sets the resources for sources opened from now on. Already open sources keep theirs.
+pub fn configure_browsing(resources: Resources) {
+    *BROWSING.write().unwrap_or_else(|e| e.into_inner()) = Some(resources);
+}
+
+pub(crate) fn browsing() -> Resources {
+    BROWSING
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+impl Spill {
+    /// Creates a fresh private subfolder for one database instance, with a spill budget
+    /// read against the disk space free now.
+    pub(crate) fn reserve(&self) -> Result<(PathBuf, u64)> {
+        let name = format!(
+            "{PREFIX}{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let dir = self.root.join(name);
+        private_dir(&self.root)?;
+        private_dir(&dir)?;
+        // Leave most of the disk to everything else: at most a quarter of what is free.
+        let budget = free_disk_bytes(&self.root)
+            .map_or(self.budget_bytes, |free| self.budget_bytes.min(free / 4));
+        Ok((dir, budget))
+    }
+}
+
+fn private_dir(dir: &Path) -> Result<()> {
+    match std::fs::create_dir(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if std::fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Err(Kind::Protected.into());
+    }
+    Ok(())
+}
+
+/// Removes spill folders left by earlier processes that ended without closing their
+/// sources. Call once at startup, before any source opens. Returns how many it removed.
+/// Only Unix can tell whether the process that made a folder still runs, so nothing is
+/// removed elsewhere.
+pub fn remove_leftover_spill(root: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.strip_prefix(PREFIX)
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|pid| pid.parse::<u32>().ok())
+                .is_some_and(|pid| !running(pid))
+        })
+        .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
+        .count()
+}
+
+/// Whether a process with this id is running. Another DataStratum may use its folders.
+fn running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // Signal 0 checks for existence and permission without delivering anything.
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        let alive = unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        return alive;
+    }
+    // Elsewhere the process cannot be checked, so every folder is treated as in use:
+    // removing one could delete the closed spill files of another running DataStratum.
+    #[allow(unreachable_code)]
+    true
+}
+
+/// Physical memory of this machine, when the platform reports it.
+pub fn machine_memory_bytes() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        // sysconf has no preconditions and returns -1 when a value is unknown.
+        let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if pages > 0 && size > 0 {
+            return (pages as u64).checked_mul(size as u64);
+        }
+    }
+    None
+}
+
+/// Free space on the volume holding `path`, when the platform reports it.
+pub fn free_disk_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // statvfs writes only into the zeroed struct it is given.
+        if unsafe { libc::statvfs(raw.as_ptr(), &mut stat) } == 0 {
+            return (stat.f_bavail as u64).checked_mul(stat.f_frsize as u64);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    None
+}

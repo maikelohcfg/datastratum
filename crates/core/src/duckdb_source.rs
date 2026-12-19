@@ -1,6 +1,6 @@
 use crate::{
-    Column, Row, SqliteTableDirection, TableApplyReceipt, TableChangeReview, TableColumnInfo,
-    TableDraft, TableEditAction, TableEditRequest, TableFieldEdit, TableQuery, TableVerification,
+    Column, Row, TableApplyReceipt, TableChangeReview, TableColumnInfo, TableDraft,
+    TableEditAction, TableEditRequest, TableFieldEdit, TableQuery, TableVerification, Value,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -101,6 +101,18 @@ pub struct DuckdbDataPage {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub row_start: Option<u32>,
+    /// Approximate unfiltered rows from DuckDB's table statistics, shown as "about".
+    /// Never used for page arithmetic. Absent while a filter applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimate: Option<String>,
+    /// The page was read backwards from the end and its position is unknown.
+    pub from_end: bool,
+    /// A cancel stopped the read or count, and this is the page that was already shown.
+    pub stopped: bool,
+    /// The order ends in a primary key or DuckDB row identifier: Last, Previous and
+    /// going to a key read by key at any depth, without a count.
+    pub keyed_paging: bool,
     pub session_id: String,
     pub table_id: Option<String>,
     pub data_id: String,
@@ -136,11 +148,22 @@ pub enum DuckdbDataCommand {
     },
     Page {
         version: u32,
-        direction: SqliteTableDirection,
+        direction: DuckdbDataDirection,
+        /// Identifies this read for `Cancel`.
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
     },
     Query {
         version: u32,
         query: TableQuery,
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
+    },
+    /// Interrupts the running read or count started with this token.
+    Cancel {
+        token: String,
     },
     Columns {
         version: u32,
@@ -165,6 +188,24 @@ pub enum DuckdbDataCommand {
         review_id: String,
     },
     Close,
+}
+
+/// One Table Data navigation step on a DuckDB source.
+#[derive(Clone, Debug, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DuckdbDataDirection {
+    First,
+    /// The final rows, read backwards when the order has a key; otherwise after a count.
+    Last,
+    Next,
+    Previous,
+    Refresh,
+    /// Starts at this zero-based row. Deep positions read slowly and can be cancelled.
+    Seek(u32),
+    /// Goes to the row with these primary key values, one per key column.
+    Key(Vec<Value>),
+    /// Counts the matching rows exactly.
+    Count,
 }
 
 /// Internal stdio worker input generated from a desktop-owned captured row.

@@ -16,7 +16,7 @@ Choose **Rows per page** beside **Previous** and **Next**. The default is 100. C
 
 The footer shows positions in the current sort order. Use **First**, **Previous** or **Next** to browse. When a table has a stable key, type a page number and press **Enter** or choose **Go**. A jump does not count rows.
 
-Choose **Count matching rows** to get an exact total for the current filters. You can **Cancel count** while it runs. On keyed tables the footer then shows the page total and enables **Last** when it can reach the last page. Except on MySQL, MariaDB and SQLite, typing a page number skips at most 500,000 rows. On engines other than PostgreSQL, MySQL, MariaDB and SQLite, **Last** can also skip at most 500,000 rows. For tables without a stable key, browse sequentially. To see the newest records first, sort by a creation timestamp in descending order.
+Choose **Count matching rows** to get an exact total for the current filters. You can **Cancel count** while it runs. On keyed tables the footer then shows the page total and enables **Last** when it can reach the last page. On PostgreSQL and SQL Server, typing a page number skips at most 500,000 rows. On SQL Server, **Last** can also skip at most 500,000 rows. For tables without a stable key, browse sequentially. To see the newest records first, sort by a creation timestamp in descending order.
 
 The count describes the data when the count ran. Other sessions can change the table. Refresh and count again for an updated total.
 
@@ -42,6 +42,17 @@ MySQL, MariaDB and SQLite Table Data has no ceiling on how far you can browse.
 - A sort on a column without an index sorts the whole table for every page. A read or count started from the pager that takes longer than 5 seconds shows the elapsed time with **Keep waiting** and **Cancel**. **Cancel** stops the statement on the server, or interrupts SQLite, and the tab stays open on the rows you were viewing. Nothing ends a pager read because of time alone. Opening a table and the refresh after a save cannot be cancelled: they stop after 10 seconds on MySQL and MariaDB and after 750 ms on SQLite.
 - A SQLite read also stops when SQLite memory in the whole desktop process passes 512 MiB, for example on a page far into an unindexed sort. Sort by an indexed column, add a filter or go to an earlier page.
 - A MySQL or MariaDB table without a primary key or eligible unique index pages by position in an order over its columns, so every page sorts the table and deep pages are slower. Rows that tie on all compared columns can appear twice or not at all. A SQLite table without a key pages by its `rowid`, which is fast at any depth; a view, or a table whose own columns are named `rowid`, `oid` and `_rowid_`, pages by position.
+
+### Large DuckDB tables and Parquet files
+
+DuckDB Table Data also has no ceiling on how far you can browse.
+
+- A table with a primary key pages by that key, and a table without one pages by DuckDB's row identifier; the footer then says **Row order**. **Last**, **Previous** and **Next** read by key at any depth without counting. A Parquet file pages by position, so deep pages read more slowly; its row count comes from the file's footer.
+- **Go to** jumps to a primary key value. For a key of several columns, type one value per column, separated by commas. Text values are used exactly as typed, spaces included.
+- The footer shows **about N rows** from DuckDB's table statistics. Tables of 100,000 rows or fewer are counted exactly when they open.
+- A read or count that takes longer than 5 seconds offers **Keep waiting** and **Cancel**. **Cancel** stops DuckDB and keeps the rows you were viewing.
+- Typing a page number goes to any row up to the 4,294,967,295th.
+- Each open source gets its own memory limit and its own folder for sorts that do not fit in memory. [Known limits](../verification/limits.md#query-editors-and-results) gives the sizes.
 
 When Table Data shows **Best-effort paging**, each page reads the current source at a bounded offset. Tied sort values or changes to the source between reads can repeat or skip rows. Sorting on distinguishing columns helps. Keyless tables and views support browsing, filtering and sorting. Table Data explains why row changes are disabled. Parquet sources are read-only.
 

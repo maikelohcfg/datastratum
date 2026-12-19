@@ -350,6 +350,7 @@ fn main() {
             } else {
                 directory
             };
+            workbench::duckdb_sources::configure_resources(&directory);
             app.manage(portable_workspace::PortableWorkspace::new(
                 directory.clone(),
             ));
@@ -766,6 +767,8 @@ fn main() {
             key_browser::discovery::key_live_diagram,
             mongo_browser::mongo_open,
             mongo_browser::mongo_next,
+            mongo_browser::mongo_turn,
+            mongo_browser::mongo_cancel,
             mongo_browser::mongo_close,
             mongo_browser::mongo_inspect,
             mongo_browser::aggregation::mongo_aggregate_preview,

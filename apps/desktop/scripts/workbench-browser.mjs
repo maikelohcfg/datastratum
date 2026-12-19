@@ -53,7 +53,7 @@ import { verifySqlParameters } from "./sql-parameters-browser.mjs";
 import { verifySqlEstimate } from "./sql-estimate-browser.mjs";
 import { verifyQueryHistory } from "../tests/query-history-browser.mjs";
 import { verifyPrivateDrafts } from "../tests/private-drafts-browser.mjs";
-import { verifyMongoCollections } from "../tests/mongo-collections-browser.mjs";
+import { verifyMongoCollections, verifyMongoPaging } from "../tests/mongo-collections-browser.mjs";
 import { verifyMongoEditing } from "../tests/mongo-edit-browser.mjs";
 import { verifyMongoAggregation } from "../tests/mongo-aggregation-browser.mjs";
 import { verifyKeyBrowser } from "../tests/key-browser.mjs";
@@ -79,7 +79,7 @@ import { verifyWorkbenchNavigation } from "../tests/workbench-navigation-browser
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
-  verifyShell, verifyProfiles, verifyMongoCollections, verifyMongoEditing,
+  verifyShell, verifyProfiles, verifyMongoCollections, verifyMongoPaging, verifyMongoEditing,
   verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
   verifySqliteFiles, verifyDuckdbSources, verifyDuckdbWritableData, verifyDuckdbSql, verifyAnalytics,
   verifySqliteCatalog, verifySqliteSql, verifySqliteTable, verifyMysqlCatalog, verifyMysqlSql,

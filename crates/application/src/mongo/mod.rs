@@ -1,7 +1,10 @@
 //! Native collection browsing. Each handle owns one live, forward-only read
 //! on a single database and connection revision.
 mod connection;
+mod keyset;
 pub use connection::{MongoConnection, connection_from_environment};
+pub use datastratum_mongodb::keyset::{Bound, Page as GridPage, Window as GridWindow};
+pub use keyset::GridReader;
 
 use crate::{Activity, ObservedTerminal};
 use datastratum_activity::{Action, Actor, SessionLease};

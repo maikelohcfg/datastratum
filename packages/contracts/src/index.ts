@@ -1196,9 +1196,33 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+rowStart?: number,
+/**
+ * Approximate unfiltered rows from DuckDB's table statistics, shown as "about".
+ * Never used for page arithmetic. Absent while a filter applies.
+ */
+estimate?: string,
+/**
+ * The page was read backwards from the end and its position is unknown.
+ */
+fromEnd: boolean,
+/**
+ * A cancel stopped the read or count, and this is the page that was already shown.
+ */
+stopped: boolean,
+/**
+ * The order ends in a primary key or DuckDB row identifier: Last, Previous and
+ * going to a key read by key at any depth, without a count.
+ */
+keyedPaging: boolean, sessionId: string, tableId: string | null, dataId: string, version: number, page: number, query: TableQuery, columns: Array<TableColumnInfo>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<Array<Value>>, rowIds: Array<string>, hasNext: boolean, hasPrevious: boolean, limited: boolean, canWrite: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: SqliteTableDirection, } | { "kind": "query", version: number, query: TableQuery, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
+export type DuckdbDataDirection = "first" | "last" | "next" | "previous" | "refresh" | { "seek": number } | { "key": Array<Value> } | "count";
+
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
+/**
+ * Identifies this read for `Cancel`.
+ */
+token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 
@@ -1348,9 +1372,36 @@ export type MongoSlot = "catalog" | "collection";
 
 export type MongoDocumentSummary = { id: string, preview: string, identity: string | null, cells: Array<MongoGridCell>, };
 
-export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd, };
+export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd,
+/**
+ * Documents exist before this page in the current order.
+ */
+hasPrevious: boolean,
+/**
+ * The page was read backwards from the end and its position is unknown.
+ */
+fromEnd: boolean,
+/**
+ * Zero-based position of the first document, when known.
+ */
+rowStart?: number,
+/**
+ * Exact matching documents, after a count.
+ */
+rowCount?: string,
+/**
+ * The collection's document count from its metadata, shown as "about".
+ * Absent while a filter applies.
+ */
+estimate?: string,
+/**
+ * Why the automatic count of a small collection failed.
+ */
+countProblem?: string, };
 
 export type MongoDesktopPage = { sessionId: string, generation: number, pageId: string, data: MongoDesktopData, };
+
+export type MongoTurn = "first" | "next" | "previous" | "last" | "refresh" | { "key": string } | "count";
 
 export type MongoField = { name: string, nativeType: string, };
 

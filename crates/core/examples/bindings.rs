@@ -55,9 +55,9 @@ use datastratum_core::{
     PrivateDraftErrorKind, PrivateDraftSummary,
 };
 use datastratum_core::{
-    DuckdbDataCommand, DuckdbDataPage, DuckdbDataRelation, DuckdbSourceChoice, DuckdbSourceError,
-    DuckdbSourceErrorKind, DuckdbSourceKind, DuckdbSourcePreview, DuckdbSourceReceipt,
-    DuckdbSourceTable,
+    DuckdbDataCommand, DuckdbDataDirection, DuckdbDataPage, DuckdbDataRelation, DuckdbSourceChoice,
+    DuckdbSourceError, DuckdbSourceErrorKind, DuckdbSourceKind, DuckdbSourcePreview,
+    DuckdbSourceReceipt, DuckdbSourceTable,
 };
 use datastratum_core::{
     DuckdbEditorBatch, DuckdbEditorResult, DuckdbEditorSnapshot, DuckdbEditorState,
@@ -106,7 +106,7 @@ use datastratum_core::{
     MongoErrorKind, MongoField, MongoGridCell, MongoGridChange, MongoGridChangeKind,
     MongoGridComparison, MongoGridDifference, MongoGridItem, MongoGridQuery, MongoGridReceipt,
     MongoGridResult, MongoGridReview, MongoGridSort, MongoGridValue, MongoInspection,
-    MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoValidatorCapture,
+    MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoTurn, MongoValidatorCapture,
     MongoValidatorReceipt, MongoValidatorReview,
 };
 use datastratum_core::{
@@ -540,6 +540,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         DuckdbSourceReceipt::decl(&config),
         DuckdbSourcePreview::decl(&config),
         DuckdbDataPage::decl(&config),
+        DuckdbDataDirection::decl(&config),
         DuckdbDataCommand::decl(&config),
         DuckdbSourceErrorKind::decl(&config),
         DuckdbSourceError::decl(&config),
@@ -609,6 +610,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         MongoDocumentSummary::decl(&config),
         MongoDesktopData::decl(&config),
         MongoDesktopPage::decl(&config),
+        MongoTurn::decl(&config),
         MongoField::decl(&config),
         MongoInspection::decl(&config),
         MongoErrorKind::decl(&config),

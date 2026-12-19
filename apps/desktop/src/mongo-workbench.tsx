@@ -157,8 +157,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     commands.push({ label: "Refresh collection names", run: refreshCatalog });
     names.forEach(collection => commands.push({ label: "Open " + collection + " collection", run: () => showCollection(collection) }));
     if (view === "catalog" && hasNext(catalog.page) && !catalog.busy) commands.push({ label: "Next collection names", run: catalog.next });
-    if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"], ["next", "Next page"]]) {
+    if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"]]) {
       const button = workspaceElement(id);
+      if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
+    }
+    if (view === "collection") for (const [step, label] of [["Previous", "Previous page"], ["Next", "Next page"], ["Last", "Last page"]]) {
+      const button = workspaceElement("collection-view")?.querySelector(`.table-data-pager button[aria-label="${step} row page"]`);
       if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
     }
     if (view === "collection") commands.push({ label: "Aggregation…", run: showAggregation });
@@ -264,7 +268,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           : <><div className="mg-catalog-list" aria-label="Visible collections">{names.map(collection => <button className="mg-catalog-row" key={collection}
             aria-label={"Open " + collection + " collection"} onClick={() => showCollection(collection)}><MongoIcon name="collection" />
             <strong>{collection}</strong><span>Open collection</span><Icon name="chevron" /></button>)}</div>
-          {(data.hasMore || catalog.number > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
+          {(data.hasMore || (catalog.number ?? 1) > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
       {name !== null && <MongoCollection key={"collection-" + name} target={target} name={name}

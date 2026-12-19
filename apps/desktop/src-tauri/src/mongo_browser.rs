@@ -11,8 +11,9 @@ use datastratum_activity::Actor;
 use datastratum_application::{
     Activity,
     connection::ConnectionMode,
-    mongo::{self, BrowseRequest, BrowseSession, MongoConnection},
+    mongo::{self, Bound, BrowseRequest, BrowseSession, GridReader, GridWindow, MongoConnection},
 };
+use datastratum_core::MongoTurn;
 use datastratum_core::{
     Document, MONGO_MAX_FILTER_BYTES, MONGO_MAX_PAGE_ROWS, MongoDesktopData, MongoDesktopError,
     MongoDesktopPage, MongoEqualityFilter, MongoErrorKind, MongoGridQuery, MongoInspection,
@@ -50,6 +51,7 @@ fn driver_error(cause: DriverError) -> MongoDesktopError {
     let kind = match cause {
         DriverError::Filter
         | DriverError::Sort
+        | DriverError::SortArray
         | DriverError::Validator
         | DriverError::GroupField => InvalidFilter,
         DriverError::Server(13 | 18) | DriverError::Authentication => PermissionDenied,
@@ -67,6 +69,21 @@ fn driver_error(cause: DriverError) -> MongoDesktopError {
             _ => None,
         },
         message: cause.to_string(),
+    }
+}
+
+/// Whether a read ended because the user cancelled it, and not with a server error that
+/// happened to arrive after the cancel.
+fn stopped(cause: &mongo::Error, cancelled: &AtomicBool) -> bool {
+    matches!(cause, mongo::Error::Database(cause) if cause.cancelled())
+        && cancelled.load(Ordering::Acquire)
+}
+
+/// The problem a failed read reports, with the server's code when it gave one.
+fn problem(error: &MongoDesktopError) -> String {
+    match error.code {
+        Some(code) => format!("{} · Server code {code}", error.message),
+        None => error.message.clone(),
     }
 }
 
@@ -171,6 +188,12 @@ impl Page {
                     MongoDesktopData::Documents {
                         documents: summaries,
                         end: page.end,
+                        has_previous: false,
+                        from_end: false,
+                        row_start: None,
+                        row_count: None,
+                        estimate: None,
+                        count_problem: None,
                     },
                     page.documents,
                 )
@@ -199,9 +222,49 @@ impl Page {
     }
 }
 
+/// A forward catalog cursor, or a collection read by key in both directions.
+enum Reader {
+    Browse(Box<BrowseSession>),
+    Grid(Box<Keyed>),
+}
+
+/// Where the current collection page sits in the current order.
+struct Keyed {
+    reader: GridReader,
+    first: Option<Bound>,
+    last: Option<Bound>,
+    start: Option<u64>,
+    count: Option<u64>,
+    /// Why the automatic count failed, shown until the next count.
+    count_problem: Option<String>,
+    estimate: Option<u64>,
+    has_next: bool,
+    has_previous: bool,
+    from_end: bool,
+    page_rows: u64,
+}
+
+impl Reader {
+    fn lease(&self) -> Arc<datastratum_activity::SessionLease> {
+        match self {
+            Reader::Browse(reader) => reader.lease(),
+            Reader::Grid(keyed) => keyed.reader.lease(),
+        }
+    }
+    async fn close(self) -> Result<(), mongo::Error> {
+        match self {
+            Reader::Browse(reader) => reader.close().await,
+            Reader::Grid(keyed) => keyed.reader.close().await,
+        }
+    }
+}
+
+/// Unfiltered collections up to this many documents in their metadata are counted on opening.
+const AUTO_COUNT_DOCUMENTS: u64 = 100_000;
+
 struct OpenRead {
     request: Request,
-    reader: BrowseSession,
+    reader: Reader,
     page: Option<Page>,
     previous: Option<String>,
 }
@@ -212,8 +275,18 @@ impl OpenRead {
         session_id: &str,
         generation: u32,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
-        let read = self
-            .reader
+        let Reader::Browse(reader) = &mut self.reader else {
+            return self
+                .turn(
+                    session_id,
+                    generation,
+                    MongoTurn::Next,
+                    "",
+                    &AtomicBool::new(false),
+                )
+                .await;
+        };
+        let read = reader
             .page(Actor::Desktop, self.request.limit)
             .await
             .map_err(read_error)?;
@@ -221,6 +294,195 @@ impl OpenRead {
         let receipt = page.receipt.clone();
         self.previous = self.page.replace(page).map(|last| last.receipt.page_id);
         Ok(receipt)
+    }
+
+    /// One step through the collection by key. A cancelled read keeps the current page.
+    async fn turn(
+        &mut self,
+        session_id: &str,
+        generation: u32,
+        turn: MongoTurn,
+        comment: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        let limit = self.request.limit;
+        let current = self.page.as_ref().map(|page| page.documents.len() as u64);
+        let Reader::Grid(keyed) = &mut self.reader else {
+            return Err(stale());
+        };
+        let comment = if comment.is_empty() {
+            format!("datastratum:{}", Uuid::new_v4())
+        } else {
+            comment.to_owned()
+        };
+        if turn == MongoTurn::Count {
+            match keyed
+                .reader
+                .count(Actor::Desktop, &comment, cancelled)
+                .await
+            {
+                Ok(count) => {
+                    keyed.count = Some(count);
+                    keyed.count_problem = None;
+                }
+                Err(cause) if stopped(&cause, cancelled) => {}
+                Err(cause) => return Err(read_error(cause)),
+            }
+            let page = self.page.as_mut().ok_or_else(stale)?;
+            page.receipt.data = keyed.data(
+                std::mem::take(match &mut page.receipt.data {
+                    MongoDesktopData::Documents { documents, .. } => documents,
+                    MongoDesktopData::Catalog { .. } => return Err(stale()),
+                }),
+                page_end(&page.receipt.data),
+            );
+            return Ok(page.receipt.clone());
+        }
+        let (window, start) = match (&turn, current) {
+            (MongoTurn::First, _) | (_, None) => (GridWindow::First, Some(0)),
+            (MongoTurn::Next, Some(rows)) if keyed.has_next => (
+                GridWindow::After(keyed.last.clone().ok_or_else(stale)?),
+                keyed.start.map(|start| start + rows),
+            ),
+            (MongoTurn::Previous, _) if keyed.has_previous => (
+                GridWindow::Before(keyed.first.clone().ok_or_else(stale)?),
+                keyed.start,
+            ),
+            (MongoTurn::Last, _) => (GridWindow::Last, None),
+            (MongoTurn::Refresh, _) => match &keyed.first {
+                Some(first) => (GridWindow::From(first.clone()), keyed.start),
+                None => (GridWindow::First, Some(0)),
+            },
+            (MongoTurn::Key(text), _) => (
+                GridWindow::Key(
+                    datastratum_mongodb::keyset::key_value(text).map_err(driver_error)?,
+                ),
+                None,
+            ),
+            // Next at the end or Previous at the start keeps the current page.
+            _ => {
+                return self
+                    .page
+                    .as_ref()
+                    .map(|p| p.receipt.clone())
+                    .ok_or_else(stale);
+            }
+        };
+        let read = match keyed
+            .reader
+            .page(Actor::Desktop, &window, limit, &comment, cancelled)
+            .await
+        {
+            Ok(read) => read,
+            Err(cause) if stopped(&cause, cancelled) => {
+                return self
+                    .page
+                    .as_ref()
+                    .map(|p| p.receipt.clone())
+                    .ok_or_else(stale);
+            }
+            Err(cause) => return Err(read_error(cause)),
+        };
+        let backwards = matches!(window, GridWindow::Before(_) | GridWindow::Last);
+        // Previous past the first document shows the first page instead of an empty one.
+        if backwards && read.documents.is_empty() && turn == MongoTurn::Previous {
+            return Box::pin(self.turn(
+                session_id,
+                generation,
+                MongoTurn::First,
+                &comment,
+                cancelled,
+            ))
+            .await;
+        }
+        let start = match (&turn, start) {
+            (MongoTurn::Previous, Some(old)) => {
+                Some(old.saturating_sub(read.documents.len() as u64))
+            }
+            _ if backwards && !read.has_previous => Some(0),
+            (_, start) => start,
+        };
+        keyed.first = read.first;
+        keyed.last = read.last;
+        keyed.has_next = read.has_next;
+        keyed.has_previous = read.has_previous;
+        keyed.start = start;
+        keyed.from_end = start.is_none() && turn == MongoTurn::Last;
+        if current.is_none() || turn == MongoTurn::Refresh {
+            // The metadata size bounds a filtered count too, so small collections are
+            // counted exactly at once. A cancelled count leaves the page without one; any
+            // other failure is reported with the page.
+            let size = keyed.reader.estimate().await;
+            keyed.estimate = size.filter(|_| !keyed.reader.filtered());
+            keyed.count = None;
+            keyed.count_problem = None;
+            if size.is_some_and(|size| size <= AUTO_COUNT_DOCUMENTS) {
+                match keyed
+                    .reader
+                    .count(Actor::Desktop, &comment, cancelled)
+                    .await
+                {
+                    Ok(count) => keyed.count = Some(count),
+                    Err(cause) if stopped(&cause, cancelled) => {}
+                    Err(cause) => keyed.count_problem = Some(problem(&read_error(cause))),
+                }
+            }
+        }
+        let summaries = read
+            .documents
+            .iter()
+            .map(inspector::summary)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(driver_error)?;
+        let data = keyed.data(summaries, read.end);
+        let page = Page {
+            receipt: MongoDesktopPage {
+                session_id: session_id.to_owned(),
+                generation,
+                page_id: Uuid::new_v4().to_string(),
+                data,
+            },
+            documents: read.documents,
+        };
+        let receipt = page.receipt.clone();
+        self.previous = self.page.replace(page).map(|last| last.receipt.page_id);
+        Ok(receipt)
+    }
+}
+
+fn page_end(data: &MongoDesktopData) -> MongoPageEnd {
+    match data {
+        MongoDesktopData::Documents { end, .. } => *end,
+        MongoDesktopData::Catalog { .. } => MongoPageEnd::Exhausted,
+    }
+}
+
+impl Keyed {
+    /// A page read from the end gets its position once the count is known.
+    fn place(&mut self) {
+        if let (true, Some(count)) = (self.from_end && !self.has_next, self.count) {
+            self.from_end = false;
+            self.start = Some(count.saturating_sub(self.page_rows));
+        }
+    }
+
+    fn data(
+        &mut self,
+        documents: Vec<datastratum_core::MongoDocumentSummary>,
+        end: MongoPageEnd,
+    ) -> MongoDesktopData {
+        self.page_rows = documents.len() as u64;
+        self.place();
+        MongoDesktopData::Documents {
+            documents,
+            end,
+            has_previous: self.has_previous,
+            from_end: self.from_end,
+            row_start: self.start.and_then(|start| u32::try_from(start).ok()),
+            row_count: self.count.map(|count| count.to_string()),
+            estimate: self.estimate.map(|estimate| estimate.to_string()),
+            count_problem: self.count_problem.clone(),
+        }
     }
 }
 
@@ -257,15 +519,39 @@ impl Slot {
         }
         self.generation = generation;
         self.retire().await?;
-        let reader = connection
-            .client
-            .lock()
-            .await
-            .as_ref()
-            .ok_or_else(stale)?
-            .browse(request.browse(), connection.activity.clone())
-            .await
-            .map_err(read_error)?;
+        let guard = connection.client.lock().await;
+        let client = guard.as_ref().ok_or_else(stale)?;
+        let reader = match &request.collection {
+            // Collection documents are read by key so Previous and Last need no cursor.
+            Some(collection) => Reader::Grid(Box::new(Keyed {
+                reader: client
+                    .grid(
+                        collection,
+                        request.filter.as_ref(),
+                        request.query.as_ref(),
+                        connection.activity.clone(),
+                    )
+                    .await
+                    .map_err(read_error)?,
+                first: None,
+                last: None,
+                start: Some(0),
+                count: None,
+                count_problem: None,
+                estimate: None,
+                has_next: false,
+                has_previous: false,
+                from_end: false,
+                page_rows: 0,
+            })),
+            None => Reader::Browse(Box::new(
+                client
+                    .browse(request.browse(), connection.activity.clone())
+                    .await
+                    .map_err(read_error)?,
+            )),
+        };
+        drop(guard);
         self.active = Some(OpenRead {
             request,
             reader,
@@ -295,6 +581,43 @@ impl Slot {
             return Err(stale());
         }
         self.advance(session_id).await
+    }
+
+    async fn turn(
+        &mut self,
+        session_id: &str,
+        generation: u32,
+        page_id: &str,
+        turn: MongoTurn,
+        comment: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        if generation != self.generation {
+            return Err(stale());
+        }
+        let active = self.active.as_mut().ok_or_else(stale)?;
+        if active
+            .page
+            .as_ref()
+            .is_none_or(|page| page.receipt.page_id != page_id)
+        {
+            return Err(stale());
+        }
+        let generation = self.generation;
+        let result = active
+            .turn(session_id, generation, turn, comment, cancelled)
+            .await;
+        // A keyed read holds no server cursor, so a failed step keeps the current page.
+        // Only a stale read is retired.
+        if let Err(mut error) = result {
+            if error.kind == MongoErrorKind::Stale && self.retire().await.is_err() {
+                error
+                    .message
+                    .push_str(" The activity journal could not close the browsing session.");
+            }
+            return Err(error);
+        }
+        result
     }
 
     async fn retire(&mut self) -> Result<(), MongoDesktopError> {
@@ -338,6 +661,9 @@ struct Connected {
     aggregations: Mutex<aggregation::Runs>,
     closed: AtomicBool,
     profile: Option<(Profiles, (Uuid, u32))>,
+    /// The collection read or count that is running, so Cancel can reach it without
+    /// waiting for the slot it holds.
+    running: std::sync::Mutex<Option<(Uuid, Arc<AtomicBool>)>>,
 }
 
 impl Connected {
@@ -406,6 +732,7 @@ impl Connected {
             aggregations: Mutex::default(),
             closed: AtomicBool::new(false),
             profile,
+            running: std::sync::Mutex::new(None),
         }
     }
 
@@ -882,6 +1209,81 @@ impl MongoBrowser {
         outcome
     }
 
+    pub(crate) async fn turn(
+        &self,
+        session_id: &str,
+        generation: u32,
+        page_id: &str,
+        turn: MongoTurn,
+        token: Option<&str>,
+    ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        let connection = self.connection(session_id).await?;
+        let token = token
+            .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
+            .transpose()?
+            .unwrap_or_else(Uuid::new_v4);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *connection.running.lock().map_err(|_| stale())? = Some((token, cancelled.clone()));
+        let outcome = connection.lock_for_page_change(MongoSlot::Collection).await;
+        let outcome = match outcome {
+            Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
+            Ok(mut slot) => {
+                slot.turn(
+                    session_id,
+                    generation,
+                    page_id,
+                    turn,
+                    &format!("datastratum:{token}"),
+                    &cancelled,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        connection
+            .running
+            .lock()
+            .map_err(|_| stale())?
+            .take_if(|(running, _)| *running == token);
+        self.validate(&connection).await?;
+        outcome
+    }
+
+    /// Stops the running collection read or count on the server.
+    pub(crate) async fn cancel(
+        &self,
+        session_id: &str,
+        token: &str,
+    ) -> Result<(), MongoDesktopError> {
+        let connection = self.connection(session_id).await?;
+        let token = Uuid::parse_str(token).map_err(|_| stale())?;
+        let comment = format!("datastratum:{token}");
+        let running = || {
+            connection.running.lock().ok().and_then(|r| {
+                r.as_ref()
+                    .filter(|(t, _)| *t == token)
+                    .map(|(_, flag)| flag.clone())
+            })
+        };
+        let Some(flag) = running() else {
+            return Ok(());
+        };
+        flag.store(true, Ordering::Release);
+        // The read may not have reached the server yet: retry briefly until it is stopped.
+        for _ in 0..50 {
+            let stopped = {
+                let client = connection.client.lock().await;
+                let client = client.as_ref().ok_or_else(stale)?;
+                client.cancel(&comment).await.map_err(driver_error)?
+            };
+            if stopped > 0 || running().is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn close(
         &self,
         session_id: &str,
@@ -1011,6 +1413,29 @@ pub async fn mongo_next(
     page_id: String,
 ) -> Result<MongoDesktopPage, MongoDesktopError> {
     browser.next(&session_id, slot, generation, &page_id).await
+}
+
+#[tauri::command]
+pub async fn mongo_turn(
+    browser: crate::workspaces::Scoped<MongoBrowser>,
+    session_id: String,
+    generation: u32,
+    page_id: String,
+    turn: MongoTurn,
+    token: Option<String>,
+) -> Result<MongoDesktopPage, MongoDesktopError> {
+    browser
+        .turn(&session_id, generation, &page_id, turn, token.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn mongo_cancel(
+    browser: crate::workspaces::Scoped<MongoBrowser>,
+    session_id: String,
+    token: String,
+) -> Result<(), MongoDesktopError> {
+    browser.cancel(&session_id, &token).await
 }
 
 #[tauri::command]

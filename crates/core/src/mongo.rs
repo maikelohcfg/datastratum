@@ -266,7 +266,47 @@ pub enum MongoDesktopData {
     Documents {
         documents: Vec<MongoDocumentSummary>,
         end: MongoPageEnd,
+        /// Documents exist before this page in the current order.
+        #[serde(rename = "hasPrevious")]
+        has_previous: bool,
+        /// The page was read backwards from the end and its position is unknown.
+        #[serde(rename = "fromEnd")]
+        from_end: bool,
+        /// Zero-based position of the first document, when known.
+        #[serde(rename = "rowStart", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        row_start: Option<u32>,
+        /// Exact matching documents, after a count.
+        #[serde(rename = "rowCount", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        row_count: Option<String>,
+        /// The collection's document count from its metadata, shown as "about".
+        /// Absent while a filter applies.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        estimate: Option<String>,
+        /// Why the automatic count of a small collection failed.
+        #[serde(rename = "countProblem", skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        count_problem: Option<String>,
     },
+}
+
+/// One navigation step in a collection's documents.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum MongoTurn {
+    First,
+    Next,
+    Previous,
+    /// The final documents, read backwards from the end without a count.
+    Last,
+    Refresh,
+    /// Goes to the document with this `_id`, typed as Extended JSON, a 24-digit
+    /// hexadecimal ObjectId, an integer or text.
+    Key(String),
+    /// Counts the matching documents exactly.
+    Count,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

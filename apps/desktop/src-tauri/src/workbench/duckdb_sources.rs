@@ -62,6 +62,34 @@ fn journal_error() -> Error {
     )
 }
 
+/// The most spill space one DuckDB source may use for a large sort or read.
+pub(crate) const SOURCE_SPILL_BUDGET_BYTES: u64 = 8 << 30;
+/// Memory one DuckDB source may use: a sixteenth of the machine, within these bounds.
+const SOURCE_MEMORY_FLOOR_BYTES: u64 = 256 << 20;
+const SOURCE_MEMORY_CEILING_BYTES: u64 = 2 << 30;
+
+/// Sets the browsing resources for DuckDB sources and removes spill folders an earlier
+/// run left behind. Spill files live in the private state folder, never next to the source.
+pub(crate) fn configure_resources(state: &std::path::Path) {
+    use driver::resources;
+    let root = state.join("duckdb-spill");
+    resources::remove_leftover_spill(&root);
+    let memory_bytes = resources::machine_memory_bytes().map_or(512 << 20, |total| {
+        (total / 16).clamp(SOURCE_MEMORY_FLOOR_BYTES, SOURCE_MEMORY_CEILING_BYTES)
+    });
+    let threads =
+        std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4) as u32);
+    // Each source reads the free disk space again when it opens and keeps to a quarter.
+    resources::configure_browsing(resources::Resources {
+        memory_bytes,
+        threads,
+        spill: Some(resources::Spill {
+            root,
+            budget_bytes: SOURCE_SPILL_BUDGET_BYTES,
+        }),
+    });
+}
+
 pub(super) fn native(e: driver::Error) -> Error {
     let message = e.to_string();
     let kind = match e.kind {

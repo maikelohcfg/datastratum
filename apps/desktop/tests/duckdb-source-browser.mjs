@@ -63,6 +63,7 @@ export function sourceHost() {
         const command=args.command;
         if(!receipt || args.sessionId!==receipt.sessionId)throw "Wrong session";
         if(command.kind==="close"){grids.delete(args.dataId);return null;}
+        if(command.kind==="cancel"){state.cancelled=command.token;state.resumePage?.();return null;}
         let grid=grids.get(args.dataId);
         if(command.kind==="open"){
           if(receipt.kind==="parquet" && command.tableId!==null)throw "Wrong relation";
@@ -71,12 +72,20 @@ export function sourceHost() {
             columns:columns.map((column,number)=>({...column,number,comparable:true,nullable:true,hasDefault:false,
               generated:false,identity:false,insertable:false,updatable:false,enumOptions:null})),
             keyColumns:[],rows:values,rowIds:["row-1","row-2"],hasNext:false,hasPrevious:false,limited:false,
+            estimate:"2",fromEnd:false,keyedPaging:false,
             canWrite:false,batch:{version:0,changes:[]},batchReview:null,batchReceipt:null,batchVerification:null};
           grids.set(args.dataId,grid);
         }else if(command.kind==="query" && grid?.version===command.version) {
           grid.query=command.query;grid.version++;
           grid.rows=values.filter(row=>command.query.filters.every(filter=>row[filter.column].value===filter.value?.value));
           grid.rowIds=grid.rows.map((_,index)=>"filtered-"+index);
+        }else if(command.kind==="page" && grid?.version===command.version && state.holdPage) {
+          // A slow read: held until Cancel reaches it, then the page is returned unchanged.
+          state.pageToken=command.token;
+          await new Promise(resolve=>{state.resumePage=resolve;});
+          state.holdPage=false;
+          if(state.cancelled!==command.token || state.lateCancel)grid.version++;
+          else return {...structuredClone(grid),stopped:true};
         }else throw "Wrong grid request";
         return structuredClone(grid);
       }
@@ -162,6 +171,26 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     await parq.getByRole("gridcell",{name:"amount, row 1, DECIMAL(30,8) · -0.00000001",exact:true}).waitFor();
     const query=(await calls("duckdb_source_data")).at(-1).command.query;
     assert.deepEqual(query.filters,[{column:2,operator:"eq",value:{kind:"decimal",value:"-0.00000001"}}]);
+    await parq.getByText("about 2 rows",{exact:true}).waitFor();
+    await set({holdPage:true,cancelled:null});
+    await parq.getByRole("button",{name:"Refresh rows",exact:true}).click();
+    const keepWaiting=parq.getByRole("button",{name:"Keep waiting",exact:true});
+    await keepWaiting.waitFor({timeout:9000});await parq.getByRole("timer").getByText(/Reading rows… [5-9] s/).waitFor();
+    await keepWaiting.click();assert.equal(await keepWaiting.count(),0);
+    await keepWaiting.waitFor({timeout:9000});
+    await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).click();
+    await parq.getByText("The read was cancelled. The previous page is still shown.").waitFor();
+    const cancel=(await calls("duckdb_source_data")).find(a=>a.command.kind==="cancel");
+    assert.equal(cancel.command.token,await page.evaluate(()=>window.duck.pageToken));
+    await parq.getByRole("gridcell",{name:"amount, row 1, DECIMAL(30,8) · -0.00000001",exact:true}).waitFor();
+    // A cancel that reaches the read after it finished shows the new page without a cancel message.
+    await set({holdPage:true,cancelled:null,lateCancel:true});
+    await parq.getByRole("button",{name:"Refresh rows",exact:true}).click();
+    await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).click({timeout:9000});
+    await page.waitForFunction(()=>!window.duck.holdPage);
+    await parq.getByRole("group",{name:"Table pagination"}).getByRole("button",{name:"Cancel",exact:true}).waitFor({state:"detached"});
+    assert.equal(await parq.getByText("The read was cancelled. The previous page is still shown.").count(),0);
+    await set({lateCancel:false});
     await button("Close Table Data · samples.parquet").click();
     await set({limited:true});await button("Refresh preview").click();await receipt.getByText(/Preview limit reached/).waitFor();
     await set({held:"status"});await focus();await page.waitForFunction(()=>typeof window.duck.resumeStatus==="function");

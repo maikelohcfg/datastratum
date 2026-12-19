@@ -8,6 +8,7 @@ pub mod edit;
 mod filter;
 pub mod grid;
 pub mod inspector;
+pub mod keyset;
 pub mod movement;
 mod pages;
 #[cfg(test)]
@@ -69,6 +70,14 @@ pub enum Error {
     TimedOut,
     #[error("The MongoDB cursor was interrupted. Open the collection or catalog again.")]
     Interrupted,
+    #[error("No document with that _id matches the current filter.")]
+    KeyNotFound,
+    #[error(
+        "Some documents hold an array in this sort field. MongoDB sorts an array by one of its elements, so Table Data cannot page by this field in that order. Sort by _id or by another field."
+    )]
+    SortArray,
+    #[error("The MongoDB read was cancelled.")]
+    Cancelled,
     #[error("MongoDB returned an invalid collection or document response.")]
     InvalidResponse,
     #[error("The native MongoDB read failed.")]
@@ -79,6 +88,14 @@ pub enum Error {
     MovementDocument,
     #[error("Appending to a capped destination could evict existing MongoDB records.")]
     MovementCapped,
+}
+
+impl Error {
+    /// Whether this error is how a read stops after a cancel: refused before it reached
+    /// the server, or interrupted there by `killOp`.
+    pub fn cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled | Self::Server(11601 | 237))
+    }
 }
 
 impl From<mongodb::error::Error> for Error {
@@ -122,7 +139,7 @@ async fn bounded<T>(read: impl Future<Output = Result<T, Error>>) -> Result<T, E
         .map_err(|_| Error::TimedOut)?
 }
 
-fn valid_collection(name: &str) -> bool {
+pub(crate) fn valid_collection(name: &str) -> bool {
     !name.is_empty() && name.len() <= 255 && !name.contains('\0')
 }
 
