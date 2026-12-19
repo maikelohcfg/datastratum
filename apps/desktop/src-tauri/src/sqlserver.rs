@@ -925,10 +925,14 @@ pub(crate) async fn sqlserver_execute<R: tauri::Runtime>(
     time_limit_seconds: Option<u32>,
 ) -> Result<Execution> {
     let selected = datastratum_sqlserver::scoped_sql(&sql, &scope, start, end)?;
-    // The editor screen sends the connection's setting, including the
-    // Production default. Without one, a batch runs until it ends or is cancelled.
+    // The editor screen sends the operator's choice for this saved connection,
+    // if any. Without one, a saved Production connection gets the Production
+    // default and any other session runs until it ends or is cancelled.
+    let production = state
+        .saved_source(session_id, window.label())?
+        .is_some_and(|saved| saved.production);
     let time_limit =
-        datastratum_core::editor_time_limit(time_limit_seconds, false).map_err(|_| {
+        datastratum_core::editor_time_limit(time_limit_seconds, production).map_err(|_| {
             Failure::Local(
                 "The statement time limit must be between 1 second and 7 days, or no limit.",
             )

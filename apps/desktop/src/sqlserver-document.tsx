@@ -1,5 +1,5 @@
 import { SqlExecutionTarget } from "./sql-execution-target";
-import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
+import { RunElapsed, TimeLimitControl, chosenTimeLimit, editorTimeLimit } from "./editor-time-limit";
 import { useWindowWork } from "./window-work";
 import {createPortal} from "react-dom";
 import {copyExplorerName,ExplorerActionMenu} from "./explorer-action-menu";
@@ -27,7 +27,7 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
   reveal:{object:ExplorerObject;serial:number}|null;showInDiagram:(item:SqlServerCatalogObject)=>void;
   transfer:(item:SqlServerCatalogObject)=>void;migrate:()=>void;notice:(text:string)=>void;
   transport:string;
-  connection?: {connectionName:string;environment:string;host:string;port:number};
+  connection?: {connectionId?:string;connectionName:string;environment:string;host:string;port:number};
 }){
   const documentTabId = useDocumentTabId();
   const {sessionId,identity}=opened,host=useRef<HTMLDivElement>(null),editor=useRef<ReturnType<typeof createEditor>|null>(null);
@@ -36,8 +36,9 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
   const [action,working]=useState<Action|null>(null),lock=useRef<Action|null>(null);
   const request=useRef<{id:string;dispatched:boolean}|null>(null);
   const [canceling,setCanceling]=useState(false),[waitingForCatalog,setWaitingForCatalog]=useState(false);
-  // The editor's statement time limit, per SQL Server connection. Production defaults to 2 minutes.
-  const limitKey="sqlserver:"+(connection ? connection.host+":"+connection.port : "launcher"), production=connection?.environment==="Production";
+  // The editor's statement time limit, per saved connection. Production defaults to 2 minutes,
+  // applied natively from the saved connection's classification.
+  const limitKey=connection?.connectionId ?? "sqlserver:launcher", production=connection?.environment==="Production";
   const completionRead=useRef<Promise<unknown>|null>(null);
   const onScreen=useContext(WorkspacePresentation)?.active ?? true;
   const eligibleToRun=visible && onScreen && !retired && !closeRequested;
@@ -150,7 +151,7 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
       if(!canDispatch.current){setNote(cancelledBeforeSubmission);return;}
       ticket.dispatched=true;
       setWaitingForCatalog(false);setBatch(null);setSubmitted(null);
-      const receipt=await server.execute(sessionId,ticket.id,++sequence.current,source,scope,start,finish,editorTimeLimit(limitKey,production));
+      const receipt=await server.execute(sessionId,ticket.id,++sequence.current,source,scope,start,finish,chosenTimeLimit(limitKey,production));
       if(live.current){setBatch(receipt);setTx(receipt.transaction);setSubmitted(receipt.completedBatches===1?{sql:source,start,end:finish}:null);}
     }catch(e){
       if(live.current){

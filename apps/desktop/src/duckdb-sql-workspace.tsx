@@ -1,8 +1,8 @@
 import { SqlExecutionTarget } from "./sql-execution-target";
 import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
 
-/** Local files are never Production. One setting covers every DuckDB source. */
-const duckdbTimeLimitKey="local-duckdb";
+/** Local files are never Production. The setting is kept per opened source session. */
+const duckdbTimeLimitKey=(initial:{sessionId:string})=>"duckdb:"+initial.sessionId;
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {DuckdbEditorSnapshot} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
@@ -25,7 +25,7 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
   const id=initial.editorId, dock=useRef<HTMLDivElement>(null);
   const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
   const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height??size.height*.51,min,max);
-  const run=useLocalEditorRun(initial,available,duckdbEditor,()=>editorTimeLimit(duckdbTimeLimitKey,false)), {snapshot}=run;
+  const run=useLocalEditorRun(initial,available,duckdbEditor,()=>editorTimeLimit(duckdbTimeLimitKey(initial),false)), {snapshot}=run;
   const resultExport=useResultExport(visible&&!checking,(job,source)=>run.startExport(job.id,source.sql),job=>void run.settleExport(job.id));
   const busy=!!snapshot.batch?.active || run.working || run.exporting || resultExport.active, lost=!snapshot.available;
   const exportSql=useRef("");
@@ -46,8 +46,8 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
       <SqlExecutionTarget name={sourceName} database={initial.relation} access="Read only" available={available && !lost}/>
       <div className="sql-actions">
         <button className="sql-button sql-format" disabled={!draft.formatOK} onClick={()=>void draft.format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{draft.formatting?"Formatting…":"Format SQL"}</button>
-        <TimeLimitControl connection={duckdbTimeLimitKey} production={false}/>
-        <RunElapsed active={!!snapshot.batch?.active} run={snapshot.batch?.id} limit={editorTimeLimit(duckdbTimeLimitKey,false)}/>
+        <TimeLimitControl connection={duckdbTimeLimitKey(initial)} production={false}/>
+        <RunElapsed active={!!snapshot.batch?.active} run={snapshot.batch?.id} limit={editorTimeLimit(duckdbTimeLimitKey(initial),false)}/>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available||checking||closing||run.working||!snapshot.batch?.active||snapshot.batch.cancelRequested||run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
         <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!draft.canRun("all")} onClick={()=>draft.execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>

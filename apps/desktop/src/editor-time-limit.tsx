@@ -6,18 +6,30 @@ const choices:[number,string][] = [[0,"No limit"],[30,"30 seconds"],[120,"2 minu
 const prefix = "datastratum.editorTimeLimit.";
 const listeners = new Set<()=>void>();
 
+/** A choice is stored per saved connection and per classification, so a choice
+ * made before a connection became Production does not apply to it afterwards. */
+function storageKey(connection:string, production:boolean) {
+  return prefix + connection + (production ? ".production" : "");
+}
+
+/** The operator's own choice for one connection, if any. Send this to the
+ * native side, which applies the Production default when there is none. */
+export function chosenTimeLimit(connection:string, production:boolean):number|undefined {
+  try {
+    const stored = localStorage.getItem(storageKey(connection, production));
+    if (stored !== null && /^(0|[1-9]\d{0,6})$/.test(stored)) return Number(stored);
+  } catch { /* the default applies */ }
+  return undefined;
+}
+
 /** The operator's statement time limit for one connection, or its default:
  * 2 minutes for a connection classified Production, no limit otherwise. */
 export function editorTimeLimit(connection:string, production:boolean):number {
-  try {
-    const stored = localStorage.getItem(prefix + connection);
-    if (stored !== null && /^(0|[1-9]\d{0,6})$/.test(stored)) return Number(stored);
-  } catch { /* the default applies */ }
-  return production ? productionTimeLimit : 0;
+  return chosenTimeLimit(connection, production) ?? (production ? productionTimeLimit : 0);
 }
 
-function chooseTimeLimit(connection:string, seconds:number) {
-  try { localStorage.setItem(prefix + connection, String(seconds)); } catch { /* applies to this window only */ }
+function chooseTimeLimit(connection:string, production:boolean, seconds:number) {
+  try { localStorage.setItem(storageKey(connection, production), String(seconds)); } catch { /* applies to this window only */ }
   for (const listener of listeners) listener();
 }
 
@@ -37,7 +49,7 @@ export function TimeLimitControl({connection, production, disabled}:{connection:
   return <label className="sql-time-limit" title={"Statement time limit for this connection" + (production ? ". Production connections default to 2 minutes." : ". The default is no limit.")}>
     <span>Time limit</span>
     <select aria-label="Statement time limit" value={seconds} disabled={disabled}
-      onChange={event=>chooseTimeLimit(connection,Number(event.target.value))}>
+      onChange={event=>chooseTimeLimit(connection,production,Number(event.target.value))}>
       {options.map(([value,label])=><option key={value} value={value}>{label}</option>)}
     </select>
   </label>;

@@ -17,6 +17,9 @@ pub(crate) struct SavedSqlServer {
     pub(crate) identity: Identity,
     encrypted: bool,
     current: Arc<AtomicBool>,
+    /// The saved connection was classified Production when this session was
+    /// opened, as PostgreSQL and MySQL sessions record it in their target.
+    pub(crate) production: bool,
 }
 
 impl SavedSqlServer {
@@ -185,6 +188,7 @@ impl Workbench {
                 identity,
                 encrypted,
                 current: Arc::new(AtomicBool::new(true)),
+                production: target.environment == "Production",
             },
             audit,
             registry: None,
