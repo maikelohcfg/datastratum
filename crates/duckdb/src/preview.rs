@@ -311,6 +311,7 @@ pub(super) fn bounded_grid_projection(
         columns,
         rows: Vec::with_capacity(raw.len()),
         limited,
+        oversized: false,
     };
     let mut used = 2;
     for row in raw {
@@ -321,6 +322,7 @@ pub(super) fn bounded_grid_projection(
         }) || row.iter().flatten().map(String::len).sum::<usize>() > QUERY_ROW_BYTES
         {
             page.limited = true;
+            page.oversized = true;
             break;
         }
         let decoded = formats
@@ -368,11 +370,13 @@ fn capture(
         columns,
         rows: Vec::with_capacity(rows.len()),
         limited: clipped || more,
+        oversized: false,
     };
     for row in rows {
         let mut cells = row.into_iter();
         if cells.next().flatten().as_deref() != Some("0") {
             preview.limited = true;
+            preview.oversized = true;
             break;
         }
         let values: Vec<_> = formats
@@ -583,6 +587,7 @@ fn retain(
     *used += size + usize::from(!preview.rows.is_empty());
     if size > row_limit || *used > total_limit {
         preview.limited = true;
+        preview.oversized |= size > row_limit;
         return Ok(false);
     }
     preview.rows.push(row);
@@ -619,6 +624,7 @@ pub(super) fn stream_query(
         columns,
         rows: Vec::new(),
         limited: false,
+        oversized: false,
     };
     let mut export_error = None;
     let mut used = 2;

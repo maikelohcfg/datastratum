@@ -66,14 +66,14 @@ function analyticsHost() {
         response=review;break;
       }
       case "analytics_copy": {
-        if(args.reviewId!==review?.reviewId || !review.schemaMatches || !review.fits)throw Error("Invalid review");
+        if(args.reviewId!==review?.reviewId || !review.schemaMatches)throw Error("Invalid review");
         const d={kind:review.kind,name:review.name,path:review.path,table:review.table,alias:args.alias,columns:review.columns,rows:"2",storedBytes:"1024"};
         picked=null;review=null;job("copy",d.kind,args.requestId,()=>workspace.datasets.push(d));response=workspace;break;
       }
       case "analytics_join": {
         const config=args.config,empty=config.leftKey==="notes"&&config.rightKey==="region";
         job("join",null,args.requestId,()=>{
-          workspace.output={config,joinedColumns:pg,joinedRows:empty?[]:data,matchedRows:empty?"0":fixture.manyMatches?"2500":"2",chartColumns:[db[1],column("total",config.measure==="amount"?"DECIMAL(38,8)":"HUGEINT")],
+          workspace.output={config,joinedColumns:pg,joinedRows:empty?[]:data,matchedRows:empty?"0":fixture.manyMatches?"2500":"2",joinedValueTooLarge:!!fixture.manyMatches,chartColumns:[db[1],column("total",config.measure==="amount"?"DECIMAL(38,8)":"HUGEINT")],
             chartRows:empty?[]:data.map((row,i)=>[val("text",i?"south":"north"),row[config.measure==="amount"?2:1]]),
             joinedSql:'SELECT * FROM "samples" INNER JOIN "regions" USING (id);',chartSql:'SELECT region, SUM("'+config.measure+'") FROM "samples" INNER JOIN "regions" USING (id) GROUP BY region;'};
         });response=workspace;break;
@@ -128,10 +128,10 @@ export async function verifyAnalytics(browser,origin,watch) {
     await select("Base table","main.materialized_customers",review);await review.getByText("region",{exact:true}).waitFor();
     await review.getByText("About 2 rows · about 1.00 KiB on disk · 64.00 GiB left in the workspace. Every row is copied; Cancel stops the copy and discards it.",{exact:true}).waitFor();
     await button("Cancel",review).click();await review.waitFor({state:"hidden"});assert.equal((await calls("analytics_release")).length,1);
-    // A copy that would not fit is refused in the review, before it starts.
+    // An estimate larger than the space left warns; the copy itself stops at the budget.
     await set({full:true});await begin("parquet");
-    await review.getByRole("alert").filter({hasText:"but the workspace has only 512 B left"}).waitFor();
-    assert(await button("Copy dataset",review).isDisabled());
+    await review.getByRole("status").filter({hasText:"about 1.00 KiB on disk, more than the 512 B left in the workspace"}).waitFor();
+    assert(await button("Copy dataset",review).isEnabled());
     await button("Cancel",review).click();await review.waitFor({state:"hidden"});await set({full:false});
     await page.getByText("1.00 MiB of 64.00 GiB disk",{exact:true}).waitFor();
     await set({cancellable:true});await issueCopy("database");
@@ -146,7 +146,7 @@ export async function verifyAnalytics(browser,origin,watch) {
     const left=page.getByRole("combobox",{name:"samples · Join column"}),right=page.getByRole("combobox",{name:"regions · Join column"});
     await left.selectOption("amount");assert(await button("Run join").isDisabled());await page.getByText("Choose join columns with the same native type.").waitFor();
     await set({manyMatches:true});await left.selectOption("id");await button("Run join").click();await button("Chart data").waitFor();
-    await page.getByText("2,500 matched rows · Joined rows shows the first 2 · 2 groups · Workspace copies",{exact:true}).waitFor();
+    await page.getByText("2,500 matched rows · Joined rows shows the first 2; the next row holds a value too large to show · 2 groups · Workspace copies",{exact:true}).waitFor();
     await set({manyMatches:false});
     await page.getByRole("region",{name:"Chart",exact:true}).getByText("-9007199254740993",{exact:true}).waitFor();
     await button("Chart data").click();await page.getByRole("table").getByText("9007199254740993",{exact:true}).waitFor();

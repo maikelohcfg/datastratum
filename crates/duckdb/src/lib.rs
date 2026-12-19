@@ -212,6 +212,8 @@ pub struct Preview {
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Value>>,
     pub limited: bool,
+    /// The rows stop before a value or row larger than the display limits.
+    pub oversized: bool,
 }
 
 struct ResolvedRelation<'a> {

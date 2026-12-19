@@ -339,14 +339,19 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     assert!(largest > 1 << 20, "spilled {largest} bytes");
     drop(source);
     assert!(!folder.exists());
-    // No process has the largest id; the current process keeps its own folders.
+    // No process has the largest id. Cleanup runs at startup, before anything opens,
+    // so a folder with this process's own id was left by an earlier process.
     fs::create_dir(spill.join(format!("duckdb-spill-{}-0", i32::MAX))).unwrap();
     fs::create_dir(spill.join(format!("duckdb-spill-{}-999", std::process::id()))).unwrap();
     fs::create_dir(spill.join("unrelated")).unwrap();
-    assert!(crate::resources::remove_leftover_spill(&spill) >= 1);
-    assert!(!spill.join(format!("duckdb-spill-{}-0", i32::MAX)).exists());
+    #[cfg(unix)]
+    {
+        // Another test may have opened a source here while this one configured it.
+        assert!(crate::resources::remove_leftover_spill(&spill) >= 2);
+        assert!(!spill.join(format!("duckdb-spill-{}-0", i32::MAX)).exists());
+    }
     assert!(
-        spill
+        !spill
             .join(format!("duckdb-spill-{}-999", std::process::id()))
             .exists()
     );

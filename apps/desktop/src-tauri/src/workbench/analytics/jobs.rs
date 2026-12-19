@@ -9,7 +9,7 @@ use datastratum_core::{
 };
 use datastratum_duckdb::{
     Session, Table,
-    analytics::{JoinSpec, Workspace},
+    analytics::{JoinSpec, Refusal, Workspace},
 };
 use sha2::{Digest, Sha256};
 use std::sync::{
@@ -108,6 +108,7 @@ impl Work {
                     chart_columns: output.chart.columns,
                     chart_rows: output.chart.rows,
                     matched_rows: output.matched.to_string(),
+                    joined_value_too_large: output.value_too_large,
                     joined_sql: output.joined_sql,
                     chart_sql: output.chart_sql,
                 }))
@@ -160,12 +161,6 @@ impl Local {
                     .and_then(|p| p.review.as_ref())
                     .filter(|(r, _)| r.review_id == review_id)
                     .ok_or_else(stale)?;
-                if !review.fits {
-                    return Err(error(
-                        ErrorKind::Limit,
-                        "This copy needs more disk than the workspace has left. Free disk space, or close the workspace and open a new one.",
-                    ));
-                }
                 if !review.schema_matches {
                     return Err(error(
                         ErrorKind::Invalid,
@@ -369,9 +364,32 @@ impl Local {
                     self.snapshot.output = None;
                     "The temporary workspace was lost. Close it, then open a new workspace and choose the source files again."
                 } else {
+                    let refusal = self.native.as_ref().and_then(Workspace::refusal);
+                    let native = e.native_type.as_deref();
                     match (e.kind, job.operation) {
-                        (ErrorKind::Limit, Op::Copy) => {
-                            "The copy reached the workspace's disk budget, or free disk fell to the reserve. The pending copy was discarded; its disk stays in use until you close the workspace."
+                        _ if refusal == Some(Refusal::Space) => match job.operation {
+                            Op::Copy => {
+                                "The copy reached the workspace's disk budget, or free disk fell to the reserve. The pending copy was discarded; its disk stays in use until you close the workspace."
+                            }
+                            Op::Join => {
+                                "The join needs more temporary disk than the workspace's budget and the free disk leave. Free disk space, or close the workspace and open a new one. Both copies remain available."
+                            }
+                        },
+                        (ErrorKind::Limit, Op::Copy)
+                            if native == Some("DUCKDB_ERROR_OUT_OF_MEMORY") =>
+                        {
+                            "DuckDB ran out of memory, or out of the temporary disk the workspace allows, during the copy. The pending copy was discarded."
+                        }
+                        (ErrorKind::Limit, Op::Join)
+                            if native == Some("DUCKDB_ERROR_OUT_OF_MEMORY") =>
+                        {
+                            "The join needed more memory, or more temporary disk than the workspace has left. Both copies remain available."
+                        }
+                        _ if native == Some("DUCKDB_ERROR_IO") => {
+                            "DuckDB could not read or write a file; the disk may be full. Nothing partial was kept."
+                        }
+                        (ErrorKind::Limit, Op::Join) if refusal == Some(Refusal::ChartValue) => {
+                            "A chart value is too large to show. Choose another group column. Both copies remain available."
                         }
                         (ErrorKind::Limit, Op::Join) => {
                             "The chart has more than 1,000 groups or 512 KiB of data. Choose a group column with fewer values. Both copies remain available."

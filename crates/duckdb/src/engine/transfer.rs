@@ -159,6 +159,11 @@ impl Engine {
             if unsafe { ffi::duckdb_append_data_chunk(target.0, input.0) } != 0 {
                 return Err(target.error());
             }
+            // Hand each chunk to the table at once, so the workspace file grows a row
+            // group at a time and the next check sees it.
+            if unsafe { ffi::duckdb_appender_flush(target.0) } != 0 {
+                return Err(target.error());
+            }
             rows += count;
             copied.store(rows, Ordering::Release);
             #[cfg(test)]

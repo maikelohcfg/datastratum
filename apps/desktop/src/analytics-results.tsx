@@ -57,7 +57,9 @@ export function JoinResult({result}:{result:AnalyticsOutput}) {
   return <section className="an-output" aria-label="Join result">
     <header><div className="an-line"><h2>Join result</h2><strong><Icon name="check"/> Completed</strong></div>
       <p>{BigInt(result.matchedRows).toLocaleString()} matched {result.matchedRows==="1"?"row":"rows"}
-        {BigInt(result.matchedRows)>BigInt(result.joinedRows.length)?` · Joined rows shows the first ${result.joinedRows.length.toLocaleString()}`:""}
+        {result.joinedValueTooLarge
+          ? result.joinedRows.length ? ` · Joined rows shows the first ${result.joinedRows.length.toLocaleString()}; the next row holds a value too large to show` : " · Joined rows cannot show the first row: it holds a value too large to show"
+          : BigInt(result.matchedRows)>BigInt(result.joinedRows.length)?` · Joined rows shows the first ${result.joinedRows.length.toLocaleString()}`:""}
         {" · "}{result.chartRows.length} {result.chartRows.length===1?"group":"groups"} · Workspace copies</p>
     </header>
     <div className="an-switches" role="group" aria-label="Result views">

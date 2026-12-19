@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 fn setup(f: &Fixture, sql: &str) {
     let writer = Engine::open(None).unwrap();
+    writer.execute("SET memory_limit='2GB'").unwrap();
     writer
         .execute(&format!(
             "ATTACH {} AS sample",
@@ -526,23 +527,41 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
     let pq = f.select(SourceKind::Parquet).open().unwrap();
     let table = db.tables().iter().find(|t| t.name == "numbers");
     let root = f.root.path().join("analytics");
-    let settings = |disk_budget_bytes| Analytics {
+    let settings = |disk_budget_bytes, memory_bytes| Analytics {
         root: root.clone(),
-        memory_bytes: 256 << 20,
+        memory_bytes,
         threads: 1,
         disk_budget_bytes,
     };
 
-    // A folder from a process that no longer runs is removed at the next start.
+    // At the next start, a folder from a process that no longer runs is removed, and so
+    // is one left by an earlier process that had this process's id.
     std::fs::create_dir_all(root.join("analytics-999999999-0")).unwrap();
+    let reused = root.join(format!("analytics-{}-0", std::process::id()));
+    std::fs::create_dir_all(&reused).unwrap();
+    fs::write(reused.join("workspace.duckdb"), b"left by a crash").unwrap();
     let size = db.analytics_size(table).unwrap();
     assert_eq!(size.rows, Some(2_000_000));
     assert!(size.bytes.is_some_and(|b| b > 0), "{size:?}");
     assert_eq!(pq.analytics_size(None).unwrap().rows, Some(2));
 
-    let mut ws = Workspace::on_disk(&settings(4 << 30)).unwrap();
+    #[cfg(unix)]
+    assert_eq!(remove_leftover_spill(&root), 2);
+    #[cfg(not(unix))]
     assert_eq!(remove_leftover_spill(&root), 1);
+    assert!(!reused.exists());
+    // Each workspace gets a new folder with a random part; none opens an existing one.
+    let mut ws = Workspace::on_disk(&settings(4 << 30, 256 << 20)).unwrap();
+    let other = Workspace::on_disk(&settings(4 << 30, 256 << 20)).unwrap();
     let folder = ws.folder().unwrap().to_path_buf();
+    assert_ne!(other.folder().unwrap(), folder);
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with(&format!("analytics-{}-", std::process::id())),
+        "{name}"
+    );
+    assert!(name.len() > format!("analytics-{}-", std::process::id()).len() + 8);
+    drop(other);
     assert!(folder.join("workspace.duckdb").is_file());
     #[cfg(unix)]
     {
@@ -562,19 +581,224 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
     drop(ws);
     assert!(!folder.exists(), "the workspace folder is removed on close");
 
-    // A copy that outgrows the budget stops and rolls back. DuckDB keeps the discarded
-    // blocks in the file, so the full workspace refuses further copies until it closes.
-    let mut small = Workspace::on_disk(&settings(2 << 20)).unwrap();
+    // A copy stops while the folder plus the memory limit, which DuckDB may still write
+    // at COMMIT, would pass the budget, and rolls back. DuckDB keeps the discarded blocks
+    // in the file, so the workspace then refuses further copies until it closes.
+    let mut small = Workspace::on_disk(&settings(24 << 20, 16 << 20)).unwrap();
     let folder = small.folder().unwrap().to_path_buf();
     assert_eq!(copy(&mut small, &pq, None, "samples").unwrap().rows, 2);
     assert_eq!(
         copy(&mut small, &db, table, "numbers").unwrap_err().kind,
         Kind::Limit
     );
+    assert_eq!(small.refusal(), Some(crate::analytics::Refusal::Space));
     let space = small.space().unwrap();
-    assert!(space.used > space.budget && space.used < space.budget + (8 << 20));
-    assert_eq!(space.available(), 0);
+    assert!(space.used <= space.budget, "{space:?}");
+    assert_eq!(
+        copy(&mut small, &db, table, "numbers").unwrap_err().kind,
+        Kind::Limit
+    );
     drop(small);
     assert!(!folder.exists());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+fn disk(root: &Path, disk_budget_bytes: u64, memory_bytes: u64) -> crate::resources::Analytics {
+    crate::resources::Analytics {
+        root: root.to_path_buf(),
+        memory_bytes,
+        threads: 1,
+        disk_budget_bytes,
+    }
+}
+
+/// The largest the folder got while `run` ran, sampled every 2 ms.
+fn largest_while<T>(folder: &Path, run: impl FnOnce() -> T) -> (T, u64) {
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut largest = 0;
+            while !done.load(Ordering::Acquire) {
+                largest = largest.max(crate::resources::folder_bytes(folder));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            largest
+        });
+        let result = run();
+        done.store(true, Ordering::Release);
+        (result, watcher.join().unwrap())
+    })
+}
+
+#[test]
+fn wide_rows_stop_within_the_budget() {
+    // About 400 MiB before compression, in rows of 2 KiB and of 8 KiB. DuckDB writes a
+    // row group of 122,880 rows (240 MiB or more here) into the file in one step, from
+    // memory and the spill folder. A check before every chunk that holds back the memory
+    // limit and the spilled bytes stops the copy before that step passes the budget.
+    let f = Fixture::new();
+    setup(
+        &f,
+        "CREATE TABLE sample.main.wide AS SELECT i::BIGINT AS id, repeat(md5(i::VARCHAR), 64) AS v FROM range(200000) r(i);
+        CREATE TABLE sample.main.wider AS SELECT i::BIGINT AS id, repeat(md5(i::VARCHAR), 256) AS v FROM range(50000) r(i)",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    for name in ["wide", "wider"] {
+        let table = db.tables().iter().find(|t| t.name == name);
+        let budget = 160 << 20;
+        let mut ws =
+            Workspace::on_disk(&disk(&f.root.path().join("analytics"), budget, 64 << 20)).unwrap();
+        let folder = ws.folder().unwrap().to_path_buf();
+        let (copied, largest) = largest_while(&folder, || copy(&mut ws, &db, table, "wide"));
+        let error = copied.unwrap_err();
+        assert_eq!(error.kind, Kind::Limit, "{name}: {error:?}");
+        assert_eq!(
+            ws.refusal(),
+            Some(crate::analytics::Refusal::Space),
+            "{name}: {error:?}"
+        );
+        assert!(
+            largest <= budget,
+            "{name}: the folder reached {largest} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_join_that_spills_keeps_to_the_space_left() {
+    let f = Fixture::new();
+    // Two million rows on each side, joined on a key: the hash join does not fit in
+    // 32 MiB of memory, so DuckDB writes temporary files.
+    let writer = Engine::open(None).unwrap();
+    writer.execute("LOAD parquet").unwrap();
+    writer
+        .execute(&format!(
+            "COPY (SELECT i::BIGINT AS id, (i % 997)::BIGINT AS n, md5(i::VARCHAR) AS note FROM range(2000000) r(i)) TO {} (FORMAT PARQUET)",
+            literal(f.pq.to_str().unwrap())
+        ))
+        .unwrap();
+    drop(writer);
+    setup(
+        &f,
+        "CREATE TABLE sample.main.regions AS SELECT i::BIGINT AS id, 'r' || (i % 500)::VARCHAR AS region, md5((i * 7)::VARCHAR) AS tag FROM range(2000000) r(i)",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "regions");
+    let root = f.root.path().join("analytics");
+    let join = |ws: &mut Workspace| {
+        let folder = ws.folder().unwrap().to_path_buf();
+        largest_while(&folder, || {
+            ws.join(&spec("region", "n"), &AtomicBool::new(false))
+        })
+    };
+
+    // With room, the join spills and completes.
+    let mut roomy = Workspace::on_disk(&disk(&root, 4 << 30, 32 << 20)).unwrap();
+    copy(&mut roomy, &pq, None, "samples").unwrap();
+    copy(&mut roomy, &db, table, "regions").unwrap();
+    let stored = roomy.space().unwrap().used;
+    let (joined, largest) = join(&mut roomy);
+    assert_eq!(joined.unwrap().matched, 2_000_000);
+    let spilled = largest.saturating_sub(stored);
+    assert!(spilled > 4 << 20, "the join spilled {spilled} bytes");
+    drop(roomy);
+
+    // With less room left than the join spills, DuckDB stops at the space left.
+    let budget = stored + (32 << 20) + (2 << 20);
+    let mut tight = Workspace::on_disk(&disk(&root, budget, 32 << 20)).unwrap();
+    copy(&mut tight, &pq, None, "samples").unwrap();
+    copy(&mut tight, &db, table, "regions").unwrap();
+    let space = tight.space().unwrap();
+    assert!(space.available() < spilled, "{space:?}, spilled {spilled}");
+    let (joined, largest) = join(&mut tight);
+    let error = joined.unwrap_err();
+    assert_eq!(error.kind, Kind::Limit, "{error:?}");
+    assert!(
+        largest <= budget,
+        "the folder reached {largest} of {budget} bytes"
+    );
+}
+
+#[test]
+fn a_failed_checkpoint_keeps_the_committed_copy() {
+    let f = Fixture::new();
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "samples");
+    let mut ws =
+        Workspace::on_disk(&disk(&f.root.path().join("analytics"), 1 << 30, 64 << 20)).unwrap();
+    // The checkpoint after COMMIT fails; the copy is committed and stays registered.
+    ws.checkpoint = "CHECKPOINT missing_database";
+    let copied = copy(&mut ws, &pq, None, "samples").unwrap();
+    assert_eq!(copied.rows, 2);
+    assert!(copied.stored_bytes.is_some());
+    ws.checkpoint = "CHECKPOINT";
+    copy(&mut ws, &db, table, "regions").unwrap();
+    // Both copies are listed: the alias is taken and a join reads both.
+    assert_eq!(
+        copy(&mut ws, &pq, None, "samples").unwrap_err().kind,
+        Kind::Invalid
+    );
+    let joined = ws
+        .join(&spec("note", "n"), &AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(joined.matched, 2);
+}
+
+#[test]
+fn on_disk_copies_keep_typed_values_and_a_70_kb_value() {
+    let f = Fixture::new();
+    setup(
+        &f,
+        "CREATE TABLE sample.main.scalars AS SELECT 1::INTEGER AS id,
+      'a'||chr(0)||'b' AS embedded, '2026-01-01 12:23:34.000000123'::TIMESTAMP_NS AS moment,
+      '18446744073709551615'::UBIGINT AS u, CAST('-0.0' AS DOUBLE) AS signed_zero,
+      '00000000-0000-0000-0000-000000000001'::UUID AS guid, '101'::BIT AS bits, '[244, 9]'::JSON AS doc,
+      '171798691840000000000.00000000000001'::DECIMAL(38,14) AS exact,
+      repeat('z', 69999) || 'y' AS big",
+    );
+    let db = f.select(SourceKind::Database).open().unwrap();
+    let pq = f.select(SourceKind::Parquet).open().unwrap();
+    let table = db.tables().iter().find(|t| t.name == "scalars");
+    let mut ws =
+        Workspace::on_disk(&disk(&f.root.path().join("analytics"), 1 << 30, 64 << 20)).unwrap();
+    assert_eq!(copy(&mut ws, &db, table, "typed").unwrap().rows, 1);
+    copy(&mut ws, &pq, None, "p").unwrap();
+    for (name, expected) in [
+        ("embedded", Value::Text("a\0b".into())),
+        (
+            "moment",
+            Value::Temporal("2026-01-01 12:23:34.000000123".into()),
+        ),
+        ("u", Value::UInt64("18446744073709551615".into())),
+        ("signed_zero", Value::Float("-0.0".into())),
+        (
+            "guid",
+            Value::Uuid("00000000-0000-0000-0000-000000000001".into()),
+        ),
+        ("bits", Value::NativeText("101".into())),
+        ("doc", Value::Json("[244, 9]".into())),
+        (
+            "exact",
+            Value::Decimal("171798691840000000000.00000000000001".into()),
+        ),
+    ] {
+        let result = ws.join(&spec(name, "n"), &AtomicBool::new(false)).unwrap();
+        assert_eq!(result.joined.rows[0][2], expected, "{name}");
+    }
+    // The 70 KB value is stored whole; the joined rows cannot show it and say why.
+    let (rows, _) = ws
+        .engine()
+        .strings(
+            "SELECT (strlen(big) = 70000 AND big = repeat('z', 69999) || 'y')::VARCHAR FROM main.typed",
+            1,
+            1,
+            16,
+        )
+        .unwrap();
+    assert_eq!(rows[0][0].as_deref(), Some("true"));
+    let result = ws.join(&spec("big", "n"), &AtomicBool::new(false));
+    assert_eq!(result.unwrap_err().kind, Kind::Limit);
+    assert_eq!(ws.refusal(), Some(crate::analytics::Refusal::ChartValue));
 }

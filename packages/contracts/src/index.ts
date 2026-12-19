@@ -1185,7 +1185,8 @@ neededBytes?: string,
  */
 availableBytes?: string,
 /**
- * False when the estimate does not fit in the space left. The copy is refused.
+ * False when the estimate is larger than the space left. This only warns: the
+ * estimate can be several times the stored size, and the copy stops at the budget.
  */
 fits: boolean, };
 
@@ -1195,7 +1196,11 @@ export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Co
 /**
  * All rows the join matched. `joined_rows` holds at most the first 1,000.
  */
-matchedRows: string, joinedSql: string, chartSql: string, };
+matchedRows: string,
+/**
+ * `joined_rows` stops before a row that holds a value too large to show.
+ */
+joinedValueTooLarge: boolean, joinedSql: string, chartSql: string, };
 
 export type AnalyticsStorage = { usedBytes: string, budgetBytes: string, };
 

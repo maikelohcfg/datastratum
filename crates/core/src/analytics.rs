@@ -62,7 +62,8 @@ pub struct AnalyticsReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub available_bytes: Option<String>,
-    /// False when the estimate does not fit in the space left. The copy is refused.
+    /// False when the estimate is larger than the space left. This only warns: the
+    /// estimate can be several times the stored size, and the copy stops at the budget.
     pub fits: bool,
 }
 
@@ -85,6 +86,9 @@ pub struct AnalyticsOutput {
     pub chart_rows: Vec<Row>,
     /// All rows the join matched. `joined_rows` holds at most the first 1,000.
     pub matched_rows: String,
+    /// `joined_rows` stops before a row that holds a value too large to show.
+    #[serde(default)]
+    pub joined_value_too_large: bool,
     pub joined_sql: String,
     pub chart_sql: String,
 }

@@ -77,6 +77,7 @@ unsafe extern "C" {
         out: *mut Handle,
     ) -> u32;
     pub fn duckdb_appender_close(appender: Handle) -> u32;
+    pub fn duckdb_appender_flush(appender: Handle) -> u32;
     pub fn duckdb_appender_destroy(appender: *mut Handle) -> u32;
     pub fn duckdb_appender_error_data(appender: Handle) -> Handle;
     pub fn duckdb_error_data_error_type(error: Handle) -> u32;

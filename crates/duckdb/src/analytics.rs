@@ -17,10 +17,9 @@ use std::{
 /// The joined rows shown from a join. The join itself has no row limit.
 pub const JOIN_ROWS: usize = 1_000;
 pub const JOIN_BYTES: usize = 512 * 1024;
-/// Free disk a copy leaves for the rest of the machine. A copy stops before it uses this.
+/// Free disk a copy or join leaves for the rest of the machine, where the platform
+/// reports free disk. A copy measures the folder before every chunk of up to 2,048 rows.
 pub const DISK_RESERVE_BYTES: u64 = 2 << 30;
-/// A copy measures the workspace folder after this many chunks of up to 2,048 rows.
-const MEASURE_EVERY: u64 = 16;
 
 #[derive(Clone, Debug)]
 pub struct Dataset {
@@ -69,16 +68,38 @@ pub struct Joined {
     pub chart: Preview,
     /// Every row the join matched.
     pub matched: u64,
+    /// The joined rows stop before a row holding a value too large to show.
+    pub value_too_large: bool,
     pub joined_sql: String,
     pub chart_sql: String,
+}
+
+/// Why the last copy or join stopped with `Kind::Limit`, when DataStratum stopped it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The workspace reached its disk budget, or free disk reached the reserve.
+    Space,
+    /// The chart has more than 1,000 groups or 512 KiB of data.
+    ChartSize,
+    /// A chart value is too large to show.
+    ChartValue,
+}
+
+/// The private folder of an on-disk workspace, its disk budget and its memory limit.
+struct Disk {
+    dir: PathBuf,
+    budget: u64,
+    memory: u64,
 }
 
 pub struct Workspace {
     engine: Engine,
     datasets: Vec<Dataset>,
-    /// The private folder and its disk budget, for an on-disk workspace.
-    folder: Option<(PathBuf, u64)>,
+    disk: Option<Disk>,
     copied: Arc<AtomicU64>,
+    refusal: Cell<Option<Refusal>>,
+    #[cfg(test)]
+    pub(crate) checkpoint: &'static str,
     #[cfg(test)]
     pub(crate) after_chunk: Option<Box<dyn Fn() + Send>>,
 }
@@ -231,6 +252,10 @@ impl Session {
 }
 
 impl Workspace {
+    #[cfg(test)]
+    pub(crate) fn engine(&self) -> &Engine {
+        &self.engine
+    }
     /// Opens a workspace on disk when analytics resources are configured, else in memory.
     pub fn new() -> Result<Self> {
         match resources::analytics() {
@@ -241,20 +266,32 @@ impl Workspace {
     /// Opens a workspace in a fresh private folder under `analytics.root`.
     pub fn on_disk(analytics: &resources::Analytics) -> Result<Self> {
         let engine = Engine::open_workspace(analytics)?;
-        let folder = engine
+        let dir = engine
             .folder()
             .map(Path::to_path_buf)
             .ok_or(Kind::Unavailable)?;
-        Self::with(engine, Some((folder, analytics.disk_budget_bytes)))
+        Self::with(
+            engine,
+            Some(Disk {
+                dir,
+                budget: analytics.disk_budget_bytes,
+                memory: analytics.memory_bytes,
+            }),
+        )
     }
-    fn with(engine: Engine, folder: Option<(PathBuf, u64)>) -> Result<Self> {
+    fn with(engine: Engine, disk: Option<Disk>) -> Result<Self> {
+        // DuckDB refuses to turn external access back on while the database runs. The
+        // configuration stays unlocked so each join can set its own spill limit; only
+        // SQL generated here runs in the workspace.
         engine.execute("SET enable_external_access=false")?;
-        engine.execute("SET lock_configuration=true")?;
         Ok(Self {
             engine,
             datasets: vec![],
-            folder,
+            disk,
             copied: Arc::default(),
+            refusal: Cell::new(None),
+            #[cfg(test)]
+            checkpoint: "CHECKPOINT",
             #[cfg(test)]
             after_chunk: None,
         })
@@ -264,28 +301,75 @@ impl Workspace {
     }
     /// The private folder of an on-disk workspace. It is removed when the workspace drops.
     pub fn folder(&self) -> Option<&Path> {
-        self.folder.as_ref().map(|(dir, _)| dir.as_path())
+        self.disk.as_ref().map(|disk| disk.dir.as_path())
+    }
+    /// Why the last copy or join stopped with `Kind::Limit`, when DataStratum stopped it
+    /// rather than DuckDB.
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.refusal.get()
+    }
+    fn refuse(&self, refusal: Refusal) -> Error {
+        self.refusal.set(Some(refusal));
+        Kind::Limit.into()
     }
     /// Disk used and allowed, for an on-disk workspace: every file in its folder. A
     /// discarded copy's blocks stay in the database file until the workspace closes.
     pub fn space(&self) -> Option<Space> {
-        self.folder.as_ref().map(|(dir, budget)| Space {
-            used: resources::folder_bytes(dir),
-            budget: *budget,
-            free: resources::free_disk_bytes(dir),
+        self.disk.as_ref().map(|disk| Space {
+            used: resources::folder_bytes(&disk.dir),
+            budget: disk.budget,
+            free: resources::free_disk_bytes(&disk.dir),
         })
     }
     /// Rows the running or last copy has appended. Readable from any thread.
     pub fn copied_rows(&self) -> Arc<AtomicU64> {
         self.copied.clone()
     }
+    /// Whether a copy may append another chunk. DuckDB writes a row group into the file
+    /// in one step once it is full, and at COMMIT. What it writes is buffered in memory,
+    /// within the memory limit, and in the spill folder, which the folder already
+    /// counts: while the spilled copy still exists, the folder can briefly hold both.
+    /// So the folder plus the memory limit plus the spilled bytes must stay within the
+    /// budget, and free disk less the same amount above the reserve.
     fn within_budget(&self) -> Result<()> {
-        match self.space() {
-            Some(space) if space.used > space.budget => Err(Kind::Limit.into()),
-            Some(Space {
-                free: Some(free), ..
-            }) if free < DISK_RESERVE_BYTES => Err(Kind::Limit.into()),
-            _ => Ok(()),
+        let (Some(disk), Some(space)) = (&self.disk, self.space()) else {
+            return Ok(());
+        };
+        let next = disk
+            .memory
+            .saturating_add(resources::folder_bytes(&disk.dir.join("spill")));
+        let pending = space.used.saturating_add(next);
+        let short = space
+            .free
+            .is_some_and(|free| free < DISK_RESERVE_BYTES.saturating_add(next));
+        if pending > space.budget || short {
+            return Err(self.refuse(Refusal::Space));
+        }
+        Ok(())
+    }
+    /// Limits DuckDB's temporary files for the next statements to the space the
+    /// workspace has left: its budget less what it uses, and no more than free disk less
+    /// the reserve. Refuses when nothing is left.
+    fn limit_spill(&self) -> Result<()> {
+        let Some(space) = self.space() else {
+            return Ok(());
+        };
+        let left = space.available();
+        if left == 0 {
+            return Err(self.refuse(Refusal::Space));
+        }
+        self.engine
+            .execute(&format!("SET max_temp_directory_size='{left}B'"))
+    }
+    /// Ends the workspace's transaction. An interrupt that lands just before cannot leave
+    /// the transaction open: DuckDB 1.4.2 does not carry it into the next statement, and
+    /// an interrupted ROLLBACK is tried once more.
+    fn rollback(&self) -> Result<()> {
+        match self.engine.execute("ROLLBACK") {
+            Err(e) if e.native_type.as_deref() == Some("DUCKDB_ERROR_INTERRUPT") => {
+                self.engine.execute("ROLLBACK")
+            }
+            result => result,
         }
     }
     /// Copies every row of the source into a new table. Rows stream in chunks with no
@@ -307,20 +391,19 @@ impl Workspace {
         {
             return Err(Kind::Invalid.into());
         }
+        self.refusal.set(None);
         active(cancel)?;
         source.analytics_status()?;
         self.within_budget()?;
+        self.limit_spill()?;
         self.copied.store(0, Ordering::Release);
         let before = self.space().map(|s| s.used);
         self.engine.execute("BEGIN TRANSACTION")?;
-        let chunks = Cell::new(0u64);
+        // Before every chunk: a chunk is at most 2,048 rows, and measuring the folder is a
+        // few metadata reads.
         let check = || {
             active(cancel)?;
-            let seen = chunks.get() + 1;
-            chunks.set(seen);
-            if seen.is_multiple_of(MEASURE_EVERY) {
-                self.within_budget()?;
-            }
+            self.within_budget()?;
             source.analytics_status()
         };
         let transfer = || -> Result<Dataset> {
@@ -366,10 +449,15 @@ impl Workspace {
         });
         match published {
             Ok(mut dataset) => {
-                // A checkpoint moves the copy from the log into the database file, so the
-                // measured size is the size the copy keeps.
-                if self.folder.is_some() {
-                    self.engine.execute("CHECKPOINT")?;
+                // The copy is committed. A checkpoint moves it from the log into the
+                // database file, so the measured size is the size the copy keeps; if the
+                // checkpoint fails, the log holds it and the dataset is kept all the same.
+                if self.disk.is_some() {
+                    #[cfg(not(test))]
+                    let checkpoint = "CHECKPOINT";
+                    #[cfg(test)]
+                    let checkpoint = self.checkpoint;
+                    let _ = self.engine.execute(checkpoint);
                 }
                 dataset.stored_bytes = before
                     .zip(self.space())
@@ -378,7 +466,7 @@ impl Workspace {
                 Ok(dataset)
             }
             Err(error) => {
-                self.engine.execute("ROLLBACK")?;
+                self.rollback()?;
                 source.analytics_status()?;
                 Err(error)
             }
@@ -386,7 +474,9 @@ impl Workspace {
     }
 
     pub fn join(&mut self, spec: &JoinSpec, cancel: &AtomicBool) -> Result<Joined> {
+        self.refusal.set(None);
         active(cancel)?;
+        self.limit_spill()?;
         let left = self
             .datasets
             .iter()
@@ -428,9 +518,14 @@ impl Workspace {
             let chart =
                 preview::bounded_query_result(&self.engine, &plans.chart, JOIN_ROWS, JOIN_BYTES)?;
             if chart.limited {
-                return Err(Kind::Limit.into());
+                return Err(self.refuse(if chart.oversized {
+                    Refusal::ChartValue
+                } else {
+                    Refusal::ChartSize
+                }));
             }
             Ok(Joined {
+                value_too_large: joined.oversized,
                 joined,
                 chart,
                 matched,

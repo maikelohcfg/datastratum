@@ -76,14 +76,16 @@ pub(crate) fn analytics() -> Option<Analytics> {
 }
 
 impl Analytics {
-    /// Creates a fresh private folder for one workspace.
+    /// Creates a new private folder for one workspace. Its name carries this process's
+    /// id and a random part, and it must not exist yet, so a workspace never opens a
+    /// folder left by an earlier process that had the same id.
     pub(crate) fn reserve(&self) -> Result<PathBuf> {
-        let dir = self.root.join(format!(
-            "{WORKSPACE_PREFIX}{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
         private_dir(&self.root)?;
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{WORKSPACE_PREFIX}{}-", std::process::id()))
+            .rand_bytes(12)
+            .tempdir_in(&self.root)?
+            .keep();
         private_dir(&dir)?;
         Ok(dir)
     }
@@ -154,9 +156,9 @@ fn private_dir(dir: &Path) -> Result<()> {
 }
 
 /// Removes spill and analytics folders left by earlier processes that ended without
-/// closing them. Call once at startup, before any source opens. Returns how many it removed.
-/// Only Unix can tell whether the process that made a folder still runs, so nothing is
-/// removed elsewhere.
+/// closing them. Call once at startup, before any source opens: a folder that carries this
+/// process's own id was then left by an earlier process with the same id, and is removed
+/// too. Returns how many it removed.
 pub fn remove_leftover_spill(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -170,7 +172,7 @@ pub fn remove_leftover_spill(root: &Path) -> usize {
                 .or_else(|| name.strip_prefix(WORKSPACE_PREFIX))
                 .and_then(|rest| rest.split('-').next())
                 .and_then(|pid| pid.parse::<u32>().ok())
-                .is_some_and(|pid| !running(pid))
+                .is_some_and(|pid| pid == std::process::id() || !running(pid))
         })
         .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
         .count()

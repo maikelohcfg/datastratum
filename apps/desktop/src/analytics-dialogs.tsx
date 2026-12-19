@@ -70,7 +70,7 @@ export function CopyReview({workspaceId,selection,initialAlias,fixedAlias,datase
     {!validName && <p className="an-warning">Use a unique SQL name of 1–32 letters, digits or underscores, starting with a letter or underscore.</p>}
     {review && <CopySize review={review}/>}
     <div className="an-actions"><button className="an-button" disabled={busy} onClick={close}>Cancel</button>
-      <button className="an-button primary" disabled={busy || disabled || !review?.schemaMatches || !review.fits || !validName || reading}
+      <button className="an-button primary" disabled={busy || disabled || !review?.schemaMatches || !validName || reading}
         onClick={()=>{if(review)void copy(review,name);}}>Copy dataset</button></div>
   </AnalyticsDialog>;
 }
@@ -92,6 +92,7 @@ function CopySize({review}:{review:AnalyticsReview}) {
   const rows=review.estimatedRows?`About ${exactCount(review.estimatedRows)} rows`:"Row count unknown";
   const needed=review.neededBytes?`about ${byteSize(review.neededBytes)} on disk`:"size unknown";
   const left=review.availableBytes?` · ${byteSize(review.availableBytes)} left in the workspace`:"";
-  if(!review.fits)return <p className="an-warning" role="alert">This copy needs {needed}, but the workspace has only {byteSize(review.availableBytes ?? "0")} left. Free disk space, or close this workspace and open a new one.</p>;
+  // The estimate can be several times the stored size, so it only warns; the copy stops at the budget.
+  if(!review.fits)return <p className="an-warning" role="status">{rows} · {needed}, more than the {byteSize(review.availableBytes ?? "0")} left in the workspace. The estimate is often several times the stored size, so the copy may still fit; it stops and is discarded if it reaches the workspace's limit.</p>;
   return <p>{rows} · {needed}{left}. Every row is copied; Cancel stops the copy and discards it.</p>;
 }
