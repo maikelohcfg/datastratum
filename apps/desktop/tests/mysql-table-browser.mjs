@@ -86,7 +86,7 @@ function tableHost() {
             f.holdRead=false;
             await new Promise(resolve=>{f.stopRead=token=>{if(token===args.readToken)resolve();};});
             f.stopRead=null;
-            throw {kind:"read",message:"The read was cancelled on the server."};
+            throw {kind:"read",message:"The read was cancelled."};
           }
           if(args.query)s.query=args.query;
           const size=s.query.limit;
@@ -257,7 +257,7 @@ async function numberedPager(browser,origin,watch) {
     await timer.waitFor({state:"hidden"});
     await timer.waitFor({timeout:10_000});
     await pager.getByRole("button",{name:"Cancel",exact:true}).click();
-    await page.getByText("The read was cancelled on the server.",{exact:true}).waitFor();
+    await page.getByText("The read was cancelled.",{exact:true}).waitFor();
     await timer.waitFor({state:"hidden"});
     const held=await page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="page").map(c=>c.args));
     const cancel=held.findLast(c=>c.direction.cancel_count);

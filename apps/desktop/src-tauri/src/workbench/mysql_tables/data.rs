@@ -322,9 +322,11 @@ impl Data {
         let cancelled = read
             .as_ref()
             .is_err_and(|e| e.kind == TableFailure::Cancelled);
+        // A Cancel can stop the read on the server or before it is sent, so the
+        // message names neither.
         let read = read.map_err(|e| {
             if e.kind == TableFailure::Cancelled {
-                error(Kind::Read, "The read was cancelled on the server.")
+                error(Kind::Read, "The read was cancelled.")
             } else {
                 diagnostic(e)
             }
