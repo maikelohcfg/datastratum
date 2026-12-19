@@ -199,13 +199,7 @@ impl Data {
             Outcome::Committed => {
                 self.review = None;
                 self.snapshot.draft = None;
-                if let Err(e) = self.read(Direction::Refresh).await {
-                    self.snapshot.rows.clear();
-                    self.page = None;
-                    self.snapshot.has_previous = false;
-                    self.snapshot.has_next = false;
-                    self.snapshot.read_error = Some(e);
-                }
+                self.needs_rows();
             }
             Outcome::RolledBack | Outcome::Failed | Outcome::Conflict => {
                 if let Some(draft) = self.snapshot.draft.as_mut() {
@@ -268,7 +262,7 @@ impl Data {
             _ => return Err(stale()),
         }
         if conflict {
-            self.read(Direction::Refresh).await?;
+            self.needs_rows();
         }
         Ok(())
     }

@@ -795,14 +795,27 @@ impl TableCancel {
 
     /// Ask the server to stop the operation. Returns whether a stop was sent.
     pub async fn request(&self, operation: uuid::Uuid) -> Result<bool, EditorError> {
+        self.stop(operation).await
+    }
+
+    /// Record the stop before this returns, so the operation is refused if
+    /// it has not been sent yet; the future asks the server to stop it. For
+    /// a caller that cannot wait, such as a window whose page was replaced.
+    pub fn stop(
+        &self,
+        operation: uuid::Uuid,
+    ) -> impl Future<Output = Result<bool, EditorError>> + Send + use<> {
         // Recorded before the server is asked, so a read dispatched after
         // this point sees it, and one dispatched before it is killed.
         *self.requested() = Some(operation);
-        let result = self.server.request(operation).await;
-        if result.is_err() {
-            self.abandon.send_replace(Some(operation));
+        let cancel = self.clone();
+        async move {
+            let result = cancel.server.request(operation).await;
+            if result.is_err() {
+                cancel.abandon.send_replace(Some(operation));
+            }
+            result
         }
-        result
     }
 
     /// Whether Cancel was asked to stop this operation.

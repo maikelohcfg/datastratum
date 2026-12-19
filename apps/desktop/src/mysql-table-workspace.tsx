@@ -288,6 +288,16 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     const limit=readTablePageSize(gridSource);
     if(limit!==s.query.limit)queryRows({...s.query,limit},true);
   });
+  // A tab that was just opened, or whose table a save or resolution changed, holds no
+  // rows. Read them with a read token, so the slow-read prompt and Cancel cover this
+  // read too. After an error or Cancel, Refresh rows reads them again.
+  const pendingRead=useRef(-1);
+  useEffect(()=>{
+    if(!s.needsRead || !shown || locked || retired || unresolved || inline || s.readError || gate.current ||
+      pendingRead.current===s.version)return;
+    pendingRead.current=s.version;
+    turn("refresh");
+  });
   function chooseColumns(columns: string[]) {
     if (locked || retired || unresolved || draft || batch) return;
     const query = projectedTableQuery(s.query, s.columns.map(field => field.name), columns);
@@ -441,7 +451,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       selection={rich && keys.length ? {keys:selectedRows.selected,rowKey:index=>pageKeys[index],
         toggle:(key,range)=>{if(!readLocked)selectedRows.toggle(key,selectable,range);},
         togglePage:()=>{if(!readLocked)selectedRows.togglePage(selectable);}} : undefined}/> :
-      <div className="mt-row-body mt-unavailable">{retired || closedRead ? "The original Data session has ended." : "Row data unavailable."}</div>}
+      <div className="mt-row-body mt-unavailable">{retired || closedRead ? "The original Data session has ended." : s.needsRead && !s.readError ? "Reading rows…" : "Row data unavailable."}</div>}
     {readable && (rich ? <TableDataPager page={s.page} positionUnknown={s.rowStart==null && !s.fromEnd} rowCount={s.rows.length} pageSize={s.query.limit}
       disabled={readLocked} pageSizeDisabled={!!batch}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}

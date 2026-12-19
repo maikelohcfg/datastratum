@@ -547,7 +547,7 @@ pub(super) async fn review(
         }))
         .collect::<Vec<_>>();
     match super::snapshot_notes(source.as_ref(), &sources).await {
-        // Warnings come first in the review's steps.
+        // The warnings go ahead of the batch's copy steps.
         Ok(notes) => drop(review.steps.splice(0..0, notes)),
         Err(error) => review.issues.push(error),
     }

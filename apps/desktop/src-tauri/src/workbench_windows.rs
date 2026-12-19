@@ -317,6 +317,8 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     for workspace in workspaces.owned_by(label) {
         // PostgreSQL Data tabs.
         releases.push(release(workspace.workbench.release_tables()));
+        // MySQL, MariaDB and SQLite Data tabs.
+        releases.push(release(workspace.workbench.release_engine_tables()));
         // Add each engine's release for one of the window's workspaces here.
     }
     // Add the release of work kept per window outside the workspaces here.
