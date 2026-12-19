@@ -555,6 +555,7 @@ fn live_exit_stops_a_dump_held_behind_a_lock() {
     assert!(running(pid));
     // Quitting asks first: the running backup is counted natively.
     assert!(crate::workbench_windows::exit_held(app.app.handle()));
+    crate::workbench_windows::changes::confirm_shown(app.app.handle());
     println!("quitting with pg_dump {pid} waiting asks first");
     let started = Instant::now();
     crate::workbench_windows::exiting(app.app.handle());

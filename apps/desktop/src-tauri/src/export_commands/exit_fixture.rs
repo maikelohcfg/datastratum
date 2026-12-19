@@ -280,6 +280,7 @@ fn quit_in_child(directory: PathBuf) {
     drop(probe);
     println!("export backend {pid}");
     let held = crate::workbench_windows::exit_held(app.handle());
+    crate::workbench_windows::changes::confirm_shown(app.handle());
     println!("exit_held: {held}");
     let exiting = Instant::now();
     crate::workbench_windows::exiting(app.handle());
@@ -307,6 +308,7 @@ fn closing_the_window_asks_and_the_table_export_publishes() {
         let job = block_on(start(&app, schema, &destination));
         let pid = block_on(reached(observer, owner));
         let held = crate::workbench_windows::changes::hold(app.handle(), Some(MAIN_WINDOW));
+        crate::workbench_windows::changes::confirm_shown(app.handle());
         println!("closing the window with export backend {pid} waiting: held {held}");
         crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
         // The export still waits after the window is gone; then the lock is released.

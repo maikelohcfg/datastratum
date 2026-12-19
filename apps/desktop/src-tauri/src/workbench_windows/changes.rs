@@ -356,6 +356,17 @@ fn background_note(quit: bool, exports: usize, backups: usize) -> String {
         .join(" ")
 }
 
+/// Tests: confirm every open question as a page does once it shows it, so DataStratum
+/// does not ask natively a few seconds later from a test process.
+#[cfg(test)]
+pub(crate) fn confirm_shown<R: Runtime>(app: &AppHandle<R>) {
+    let windows = app.state::<WorkbenchWindows>();
+    let mut changes = windows.changes.lock().expect("window changes");
+    for review in &mut changes.reviews {
+        review.acknowledged = true;
+    }
+}
+
 fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
     let scope = match (review.quit, review.windows) {
         (false, _) => "this window".to_owned(),
