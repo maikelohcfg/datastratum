@@ -1,6 +1,6 @@
-# Large PostgreSQL tables: browsing
+# Large PostgreSQL tables
 
-This records how PostgreSQL Table Data behaves on tables of 10 and 50 million rows. It was run on 18 December 2026.
+This records how PostgreSQL Table Data behaves on tables of 10 and 50 million rows, run on 18 December 2026, and how a PostgreSQL backup and restore behave on 30 million rows, run on 19 December 2026 ([below](#backup-and-restore)).
 
 ## What ran
 
@@ -162,3 +162,50 @@ The times are wall-clock milliseconds measured in the client. "First" is the fir
 - The release build, and other operating systems and architectures.
 - The desktop window on these tables. Its controls were tested only in the browser groups against a fake bridge.
 - Tables larger than 50 million rows, or larger than the server's memory. The 4.6 GB table fits in the container's page cache after the first read, so later reads may be faster than a cold read.
+
+## Backup and restore
+
+This measures the streamed backup and restore of [ADR-016 revision 2](../../adr/0016-postgres-native-utilities.md#revision-2-a-streamed-archive) on the same machine, server and debug client as above.
+
+- **Entry point.** The ignored test `big_database_round_trip` in `crates/postgres/tests/backup_stream.rs`. It calls `dump_with`, `prepare`, `restore_with` and `verify`, which are the driver calls that the desktop's backup worker makes. The desktop window was not driven on this database.
+- **Data.** The fixture database `datastratum_fixture` with the three 10-million-row tables `uuid_key`, `composite_key` and `no_key` (2.7 GB on disk). `numeric_key` was dropped first to save disk space.
+- **Utilities.** `pg_dump` and `pg_restore` 16.16 from Homebrew, over loopback TCP.
+- **Target.** A new, empty database on the same server. The restore runs in one transaction, and `verify` then compares definitions, row counts and sampled rows from a fresh session.
+
+| | Run 1 | Run 2 |
+|---|---:|---:|
+| Custom archive | 515 MiB | 515 MiB |
+| Decoded SQL, checked twice and applied once | 1,812 MiB in 24 statements | 1,812 MiB in 24 statements |
+| Backup: `pg_dump`, then a check of every statement | 63.7 s | 62.2 s |
+| Restore: copy and fingerprint, check every statement, apply in one transaction, compare | 177.1 s | 191.6 s |
+| Verification from a fresh session | match | match |
+| Largest resident set of any client process | 10.8 MB | 10.9 MB |
+
+Both runs restored all 30,000,000 rows. The resident set is the `/usr/bin/time -l` maximum over the test process, `pg_dump` and both `pg_restore` runs. The server's memory is not included.
+
+What the results show:
+
+- **No size limit.** Revision 1 refused archives over 1 GiB and decoded SQL over 64 MiB. This database decodes to 28 times that SQL limit. Memory stays at about 11 MB because table data passes through in pieces of at most 64 KiB, and the longest statement is the largest thing held.
+- **Two checks before any change.** The backup checks its archive before giving it a name. The restore checks the whole archive again before it applies anything, and then checks every statement a second time as it applies it. Each pass decodes all 1,812 MiB.
+- **Progress.** Each step reports its bytes and statements about once a second while data flows, every 5 seconds while it waits, and its total when it ends. The table above was printed from those reports.
+
+Repeat it with:
+
+```sh
+python3 scripts/fixtures/manage.py exec -- python3 scripts/fixtures/big/postgres.py create --table uuid_key --table composite_key --table no_key
+CARGO_PROFILE_TEST_DEBUG=0 cargo test -p datastratum-postgres --features fixtures --test backup_stream --no-run
+PATH=/opt/homebrew/opt/postgresql@16/bin:$PATH python3 scripts/fixtures/manage.py exec -- \
+  /usr/bin/time -l target/debug/deps/backup_stream-<hash> big_database_round_trip --ignored --nocapture
+python3 scripts/fixtures/manage.py exec -- python3 scripts/fixtures/big/postgres.py drop
+```
+
+Set `DS_BACKUP_BIG_DIR` to write the archive somewhere other than the temporary folder.
+
+Not covered:
+
+- The 50-million-row table, and archives larger than 515 MiB.
+- A utility that goes quiet for 2 minutes. Only the wording of that report is tested.
+- A disk that fills up during a backup. Only the refusal before and between writes is tested.
+- TLS or SSH connections on this database, restore to another server, and any PostgreSQL version other than 16.
+- The release build, and other operating systems and architectures.
+

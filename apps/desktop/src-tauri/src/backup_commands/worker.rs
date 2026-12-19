@@ -69,6 +69,12 @@ pub(super) async fn launch(
         .insert(id, stop.clone());
     let app = app.clone();
     let profiles = profiles.clone();
+    let progress = app.progress.clone();
+    let report = move |p: &pg::Progress| {
+        if let Ok(mut progress) = progress.lock() {
+            progress.insert(id, p.describe());
+        }
+    };
     tauri::async_runtime::spawn(async move {
         let (_lease, _permit, _global) = (lease, permit, global);
         let original_id = r.status.id.clone();
@@ -95,9 +101,14 @@ pub(super) async fn launch(
                 );
                 app.ledger()?.save(&mut intent)
             };
-            persist().is_ok()
+            let persisted = persist().is_ok();
+            // The commit stage replaces the progress of the applied statements.
+            if let Ok(mut progress) = app.progress.lock() {
+                progress.remove(&id);
+            }
+            persisted
         };
-        let result = run(&mut r, connection, archive, &stop, &on_commit).await;
+        let result = run(&mut r, connection, archive, &stop, &on_commit, &report).await;
         if let Err(e) = result {
             r.status.exit_code = e.exit_code;
             r.status.sqlstate = e.sqlstate.clone();
@@ -116,6 +127,9 @@ pub(super) async fn launch(
         if let Ok(mut running) = app.running.lock() {
             running.remove(&id);
         }
+        if let Ok(mut progress) = app.progress.lock() {
+            progress.remove(&id);
+        }
     });
     Ok(response)
 }
@@ -125,13 +139,14 @@ async fn run(
     archive: Option<pg::Archive>,
     stop: &AtomicBool,
     on_commit: &(dyn Fn() -> bool + Send + Sync),
+    report: &(dyn Fn(&pg::Progress) + Send + Sync),
 ) -> std::result::Result<(), pg::Error> {
     if let Some(a) = archive {
         let target = r
             .target
             .as_ref()
             .expect("a ready restore has a checked target");
-        pg::restore(
+        pg::restore_with(
             &mut db.live.session,
             target,
             &r.tools,
@@ -139,6 +154,7 @@ async fn run(
             &r.status.id,
             stop,
             on_commit,
+            report,
         )
         .await?;
         r.status.exit_code = Some(0);
@@ -160,13 +176,14 @@ async fn run(
             ca_pem: db.ca.as_deref(),
         };
 
-        let a = pg::dump(
+        let a = pg::dump_with(
             &mut db.live.session,
             &r.origin,
             &access,
             &r.tools,
             &r.path,
             stop,
+            report,
         )
         .await?;
         r.status.archive_bytes = Some(a.bytes.to_string());

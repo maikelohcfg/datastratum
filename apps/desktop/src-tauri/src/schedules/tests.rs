@@ -422,6 +422,7 @@ fn ledger_claims_once_logs_sleep_and_recovers_unknown_without_replay() {
             major: 16,
             tables: 1,
             estimated_bytes: 42,
+            scale: Default::default(),
         },
         tools: pg::Utilities {
             dump: "/tools/pg_dump".into(),

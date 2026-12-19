@@ -111,12 +111,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("create", "drop", "sizes"))
     parser.add_argument("--scale", type=float, default=1.0, help="multiply every row count, e.g. 0.01")
-    parser.add_argument("--table", action="append", choices=TABLES, help="create only these tables")
+    parser.add_argument("--table", action="append", choices=TABLES, help="create or drop only these tables")
     args = parser.parse_args()
     if args.action != "sizes":
         require_fixture()
     if args.action == "create":
         create(args.scale, args.table)
+    elif args.action == "drop" and args.table:
+        for name in args.table:
+            psql(f"DROP TABLE IF EXISTS big.{name}")
     elif args.action == "drop":
         psql("DROP SCHEMA IF EXISTS big CASCADE")
     else:
