@@ -1,9 +1,40 @@
 # ADR-016 · PostgreSQL native utilities
 
-**Status** Adopted for desktop PostgreSQL backup and restore revision 1. The PostgreSQL adapter owns archive handling. The desktop host owns credential access, target approval and recovery receipts.
+**Status** Adopted for desktop PostgreSQL backup and restore revision 1. Revision 2, which streams the archive, is proposed and needs review by someone other than its author. The PostgreSQL adapter owns archive handling. The desktop host owns credential access, target approval and recovery receipts.
 
 Use an installed pair of matching-major PostgreSQL tools. The Rust adapter invokes the resolved executables directly with fixed options. A user can restore the resulting custom archive with compatible stock PostgreSQL tools. The backup captures a verification manifest and passes the same exported source snapshot to `pg_dump`. Private process resources supply authentication to the child. [Utility adapter](../../crates/postgres/src/backup/utility.rs)
 
 During restore, `pg_restore` decodes the checked bytes. The authenticated Rust writer applies the admitted SQL to the reviewed empty database in one transaction. Giving the decoder its own writable connection would place its COMMIT outside the desktop's journaled decision. Here, the app records when it may send COMMIT and can identify a writer still active after an interruption. It retains missing acknowledgements through later readback. [Transaction handling](../../crates/postgres/src/backup.rs) · [Desktop journal](../../apps/desktop/src-tauri/src/backup_commands/store.rs)
 
 The guarded decoder bounds archive size, admitted SQL and supported utility output. The app checks these constraints before publishing an archive. Verification separately reports covered definitions, row counts, sampled keys, differing values and unchecked categories. The native and installed fixtures exercise archive portability and recovery after an interrupted commit.
+
+## Revision 2: a streamed archive
+
+Revision 1 holds the whole decoded SQL in memory, so it limits archives to 1 GiB and decoded SQL to 64 MiB, and it stops `pg_dump` and `pg_restore` after 15 minutes and the restore transaction after 5 minutes. A database of a few hundred thousand rows reaches these limits. Revision 2 removes them without changing what may be applied.
+
+**Table data as COPY blocks.** `pg_dump` writes table data in its default COPY format instead of `INSERT` statements of 100 rows. The decoded output then holds `COPY table (columns) FROM stdin;` followed by data lines and a `\.` line.
+
+**Checked one statement at a time.** The decoded output is read as a stream. The `\restrict` line with the per-run key must come first, after comments and blank lines only. Then the reader collects one statement up to its terminating semicolon outside quotes, comments and dollar quotes. Each statement is lexed on its own with the same lexer as before, and admitted only when:
+
+- it has no lexer error
+- it has exactly one semicolon, at its end
+- it contains no client command (no token starting with a backslash)
+- its first word is one of `SET`, `SELECT`, `CREATE`, `ALTER`, `INSERT`, `COMMENT` or `SECURITY`, or it has exactly the form `COPY name [(columns)] FROM stdin;`
+
+The last form is new. It admits only a COPY from the client, into a named table with optional plain column names, with no options. That makes it equivalent to an `INSERT` into the same columns. COPY to or from a file or a program, and every COPY option, are refused. A COPY statement is followed by its data, which is passed to PostgreSQL as data through the COPY protocol and never parsed as SQL. The data ends at the first line that is exactly `\.`. After the `\unrestrict` line with the same key, only comments and blank lines may follow. The same check runs on the archive after `pg_dump` and before it is published.
+
+**Memory.** One statement is held at a time, up to 64 MiB. COPY data is never held: it is passed on in pieces of at most 64 KiB. Memory therefore does not grow with the archive. A single statement over 64 MiB, such as a function body, is refused.
+
+**Restore in two passes.** The restore first copies the archive into an unlinked private file and checks its fingerprint, as before. It then decodes that copy and checks every statement and the end marker without applying anything. Only when the whole archive passes does it decode the copy a second time and apply it, statement by statement, inside the same single transaction, checking each statement again. A statement that fails the second check rolls the transaction back. So nothing reaches the database from an archive that fails the check, as in revision 1. The transaction, the advisory lock, the empty-target admission, the manifest comparison, the journaled COMMIT decision and the handling of a lost acknowledgement are unchanged.
+
+**No fixed size or time.** Revision 2 has no limit on archive size, decoded size or duration. Instead:
+
+- The operator can stop a backup or restore at any time. A stopped restore rolls back.
+- Progress reports the bytes read from the archive or written by `pg_dump`, and the statements applied.
+- When the utility sends no data for 2 minutes, progress says so. The work continues until it finishes or the operator stops it.
+- Before a backup and while `pg_dump` writes, the folder of the archive must keep 1 GiB free, or the backup stops and removes its partial file. Before a restore copies the archive, the private temporary folder must have room for the archive and 1 GiB more.
+- `pg_dump` runs without a statement time limit, because one table's COPY is one statement.
+
+**Alternatives considered.** Applying while decoding in a single pass would halve the decoding work. It would also run the first statements of an archive whose later part fails the check, inside the transaction that is then rolled back. Two passes keep revision 1's rule that nothing runs before the whole archive is checked. Giving `pg_restore` its own connection would apply data fastest. It was rejected in revision 1 because its COMMIT would sit outside the journaled decision, and that reason still holds.
+
+**Verification limits.** The verification manifest keeps its bounds (256 tables, 16,000 entries, 4 MiB) in revision 2, because it is stored in the private receipt. Before a backup starts, the catalog and the planner's statistics show whether the manifest or the decoded archive would exceed a limit, and the backup is refused with the reason.
