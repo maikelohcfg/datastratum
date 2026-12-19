@@ -74,6 +74,17 @@ def psql(sql):
                    check=True)
 
 
+def require_fixture():
+    """Refuse to write anywhere but the project's own loopback development fixture."""
+    host, database = os.environ.get("PGHOST", ""), os.environ.get("PGDATABASE", "")
+    if host not in ("127.0.0.1", "::1", "localhost") or database != "datastratum_fixture":
+        sys.exit(f"Refusing: PGHOST={host!r} PGDATABASE={database!r} is not the loopback datastratum_fixture database.")
+    marker = subprocess.run([PSQL, "-X", "-At", "-c", "SELECT target FROM ds_fixture_control.identity"],
+                            capture_output=True, text=True)
+    if marker.returncode != 0 or marker.stdout.strip() != "development":
+        sys.exit("Refusing: this server has no DataStratum development fixture marker.")
+
+
 def create(scale, only):
     psql("CREATE SCHEMA IF NOT EXISTS big")
     for name, (rows, ddl, insert, key) in TABLES.items():
@@ -102,6 +113,8 @@ def main():
     parser.add_argument("--scale", type=float, default=1.0, help="multiply every row count, e.g. 0.01")
     parser.add_argument("--table", action="append", choices=TABLES, help="create or drop only these tables")
     args = parser.parse_args()
+    if args.action != "sizes":
+        require_fixture()
     if args.action == "create":
         create(args.scale, args.table)
     elif args.action == "drop" and args.table:
