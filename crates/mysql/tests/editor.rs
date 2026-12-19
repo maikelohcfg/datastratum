@@ -1820,19 +1820,40 @@ enum Relay {
     ShiftId,
 }
 
+/// A running relay. Dropping it stops its listener and every connection it
+/// relays, frozen ones included, so that the server sees them close.
+struct RelayGuard {
+    port: u16,
+    /// The server's connection ID for each relayed connection, from its handshake.
+    ids: Arc<Mutex<Vec<u32>>>,
+    tasks: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+}
+
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        for task in self.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
 /// A loopback relay to the fixture that applies `mode` to every connection.
-async fn relay(port: u16, mode: Relay) -> u16 {
+async fn relay(port: u16, mode: Relay) -> RelayGuard {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let local = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let tasks = Arc::new(Mutex::new(Vec::new()));
+    let (seen, spawned) = (ids.clone(), tasks.clone());
+    let accept = tokio::spawn(async move {
         while let Ok((client, _)) = listener.accept().await {
             let server = tokio::net::TcpStream::connect(("127.0.0.1", port))
                 .await
                 .unwrap();
             let (mut client_in, mut client_out) = client.into_split();
             let (mut server_in, mut server_out) = server.into_split();
-            tokio::spawn(async move {
+            let seen = seen.clone();
+            let down = tokio::spawn(async move {
                 let mut buf = vec![0; 64 * 1024];
                 let mut first = true;
                 while let Ok(n) = server_in.read(&mut buf).await {
@@ -1841,11 +1862,14 @@ async fn relay(port: u16, mode: Relay) -> u16 {
                     }
                     // The handshake: header, protocol 10, version, NUL, then the
                     // connection ID as four little-endian bytes.
-                    if first && mode == Relay::ShiftId && n > 5 && buf[4] == 10 {
+                    if first && n > 5 && buf[4] == 10 {
                         let end = 5 + buf[5..n].iter().position(|b| *b == 0).unwrap();
                         let at = end + 1..end + 5;
                         let id = u32::from_le_bytes(buf[at.clone()].try_into().unwrap());
-                        buf[at].copy_from_slice(&(id + 1).to_le_bytes());
+                        seen.lock().unwrap().push(id);
+                        if mode == Relay::ShiftId {
+                            buf[at].copy_from_slice(&(id + 1).to_le_bytes());
+                        }
                     }
                     first = false;
                     if client_out.write_all(&buf[..n]).await.is_err() {
@@ -1853,7 +1877,7 @@ async fn relay(port: u16, mode: Relay) -> u16 {
                     }
                 }
             });
-            tokio::spawn(async move {
+            let up = tokio::spawn(async move {
                 let mut buf = vec![0; 64 * 1024];
                 while let Ok(n) = client_in.read(&mut buf).await {
                     if n == 0 {
@@ -1873,9 +1897,18 @@ async fn relay(port: u16, mode: Relay) -> u16 {
                     }
                 }
             });
+            spawned
+                .lock()
+                .unwrap()
+                .extend([down.abort_handle(), up.abort_handle()]);
         }
     });
-    local
+    tasks.lock().unwrap().push(accept.abort_handle());
+    RelayGuard {
+        port: local,
+        ids,
+        tasks,
+    }
 }
 
 /// The editor's lock at open, through a relay that stands in for a server or
@@ -1884,7 +1917,8 @@ async fn relay(port: u16, mode: Relay) -> u16 {
 /// usable without the lock; and a lock taken under another connection ID than
 /// the handshake's is released, not kept. `RELEASE_ALL_LOCKS()` in the session
 /// counts the locks it still held. Negative control: through a plain relay the
-/// session holds its lock.
+/// session holds its lock. At the end no relayed session, the frozen one
+/// included, is left open on the server.
 #[tokio::test]
 #[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
 async fn the_editor_lock_at_open_through_a_relay() {
@@ -1912,9 +1946,11 @@ async fn the_editor_lock_at_open_through_a_relay() {
             .await
         }
     };
+    let mut relayed = Vec::new();
     for mode in [Relay::Plain, Relay::Misname, Relay::ShiftId, Relay::Freeze] {
+        let relay = relay(port, mode).await;
         let started = std::time::Instant::now();
-        let opened = open(relay(port, mode).await).await;
+        let opened = open(relay.port).await;
         let took = started.elapsed();
         match opened {
             Ok(mut editor) => {
@@ -1939,5 +1975,34 @@ async fn the_editor_lock_at_open_through_a_relay() {
                 assert!(took < Duration::from_secs(13), "{took:?}");
             }
         }
+        relayed.extend(relay.ids.lock().unwrap().iter().copied());
     }
+    // Every relay is dropped by now; the server sees its sessions close.
+    use mysql_async::prelude::Queryable;
+    let (editor, mut root) = root_sessions().await.unwrap();
+    editor.close().await.unwrap();
+    let ids = relayed
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let started = std::time::Instant::now();
+    let left = loop {
+        let left: Vec<u64> = root
+            .query(format!(
+                "SELECT ID FROM information_schema.PROCESSLIST WHERE ID IN ({ids})"
+            ))
+            .await
+            .unwrap();
+        if left.is_empty() || started.elapsed() > Duration::from_secs(5) {
+            break left;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    println!(
+        "Relayed sessions {relayed:?}: still open after {:?}: {left:?}",
+        started.elapsed()
+    );
+    assert!(left.is_empty(), "{left:?}");
+    root.disconnect().await.unwrap();
 }
