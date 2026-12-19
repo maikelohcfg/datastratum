@@ -335,6 +335,17 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         "after page_loaded: export {} still waits at 3 s and is listed",
         shown["phase"]
     );
+    // The replaced page's Run on the editor its export holds finds no editor: the
+    // release took it out of the handle registry every editor command looks up.
+    let late = call(
+        &main,
+        Some(&key),
+        "editor_start",
+        json!({"sessionId": session, "editorId": editor, "requestId": Uuid::new_v4().to_string(),
+            "source": "SELECT 1", "start": 0, "end": 0, "scope": "all", "timeLimitSeconds": 0}),
+    );
+    println!("the replaced page's Run on the exporting editor: {late:?}");
+    assert!(late.is_err(), "a Run reached the editor its export holds");
     let answer = call(&main, Some(&key), "export_cancel", json!({"jobId": job})).unwrap();
     let gone = disconnects(admin, &pid, Duration::from_secs(10));
     assert_eq!(waiting(admin, lock), "", "the statement left the server");
