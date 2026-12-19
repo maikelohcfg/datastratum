@@ -364,13 +364,16 @@ fn empty_files_have_headers_or_typed_schema_and_zero_rows() {
 fn wide_values_flush_separate_bounded_groups_before_the_row_limit() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("wide-groups.parquet");
-    let large = "x".repeat(2 * 1024 * 1024);
-    let source = [vec![Value::Text(large.clone())], vec![Value::Text(large)]];
+    // Twenty-one rows of 3 MiB stay under the 64 MiB group budget; the
+    // twenty-second starts a new group.
+    let large = "x".repeat(3 * 1024 * 1024);
+    let source: Vec<Row> = (0..22).map(|_| vec![Value::Text(large.clone())]).collect();
+    let pages: Vec<_> = source.chunks(1).collect();
     write(
         &path,
         ExportFormat::Parquet,
         vec![column("wide", 25, false)],
-        &[&source],
+        &pages,
     );
     let reader = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
     let counts: Vec<_> = reader
@@ -379,7 +382,7 @@ fn wide_values_flush_separate_bounded_groups_before_the_row_limit() {
         .iter()
         .map(|group| group.num_rows())
         .collect();
-    assert_eq!(counts, [1, 1]);
+    assert_eq!(counts, [21, 1]);
 }
 
 #[test]
@@ -413,7 +416,7 @@ fn parquet_groups_coalesce_short_pages_and_preserve_optional_row_count() {
             .iter()
             .map(|g| g.num_rows())
             .collect::<Vec<_>>(),
-        [1024, 1024, 51]
+        [2099]
     );
     assert_eq!(
         file.get_row_iter(None)
@@ -571,4 +574,37 @@ fn independent_pyarrow_reads_and_casts_all_three_exports() {
         .status()
         .unwrap();
     assert!(status.success(), "independent typed round trip");
+}
+
+#[test]
+fn parquet_has_no_ceiling_near_seven_million_narrow_rows() {
+    // The earlier writer kept groups of 1,024 rows and failed after 65,536
+    // column chunks: 6,553 groups of ten columns, about 6.7 million rows.
+    // Narrow rows now fill groups by memory, so ten columns pass that point.
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("many.parquet");
+    let columns: Vec<_> = (0..10)
+        .map(|i| column(&format!("c{i}"), 20, false))
+        .collect();
+    let mut writer =
+        ExportWriter::new(File::create(&path).unwrap(), ExportFormat::Parquet, columns).unwrap();
+    let page: Vec<Row> = (0..4096)
+        .map(|i| {
+            (0..10)
+                .map(|c| Value::Int64((i * 10 + c).to_string()))
+                .collect()
+        })
+        .collect();
+    let pages = 7_000_000 / page.len() + 1;
+    for _ in 0..pages {
+        writer.write_page(&page).unwrap();
+    }
+    let progress = writer.finish().unwrap();
+    assert_eq!(progress.rows, (pages * page.len()) as u64);
+    let file = SerializedFileReader::new(File::open(path).unwrap()).unwrap();
+    assert_eq!(
+        file.metadata().file_metadata().num_rows() as u64,
+        progress.rows
+    );
+    assert!(file.metadata().num_row_groups() < 100);
 }

@@ -1,6 +1,10 @@
 import type {SqliteEditorSnapshot} from "../../../packages/contracts/src/index";
 import {checkSqliteEditor,sqliteEditor} from "./sqlite-editor-native";
 import {useLocalEditorRun} from "./use-local-editor-run";
+import {editorTimeLimit} from "./editor-time-limit";
+
+/** Local files are never Production. The setting is kept per opened file session. */
+export const sqliteTimeLimitKey=(initial:SqliteEditorSnapshot)=>"sqlite:"+initial.sessionId;
 
 const adapter={
   ...sqliteEditor,
@@ -9,5 +13,5 @@ const adapter={
   unconfirmed:"SQLite has not confirmed this run. Verify the expected outcome from a fresh query.",
 };
 export function useSqliteEditorRun(initial:SqliteEditorSnapshot,sourceActive:boolean) {
-  return useLocalEditorRun(initial,sourceActive,adapter);
+  return useLocalEditorRun(initial,sourceActive,adapter,()=>editorTimeLimit(sqliteTimeLimitKey(initial),false));
 }

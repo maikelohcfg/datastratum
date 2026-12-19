@@ -42,7 +42,7 @@ impl Drop for Config {
         unsafe { ffi::duckdb_destroy_config(&mut self.0) }
     }
 }
-struct Database(ffi::Handle, Option<std::path::PathBuf>);
+struct Database(ffi::Handle, Option<crate::resources::Folder>);
 // DuckDB supports distinct connections sharing one database instance. The final
 // Arc closes the database only after every connection has disconnected.
 unsafe impl Send for Database {}
@@ -50,10 +50,31 @@ unsafe impl Sync for Database {}
 impl Drop for Database {
     fn drop(&mut self) {
         unsafe { ffi::duckdb_close(&mut self.0) }
-        // DuckDB removes its own spill files on close; this also removes the folder
-        // and anything an interrupted query left behind.
-        if let Some(spill) = self.1.take() {
-            let _ = std::fs::remove_dir_all(spill);
+        // DuckDB removes its own spill files on close. Dropping the folder releases its
+        // owner lock and removes it, with a workspace's database file and anything an
+        // interrupted query left behind.
+        drop(self.1.take());
+    }
+}
+
+/// Memory, threads and folders for one database instance.
+struct Placement {
+    /// DuckDB's memory limit; 64 MB when unset.
+    memory_bytes: Option<u64>,
+    threads: u32,
+    /// The spill folder and the most it may hold.
+    temp: Option<(std::path::PathBuf, u64)>,
+    /// Released and removed after the database closes.
+    owned: Option<crate::resources::Folder>,
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            memory_bytes: None,
+            threads: 1,
+            temp: None,
+            owned: None,
         }
     }
 }
@@ -128,43 +149,67 @@ impl Engine {
     }
 
     pub(super) fn open_mode(path: Option<&str>, writable: bool) -> Result<Self> {
-        Self::open_with(path, writable, None)
+        Self::open_with(path, writable, Placement::default())
     }
 
     /// Opens a selected source with this process's browsing resources.
     pub(super) fn open_source(path: Option<&str>, writable: bool) -> Result<Self> {
-        Self::open_with(path, writable, Some(crate::resources::browsing()))
+        let resources = crate::resources::browsing();
+        let spill = resources
+            .spill
+            .as_ref()
+            .map(crate::resources::Spill::reserve)
+            .transpose()?;
+        Self::open_with(
+            path,
+            writable,
+            Placement {
+                memory_bytes: Some(resources.memory_bytes),
+                threads: resources.threads,
+                temp: spill
+                    .as_ref()
+                    .map(|(dir, budget)| (dir.path().to_path_buf(), *budget)),
+                owned: spill.map(|(dir, _)| dir),
+            },
+        )
     }
 
-    fn open_with(
-        path: Option<&str>,
-        writable: bool,
-        resources: Option<crate::resources::Resources>,
-    ) -> Result<Self> {
+    /// Opens a writable database file in a fresh private folder. The folder, with the
+    /// database, its log and its spill files, is removed when the database closes.
+    pub(crate) fn open_workspace(analytics: &crate::resources::Analytics) -> Result<Self> {
+        // On failure the folder is dropped with the placement, which removes it.
+        let dir = analytics.reserve()?;
+        let file = dir.path().join("workspace.duckdb");
+        let temp = dir.path().join("spill");
+        let placement = Placement {
+            memory_bytes: Some(analytics.memory_bytes),
+            threads: analytics.threads,
+            temp: Some((temp, analytics.disk_budget_bytes)),
+            owned: Some(dir),
+        };
+        let path = file.to_str().ok_or(Kind::Invalid)?;
+        Self::open_with(Some(path), true, placement)
+    }
+
+    fn open_with(path: Option<&str>, writable: bool, placement: Placement) -> Result<Self> {
         datastratum_duckdb_native_sys::ensure_linked();
         let mut config = Config(ptr::null_mut());
         let mut db = Database(ptr::null_mut(), None);
-        let spill = resources
-            .as_ref()
-            .and_then(|r| r.spill.as_ref())
-            .map(crate::resources::Spill::reserve)
-            .transpose()?;
         let memory = CString::new(
-            resources
-                .as_ref()
-                .map_or("64MB".to_owned(), |r| format!("{}B", r.memory_bytes)),
+            placement
+                .memory_bytes
+                .map_or("64MB".to_owned(), |bytes| format!("{bytes}B")),
         )
         .map_err(|_| Kind::Invalid)?;
-        let threads = CString::new(resources.as_ref().map_or(1, |r| r.threads).to_string())
-            .map_err(|_| Kind::Invalid)?;
-        let (temp, temp_size) = match &spill {
+        let threads = CString::new(placement.threads.to_string()).map_err(|_| Kind::Invalid)?;
+        let (temp, temp_size) = match &placement.temp {
             Some((dir, budget)) => (
                 CString::new(dir.to_str().ok_or(Kind::Invalid)?).map_err(|_| Kind::Invalid)?,
                 CString::new(format!("{budget}B")).map_err(|_| Kind::Invalid)?,
             ),
             None => (c"".to_owned(), c"0B".to_owned()),
         };
-        db.1 = spill.map(|(dir, _)| dir);
+        db.1 = placement.owned;
         // All config keys and values below are static and valid for the pinned DuckDB runtime.
         unsafe {
             if ffi::duckdb_create_config(&mut config.0) != 0 {
@@ -225,9 +270,9 @@ impl Engine {
         }
         Self::connect(Arc::new(db))
     }
-    #[cfg(test)]
-    pub(crate) fn spill_dir(&self) -> Option<&std::path::Path> {
-        self.database.1.as_deref()
+    /// The private folder this database owns and removes when it closes.
+    pub(crate) fn folder(&self) -> Option<&std::path::Path> {
+        self.database.1.as_ref().map(crate::resources::Folder::path)
     }
     pub fn sibling(&self) -> Result<Self> {
         Ok(Self::connect(self.database.clone())?.with_file_lease(self.file_lease.clone()))

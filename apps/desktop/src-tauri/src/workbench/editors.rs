@@ -460,6 +460,19 @@ impl Workbench {
         Ok(entry.service.clone())
     }
 
+    /// Whether the connected server is classified Production, for the editor's
+    /// default statement time limit.
+    pub async fn production_target(&self) -> bool {
+        let state = self.state.lock().await;
+        let environment = match &*state {
+            State::Connected(c) => &c.target.environment,
+            State::Mysql(c) => &c.target.environment,
+            State::SqlServer(c) => &c.target.environment,
+            _ => return false,
+        };
+        environment == "Production"
+    }
+
     pub(crate) fn editor_adopted(&self, catalog: Uuid, id: Uuid) -> Option<bool> {
         self.handles
             .get(catalog, id)

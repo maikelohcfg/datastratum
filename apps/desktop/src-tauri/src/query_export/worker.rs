@@ -70,30 +70,93 @@ fn sink(
     )
 }
 
+/// An export never stops on its own for lack of rows: a statement can work for
+/// a long time between rows, and only the operator's Cancel ends it (except on
+/// SQL Server, whose driver closes a connection that sends nothing for 5
+/// minutes). Once no rows have been written for this long, the export's
+/// progress says so, next to Cancel.
+pub(crate) const IDLE_NOTICE: Duration = Duration::from_secs(30);
+
+/// What the export's progress says after `idle` without a written row, or
+/// `None` before `after`. Rows can be held back in two places, and the notice
+/// names both: PostgreSQL keeps narrow rows in its send buffer until a few
+/// kilobytes are ready, and SQLite and DuckDB write a lone row with the next
+/// row or at the end of the result. PostgreSQL, MySQL and MariaDB send a
+/// partly filled page within [`datastratum_core::EXPORT_PAGE_WAIT`].
+fn idle_notice(idle: Duration, after: Duration) -> Option<String> {
+    (idle >= after).then(|| {
+        format!(
+            "No rows written for {}. The statement may still be working: rows can wait in the database, or in a partly filled page, before they are written. Cancel stops it.",
+            span(idle)
+        )
+    })
+}
+
+fn span(time: Duration) -> String {
+    let s = time.as_secs();
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min {:02} s", s / 60, s % 60),
+        _ => format!("{} h {:02} min", s / 3600, s % 3600 / 60),
+    }
+}
+
 async fn monitor(run: Arc<Run>, cancelled: watch::Sender<bool>) -> Result<(), String> {
+    monitor_within(run, cancelled, IDLE_NOTICE).await
+}
+
+async fn monitor_within(
+    run: Arc<Run>,
+    cancelled: watch::Sender<bool>,
+    notice_after: Duration,
+) -> Result<(), String> {
     let mut previous = None;
+    let mut changed = std::time::Instant::now();
+    let mut shown: Option<String> = None;
     loop {
         let owner = Arc::clone(&run);
+        let since = changed;
+        let before = shown.clone();
         let outcome = tokio::task::spawn_blocking(move || {
             if owner.stop_requested()? {
                 return Ok::<_, String>(None);
             }
             let current = owner.last_written();
-            if current != previous
-                && let Some((rows, bytes)) = current
-                && let Err(error) = owner.progress(rows, bytes)
-            {
+            let notice = if current == previous {
+                idle_notice(since.elapsed(), notice_after)
+            } else {
+                None
+            };
+            let mut stored = before.clone();
+            let step = (|| {
+                if current != previous
+                    && let Some((rows, bytes)) = current
+                {
+                    owner.progress(rows, bytes)?;
+                }
+                if notice != before && owner.idle(notice.clone())? {
+                    stored = notice;
+                }
+                Ok::<_, String>(())
+            })();
+            if let Err(error) = step {
                 if owner.stop_requested()? {
                     return Ok(None);
                 }
                 return Err(error);
             }
-            Ok(Some(current))
+            Ok(Some((current, stored)))
         })
         .await
         .map_err(|_| "The export progress check stopped.")??;
         match outcome {
-            Some(current) => previous = current,
+            Some((current, stored)) => {
+                if current != previous {
+                    changed = std::time::Instant::now();
+                }
+                previous = current;
+                shown = stored;
+            }
             None => {
                 cancelled.send_replace(true);
                 return Ok(());

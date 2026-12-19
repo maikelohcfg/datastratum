@@ -6,10 +6,7 @@
 use crate::{Kind, Result};
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::RwLock,
 };
 
 /// The memory one source may use when nothing else is configured: DuckDB's own floor
@@ -42,14 +39,122 @@ impl Default for Resources {
     }
 }
 
+/// Where and how large the analytics workspace may grow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Analytics {
+    /// A private folder. Each workspace gets its own subfolder, removed when it closes.
+    pub root: PathBuf,
+    pub memory_bytes: u64,
+    pub threads: u32,
+    /// The most disk one workspace may use: its database file, log and spill files.
+    pub disk_budget_bytes: u64,
+}
+
 static BROWSING: RwLock<Option<Resources>> = RwLock::new(None);
-static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static ANALYTICS: RwLock<Option<Analytics>> = RwLock::new(None);
 /// Spill subfolders carry this prefix so leftovers can be recognised after a crash.
 const PREFIX: &str = "duckdb-spill-";
+/// Analytics workspace folders carry this prefix for the same reason.
+const WORKSPACE_PREFIX: &str = "analytics-";
 
 /// Sets the resources for sources opened from now on. Already open sources keep theirs.
 pub fn configure_browsing(resources: Resources) {
     *BROWSING.write().unwrap_or_else(|e| e.into_inner()) = Some(resources);
+}
+
+/// Places analytics workspaces opened from now on in a file under `root`.
+pub fn configure_analytics(analytics: Analytics) {
+    *ANALYTICS.write().unwrap_or_else(|e| e.into_inner()) = Some(analytics);
+}
+
+pub(crate) fn analytics() -> Option<Analytics> {
+    ANALYTICS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+impl Analytics {
+    /// Creates a new private folder for one workspace, owned by this process until the
+    /// returned folder is dropped.
+    pub(crate) fn reserve(&self) -> Result<Folder> {
+        Folder::create(&self.root, WORKSPACE_PREFIX)
+    }
+}
+
+/// A private folder this process owns. Its name carries the process id and a random
+/// part, and it did not exist before, so it is never a folder an earlier process left.
+/// The process keeps `owner.lock` inside it locked while it uses the folder; at startup,
+/// a folder whose lock can be taken has no owner left and is removed. The operating
+/// system releases the lock when the process ends, however it ends.
+pub(crate) struct Folder {
+    dir: PathBuf,
+    lock: Option<std::fs::File>,
+}
+
+/// The lock file of an owned folder. It appears under this name only once it is locked.
+const OWNER: &str = "owner.lock";
+
+impl Folder {
+    fn create(root: &Path, prefix: &str) -> Result<Self> {
+        private_dir(root)?;
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("{prefix}{}-", std::process::id()))
+            .rand_bytes(12)
+            .tempdir_in(root)?
+            .keep();
+        let claimed = private_dir(&dir).and_then(|()| {
+            // Lock under a temporary name, then rename: a cleanup that finds `owner.lock`
+            // can never take the lock between its creation and its locking.
+            let claiming = dir.join("owner.claiming");
+            let lock = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&claiming)?;
+            lock.try_lock().map_err(std::io::Error::from)?;
+            std::fs::rename(&claiming, dir.join(OWNER))?;
+            Ok(lock)
+        });
+        match claimed {
+            Ok(lock) => Ok(Self {
+                dir,
+                lock: Some(lock),
+            }),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+    pub(crate) fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // Close the lock first: Windows does not remove a folder with an open file.
+        drop(self.lock.take());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Bytes of the regular files under `dir`. Links are not followed.
+pub fn folder_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                Some(folder_bytes(&entry.path()))
+            } else if kind.is_file() {
+                entry.metadata().ok().map(|m| m.len())
+            } else {
+                None
+            }
+        })
+        .sum()
 }
 
 pub(crate) fn browsing() -> Resources {
@@ -61,17 +166,10 @@ pub(crate) fn browsing() -> Resources {
 }
 
 impl Spill {
-    /// Creates a fresh private subfolder for one database instance, with a spill budget
+    /// Creates a new private subfolder for one database instance, with a spill budget
     /// read against the disk space free now.
-    pub(crate) fn reserve(&self) -> Result<(PathBuf, u64)> {
-        let name = format!(
-            "{PREFIX}{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        );
-        let dir = self.root.join(name);
-        private_dir(&self.root)?;
-        private_dir(&dir)?;
+    pub(crate) fn reserve(&self) -> Result<(Folder, u64)> {
+        let dir = Folder::create(&self.root, PREFIX)?;
         // Leave most of the disk to everything else: at most a quarter of what is free.
         let budget = free_disk_bytes(&self.root)
             .map_or(self.budget_bytes, |free| self.budget_bytes.min(free / 4));
@@ -96,10 +194,12 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes spill folders left by earlier processes that ended without closing their
-/// sources. Call once at startup, before any source opens. Returns how many it removed.
-/// Only Unix can tell whether the process that made a folder still runs, so nothing is
-/// removed elsewhere.
+/// Removes spill and analytics folders left by processes that ended without closing
+/// them. Call once at startup, before any source opens. A folder is removed when its
+/// owner lock can be taken, which happens only once the process that made it has ended,
+/// on every platform. A folder without `owner.lock` was made by an earlier version, or
+/// is being made right now: on Unix it is removed when the process named in it no longer
+/// runs; elsewhere it is kept. Returns how many folders it removed.
 pub fn remove_leftover_spill(root: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(root) else {
         return 0;
@@ -109,10 +209,30 @@ pub fn remove_leftover_spill(root: &Path) -> usize {
         .filter(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            name.strip_prefix(PREFIX)
-                .and_then(|rest| rest.split('-').next())
-                .and_then(|pid| pid.parse::<u32>().ok())
-                .is_some_and(|pid| !running(pid))
+            let Some(rest) = name
+                .strip_prefix(PREFIX)
+                .or_else(|| name.strip_prefix(WORKSPACE_PREFIX))
+            else {
+                return false;
+            };
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                return false;
+            }
+            let owner = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(entry.path().join(OWNER));
+            match owner {
+                // The lock is released when `lock` closes, before the folder is removed.
+                // No process opens an existing folder, so none can claim it in between.
+                Ok(lock) => lock.try_lock().is_ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => rest
+                    .split('-')
+                    .next()
+                    .and_then(|pid| pid.parse::<u32>().ok())
+                    .is_some_and(|pid| !running(pid)),
+                Err(_) => false,
+            }
         })
         .filter(|entry| std::fs::remove_dir_all(entry.path()).is_ok())
         .count()

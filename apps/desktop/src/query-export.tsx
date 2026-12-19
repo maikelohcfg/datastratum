@@ -211,7 +211,7 @@ export function QueryExportProgress({initial,onSettled}:{initial:ExportJob;onSet
   if(dismissed)return null;
   const active=activePhase(job.phase);
   return <span className="query-export-progress" role="status">
-    <span>{job.phase==="published" ? `Exported ${rowCount(job.rows)}.` : active ? `Export · ${rowCount(job.rows)} written` : job.message||"Export ended."}</span>
+    <span>{job.phase==="published" ? `Exported ${rowCount(job.rows)}.` : active ? `Export · ${rowCount(job.rows)} written${job.message ? `. ${job.message}` : ""}` : job.message||"Export ended."}</span>
     {issue && ` ${issue}`}
     {active && job.phase!=="publishing" && job.phase!=="cancelling" ?
       <button className="text-action" onClick={()=>void exportNative.cancel(job.id).then(setJob).catch(error=>setIssue(nativeMessage(error,"Cancellation unavailable.")))}>Cancel export</button> :

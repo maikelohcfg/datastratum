@@ -10,7 +10,17 @@ import {JoinResult} from "./analytics-results";
 import {running,useAnalyticsWorkspace} from "./use-analytics-workspace";
 import {DocumentTabs,WorkspacePresentation} from "./workspace-documents";
 import {Icon} from "./icons";
+import {byteSize,exactCount} from "./export-formats";
 import "./analytics.css";
+
+/** Rows copied so far, against the rows the source's metadata reported. */
+function copyProgress(job:{copiedRows?:string;expectedRows?:string}) {
+  const copied=job.copiedRows ?? "0";
+  if(!job.expectedRows)return `${exactCount(copied)} rows copied into the workspace file.`;
+  const expected=BigInt(job.expectedRows),done=BigInt(copied);
+  const percent=expected>0n?Number((done*100n)/expected):100;
+  return `${exactCount(copied)} of about ${exactCount(job.expectedRows)} rows copied (${Math.min(percent,100)}%).`;
+}
 
 type Props={workspaceId:string|null;documentOpen:boolean;reopen:()=>void;opened:(id:string)=>void;closed:()=>void;exit:()=>void};
 const kinds=["parquet","database"] as const;
@@ -168,7 +178,7 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
         <button className="icon-button" aria-label="Toggle Explorer" aria-keyshortcuts={shortcutAria(keys.side)} aria-controls="analytics-nav" aria-expanded={shared?.explorerOpen ?? side} onClick={shared ? shared.toggleExplorer : showSide}><Icon name="side"/></button></div></header>
     <aside className="side-panel" id="analytics-nav" hidden={!side} aria-label="Workspace navigation">{localNav.panel || <>
       <div className="side-heading"><h1>Explorer</h1></div><h2 className="side-section">Analytics</h2>
-      <div className="an-project"><span className="server-icon"><Icon name="workspace"/></span><div><b>Local analytics</b><small>DuckDB · In memory</small></div></div>
+      <div className="an-project"><span className="server-icon"><Icon name="workspace"/></span><div><b>Local analytics</b><small>DuckDB · {snapshot?.storage?"Workspace file":"In memory"}</small></div></div>
       {workspaceId ? snapshot?.datasets.length?snapshot.datasets.map(d=><button key={d.kind} className="tree-item an-nav-copy" onClick={()=>showDetail(d)} disabled={!!unconfirmed}>
         <Icon name="table"/><bdi>{d.alias}</bdi><small>{d.rows} rows</small></button>):<p className="an-side-note">No dataset copies</p>:
         <button className="tree-item" disabled={pending} onClick={()=>open(null)}><Icon name="plus"/>New workspace</button>}
@@ -200,12 +210,12 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
             const d=snapshot.datasets.find(d=>d.kind===kind);
             return <div className={"an-copy"+(d?"":" empty")} key={kind}><span className="server-icon"><Icon name={kind==="database"?"database":"table"}/></span>
               {d?<><div><button className="an-name" disabled={!!unconfirmed} onClick={()=>showDetail(d)}><bdi>{d.alias}</bdi></button>
-                <small><bdi>{d.name}{d.table?" · main."+d.table:""}</bdi></small></div><span className="an-count">{d.rows} rows</span></>:
+                <small><bdi>{d.name}{d.table?" · main."+d.table:""}</bdi></small></div><span className="an-count">{exactCount(d.rows)} rows</span></>:
                 <button className="text-action" disabled={busy} onClick={()=>choose(kind)}>Choose {names[kind]}</button>}
             </div>;
           })}</div>
           {active && job && <section className="an-notice" aria-label="Current operation"><div role="status"><strong>{job.state==="cancelling"?"Cancellation requested":job.operation==="copy"?"Copying dataset":"Running join"}</strong>
-            <p>{job.state==="cancelling"?"Waiting for the native operation to finish.":job.operation==="copy"?"Reading the selected source into a temporary table.":"Reading both workspace copies."}</p></div>
+            <p>{job.state==="cancelling"?"Waiting for the native operation to finish.":job.operation==="copy"?copyProgress(job):"Reading both workspace copies."}</p></div>
             <button className="an-button" onClick={cancel} disabled={pending || job.state==="cancelling" || !!unconfirmed}>Cancel</button></section>}
           {!active && jobNote && <p className={"an-notice"+(job?.state==="failed"?" warning":"")} role="status">{jobNote}</p>}
           {left && right && config ? <JoinForm key={output?"settings-"+job?.id:"configure"} left={left} right={right} config={config} busy={busy} output={output}
@@ -216,7 +226,8 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
       </div>
     </main>
     <footer className="status-bar" aria-label="Session status"><span className="status-field"><Icon name="session"/>{workspaceId?"Temporary workspace":"Local workspace"}</span>
-      {workspaceId && <span>{snapshot?.datasets.length??0} dataset copies</span>}<span className="session-status">DuckDB {snapshot?.duckdbVersion}</span></footer>
+      {workspaceId && <span>{snapshot?.datasets.length??0} dataset copies</span>}
+      {snapshot?.storage && <span title="Disk used by the workspace file, its log and spill files, against its budget">{byteSize(snapshot.storage.usedBytes)} of {byteSize(snapshot.storage.budgetBytes)} disk</span>}<span className="session-status">DuckDB {snapshot?.duckdbVersion}</span></footer>
     {dialog?.kind==="copy" && workspaceId && <CopyReview workspaceId={workspaceId} selection={dialog.selection}
       initialAlias={restored?.inputs.find(i=>i.kind===dialog.selection.kind)?.alias??aliases[dialog.selection.kind]}
       fixedAlias={!!restored} datasets={snapshot?.datasets??[]} busy={pending} disabled={!!unconfirmed} copy={copy} close={()=>dismissCopy(dialog.selection)} error={modalError||unconfirmed}/>}

@@ -1,4 +1,5 @@
 import { SqlExecutionTarget } from "./sql-execution-target";
+import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { EditorParameterStatement, EditorScope, EditorSnapshot, ExportJob, QueryExportRequest } from "../../../packages/contracts/src/index";
 import type { CatalogRead } from "./catalog";
@@ -322,6 +323,9 @@ export default function SqlWorkspace({ openPlugins,initial, initialSql = "", pre
             <button disabled={locked || snapshot.transaction !== "active"} onClick={() => transaction("COMMIT")}>Commit transaction</button>
             <button disabled={locked || !["active", "failed"].includes(snapshot.transaction)} onClick={() => transaction("ROLLBACK")}>Roll back transaction</button>
           </div>}</div>
+        <TimeLimitControl connection={target.connectionId} production={target.environment === "Production"}/>
+        <RunElapsed active={!!snapshot.batch?.active} run={snapshot.batch?.id}
+          limit={editorTimeLimit(target.connectionId, target.environment === "Production")}/>
         <button className="sql-button sql-cancel" disabled={estimate.busy ? !estimate.canCancel : !snapshot.batch?.active || snapshot.batch.cancelRequested || run.working}
           aria-label="Cancel" title={estimate.busy ? "Cancel estimate" : "Cancel running query"}
           onClick={() => void (estimate.busy ? estimate.cancel() : run.cancel())}><Icon name="stop" /><span>Cancel</span></button>

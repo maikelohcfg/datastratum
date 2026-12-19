@@ -149,6 +149,7 @@ impl Tab {
         scope: EditorScope,
         mode: String,
         previous: Option<&str>,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<MysqlEditorSnapshot, String> {
         let snapshot = self.start_batch(
             &statements,
@@ -158,7 +159,7 @@ impl Tab {
             Uuid::new_v4().to_string(),
         )?;
         tokio::spawn(async move {
-            let _ = self.run(statements, mode, None).await;
+            let _ = self.run(statements, mode, None, time_limit).await;
         });
         Ok(snapshot)
     }
@@ -186,7 +187,7 @@ impl Tab {
             sink.run_id().to_string(),
         )?;
         // Keep settling and recording the database outcome if the export caller disconnects.
-        tokio::spawn(async move { self.run(statements, mode, Some(sink)).await })
+        tokio::spawn(async move { self.run(statements, mode, Some(sink), None).await })
             .await
             .map_err(|_| {
                 format!("{UNCONFIRMED_OUTCOME}The native SQL editor did not return a receipt.")
@@ -267,6 +268,7 @@ impl Tab {
         statements: Vec<Statement>,
         mode: String,
         export: Option<QueryExportSink>,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<(), String> {
         let mut handle = self.runtime.lock().await;
         let Some(runtime) = handle.as_mut() else {
@@ -338,6 +340,7 @@ impl Tab {
                 .unwrap_or(original);
             let budget = self.view().remaining;
             let directory = self.profiles.directory();
+            runtime.editor.set_time_limit(time_limit);
             let outcome = if let Some(sink) = &export {
                 let execute = runtime
                     .editor
@@ -431,6 +434,10 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
     journal.map_err(|_| "Could not release the local editor lease.".into())
 }
 
+/// The message on a statement stopped at the display limit. It is reported as
+/// cancelled and the batch stops.
+pub(crate) const STOPPED_AT_CAP: &str = "DataStratum stopped this statement on the server when its result reached the display limit, and did not run the statements after it. The rows shown are the start of the result. Changes the statement made through stored functions were rolled back where the storage engine can roll them back; changes to non-transactional tables such as MyISAM, and AUTO_INCREMENT or sequence values, remain.";
+
 fn terminal(out: &StatementOutcome) -> EditorState {
     match out.error.as_ref().map(|e| e.kind) {
         None | Some(EditorFailure::StateUnavailable) => EditorState::Completed,
@@ -491,6 +498,7 @@ fn apply_outcome(
     statement.state = state;
     statement.affected_rows = out.affected_rows.map(|n| n.to_string());
     statement.message = Some(match &out.error {
+        _ if out.stopped_at_cap => STOPPED_AT_CAP.into(),
         Some(error) if error.kind == EditorFailure::StateUnavailable => {
             "The server acknowledged the statement. Its subsequent session state could not be verified.".into()
         }
@@ -503,6 +511,7 @@ fn apply_outcome(
         statement.sqlstate = error.sqlstate;
     }
     let mut limited = out.limited;
+    let stopped_at_cap = out.stopped_at_cap;
     if current {
         view.remaining = view.remaining.saturating_sub(out.retained_bytes);
         let mut storage_unavailable = false;
@@ -519,7 +528,7 @@ fn apply_outcome(
                 index,
                 "Temporary result storage was unavailable. Earlier retained rows are still available.",
             );
-        } else if limited {
+        } else if limited && !stopped_at_cap {
             append_message(
                 view,
                 index,

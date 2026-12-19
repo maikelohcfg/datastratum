@@ -8,10 +8,11 @@ use super::{
 use crate::Session;
 use datastratum_core::Value;
 use datastratum_import::{Input, Problem};
-pub use rows::Prepared;
+pub use rows::{MAX_REJECTED, Plan, Prepared, Review, Reviewer};
 use sha2::{Digest, Sha256};
 pub use transaction::{
-    Observation, Original, Outcome, Phase, RowState, Verification, append, verify,
+    Observation, Original, Outcome, Phase, RowState, SourceRow, Verification, append, append_rows,
+    verify, verify_rows,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,15 @@ impl Target {
     }
     pub fn prepare(&self, input: &Input, mapping: &[Option<i16>]) -> Result<Prepared, Problem> {
         rows::prepare(self, input, mapping)
+    }
+    /// The mapping of a source read row by row; see [`Plan`].
+    pub fn plan(
+        &self,
+        fields: &[datastratum_import::SourceField],
+        format: datastratum_core::ExportFormat,
+        mapping: &[Option<i16>],
+    ) -> Result<Plan, Problem> {
+        rows::plan(self, fields, format, mapping)
     }
     async fn recheck(&self, session: &mut Session, writing: bool) -> Result<(), TableError> {
         if writing {

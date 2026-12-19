@@ -20,7 +20,7 @@ use engine::Engine;
 use error::Result;
 pub use error::{Error, Kind};
 pub use lease::FileLease;
-pub use source::ReadOnlyFile;
+pub use source::{Contents, ReadOnlyFile};
 use source::{EnginePath, Pinned};
 use std::{path::Path, sync::Arc};
 
@@ -212,6 +212,8 @@ pub struct Preview {
     pub columns: Vec<Column>,
     pub rows: Vec<Vec<Value>>,
     pub limited: bool,
+    /// The rows stop before a value or row larger than the display limits.
+    pub oversized: bool,
 }
 
 struct ResolvedRelation<'a> {

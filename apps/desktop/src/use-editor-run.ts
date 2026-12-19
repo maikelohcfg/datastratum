@@ -3,6 +3,7 @@ import type { EditorBinding, EditorSnapshot, EditorStartError } from "../../../p
 import type {DeferredEditor} from "./deferred-editor";
 import type { Target } from "./native";
 import { checkEditor, editorApi, nativeMessage, type SourceRange } from "./sql-native";
+import { editorTimeLimit } from "./editor-time-limit";
 
 type SubmittedRun={source:string; bindings:EditorBinding[][]};
 
@@ -107,7 +108,8 @@ export function useEditorRun(target: Target, initial: EditorSnapshot,deferred?:D
         bindings:statements.map(statement=>bindings?.filter(binding=>statement.keys.includes(binding.key))??[]) };
       const number = ++issued.current;
       sent = true;
-      const reply = await editorApi.start(nativeKey(), id, previous, input, bindings);
+      const reply = await editorApi.start(nativeKey(), id, previous, input, bindings,
+        editorTimeLimit(target.connectionId, target.environment === "Production"));
       accept(reply, number);
       if (isLive() && pending.current) {
         setUncertain(true); setNotice("Start was not confirmed. Check status or open a verification editor.");

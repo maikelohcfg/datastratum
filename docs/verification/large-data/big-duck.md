@@ -1,4 +1,4 @@
-# Large tables on DuckDB and MongoDB (big-duck, stage 1)
+# Large tables on DuckDB and MongoDB, and DuckDB analytics (big-duck)
 
 This records how Table Data in DuckDB files and Parquet, and the MongoDB document browser behave on tables of 10 million rows after key paging in both directions was added. Branch `claude/big-duck-bb89ae`, 19 December 2026.
 
@@ -198,3 +198,25 @@ Notes:
 - A sort on an unindexed field (`label` descending) is a full collection scan and sort on the server: 5–10 s per page. The browser shows Keep waiting and Cancel after 5 s.
 - Cancel finds the read by its `comment` tag through `$currentOp` with `$ownOps` and stops it with `killOp`. A sorted Last on `uuid_key` cancelled after 500 ms ended 35 ms later with one operation stopped.
 - The filtered walks use `flag = true` (3,333,333 matches). The filtered exact count ran only on `numeric_key` (8.9 s).
+
+## DuckDB analytics on disk (stage 2)
+
+The analytics workspace is a DuckDB file in a private folder under the state folder. Run with `python3 scripts/fixtures/big/duckdb.py analytics`, which runs `tests::big_fixture::big_analytics_measure` in a release build with the values the desktop sets at startup: memory limit an eighth of the machine (4 GiB here, the ceiling), threads half the cores (6), disk budget 64 GiB. Same machine and DuckDB 1.4.2 as above. The sources are the fixture's `numeric_key` table and its Parquet file, 10,000,000 rows each.
+
+| Step | Time | Peak memory so far | Result |
+|---|---:|---:|---|
+| Estimate · DuckDB table | 6 ms | 31 MiB | 10,000,000 rows, about 287 MB |
+| Estimate · Parquet file | 4 ms | 32 MiB | 10,000,000 rows, about 454 MB |
+| Copy · DuckDB table `numeric_key` | 4,407 ms | 214 MiB | 10,000,000 rows, 84 MB stored |
+| Copy · Parquet file | 4,831 ms | 325 MiB | 10,000,000 rows, 105 MB stored |
+| Join `id = id`, sum `id` by `note` | 278 ms | 772 MiB | 10,000,000 matched, first 1,000 shown, 998 groups |
+| Cancel a Parquet copy after 1 s | stopped 21 ms after the request | 779 MiB | 2,211,840 rows appended, then `DUCKDB_ERROR_INTERRUPT`; folder 12 MiB after the rollback |
+
+- The workspace folder held 180 MiB after both copies and the same after the join, which did not spill.
+- These figures are from the run after the stage 2 review fixes (`9dd89337`, 19 Dec 2026). The copy measures the folder before every 2,048-row chunk and hands each chunk to the table at once: both copies took about 16% longer than the first run before those fixes (3,792 and 4,113 ms), with the same stored sizes.
+- A trial that wrote row groups of one chunk, so that the file grew a chunk at a time, made the copies 11.0 and 11.1 s and their stored sizes 292 and 330 MB, so it was dropped; the copy holds back DuckDB's spilled bytes instead.
+- After both workspaces were dropped, no workspace folder was left (`workspace folders left: 0`).
+- The estimates are upper bounds: the Parquet estimate is the uncompressed column size, and the table estimate is its share of its database file's used blocks, which include the primary-key index. Both copies took less than a third of their estimate.
+- The first run asked to sum the Parquet file's `amount`, which is a DOUBLE in that file. The join refused it as not an exact measure, as designed, so the run used `id`.
+
+Folder removal after a crash is covered by `on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind` and `configured_sources_spill_within_their_budget_and_remove_the_folder`: a folder whose `owner.lock` is free is removed at the next start, also one with this process's id; a folder in use is kept; a folder without a lock file is removed only on Unix when its process has ended. These ran on macOS only; the crate was type-checked for `x86_64-pc-windows-msvc`. The disk budget is covered by the same test with a 24 MiB budget, by `wide_rows_stop_within_the_budget` (rows of 2 KiB and 8 KiB against 160 MiB, folder sampled every 2 ms), by `a_join_that_spills_keeps_to_the_space_left` and by `a_failed_checkpoint_keeps_the_committed_copy`. The desktop entry point was exercised with the small fixtures through `exported_parquet_and_base_table_join_exactly_then_reopen_without_grants` (on-disk workspace, rows, stored bytes and storage in the snapshot) and the `analytics` browser suite.

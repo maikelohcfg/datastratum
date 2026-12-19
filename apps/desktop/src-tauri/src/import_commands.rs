@@ -8,7 +8,7 @@ use datastratum_core::{
     ExportFormat, ImportJob as Job, ImportObservation, ImportObserved, ImportPhase,
     ImportProblem as Problem, ImportReview, ImportSelection, ImportSourceField, ImportTargetColumn,
 };
-use datastratum_import::{Input, Problem as DecodeProblem};
+use datastratum_import::Problem as DecodeProblem;
 use datastratum_postgres::table::{TableError, import::Target};
 use std::{
     collections::{HashMap, VecDeque},
@@ -19,6 +19,7 @@ use std::{
 use tauri::State;
 use uuid::Uuid;
 
+mod source;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -79,8 +80,10 @@ async fn capture(w: &Workbench, owner: Owner) -> Result<TableExportSource> {
     Ok(source)
 }
 
+/// A cheap check that the selected file keeps its identity, size and
+/// modification time. Every full read also proves its bytes.
 async fn check_file(file: Arc<FileGrant>) -> Result<()> {
-    tokio::task::spawn_blocking(move || file.read().map(drop))
+    tokio::task::spawn_blocking(move || file.unchanged())
         .await
         .map_err(|_| "The import source reader stopped.")?
 }
@@ -173,25 +176,16 @@ impl Imports {
                 .is_none();
         job
     }
-    async fn decode(
+    async fn scan(
         &self,
         file: Arc<FileGrant>,
         format: ExportFormat,
-    ) -> std::result::Result<Input, Problem> {
+    ) -> std::result::Result<source::Scan, Problem> {
         let directory = self.directory.clone();
-        tokio::task::spawn_blocking(move || {
-            let bytes = file.read().map_err(|e| problem(&e))?;
-            let input = if format == ExportFormat::Parquet {
-                let decoded = datastratum_import::decode_parquet(file.path(), &directory, &bytes);
-                file.read().map_err(|e| problem(&e))?;
-                decoded
-            } else {
-                datastratum_import::decode(format, &bytes)
-            };
-            input.map_err(decode_problem)
-        })
-        .await
-        .map_err(|_| problem("The import reader stopped."))?
+        tokio::task::spawn_blocking(move || source::scan(&file, format, &directory))
+            .await
+            .map_err(|_| problem("The import reader stopped."))?
+            .map_err(decode_problem)
     }
     async fn inspect(source: &TableExportSource) -> std::result::Result<Target, Problem> {
         let mut live = source.connect().await.map_err(|e| problem(&e))?;
@@ -218,12 +212,12 @@ impl Imports {
         .await
         .map_err(|_| "The import reader stopped.")??;
         let data = self
-            .decode(file.clone(), format)
+            .scan(file.clone(), format)
             .await
             .map_err(|e| e.message)?;
         let target = Self::inspect(&source).await.map_err(|p| p.message)?;
         capture(w, owner).await?;
-        let rows = data.row_count() as u32;
+        let rows = data.rows;
         let fields: Vec<_> = data
             .fields
             .into_iter()
@@ -367,10 +361,6 @@ pub async fn import_review(
         .ledger()?
         .call(move |s| s.before_review(&scope))
         .await?;
-    let input = match imports.decode(chosen.file.clone(), chosen.format).await {
-        Ok(data) => data,
-        Err(p) => return Ok(invalid(chosen.rows, p)),
-    };
     let target = match Imports::inspect(&source).await {
         Ok(t) if t.fingerprint() == chosen.target => t,
         Ok(_) => {
@@ -381,18 +371,38 @@ pub async fn import_review(
         }
         Err(p) => return Ok(invalid(chosen.rows, p)),
     };
-    let (map, prepared) = tokio::task::spawn_blocking(move || {
-        let prepared = target.prepare(&input, &mapping);
-        (mapping, prepared)
+    let (file, format, directory) = (
+        chosen.file.clone(),
+        chosen.format,
+        imports.directory.clone(),
+    );
+    let (map, reviewed) = tokio::task::spawn_blocking(move || {
+        let reviewed = source::review(&file, format, &directory, &target, &mapping);
+        (mapping, reviewed)
     })
     .await
     .map_err(|_| "The import preview stopped.")?;
-    let prepared = match prepared {
-        Ok(p) => p,
+    let reviewed = match reviewed {
+        Ok(r) if r.row_count == chosen.rows as usize => r,
+        Ok(_) => {
+            return Ok(invalid(
+                chosen.rows,
+                problem("The source row count changed. Choose the file again."),
+            ));
+        }
         Err(e) => return Ok(invalid(chosen.rows, decode_problem(e))),
     };
-    if let Err(e) = check_file(chosen.file.clone()).await {
-        return Ok(invalid(chosen.rows, problem(&e)));
+    if let Some(first) = reviewed.rejected.first() {
+        // The review keeps the first rejected rows and counts all of them. The
+        // review contract carries one problem: the first, with the total.
+        let mut issue = decode_problem(first.clone());
+        if reviewed.rejected_rows > 1 {
+            issue.message = format!(
+                "{} {} rows in the file cannot be appended.",
+                issue.message, reviewed.rejected_rows
+            );
+        }
+        return Ok(invalid(chosen.rows, issue));
     }
     capture(&workbench, owner).await?;
     let mut r = imports.registry()?;
@@ -409,10 +419,10 @@ pub async fn import_review(
     });
     Ok(ImportReview {
         review_id: Some(review.to_string()),
-        rows: prepared.row_count as u32,
-        columns: prepared.columns,
-        preview: prepared.preview,
-        key_preview: prepared.preview_keys,
+        rows: chosen.rows,
+        columns: reviewed.plan.columns,
+        preview: reviewed.preview,
+        key_preview: reviewed.preview_keys,
         problem: None,
     })
 }

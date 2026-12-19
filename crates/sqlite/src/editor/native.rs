@@ -16,7 +16,21 @@ const MAX_BYTES: usize = 1024 * 1024;
 const EXPORT_CELL_BYTES: usize = 1024 * 1024;
 const EXPORT_ROW_BYTES: usize = 2 * 1024 * 1024;
 const MAX_COLUMNS: usize = 256;
-pub(super) const RUN_TIME: Duration = Duration::from_secs(30);
+
+/// When a run started and how long it may take. `None` lets it run until it
+/// ends or the operator cancels it.
+#[derive(Clone, Copy)]
+pub(super) struct Clock {
+    pub(super) start: Instant,
+    pub(super) limit: Option<Duration>,
+}
+
+impl Clock {
+    pub(super) fn expired(&self) -> bool {
+        self.limit
+            .is_some_and(|limit| self.start.elapsed() >= limit)
+    }
+}
 
 // Own exactly one prepared statement; its database outlives it. SQLite's tail
 // pointer is checked before the first step without preparing any second statement.
@@ -185,7 +199,7 @@ pub(super) fn execute(
     file: &crate::Session,
     unit: &Unit,
     cancel: &AtomicBool,
-    start: Instant,
+    start: Clock,
     output: &mut Outcome,
     stream: Option<(&mut Stream<'_>, bool)>,
     capture_only: bool,
@@ -210,7 +224,7 @@ fn run(
     file: &crate::Session,
     unit: &Unit,
     cancel: &AtomicBool,
-    start: Instant,
+    start: Clock,
     output: &mut Outcome,
     stream: Option<(&mut Stream<'_>, bool)>,
     capture_only: bool,
@@ -333,7 +347,7 @@ fn run(
                 }
                 // RETURNING can exceed retention. Drain to DONE or SQLite's
                 // terminal error so storage limits never infer a write outcome.
-                if start.elapsed() >= RUN_TIME || cancel.load(Ordering::Acquire) {
+                if start.expired() || cancel.load(Ordering::Acquire) {
                     unsafe {
                         ffi::sqlite3_interrupt(db.handle());
                     }
@@ -343,7 +357,7 @@ fn run(
                 let code = unsafe { ffi::sqlite3_extended_errcode(db.handle()) };
                 if rc & 255 == ffi::SQLITE_INTERRUPT
                     && !cancel.load(Ordering::Acquire)
-                    && start.elapsed() >= RUN_TIME
+                    && start.expired()
                 {
                     return Err(Error::new(Failure::Limit, Some(code)));
                 }
@@ -394,7 +408,10 @@ mod tests {
             &editor.file,
             &units[0],
             &AtomicBool::new(false),
-            Instant::now(),
+            Clock {
+                start: Instant::now(),
+                limit: None,
+            },
             &mut outcome,
             None,
             false,

@@ -7,6 +7,8 @@ pub(super) struct BlockingRows {
     sink: QueryExportSink,
     rows: Vec<Row>,
     bytes: usize,
+    /// When the first row of the current batch arrived.
+    first: Option<std::time::Instant>,
 }
 
 impl BlockingRows {
@@ -15,6 +17,7 @@ impl BlockingRows {
             sink,
             rows: Vec::new(),
             bytes: 0,
+            first: None,
         }
     }
 
@@ -50,6 +53,20 @@ impl BlockingRows {
         }
         self.bytes += bytes;
         self.rows.push(row);
+        // Rows that arrive slowly still reach the export's progress: a batch
+        // whose first row has waited is sent with the next row. This loop
+        // blocks in SQLite or DuckDB between rows, so a lone row waits for the
+        // next row or the end of the result. That is harmless: an export never
+        // stops on its own for lack of rows, and its progress says how long
+        // none were written.
+        if self
+            .first
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            >= datastratum_core::EXPORT_PAGE_WAIT
+        {
+            self.flush()?;
+        }
         Ok(())
     }
 
@@ -58,6 +75,7 @@ impl BlockingRows {
             return Ok(());
         }
         self.bytes = 0;
+        self.first = None;
         self.sink
             .blocking_send(QueryExportChunk::Rows(std::mem::take(&mut self.rows)))
     }

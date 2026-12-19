@@ -1,4 +1,5 @@
 import { SqlExecutionTarget } from "./sql-execution-target";
+import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "monaco-editor/languages/definitions/mysql/register.js";
 import {SqlActionDialog} from "./sql-action-dialog";
@@ -50,7 +51,8 @@ export default function MysqlSqlWorkspace({initial,initialSql = "",target,enviro
   const layout=useMemo(()=>({visible:true,height:resultHeight,max,min,resize:setHeight}),[resultHeight,max,min]);
   const onScreen=useOnScreen(), shown=visible && onScreen;
   const available=status==="active", selected=draft.from!==draft.to;
-  const run=useMysqlEditorRun(initial,available), snapshot=run.snapshot;
+  const production=environment==="Production";
+  const run=useMysqlEditorRun(initial,available,()=>editorTimeLimit(initial.source.connectionId,production)), snapshot=run.snapshot;
   const resultExport=useResultExport(shown,(job,source)=>run.acceptExport(job.id,source.sql),job=>run.settleExport(job.id));
   const uncertainOutcome=snapshot.batch?.statements.some(s=>s.state==="outcome_unknown");
   const lost=!snapshot.available || snapshot.transaction==="unknown" || !!uncertainOutcome;
@@ -207,6 +209,8 @@ export default function MysqlSqlWorkspace({initial,initialSql = "",target,enviro
         <button className="sql-button sql-format" disabled={!formatOK} onClick={()=>void format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{formatting?"Formatting…":"Format SQL"}</button>
         <button className="sql-button" aria-haspopup="dialog" aria-label={"Transaction · "+mysqlTransaction[snapshot.transaction]} disabled={locked}
           onClick={()=>setMenu("tx")}><Icon name="transaction"/><span><span className="sql-transaction-prefix">Transaction · </span>{mysqlTransaction[snapshot.transaction]}</span>⌄</button>
+        <TimeLimitControl connection={initial.source.connectionId} production={production}/>
+        <RunElapsed active={!!snapshot.batch?.active} run={snapshot.batch?.id} limit={editorTimeLimit(initial.source.connectionId,production)}/>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available || closing || run.working || !snapshot.batch?.active || snapshot.batch.cancelRequested || run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
         <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>

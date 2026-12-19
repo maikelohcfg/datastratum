@@ -154,6 +154,7 @@ impl<'a> Workspace<'a> {
     fn copy(&self, path: &Path, kind: Kind, table: Option<&str>, alias: &str) -> Value {
         let review = self.review(&self.select(path, kind), table);
         assert_eq!(review["schemaMatches"], true);
+        assert_eq!(review["fits"], true, "{review}");
         let args = self.start_copy(&review, alias);
         let settled = self.wait();
         assert_eq!(settled["job"]["state"], "completed", "{settled}");
@@ -186,6 +187,15 @@ impl<'a> Workspace<'a> {
 #[test]
 #[ignore = "requires project DuckDB 1.4.2 fixtures"]
 fn exported_parquet_and_base_table_join_exactly_then_reopen_without_grants() {
+    // Workspaces opened from now on in this process are files in a private folder.
+    let workspaces =
+        std::env::temp_dir().join(format!("datastratum-analytics-{}", std::process::id()));
+    datastratum_duckdb::resources::configure_analytics(datastratum_duckdb::resources::Analytics {
+        root: workspaces,
+        memory_bytes: 512 << 20,
+        threads: 1,
+        disk_budget_bytes: 1 << 30,
+    });
     let desktop = Desktop::new();
     let root = tempfile::tempdir().unwrap();
     let db = fixture(root.path(), "analytics.duckdb");
@@ -205,7 +215,15 @@ fn exported_parquet_and_base_table_join_exactly_then_reopen_without_grants() {
     let (writer, available) = native_writer(&db);
     assert!(available);
     release_writer(writer);
-    ws.copy(&pq, Kind::Parquet, None, "samples");
+    let copied = ws.copy(&pq, Kind::Parquet, None, "samples");
+    // The copy reports its rows, the disk it took and the workspace's use of its budget.
+    assert_eq!(
+        copied["job"]["copiedRows"], copied["datasets"][1]["rows"],
+        "{copied}"
+    );
+    assert!(copied["datasets"][1]["storedBytes"].is_string(), "{copied}");
+    assert_eq!(copied["storage"]["budgetBytes"], "1073741824", "{copied}");
+    assert_ne!(copied["storage"]["usedBytes"], "0", "{copied}");
     let moved_db = db.with_file_name("moved.duckdb");
     fs::rename(&db, &moved_db).unwrap();
     let moved_pq = pq.with_file_name("moved.parquet");
