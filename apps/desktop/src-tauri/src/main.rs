@@ -406,6 +406,12 @@ fn main() {
             }
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            // Started comes once the new document has replaced the old one.
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                workbench_windows::page_loaded(webview.app_handle(), webview.label());
+            }
+        })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 workbench_windows::destroyed(window.app_handle(), window.label());

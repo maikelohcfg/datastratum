@@ -646,6 +646,29 @@ impl Workspaces {
         removed
     }
 
+    /// Close the PostgreSQL Data tabs of a window whose page was replaced (a reload, or the
+    /// reload after its web content crashed). The new page cannot address them, so nobody
+    /// could cancel their reads. Their requests are told to stop before this returns; the
+    /// future waits for the tabs to close. The connections stay for the new page.
+    pub(crate) fn release_window_tables(
+        &self,
+        owner: &str,
+    ) -> impl Future<Output = ()> + Send + use<> {
+        let closes: Vec<_> = self
+            .all()
+            .iter()
+            .filter(|w| w.owner() == owner)
+            .map(|workspace| workspace.workbench.release_tables())
+            .collect();
+        async move {
+            let mut closing = tokio::task::JoinSet::new();
+            for close in closes {
+                closing.spawn(close);
+            }
+            while closing.join_next().await.is_some() {}
+        }
+    }
+
     /// End only the destroyed window's sessions. Closing entries remain alive until they retire.
     pub(crate) async fn close_window(&self, owner: &str) {
         let closes = self
@@ -970,5 +993,7 @@ pub(crate) mod database_targets;
 pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
+#[cfg(all(test, feature = "fixtures"))]
+mod table_reload_proof;
 #[cfg(test)]
 pub(crate) mod tests;

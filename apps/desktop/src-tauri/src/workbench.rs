@@ -634,6 +634,13 @@ impl Workbench {
         Some(message)
     }
 
+    /// Close this workspace's PostgreSQL Data tabs; see `Workspaces::release_window_tables`.
+    pub(crate) fn release_tables(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
+        self.tables.close_all(None)
+    }
+
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {
         let mut state = self.state.lock().await;
         if seal {
