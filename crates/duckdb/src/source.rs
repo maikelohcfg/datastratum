@@ -292,6 +292,23 @@ impl ReadOnlyFile {
         self.0.identity
     }
 
+    /// The size the file had when it was selected.
+    pub fn size(&self) -> u64 {
+        self.0.initial_size
+    }
+
+    /// Read the selected contents in order without holding them. The identity,
+    /// size and modification time are checked before the first byte and again
+    /// when the end is reached.
+    pub fn contents(&self) -> Result<Contents<'_>> {
+        self.0.verify_contents_identity()?;
+        Ok(Contents {
+            file: &self.0,
+            offset: 0,
+            ended: false,
+        })
+    }
+
     pub fn read_bounded(&self, limit: usize) -> Result<Vec<u8>> {
         self.0.verify_contents_identity()?;
         let len = usize::try_from(self.0.initial_size).map_err(|_| Kind::Limit)?;
@@ -302,6 +319,33 @@ impl ReadOnlyFile {
         read_at(&self.0.pin, &mut bytes, 0)?;
         self.0.verify_contents_identity()?;
         Ok(bytes)
+    }
+}
+
+/// A reader over a [`ReadOnlyFile`] from its first byte to the selected size.
+pub struct Contents<'a> {
+    file: &'a Pinned,
+    offset: u64,
+    ended: bool,
+}
+
+impl std::io::Read for Contents<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.file.initial_size - self.offset;
+        if left == 0 {
+            if !self.ended {
+                self.file
+                    .verify_contents_identity()
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+                self.ended = true;
+            }
+            return Ok(0);
+        }
+        let n = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+        read_at(&self.file.pin, &mut buf[..n], self.offset)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        self.offset += n as u64;
+        Ok(n)
     }
 }
 

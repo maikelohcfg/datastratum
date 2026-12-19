@@ -10,11 +10,11 @@ type RunAdapter<S> = {
   isAvailable:(value:S)=>boolean;
   status:(key:EditorKey)=>Promise<S>;
   preview:(key:EditorKey,input:LocalSqlInput)=>Promise<EditorRange[]>;
-  run:(key:EditorKey,input:LocalSqlInput,id:string,previous:string|null)=>Promise<S>;
+  run:(key:EditorKey,input:LocalSqlInput,id:string,previous:string|null,timeLimitSeconds?:number)=>Promise<S>;
   cancel:(key:EditorKey,id:string)=>Promise<S>;
   unconfirmed:string;
 };
-export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive:boolean, adapter:RunAdapter<S>) {
+export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive:boolean, adapter:RunAdapter<S>, timeLimit?:()=>number) {
   const owner = useMemo(() => ({sessionId:initial.sessionId,editorId:initial.editorId}),[initial]);
   const [snapshot,setSnapshot] = useState(initial);
   const [working,setWorking] = useState(false), [uncertain,setUncertain] = useState(false);
@@ -93,7 +93,7 @@ export function useLocalEditorRun<S extends RunSnapshot>(initial:S, sourceActive
       const requestId = crypto.randomUUID();
       pending.current = {id:requestId,sql:input.sql}; sent = true;
       const seq = ++delivery.current;
-      receive(await adapter.run(owner,input,requestId,previous),seq);
+      receive(await adapter.run(owner,input,requestId,previous,timeLimit?.()),seq);
     } catch (reason) {
       if (!mounted.current || !active.current || (!sent && !stillSelected())) return;
       const failure = reason as Partial<EditorStartError> | null;

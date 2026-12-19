@@ -1,12 +1,14 @@
 //! Bounded decoding of a single explicitly selected PostgreSQL import source.
 mod csv;
 mod json;
+mod stream;
 use datastratum_core::ExportFormat;
 #[cfg(feature = "parquet")]
 use datastratum_core::Value;
 #[cfg(feature = "parquet")]
 use std::path::Path;
 use std::{collections::HashSet, fmt};
+pub use stream::{MAX_FIELDS, MAX_ROW_BYTES, read_rows};
 
 pub const MAX_ROWS: usize = 100_000;
 pub const MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;

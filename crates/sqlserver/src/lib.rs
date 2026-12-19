@@ -23,12 +23,14 @@ use zeroize::Zeroize;
 const RESPONSE_LIMIT: usize = 16 * 1024 * 1024;
 const EDITOR_RESPONSE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 const PROBE_LIMIT: usize = 1024 * 1024;
-/// The longest statement deadline, used by exports.
-const EXPORT_DEADLINE: Duration = Duration::from_secs(120);
-/// The client's own stall timeout drops the connection without Attention.
-/// Keep it beyond every application deadline, so a deadline or a cancel
-/// sends Attention and settles the session first.
+/// The client's own stall timeout drops the connection without Attention when
+/// the server sends nothing for this long. It is the check that data is still
+/// flowing for exports and unlimited editor runs, which have no total
+/// deadline. Keep it beyond the fixed catalog deadline, so that deadline or a
+/// cancel sends Attention and settles the session first.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+/// Catalog, diagram and other bounded reads.
+const COMPACT_DEADLINE: Duration = Duration::from_secs(30);
 type Tds = Client<Wire>;
 
 fn client_config() -> Config {
@@ -187,17 +189,20 @@ pub enum ExportItem {
 enum ScanMode {
     /// Catalog, diagram and other bounded reads through `execute`.
     Compact,
-    Editor,
+    /// An editor run, with the operator's time limit for this connection.
+    Editor(Option<Duration>),
+    /// An export has no total deadline. The client's stall timeout and the
+    /// export job's Cancel remain.
     Export,
 }
 
 impl ScanMode {
     /// The wire limit and the deadline after which the driver sends Attention.
-    fn limits(self) -> (usize, Duration) {
+    fn limits(self) -> (usize, Option<Duration>) {
         match self {
-            Self::Compact => (RESPONSE_LIMIT, Duration::from_secs(30)),
-            Self::Editor => (EDITOR_RESPONSE_LIMIT, Duration::from_secs(30)),
-            Self::Export => (EDITOR_RESPONSE_LIMIT, EXPORT_DEADLINE),
+            Self::Compact => (RESPONSE_LIMIT, Some(COMPACT_DEADLINE)),
+            Self::Editor(limit) => (EDITOR_RESPONSE_LIMIT, limit),
+            Self::Export => (EDITOR_RESPONSE_LIMIT, None),
         }
     }
 }
@@ -208,8 +213,17 @@ pub struct Session {
     identity: Identity,
     transaction: Transaction,
     encrypted: bool,
+    /// The statement time limit for editor runs. `None` lets a batch run until
+    /// it ends or is cancelled.
+    time_limit: Option<Duration>,
 }
 impl Session {
+    /// Set the statement time limit for later editor runs. `None` lets a batch
+    /// run until it ends or is cancelled. Exports have no time limit.
+    pub fn set_time_limit(&mut self, limit: Option<Duration>) {
+        self.time_limit = limit;
+    }
+
     pub async fn connect(input: Connect) -> Result<Self, Error> {
         Self::connect_via(input, None).await
     }
@@ -295,6 +309,7 @@ impl Session {
                 identity,
                 transaction,
                 encrypted,
+                time_limit: None,
             })
         })
         .await
@@ -427,7 +442,7 @@ impl Session {
         let mode = if receive.is_some() {
             ScanMode::Export
         } else {
-            ScanMode::Editor
+            ScanMode::Editor(self.time_limit)
         };
         let completed_batches = self
             .scan(sql, mode, cancel, &mut collection, receive)
@@ -460,7 +475,7 @@ impl Session {
         let mut completed_batches = 0;
         let mut result = tokio::select! {biased;
             ()=cancel_signal(&mut cancel)=>Err(Error::new(Kind::Cancelled)),
-            ()=tokio::time::sleep(deadline)=>Err(Error::new(Kind::TimedOut)),
+            ()=expiry(deadline)=>Err(Error::new(Kind::TimedOut)),
             result=read::scan(&mut client,&self.identity,batches,&self.budget,&mut completed_batches,collection,receive)=>result,
         };
         let mut reusable = result
@@ -508,6 +523,13 @@ impl Session {
         })
     }
 }
+async fn expiry(deadline: Option<Duration>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 async fn cancel_signal(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
@@ -593,21 +615,25 @@ mod tests {
     }
 
     #[test]
-    fn client_stall_timeout_outlasts_every_application_deadline() {
-        // The vendored client's default would end an export before its deadline.
-        assert!(Config::new().get_command_timeout() < Some(EXPORT_DEADLINE));
+    fn client_stall_timeout_outlasts_the_fixed_deadlines() {
         let stall = client_config().get_command_timeout().unwrap();
-        assert!(stall > EXPORT_DEADLINE && stall > grid::READ_TIMEOUT);
-        for mode in [ScanMode::Compact, ScanMode::Editor, ScanMode::Export] {
-            assert!(mode.limits().1 < stall);
-        }
+        assert!(stall > COMPACT_DEADLINE && stall > grid::READ_TIMEOUT);
+        assert!(ScanMode::Compact.limits().1 < Some(stall));
+        // Editor runs follow the operator's limit, and exports have none: the
+        // stall timeout is their check that data is still flowing.
+        assert_eq!(ScanMode::Editor(None).limits().1, None);
+        assert_eq!(
+            ScanMode::Editor(Some(Duration::from_secs(5))).limits().1,
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(ScanMode::Export.limits().1, None);
     }
 
     #[test]
     fn catalog_and_diagram_reads_keep_a_thirty_second_deadline() {
         // `catalog_rows` and the diagram schema statements run through
         // `execute`, which scans in compact mode.
-        assert_eq!(ScanMode::Compact.limits().1, Duration::from_secs(30));
-        assert_eq!(ScanMode::Compact.limits().1, grid::READ_TIMEOUT);
+        assert_eq!(ScanMode::Compact.limits().1, Some(Duration::from_secs(30)));
+        assert_eq!(ScanMode::Compact.limits().1, Some(grid::READ_TIMEOUT));
     }
 }

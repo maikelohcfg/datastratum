@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod counters;
+#[cfg(all(test, feature = "fixtures"))]
+mod measure;
 
 enum Input {
     Page(Vec<Row>),

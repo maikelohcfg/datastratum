@@ -180,7 +180,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await button("Close Query 1").click();await dialog("Close query tab?").waitFor();await button("Keep editing").click();
     await tab("Connection").click();await button("Disconnect").click();await dialog("Disconnect this file?").waitFor();await button("Keep editing").click();
     await button("Close Query 1").click();await dialog("Close query tab?").getByRole("button",{name:"Close tab",exact:true}).click();await tab("Query 1").waitFor({state:"detached"});
-    assert((await calls("run")).every(a=>Object.keys(a).sort().join()==="editorId,end,previousRunId,requestId,scope,sessionId,sql,start"));
+    assert((await calls("run")).every(a=>Object.keys(a).sort().join()==="editorId,end,previousRunId,requestId,scope,sessionId,sql,start,timeLimitSeconds"&&a.timeLimitSeconds===0));
     assert.equal(new Set((await calls("run")).map(a=>a.requestId)).size,(await calls("run")).length);
     assert(!(await page.evaluate(()=>JSON.stringify(localStorage)+JSON.stringify(sessionStorage))).includes("SELECT"));
     console.log("SQLite SQL passed · exact scopes, native formatting and undo, typed storage classes, independent transactions, cancellation, lost replies, recovery and seven viewport sizes.");

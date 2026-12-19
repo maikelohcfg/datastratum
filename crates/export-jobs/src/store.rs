@@ -512,6 +512,20 @@ impl Run {
         })
     }
 
+    /// While the job streams, say how long no rows have been written, or clear
+    /// that notice with `None`. Returns whether the job was still streaming;
+    /// once it has left that phase its own message stands.
+    pub fn idle(&self, notice: Option<String>) -> Result<bool, String> {
+        self.store.edit(self.id, |r| {
+            if r.job.phase != Phase::Streaming {
+                return Ok(false);
+            }
+            r.job.message = notice;
+            r.job.elapsed_ms = now_ms().saturating_sub(r.job.started_at_ms);
+            Ok(true)
+        })
+    }
+
     /// Finish a failed job after its database read stopped or before it began.
     pub fn abort(&self, error: String) -> Result<(), String> {
         self.record_abort(error, true)

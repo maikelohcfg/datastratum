@@ -80,7 +80,7 @@ async fn sqlserver_exports_retained_files_and_acknowledges_explicit_tds_batch_be
         UPDATE #ds_export SET amount=amount+10 WHERE id<=1050;"
     );
     let first = server
-        .execute_editor(id, WINDOW, Uuid::new_v4(), 1, &query)
+        .execute_editor(id, WINDOW, Uuid::new_v4(), 1, &query, None)
         .await
         .unwrap();
     let source = result_source(id, first.run_id, 0, 100, 1000);
