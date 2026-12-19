@@ -1,5 +1,5 @@
 use super::{
-    adapter::{BatchWrite, Column, DataType, ReadError, Relational, Table},
+    adapter::{BatchWrite, Column, DataType, ReadError, Relational, Schema, Table},
     batch,
     journal::{Boundary, Journal},
     mapping, review_relational,
@@ -85,6 +85,16 @@ impl Relational for Catalog {
 
     fn can_observe_destination(&self) -> bool {
         true
+    }
+
+    async fn schema(&self, table: &Table) -> Result<Schema, String> {
+        Ok(Schema {
+            table: table.clone(),
+            defaults: vec![],
+            indexes: vec![],
+            foreign_keys: vec![],
+            issues: vec![],
+        })
     }
 }
 
@@ -278,7 +288,7 @@ async fn a_source_beyond_the_snapshot_is_warned_from_statistics_without_reading_
                 "Warning: the source's statistics estimate about 154,000,000 rows in public.contacts. These rows need at least 4.0 GiB"
             ), "{}", warnings[0]);
             assert!(
-                warnings[0].contains("will probably stop at that limit before anything is written")
+                warnings[0].contains("will probably stop at that limit before it writes anything (on a resumed batch, anything more)")
             );
             assert!(warnings[0].ends_with(
                 "Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it."
@@ -294,6 +304,41 @@ async fn a_source_beyond_the_snapshot_is_warned_from_statistics_without_reading_
             .await
             .unwrap();
         assert!(plan.is_some() && review.issues.is_empty(), "{estimate:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_migration_states_the_estimate_warning_and_a_missing_estimate() {
+    let destination = catalog("cluster1.database43", "writer", true);
+    for (estimate, note) in [(Some(154_000_000), WARNING), (None, MISSING)] {
+        let mut source = catalog("cluster1.database42", "reader", true);
+        let fake = Arc::get_mut(&mut source).unwrap();
+        fake.estimate = estimate;
+        fake.keeps_estimates = true;
+        let mut review = preview(answering(&source), destination.clone()).await;
+        review.steps.clear();
+        review.issues.clear();
+        review.request.mode = MovementMode::Migrate;
+        review.request.destination_object = None;
+        review_relational(source, destination.clone(), &mut review)
+            .await
+            .unwrap();
+        assert_eq!(
+            notes(&review, note).len(),
+            1,
+            "{estimate:?}: {:?}",
+            review.steps
+        );
+        // The notes never block: whatever the review lists as issues comes
+        // from the fake destination, not from the statistics.
+        assert!(
+            review
+                .issues
+                .iter()
+                .all(|issue| !issue.contains("statistics")),
+            "{:?}",
+            review.issues
+        );
     }
 }
 
@@ -356,7 +401,7 @@ async fn a_missing_estimate_is_stated_and_a_failed_read_blocks() {
         assert_eq!(
             notes(&review, MISSING),
             [
-                "No row estimate for public.contacts: the source has no statistics for it, or they did not arrive in time. The transfer still stops at the 2 GiB snapshot limit before anything is written."
+                "No row estimate for public.contacts: the source has no statistics for it, or they did not arrive in time. The transfer still stops at the 2 GiB snapshot limit before it writes anything (on a resumed batch, anything more)."
             ]
         );
     }
