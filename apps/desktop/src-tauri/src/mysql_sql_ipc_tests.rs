@@ -406,6 +406,205 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(status["batch"]["id"], job);
     assert_eq!(status["batch"]["statements"][0]["state"], "completed");
     first.last = status["batch"]["id"].clone();
+    // The export record's transaction mark: the session's state as each export's
+    // statement is sent.
+    // The exported statement's recorded transaction state, and the rows it sent.
+    let mark_rows = |previous: &Value, sql: &str| {
+        let run = QueryRunSource {
+            previous_run_id: Some(previous.as_str().unwrap().to_owned()),
+            sql: sql.into(),
+            start: 0,
+            end: 0,
+            ..export_run.clone()
+        };
+        let captured = block_on(host.capture_mysql_run(&run)).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::clone(&rows);
+        let id = Uuid::new_v4().to_string();
+        let sink = QueryExportSink::new(
+            id.clone(),
+            move |chunk| {
+                if let QueryExportChunk::Rows(chunk) = chunk {
+                    sent.lock().unwrap().extend(chunk);
+                }
+                Box::pin(async { Ok(()) })
+            },
+            |_| panic!("MySQL uses the async export sink"),
+            || false,
+            || false,
+            || Box::pin(std::future::pending()),
+        )
+        .on_transaction(move |state| recorded.lock().unwrap().push(state));
+        block_on((captured.execute)(sink)).unwrap();
+        let last = seen.lock().unwrap().last().copied();
+        let rows = std::mem::take(&mut *rows.lock().unwrap());
+        (json!(id), last, rows)
+    };
+    let mark = |previous: &Value, sql: &str| {
+        let (run, last, _) = mark_rows(previous, sql);
+        (run, last)
+    };
+    let (run, idle) = mark(&first.last, "SELECT 1");
+    first.last = run;
+    first.all("START TRANSACTION");
+    let (run, explicit) = mark(&first.last, "SELECT 2");
+    first.last = run;
+    first.all("ROLLBACK");
+    first.all("SET autocommit=0");
+    let (run, implicit) = mark(&first.last, "SELECT 3");
+    first.last = run;
+    first.all("SET autocommit=1");
+    // A statement that commits implicitly ends the open transaction.
+    first.all("START TRANSACTION");
+    let analyze = first.all("ANALYZE TABLE editor_ledger");
+    let (run, committed) = mark(&first.last, "SELECT 4");
+    first.last = run;
+    // Review F1: one exported CALL that leaves its own transaction open.
+    let tab_transaction = |editor: &Editor| {
+        editor.call("mysql_editor_status", json!({})).unwrap()["transaction"].clone()
+    };
+    let (run, procedure_txn) = mark(&first.last, "CALL editor_open_rows()");
+    first.last = run;
+    let tab_after_txn = tab_transaction(&first);
+    first.all("ROLLBACK");
+    let (run, procedure_autocommit) = mark(&first.last, "CALL editor_autocommit_rows()");
+    first.last = run;
+    let tab_after_autocommit = tab_transaction(&first);
+    first.all("ROLLBACK");
+    first.all("SET autocommit=1");
+    // Recheck n3: the state counts once the procedure has ended, whatever the order
+    // inside it. One that commits, and one that rolls back after returning the row
+    // it changed, are recorded outside a transaction; the second's file holds a
+    // change that was undone. One that returns rows and then starts a transaction,
+    // touching no table, is recorded inside one.
+    let (run, procedure_committed) = mark(&first.last, "CALL editor_commit_rows()");
+    first.last = run;
+    let tab_after_commit = tab_transaction(&first);
+    let ledger = |editor: &mut Editor| {
+        editor.all("SELECT amount FROM editor_ledger WHERE id=1");
+        editor.page(0, 0)["page"]["rows"][0][0]["value"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+    };
+    let before_undo = ledger(&mut first);
+    let (run, procedure_undone, undone_rows) =
+        mark_rows(&first.last, "CALL editor_rollback_rows()");
+    first.last = run;
+    let tab_after_undo = tab_transaction(&first);
+    let after_undo = ledger(&mut first);
+    let (run, rows_then_open) = mark(&first.last, "CALL editor_rows_then_open()");
+    first.last = run;
+    let tab_after_late_open = tab_transaction(&first);
+    first.all("ROLLBACK");
+    println!(
+        "{family} export marks (recheck n3): start, rows, commit {procedure_committed:?} (tab then {tab_after_commit}); \
+         start, change, rows, rollback {procedure_undone:?} (tab then {tab_after_undo}), exported {undone_rows:?}, \
+         amount {before_undo} before and {after_undo} after; rows, then START TRANSACTION {rows_then_open:?} \
+         (tab then {tab_after_late_open})"
+    );
+    // XA START before an export.
+    let xa_start = first.all("XA START 'ds_export_mark'");
+    let tab_after_xa = (
+        xa_start["transaction"].clone(),
+        xa_start["autocommit"].clone(),
+    );
+    let (run, xa) = mark(&first.last, "SELECT 6");
+    first.last = run;
+    first.all("XA END 'ds_export_mark'");
+    first.all("XA ROLLBACK 'ds_export_mark'");
+    // XA START, then an export that reads an InnoDB table. MySQL 8.4 refuses XA
+    // statements in the prepared-statement protocol the editor uses (1295), so no XA
+    // transaction starts there; MariaDB accepts them.
+    let xa_read_start = first.all("XA START 'ds_export_read'");
+    let xa_accepted = xa_read_start["batch"]["statements"][0]["state"] == "completed";
+    let (run, xa_read) = mark(&first.last, "SELECT amount FROM editor_ledger WHERE id=1");
+    first.last = run;
+    let tab_after_xa_read = tab_transaction(&first);
+    first.all("XA END 'ds_export_read'");
+    first.all("XA ROLLBACK 'ds_export_read'");
+    // XA START, an ordinary run that changes a row, then an export: only where the
+    // XA transaction starts, since otherwise the UPDATE would commit on its own.
+    let xa_write = xa_accepted.then(|| {
+        first.all("XA START 'ds_export_write'");
+        let update = first.all("UPDATE editor_ledger SET amount=amount+1 WHERE id=1");
+        let (run, recorded) = mark(&first.last, "SELECT amount FROM editor_ledger WHERE id=1");
+        first.last = run;
+        let tab = tab_transaction(&first);
+        let end = first.all("XA END 'ds_export_write'");
+        let rollback = first.all("XA ROLLBACK 'ds_export_write'");
+        assert_eq!(end["batch"]["statements"][0]["state"], "completed");
+        assert_eq!(rollback["batch"]["statements"][0]["state"], "completed");
+        (update["transaction"].clone(), recorded, tab)
+    });
+    println!(
+        "{family} XA marks: XA START {} (code {}); export reading a table after it {xa_read:?} (tab then {tab_after_xa_read}); \
+         with an UPDATE before the export (tab after the UPDATE, recorded, tab after): {xa_write:?}",
+        xa_read_start["batch"]["statements"][0]["state"],
+        xa_read_start["batch"]["statements"][0]["code"]
+    );
+    println!(
+        "{family} export marks (F1): CALL that starts a transaction {procedure_txn:?} (tab then {tab_after_txn}), \
+         CALL that sets autocommit=0 {procedure_autocommit:?} (tab then {tab_after_autocommit}), after XA START {xa:?} (tab after XA START {tab_after_xa:?})"
+    );
+    println!(
+        "{family} export marks: autocommit {idle:?}, after START TRANSACTION {explicit:?}, with autocommit off {implicit:?}, \
+         after START TRANSACTION then ANALYZE TABLE ({}, transaction {}) {committed:?}",
+        analyze["batch"]["statements"][0]["state"], analyze["transaction"]
+    );
+    use datastratum_core::ExportTransaction;
+    assert_eq!(idle, Some(ExportTransaction::Idle));
+    assert_eq!(explicit, Some(ExportTransaction::Open));
+    assert_eq!(implicit, Some(ExportTransaction::Open));
+    assert_eq!(analyze["batch"]["statements"][0]["state"], "completed");
+    assert_eq!(committed, Some(ExportTransaction::Idle));
+    assert_eq!(procedure_txn, Some(ExportTransaction::Open));
+    assert_eq!(procedure_autocommit, Some(ExportTransaction::Open));
+    assert_eq!(tab_after_txn, json!("active"));
+    assert_eq!(tab_after_autocommit, json!("active"));
+    assert_eq!(procedure_committed, Some(ExportTransaction::Idle));
+    assert_eq!(tab_after_commit, json!("idle"));
+    assert_eq!(procedure_undone, Some(ExportTransaction::Idle));
+    assert_eq!(tab_after_undo, json!("idle"));
+    assert_eq!(
+        after_undo, before_undo,
+        "the procedure rolled its change back"
+    );
+    assert_eq!(undone_rows.len(), 1);
+    assert!(
+        format!("{:?}", undone_rows[0][0]).contains(&(before_undo + 1000).to_string()),
+        "the file holds the undone change: {undone_rows:?}"
+    );
+    assert_eq!(
+        rows_then_open,
+        Some(ExportTransaction::Open),
+        "rows, then START TRANSACTION: tab {tab_after_late_open}"
+    );
+    assert_eq!(tab_after_late_open, json!("active"));
+    // MariaDB runs XA START from a SQL tab and reports the transaction; MySQL 8.4
+    // refuses it (1295), so no XA transaction starts and nothing is open.
+    if family == "mariadb" {
+        assert!(xa_accepted);
+        assert_eq!(xa, Some(ExportTransaction::Open));
+        assert_eq!(xa_read, Some(ExportTransaction::Open));
+        assert_eq!(
+            xa_write,
+            Some((
+                json!("active"),
+                Some(ExportTransaction::Open),
+                json!("active")
+            ))
+        );
+    } else {
+        assert!(!xa_accepted);
+        assert_eq!(xa_read_start["batch"]["statements"][0]["code"], 1295);
+        assert_eq!(xa, Some(ExportTransaction::Idle));
+        assert_eq!(xa_read, Some(ExportTransaction::Idle));
+        assert_eq!(xa_write, None);
+    }
     assert_eq!(first.all("SELECT 5")["available"], true);
     first.run("SELECT SLEEP(10); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "sleeping");
