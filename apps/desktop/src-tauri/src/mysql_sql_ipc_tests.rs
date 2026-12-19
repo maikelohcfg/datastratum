@@ -534,6 +534,79 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert!(refused.contains("outcome is unknown"), "{refused}");
     assert!(bounded.call("mysql_editor_status", json!({})).is_err());
     checkpoint(&dir, "close-unlocked");
+    // Review N5: the orphaned UPDATE's own journal entry, and its session's end.
+    let journal = private.path().join("activity.sqlite");
+    let orphan_entry = |session: &Value| -> Vec<(String, String)> {
+        let log = rusqlite::Connection::open(&journal).unwrap();
+        let mut rows = log
+            .prepare(
+                "SELECT o.state, coalesce(CAST(e.affected_rows AS TEXT), '') FROM operation o \
+                 LEFT JOIN event e ON e.operation_id = o.id AND e.state = o.state \
+                 WHERE o.action = 'sql' AND o.session_id = ?1 ORDER BY o.rowid",
+            )
+            .unwrap();
+        rows.query_map([session.as_str().unwrap()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let lease = |session: &Value| {
+        private
+            .path()
+            .join("activity.sqlite.sessions")
+            .join(session.as_str().unwrap())
+            .exists()
+    };
+    let ended = Instant::now();
+    while lease(&bounded.id) {
+        assert!(
+            ended.elapsed() < Duration::from_secs(12),
+            "the orphaned statement's session did not end"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        orphan_entry(&bounded.id),
+        [("completed".to_owned(), "1".to_owned())],
+        "the orphaned UPDATE is recorded with its row"
+    );
+    // Review C1: Close on a running CALL. The KILL attempt cannot find a procedure's
+    // statement, so it polls to its 10 s deadline before the 2 s wait; the procedure
+    // runs on, writes, and is recorded when it ends.
+    let call = start_fresh();
+    call.call(
+        "mysql_editor_run",
+        json!({"sql":"CALL editor_slow_write()","scope":"all","start":0,"end":0,
+            "previousRunId":call.last}),
+    )
+    .unwrap();
+    checkpoint(&dir, "call-running");
+    let closing = Instant::now();
+    let closed = call.call("mysql_editor_close", json!({}));
+    let took = closing.elapsed();
+    println!("close on a running CALL: {family} answered after {took:?}: {closed:?}");
+    let refused = closed.unwrap_err().to_string();
+    assert!(refused.contains("outcome is unknown"), "{refused}");
+    assert!(
+        took > Duration::from_secs(9) && took < Duration::from_secs(15),
+        "the close took {took:?}"
+    );
+    checkpoint(&dir, "call-closed");
+    let ended = Instant::now();
+    while lease(&call.id) {
+        assert!(
+            ended.elapsed() < Duration::from_secs(12),
+            "the CALL's session did not end"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let recorded = orphan_entry(&call.id);
+    println!(
+        "close on a running CALL: {family} journal entry {recorded:?}; session ended {:?} after the close answered",
+        closing.elapsed() - took
+    );
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].0, "completed", "{recorded:?}");
     let mut second = start_fresh();
     second.run("SELECT SLEEP(3.1); SELECT 979979;", "all", 0, 0);
     checkpoint(&dir, "revise");
@@ -558,7 +631,7 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!(counts, (7, 0));
+    assert_eq!(counts, (8, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     checkpoint(&dir, "closed");
