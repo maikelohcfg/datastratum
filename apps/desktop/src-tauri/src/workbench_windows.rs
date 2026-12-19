@@ -121,6 +121,7 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
         return Err(REFUSED.into());
     }
     let workspace = workspaces.register_window(&label)?;
+    changes::refresh_open(&app);
     let windows = app.state::<WorkbenchWindows>();
 
     if let Some(profile) = profile {
@@ -136,6 +137,7 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             Ok(draft) => draft,
             Err(error) => {
                 workspaces.revoke_window(&label);
+                changes::refresh_open(&app);
                 workspaces.close_window(&label).await;
                 return Err(error);
             }
@@ -183,6 +185,7 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
                 .expect("new workbench setup")
                 .remove(&label);
             workspaces.revoke_window(&label);
+            changes::refresh_open(&app);
             workspaces.close_window(&label).await;
             Err("The new workbench window could not be opened.".into())
         }
@@ -387,6 +390,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
         .lock()
         .expect("new workbench setup")
         .remove(label);
+    changes::refresh_open(app);
     if windows.release_exit(label)
         && let Some(host) = hold_scheduled_exit(app)
     {

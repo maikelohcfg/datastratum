@@ -407,3 +407,59 @@ fn closing_the_last_window_is_asked_as_a_quit() {
         assert!(!destination.exists());
     });
 }
+
+/// Window A's close was asked and approved while window B was open, so the question said
+/// the export keeps running. B closes before A's close is carried out: A is then the last
+/// window, and its close must be asked again as a quit.
+#[test]
+#[ignore = "requires the DataStratum development PostgreSQL fixture owner"]
+fn a_window_that_becomes_the_last_is_asked_again() {
+    use crate::workbench_windows::changes;
+    with_fixture(|observer, schema, owner| {
+        let directory = tempfile::tempdir().unwrap();
+        let app = desktop(directory.path());
+        let destination = directory.path().join("export.csv");
+        let job = block_on(start(&app, schema, &destination));
+        let pid = block_on(reached(observer, owner));
+        app.state::<Workspaces>()
+            .register_window("other-workbench")
+            .unwrap();
+        let first = changes::hold(app.handle(), Some(MAIN_WINDOW));
+        let asked = changes::shown(app.handle());
+        changes::confirm_shown(app.handle());
+        changes::approve_shown(app.handle());
+        // B closes before the operating system carries out A's approved close.
+        crate::workbench_windows::destroyed(app.handle(), "other-workbench");
+        let again = changes::hold(app.handle(), Some(MAIN_WINDOW));
+        let reasked = changes::shown(app.handle());
+        changes::confirm_shown(app.handle());
+        println!(
+            "export backend {pid}: A's close held {first} with {asked:?}; after B closed, A's approved close held {again} with {reasked:?}"
+        );
+        assert!(first);
+        assert_eq!(asked[0]["last"], false);
+        assert!(
+            again,
+            "the close approved as \"keeps running\" went through as a quit"
+        );
+        let [review] = reasked.as_slice() else {
+            panic!("one question: {reasked:?}")
+        };
+        assert_eq!(review["last"], true);
+        assert_ne!(review["ticket"], asked[0]["ticket"]);
+        changes::approve_shown(app.handle());
+        assert!(!changes::hold(app.handle(), Some(MAIN_WINDOW)));
+        crate::workbench_windows::destroyed(app.handle(), MAIN_WINDOW);
+        assert!(!crate::workbench_windows::exit_held(app.handle()));
+        crate::workbench_windows::exiting(app.handle());
+        let phase = app
+            .state::<Exports>()
+            .store()
+            .unwrap()
+            .get(id(&job).unwrap())
+            .unwrap()
+            .map(|job| job.phase);
+        println!("after the quit the export is {phase:?}");
+        assert_eq!(phase, Some(ExportPhase::Cancelled));
+    });
+}

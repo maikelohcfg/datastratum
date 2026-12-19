@@ -145,7 +145,10 @@ impl Unfinished {
         if let Some(index) = scope {
             let review = &mut self.reviews[index];
             if review.approved {
-                if review.owner == owner {
+                // An approval answered the question as it was asked. A close approved
+                // while another window was open is not a quit's approval, and the
+                // reverse, so a change of the last window asks again.
+                if review.owner == owner && review.last == background.last {
                     return Request::Pass;
                 }
                 self.reviews.remove(index);
@@ -295,6 +298,29 @@ fn last_window<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
         .is_some_and(|workspaces| workspaces.is_last_window(label))
 }
 
+/// A workbench window opened or closed. A close question still open in a window that
+/// became, or stopped being, the last workbench window is sent again with its current
+/// scope under the same ticket, as a repeated close request does, so its text and buttons
+/// say what the answer will do and the person is not asked twice. A native question
+/// cannot change; its answer is asked again instead.
+pub(crate) fn refresh_open<R: Runtime>(app: &AppHandle<R>) {
+    let open: Vec<(String, bool)> = {
+        let windows = app.state::<WorkbenchWindows>();
+        let changes = windows.changes.lock().expect("window changes");
+        changes
+            .reviews
+            .iter()
+            .filter(|review| !review.quit && !review.approved && !review.native)
+            .map(|review| (review.owner.clone(), review.last))
+            .collect()
+    };
+    for (owner, last) in open {
+        if last != last_window(app, &owner) {
+            hold(app, Some(&owner));
+        }
+    }
+}
+
 pub(crate) fn hold<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> bool {
     let last = label.is_some_and(|label| last_window(app, label));
     // Closing the last window quits: ask about everything a quit stops, in this window.
@@ -397,6 +423,23 @@ pub(crate) fn confirm_shown<R: Runtime>(app: &AppHandle<R>) {
     let mut changes = windows.changes.lock().expect("window changes");
     for review in &mut changes.reviews {
         review.acknowledged = true;
+    }
+}
+
+/// Tests: answer every open question with its destructive choice, as the person does
+/// with **Close window** or **Stop and quit**, without carrying the answer out.
+#[cfg(test)]
+pub(crate) fn approve_shown<R: Runtime>(app: &AppHandle<R>) {
+    let windows = app.state::<WorkbenchWindows>();
+    let mut changes = windows.changes.lock().expect("window changes");
+    let open: Vec<(String, Uuid)> = changes
+        .reviews
+        .iter()
+        .filter(|review| !review.approved)
+        .map(|review| (review.owner.clone(), review.ticket))
+        .collect();
+    for (owner, ticket) in open {
+        changes.decide(&owner, ticket, true).expect("approve");
     }
 }
 
@@ -581,11 +624,78 @@ mod tests {
         assert_eq!(review["windows"], 1);
         confirm_shown(app);
 
+        // A question still open follows the last window: another window opens, and the
+        // same question, under the same ticket, now says the window closes alone.
+        let workspaces = app.state::<crate::workspaces::Workspaces>();
+        workspaces.register_window("other").unwrap();
+        refresh_open(app);
+        let [open] = shown(app).try_into().unwrap();
+        assert_eq!(
+            (open["ticket"].clone(), open["last"].clone()),
+            (review["ticket"].clone(), false.into())
+        );
+        confirm_shown(app);
+        // That window closes again before the answer: the question says it quits again.
+        workspaces.revoke_window("other");
+        refresh_open(app);
+        let [open] = shown(app).try_into().unwrap();
+        assert_eq!(
+            (open["ticket"].clone(), open["last"].clone()),
+            (review["ticket"].clone(), true.into())
+        );
+        confirm_shown(app);
+        // Answered as shown, the close is not asked twice.
+        approve_shown(app);
+        assert!(!hold(app, Some(MAIN_WINDOW)));
+
         // A dropped job, also one ended by a panic, leaves nothing to ask about.
         drop((job, orphan));
         assert!(backups.running_owners().is_empty());
         let quit = background(app, None);
         assert_eq!((quit.backups, quit.owners.len()), (0, 0));
+    }
+
+    /// A window can become the last one, or stop being it, after its close was approved:
+    /// the approval answered another question, so the close is asked again.
+    #[test]
+    fn an_approved_close_is_asked_again_when_the_last_window_changes() {
+        let now = Instant::now();
+        let mut state = Unfinished::default();
+        let mut scope = Background {
+            owners: BTreeSet::from(["a".to_owned()]),
+            exports: 1,
+            ..Background::default()
+        };
+        let Request::Page(first) = state.ask(Some("a"), now, &scope) else {
+            panic!("closing the exporting window asks");
+        };
+        assert!(!first.last);
+        assert!(matches!(
+            state.decide("a", first.ticket, true),
+            Ok(Decision::Close)
+        ));
+        // Window B closes before A's approved close is carried out: A is now the last.
+        scope.last = true;
+        let again = state.ask(Some("a"), now, &scope);
+        let Request::Page(again) = again else {
+            panic!("the close approved as \"keeps running\" was let through as a quit: {again:?}");
+        };
+        assert!(again.last);
+        assert_ne!(again.ticket, first.ticket);
+        assert!(matches!(
+            state.decide("a", again.ticket, true),
+            Ok(Decision::Close)
+        ));
+        assert!(matches!(state.ask(Some("a"), now, &scope), Request::Pass));
+
+        // The reverse: another window opens after a last-window close was approved.
+        scope.last = false;
+        let reverse = state.ask(Some("a"), now, &scope);
+        let Request::Page(reverse) = reverse else {
+            panic!("the close approved as a quit was let through as a close: {reverse:?}");
+        };
+        assert!(!reverse.last);
+        assert_eq!(state.reviews.len(), 1, "the stale approval is dropped");
     }
 
     #[test]
