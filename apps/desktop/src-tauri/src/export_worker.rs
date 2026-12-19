@@ -81,7 +81,8 @@ fn encode(
 }
 
 /// Checkpoint on the clock even when PostgreSQL stops sending pages. Unchanged
-/// counters do not take the SQLite writer lock.
+/// counters do not take the SQLite writer lock. A destination volume below its
+/// free-space reserve ends the export as Cancel does, with that reason.
 async fn report_progress(run: &Arc<Run>, interval: Duration) -> String {
     let mut timer = tokio::time::interval(interval);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -89,6 +90,11 @@ async fn report_progress(run: &Arc<Run>, interval: Duration) -> String {
     loop {
         timer.tick().await;
         let current = run.last_written();
+        if let Some((_, bytes)) = current
+            && let Err(low) = run.check_space(bytes)
+        {
+            return low;
+        }
         if current != reported
             && let Some((rows, bytes)) = current
         {

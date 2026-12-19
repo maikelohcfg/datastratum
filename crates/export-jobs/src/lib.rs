@@ -1,12 +1,14 @@
 //! Local run records for bounded streaming exports. Only the native file picker
 //! creates a Destination. The renderer addresses jobs by opaque identifiers.
 mod files;
+mod space;
 mod store;
 
 use datastratum_core::{ExportJob, ExportPhase};
 pub use files::Destination;
 use files::{Partial, Proof};
 use serde::{Deserialize, Serialize};
+pub use space::{FreeSpace, RESERVE, SPACE_CHECK};
 use std::time::{SystemTime, UNIX_EPOCH};
 pub use store::{Admission, Prepared, Run, Store};
 
