@@ -42,7 +42,7 @@ impl Drop for Config {
         unsafe { ffi::duckdb_destroy_config(&mut self.0) }
     }
 }
-struct Database(ffi::Handle, Option<std::path::PathBuf>);
+struct Database(ffi::Handle, Option<crate::resources::Folder>);
 // DuckDB supports distinct connections sharing one database instance. The final
 // Arc closes the database only after every connection has disconnected.
 unsafe impl Send for Database {}
@@ -50,11 +50,10 @@ unsafe impl Sync for Database {}
 impl Drop for Database {
     fn drop(&mut self) {
         unsafe { ffi::duckdb_close(&mut self.0) }
-        // DuckDB removes its own spill files on close; this also removes the folder,
-        // a workspace's database file and anything an interrupted query left behind.
-        if let Some(spill) = self.1.take() {
-            let _ = std::fs::remove_dir_all(spill);
-        }
+        // DuckDB removes its own spill files on close. Dropping the folder releases its
+        // owner lock and removes it, with a workspace's database file and anything an
+        // interrupted query left behind.
+        drop(self.1.take());
     }
 }
 
@@ -65,8 +64,8 @@ struct Placement {
     threads: u32,
     /// The spill folder and the most it may hold.
     temp: Option<(std::path::PathBuf, u64)>,
-    /// Removed after the database closes.
-    owned: Option<std::path::PathBuf>,
+    /// Released and removed after the database closes.
+    owned: Option<crate::resources::Folder>,
 }
 
 impl Default for Placement {
@@ -167,8 +166,10 @@ impl Engine {
             Placement {
                 memory_bytes: Some(resources.memory_bytes),
                 threads: resources.threads,
-                owned: spill.as_ref().map(|(dir, _)| dir.clone()),
-                temp: spill,
+                temp: spill
+                    .as_ref()
+                    .map(|(dir, budget)| (dir.path().to_path_buf(), *budget)),
+                owned: spill.map(|(dir, _)| dir),
             },
         )
     }
@@ -176,22 +177,18 @@ impl Engine {
     /// Opens a writable database file in a fresh private folder. The folder, with the
     /// database, its log and its spill files, is removed when the database closes.
     pub(crate) fn open_workspace(analytics: &crate::resources::Analytics) -> Result<Self> {
+        // On failure the folder is dropped with the placement, which removes it.
         let dir = analytics.reserve()?;
-        let file = dir.join("workspace.duckdb");
+        let file = dir.path().join("workspace.duckdb");
+        let temp = dir.path().join("spill");
         let placement = Placement {
             memory_bytes: Some(analytics.memory_bytes),
             threads: analytics.threads,
-            temp: Some((dir.join("spill"), analytics.disk_budget_bytes)),
-            owned: Some(dir.clone()),
+            temp: Some((temp, analytics.disk_budget_bytes)),
+            owned: Some(dir),
         };
-        let opened = file
-            .to_str()
-            .ok_or_else(|| Kind::Invalid.into())
-            .and_then(|path| Self::open_with(Some(path), true, placement));
-        if opened.is_err() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        opened
+        let path = file.to_str().ok_or(Kind::Invalid)?;
+        Self::open_with(Some(path), true, placement)
     }
 
     fn open_with(path: Option<&str>, writable: bool, placement: Placement) -> Result<Self> {
@@ -275,7 +272,7 @@ impl Engine {
     }
     /// The private folder this database owns and removes when it closes.
     pub(crate) fn folder(&self) -> Option<&std::path::Path> {
-        self.database.1.as_deref()
+        self.database.1.as_ref().map(crate::resources::Folder::path)
     }
     pub fn sibling(&self) -> Result<Self> {
         Ok(Self::connect(self.database.clone())?.with_file_lease(self.file_lease.clone()))

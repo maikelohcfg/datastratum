@@ -534,12 +534,15 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
         disk_budget_bytes,
     };
 
-    // At the next start, a folder from a process that no longer runs is removed, and so
-    // is one left by an earlier process that had this process's id.
+    // At the next start, a workspace whose owner lock can be taken is removed, on every
+    // platform, also one with this process's id, as after a crash and a reused id. A
+    // folder without a lock is removed on Unix when the process named in it has ended.
     std::fs::create_dir_all(root.join("analytics-999999999-0")).unwrap();
     let reused = root.join(format!("analytics-{}-0", std::process::id()));
     std::fs::create_dir_all(&reused).unwrap();
     fs::write(reused.join("workspace.duckdb"), b"left by a crash").unwrap();
+    fs::write(reused.join("owner.lock"), b"").unwrap();
+    let open = Workspace::on_disk(&settings(4 << 30, 256 << 20)).unwrap();
     let size = db.analytics_size(table).unwrap();
     assert_eq!(size.rows, Some(2_000_000));
     assert!(size.bytes.is_some_and(|b| b > 0), "{size:?}");
@@ -550,6 +553,9 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
     #[cfg(not(unix))]
     assert_eq!(remove_leftover_spill(&root), 1);
     assert!(!reused.exists());
+    // An open workspace keeps its folder, in this process too.
+    assert!(open.folder().unwrap().join("workspace.duckdb").is_file());
+    drop(open);
     // Each workspace gets a new folder with a random part; none opens an existing one.
     let mut ws = Workspace::on_disk(&settings(4 << 30, 256 << 20)).unwrap();
     let other = Workspace::on_disk(&settings(4 << 30, 256 << 20)).unwrap();
@@ -563,6 +569,7 @@ fn on_disk_workspace_stays_in_its_budget_and_leaves_nothing_behind() {
     assert!(name.len() > format!("analytics-{}-", std::process::id()).len() + 8);
     drop(other);
     assert!(folder.join("workspace.duckdb").is_file());
+    assert!(folder.join("owner.lock").is_file());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
