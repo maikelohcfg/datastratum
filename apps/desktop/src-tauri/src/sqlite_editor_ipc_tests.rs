@@ -255,6 +255,8 @@ fn query_export_pins_retained_scope_and_streams_on_the_transaction_owner() {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let collected = rows.clone();
     let next = uid();
+    let marks = Arc::new(Mutex::new(Vec::new()));
+    let marked = marks.clone();
     let sink = QueryExportSink::new(
         next.clone(),
         |_| Box::pin(async { panic!("expected blocking stream") }),
@@ -268,14 +270,50 @@ fn query_export_pins_retained_scope_and_streams_on_the_transaction_owner() {
         || false,
         || false,
         || Box::pin(std::future::pending()),
-    );
+    )
+    .on_transaction(move |state| marked.lock().unwrap().push(state));
     tauri::async_runtime::block_on((export.execute)(sink)).unwrap();
     assert_eq!(*rows.lock().unwrap(), vec![vec![Cell::Int64("43".into())]]);
+    // The UPDATE ran inside the tab's open transaction, as the record says.
+    assert_eq!(
+        *marks.lock().unwrap(),
+        [datastratum_core::ExportTransaction::Open]
+    );
     assert_eq!(workspace.status(&tab)["batch"]["id"], next);
     assert!(tauri::async_runtime::block_on((captured.guard)()).is_err());
     assert_eq!(workspace.fresh_value(), 1);
-    workspace.run(&tab, "COMMIT");
+    let committed = workspace.run(&tab, "COMMIT");
     assert_eq!(workspace.fresh_value(), 43);
+    // In autocommit the same export records no open transaction.
+    let export = tauri::async_runtime::block_on(workbench.capture_sqlite_run(&QueryRunSource {
+        engine: QueryExportEngine::Sqlite,
+        session_id: workspace.session.as_str().unwrap().to_owned(),
+        editor_id: tab.as_str().unwrap().to_owned(),
+        previous_run_id: Some(committed["batch"]["id"].as_str().unwrap().to_owned()),
+        sql: "SELECT n FROM edits".into(),
+        start: 0,
+        end: 0,
+        bindings: Vec::new(),
+        sequence: None,
+    }))
+    .unwrap();
+    let marks = Arc::new(Mutex::new(Vec::new()));
+    let marked = marks.clone();
+    let sink = QueryExportSink::new(
+        uid(),
+        |_| Box::pin(async { panic!("expected blocking stream") }),
+        |_| Ok(()),
+        || false,
+        || false,
+        || Box::pin(std::future::pending()),
+    )
+    .on_transaction(move |state| marked.lock().unwrap().push(state));
+    tauri::async_runtime::block_on((export.execute)(sink)).unwrap();
+    println!("SQLite export marks: inside BEGIN Open, in autocommit {marks:?}");
+    assert_eq!(
+        *marks.lock().unwrap(),
+        [datastratum_core::ExportTransaction::Idle]
+    );
 }
 
 #[test]

@@ -388,7 +388,9 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
 /// MariaDB and SQLite Data tabs are then closed by a task on the runtime. The closes, the
 /// utilities' ends, the running table exports' cancels through their journal and the
-/// MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`.
+/// MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`. Running PostgreSQL
+/// imports are cancelled through their journal at the same time, and waited for up to
+/// `import_commands::EXIT_WAIT`, so an import whose COMMIT was sent can settle.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
@@ -399,7 +401,15 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
     let exports = app
         .try_state::<crate::export_commands::Exports>()
         .map(|exports| exports.stop_for_exit());
+    let imports = app
+        .try_state::<crate::import_commands::Imports>()
+        .map(|imports| imports.stop_for_exit());
     tauri::async_runtime::block_on(async {
+        let imports = async {
+            if let Some(ended) = imports {
+                let _ = tokio::time::timeout(crate::import_commands::EXIT_WAIT, ended).await;
+            }
+        };
         let utilities = async {
             let ended = async {
                 let backups = async {
@@ -417,7 +427,7 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
             let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
         };
         let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
-        let _ = tokio::join!(workspaces.close_all(), utilities, reads);
+        let _ = tokio::join!(workspaces.close_all(), utilities, reads, imports);
     });
 }
 
@@ -477,16 +487,29 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// jobs, and ask the matching question. Approving a question exits again
 /// through here.
 ///
-/// The exit never stops a running table export, backup or restore that no approved
-/// question named: an approved quit, or an approved close of the last workbench window,
-/// names the jobs running then, each by id. Any other exit with such work running is held
-/// and asked about: in a workbench window when one is open, otherwise natively.
+/// The exit never stops a running table export, backup, restore or import that no
+/// approved question named: an approved quit, or an approved close of the last workbench
+/// window, names the jobs running then, each by id. Any other exit with such work running
+/// is held and asked about: in a workbench window when one is open, otherwise natively.
+/// Scheduled runs are asked about by the scheduled-jobs dialog in a workbench window, or
+/// with no window open, by the native question.
 pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     if changes::hold(app, None) {
         return true;
     }
-    if let Some(work) = changes::unnamed(app) {
-        exit_question::ask(app, work);
+    let windowless = !app
+        .webview_windows()
+        .keys()
+        .any(|label| registered(app, label));
+    let runs = if windowless {
+        app.state::<crate::schedules::Schedules>()
+            .unconfirmed_runs()
+    } else {
+        Default::default()
+    };
+    let work = changes::unnamed(app);
+    if work.is_some() || !runs.is_empty() {
+        exit_question::ask(app, work, runs);
         return true;
     }
     if app.state::<crate::schedules::Schedules>().closing_request()

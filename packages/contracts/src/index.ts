@@ -1880,11 +1880,18 @@ export type ExportDestination = { token: string, displayPath: string, };
 
 export type ExportPhase = "queued" | "streaming" | "cancelling" | "publishing" | "published" | "cancelled" | "failed" | "interrupted" | "partial_identified" | "cleaned" | "publication_unconfirmed";
 
+export type ExportTransaction = "idle" | "open" | "unknown";
+
 export type ExportJob = { id: string, format: ExportFormat, phase: ExportPhase, connectionId: string, connectionRevision: number, database: string, schema: string, table: string, role: string, sourceTabId: string, sessionId: string | null, scope: string, destination: string, rows: string, bytes: string | null, startedAtMs: number, elapsedMs: number, message: string | null,
 /**
  * A Run and export statement completed in the database before the job stopped.
  */
-statementCompleted: boolean, };
+statementCompleted: boolean,
+/**
+ * A Run and export statement's transaction; `None` for a table export or a
+ * retained result, whose export sends no statement of its own.
+ */
+transaction: ExportTransaction | null, };
 
 export type QueryExportEngine = "postgres" | "mysql" | "sqlite" | "duckdb" | "sqlserver";
 

@@ -68,6 +68,7 @@ fn record(id: Uuid, destination: &Destination) -> ExportJob {
         elapsed_ms: 0,
         message: None,
         statement_completed: false,
+        transaction: None,
     }
 }
 

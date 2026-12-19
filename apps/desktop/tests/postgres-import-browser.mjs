@@ -410,7 +410,9 @@ export async function verifyPostgresImport(browser, origin, watch) {
     await nextPhase("committing");
     await page.getByRole("tab", { name: "Import rows" }).click();
     await receipt("Committing transaction");
-    await unfinished(true);
+    // A running append is counted by job in the native close and quit questions, not as
+    // unfinished page work: closing a window does not stop it.
+    await unfinished(false);
     assert.equal(await button("Cancel import").count(), 0);
     await nextPhase("committed");
     await receipt("Import committed");
