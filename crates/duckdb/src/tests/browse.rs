@@ -288,7 +288,7 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     let source = selection.open().unwrap();
     crate::resources::configure_browsing(Default::default());
     // Other tests may open sources meanwhile; follow this source's own folder.
-    let folder = source.engine.spill_dir().unwrap().to_path_buf();
+    let folder = source.engine.folder().unwrap().to_path_buf();
     assert!(folder.is_dir() && folder.starts_with(&spill));
     let table = source
         .data_tables()
@@ -304,18 +304,164 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
         },
     );
     drop(data);
+    // A window over 4 million strings needs a sort far larger than 64 MiB, so DuckDB
+    // writes it to the folder. Watch the folder while it runs.
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let largest = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut largest = 0;
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                let bytes: u64 = fs::read_dir(&folder)
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter_map(|e| e.metadata().ok())
+                            .map(|m| m.len())
+                            .sum()
+                    })
+                    .unwrap_or(0);
+                largest = largest.max(bytes);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            largest
+        });
+        source
+            .engine
+            .execute(
+                "SELECT max(r) FROM (SELECT row_number() OVER (ORDER BY s) AS r \
+                 FROM (SELECT md5(range::VARCHAR) || md5((range * 7)::VARCHAR) AS s \
+                 FROM range(4000000)))",
+            )
+            .unwrap();
+        done.store(true, std::sync::atomic::Ordering::Release);
+        watcher.join().unwrap()
+    });
+    assert!(largest > 1 << 20, "spilled {largest} bytes");
     drop(source);
     assert!(!folder.exists());
-    // No process has the largest id; the current process keeps its own folders.
-    fs::create_dir(spill.join(format!("duckdb-spill-{}-0", i32::MAX))).unwrap();
-    fs::create_dir(spill.join(format!("duckdb-spill-{}-999", std::process::id()))).unwrap();
+    // A folder whose owner lock can be taken has no owner left, whatever its name says:
+    // here one with this process's own id, as after a crash and a reused process id.
+    let reused = spill.join(format!("duckdb-spill-{}-left", std::process::id()));
+    fs::create_dir(&reused).unwrap();
+    fs::write(reused.join("owner.lock"), b"").unwrap();
+    // A folder without a lock was made by an earlier version, or is being made now. It
+    // is removed only on Unix, and only when the process named in it has ended.
+    let old = spill.join(format!("duckdb-spill-{}-0", i32::MAX));
+    let starting = spill.join(format!("duckdb-spill-{}-starting", std::process::id()));
+    fs::create_dir(&old).unwrap();
+    fs::create_dir(&starting).unwrap();
+    // A folder in use stays, also in this same process.
+    let (live, _) = crate::resources::Spill {
+        root: spill.clone(),
+        budget_bytes: 1 << 30,
+    }
+    .reserve()
+    .unwrap();
+    let live_path = live.path().to_path_buf();
     fs::create_dir(spill.join("unrelated")).unwrap();
-    assert!(crate::resources::remove_leftover_spill(&spill) >= 1);
-    assert!(!spill.join(format!("duckdb-spill-{}-0", i32::MAX)).exists());
-    assert!(
-        spill
-            .join(format!("duckdb-spill-{}-999", std::process::id()))
-            .exists()
+    // Folders of other tests' open sources are locked too, so the count is exact.
+    assert_eq!(
+        crate::resources::remove_leftover_spill(&spill),
+        if cfg!(unix) { 2 } else { 1 }
     );
+    assert!(!reused.exists());
+    assert_eq!(old.exists(), !cfg!(unix));
+    assert!(starting.exists() && live_path.join("owner.lock").exists());
     assert!(spill.join("unrelated").exists());
+    drop(live);
+    assert!(!live_path.exists());
+}
+
+/// The table whose reads this test build slows, through the hook it installs.
+const SLOW: &str = "slow_reads";
+
+/// The slow-read hook of these tests: reads of `SLOW` always.
+fn slow_reads(table: &str, _filtered: bool) -> bool {
+    table == SLOW
+}
+
+/// A table whose reads take minutes: see `data::install_slow_read`.
+fn slow_table() -> (TempDir, data::Data) {
+    data::install_slow_read(slow_reads);
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("slow.duckdb");
+    fs::create_dir(root.path().join("state")).unwrap();
+    let engine = Engine::open(None).unwrap();
+    engine
+        .execute(&format!(
+            "ATTACH {} AS s; CREATE TABLE s.main.{}(x BIGINT); INSERT INTO s.main.{1} VALUES (1)",
+            literal(db.to_str().unwrap()),
+            SLOW
+        ))
+        .unwrap();
+    drop(engine);
+    let selection =
+        Selection::capture(&db, &root.path().join("state"), SourceKind::Database).unwrap();
+    let source = selection.open().unwrap();
+    let table = source
+        .data_tables()
+        .iter()
+        .find(|t| t.name == SLOW)
+        .unwrap()
+        .clone();
+    let data = source.open_data(Some(&table)).unwrap();
+    (root, data)
+}
+
+/// A read with a token has no deadline: it is still running past the 5 s bound and
+/// ends when the person cancels it.
+#[test]
+fn a_cancellable_read_runs_past_the_bound_until_cancelled() {
+    let (_root, data) = slow_table();
+    let cancel = AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    let past = data::UNCANCELLABLE_READ + std::time::Duration::from_secs(1);
+    let read = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(past);
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        });
+        data.read_page_until(
+            &TableQuery::default(),
+            &Window::Offset(0),
+            None,
+            data::Stop::Cancel(&cancel),
+        )
+    });
+    let Err(error) = read else {
+        panic!("the slow view returned a page")
+    };
+    assert_eq!(error.kind, crate::Kind::Limit, "{error}");
+    assert!(started.elapsed() >= past, "{:?}", started.elapsed());
+    assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+}
+
+/// A read nobody can cancel keeps the 5 s bound it had before reads took a token.
+#[test]
+fn a_read_without_a_token_ends_at_its_bound() {
+    let (_root, data) = slow_table();
+    let started = std::time::Instant::now();
+    let Err(error) = data.read_page_until(
+        &TableQuery::default(),
+        &Window::Offset(0),
+        None,
+        data::Stop::After(data::UNCANCELLABLE_READ),
+    ) else {
+        panic!("the slow view returned a page")
+    };
+    let elapsed = started.elapsed();
+    assert_eq!(error.kind, crate::Kind::Limit, "{error}");
+    assert!(elapsed >= data::UNCANCELLABLE_READ, "{elapsed:?}");
+    assert!(elapsed < data::UNCANCELLABLE_READ * 3, "{elapsed:?}");
+    // The bounded count stops the same way.
+    let started = std::time::Instant::now();
+    assert!(
+        data.count_until(
+            &TableQuery::default(),
+            None,
+            data::Stop::After(std::time::Duration::from_millis(300))
+        )
+        .is_err()
+    );
+    assert!(started.elapsed() < data::UNCANCELLABLE_READ);
 }

@@ -120,3 +120,103 @@ fn independent_journals_recover_only_abandoned_workers_and_never_repeat_a_commit
 }
 #[cfg(feature = "fixtures")]
 mod fixture;
+
+/// The wait for a file's header ends once a queued job is cancelled, or once
+/// its state cannot be read, and not before.
+#[tokio::test]
+async fn a_queued_job_stops_waiting_for_its_file_when_cancelled() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let scope = "bound table";
+    let queued = record(scope);
+    let id = super::id(&queued.job.id).unwrap();
+    let Admission::New(lease, _) = ledger.admit(queued, 0).unwrap() else {
+        panic!()
+    };
+    let waiting = worker::cancelled_while_queued(&ledger, id);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut waiting)
+            .await
+            .is_err(),
+        "a queued job kept waiting"
+    );
+    assert_eq!(
+        ledger.cancel(scope, id).unwrap().phase,
+        ImportPhase::Cancelling
+    );
+    tokio::time::timeout(Duration::from_secs(1), &mut waiting)
+        .await
+        .expect("Cancel ends the wait");
+    // A job the ledger cannot read ends the wait too.
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        worker::cancelled_while_queued(&ledger, Uuid::new_v4()),
+    )
+    .await
+    .expect("an unreadable state ends the wait");
+    drop(lease);
+}
+
+/// Stop reaches the reads of its kind in one tab, and no other tab's or kind's,
+/// and a scan or review stops at the next row once it is stopped.
+#[tokio::test]
+async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::open(dir.path());
+    let (tab, other) = (
+        (Uuid::new_v4(), Uuid::new_v4()),
+        (Uuid::new_v4(), Uuid::new_v4()),
+    );
+    let (first, second, elsewhere) = (
+        imports.reading(tab, Reading::File).unwrap(),
+        imports.reading(tab, Reading::File).unwrap(),
+        imports.reading(other, Reading::File).unwrap(),
+    );
+    let verifying = imports.reading(tab, Reading::Verification).unwrap();
+    let waiting = tokio::spawn({
+        let first = first.clone();
+        async move { first.wait().await }
+    });
+    tokio::task::yield_now().await;
+    imports.stop_reads(tab, Reading::File).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), waiting)
+        .await
+        .expect("Stop ends the wait")
+        .unwrap();
+    assert!(first.stopped() && second.stopped() && !elsewhere.stopped());
+    // Stopping a file read leaves the tab's verification running.
+    assert!(!verifying.stopped());
+    imports.stop_reads(tab, Reading::Verification).unwrap();
+    assert!(verifying.stopped());
+    // A read registered after the stop is not stopped by it.
+    assert!(!imports.reading(tab, Reading::File).unwrap().stopped());
+    // Reads that ended are forgotten when the next one starts: what remains is
+    // the running read of the other tab and the new one.
+    drop((first, second, verifying));
+    let _next = imports.reading(other, Reading::File).unwrap();
+    assert_eq!(imports.stops.lock().unwrap().len(), 2);
+
+    let path = dir.path().join("rows.csv");
+    let mut text = String::from("id,note\n");
+    for i in 0..1_000 {
+        text.push_str(&format!("{i},row\n"));
+    }
+    std::fs::write(&path, text).unwrap();
+    let file = FileGrant::capture(&path, &dir.path().join("private")).unwrap();
+    let read = std::cell::Cell::new(0);
+    let stopped = || {
+        read.set(read.get() + 1);
+        read.get() > 10
+    };
+    let scanned = source::scan(&file, ExportFormat::Csv, dir.path(), &stopped);
+    assert_eq!(
+        scanned.err().map(|p| p.message).as_deref(),
+        Some(crate::import_file::STOPPED)
+    );
+    assert_eq!(read.get(), 11, "the scan stopped at the next row");
+    let whole = source::scan(&file, ExportFormat::Csv, dir.path(), &|| false).unwrap();
+    assert_eq!(whole.rows, 1_000);
+}

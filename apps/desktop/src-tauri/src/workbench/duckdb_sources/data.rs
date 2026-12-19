@@ -36,9 +36,27 @@ impl Reader {
 
 /// Unfiltered tables up to this many estimated rows are counted exactly on opening.
 const AUTO_COUNT_ROWS: u64 = 100_000;
+/// Cancels kept for reads that have not arrived yet.
+const EARLY_CANCELS: usize = 8;
+
+/// Removes a read from the cancel registry when it ends, however it ends.
+struct Registered {
+    reads: Arc<std::sync::Mutex<Vec<DuckdbCount>>>,
+    read: Option<(Uuid, Uuid)>,
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        if let (Some((tab, token)), Ok(mut reads)) = (self.read, self.reads.lock()) {
+            reads.retain(|r| !(r.waiting && r.tab == tab && r.token == token));
+        }
+    }
+}
 
 pub(super) struct Tab {
     client: Reader,
+    /// The window page that opened this tab; see `Workbench::release_duckdb_tables`.
+    page: u64,
     activity: ReadActivity,
     connection: Uuid,
     view: DuckdbDataPage,
@@ -52,8 +70,22 @@ pub(super) struct Tab {
     baseline: Option<String>,
 }
 
-fn cancelled(error: &Error, cancel: &AtomicBool) -> bool {
-    cancel.load(Ordering::Acquire) && matches!(error.kind, Kind::Limit | Kind::Unavailable)
+/// The flag of a read a person can cancel. A read without one cannot be cancelled and
+/// stops after `driver::data::UNCANCELLABLE_READ`, as reads did before Cancel existed.
+type Cancel = Option<Arc<AtomicBool>>;
+
+fn stop(cancel: &Cancel) -> driver::data::Stop<'_> {
+    match cancel {
+        Some(flag) => driver::data::Stop::Cancel(flag),
+        None => driver::data::Stop::After(driver::data::UNCANCELLABLE_READ),
+    }
+}
+
+fn cancelled(error: &Error, cancel: &Cancel) -> bool {
+    cancel
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+        && matches!(error.kind, Kind::Limit | Kind::Unavailable)
 }
 
 impl Tab {
@@ -62,7 +94,7 @@ impl Tab {
         query: TableQuery,
         window: driver::data::Window,
         columns: Option<Vec<String>>,
-        cancel: Arc<AtomicBool>,
+        cancel: Cancel,
     ) -> Result<driver::data::Page> {
         self.activity
             .begin(Action::TableBrowse)
@@ -71,7 +103,9 @@ impl Tab {
         let client = self.client.clone();
         let signal = cancel.clone();
         let read = tokio::task::spawn_blocking(move || {
-            client.run(|data| data.read_page(&query, &window, columns.as_deref(), &signal))
+            client.run(|data| {
+                data.read_page_until(&query, &window, columns.as_deref(), stop(&signal))
+            })
         })
         .await
         .map_err(|_| worker())
@@ -86,7 +120,7 @@ impl Tab {
     }
 
     /// Reads the estimate, and counts exactly when the table is small.
-    async fn measure(&mut self, cancel: Arc<AtomicBool>) -> Result<()> {
+    async fn measure(&mut self, cancel: Cancel) -> Result<()> {
         let client = self.client.clone();
         let estimate = tokio::task::spawn_blocking(move || {
             client.run(|data| Ok((data.estimate()?, data.estimate_is_exact())))
@@ -110,7 +144,7 @@ impl Tab {
         Ok(())
     }
 
-    async fn count(&mut self, cancel: Arc<AtomicBool>) -> Result<DuckdbDataPage> {
+    async fn count(&mut self, cancel: Cancel) -> Result<DuckdbDataPage> {
         if self
             .view
             .batch_receipt
@@ -128,7 +162,7 @@ impl Tab {
         let columns = self.column_selection.clone();
         let signal = cancel.clone();
         let count = tokio::task::spawn_blocking(move || {
-            client.run(|data| data.count(&query, columns.as_deref(), &signal))
+            client.run(|data| data.count_until(&query, columns.as_deref(), stop(&signal)))
         })
         .await
         .map_err(|_| worker())
@@ -145,10 +179,14 @@ impl Tab {
             .finish(terminal)
             .await
             .map_err(|_| journal_error())?;
-        if !stopped {
-            self.view.row_count = Some(count?.to_string());
-            self.place();
+        if stopped {
+            return Ok(DuckdbDataPage {
+                stopped: true,
+                ..self.view.clone()
+            });
         }
+        self.view.row_count = Some(count?.to_string());
+        self.place();
         Ok(self.view.clone())
     }
 
@@ -176,12 +214,25 @@ impl Tab {
         self.view.page = u32::try_from(start / limit + 1).unwrap_or(u32::MAX);
     }
 
+    /// After a save or discard that took effect: the refresh is a read nobody can cancel,
+    /// so it stops after 5 s. If it fails, the page shows no rows and says why.
+    async fn refresh_after_change(&mut self) {
+        if self.page(Direction::Refresh, None).await.is_err() {
+            self.view.rows.clear();
+            self.view.row_ids.clear();
+            self.view.has_next = false;
+            self.view.has_previous = false;
+            self.view.rows_unread = true;
+        }
+    }
+
+    /// A read nobody can cancel, such as the refresh after a save: it stops after 5 s.
     async fn page(
         &mut self,
         direction: Direction,
         replacement: Option<TableQuery>,
     ) -> Result<DuckdbDataPage> {
-        self.page_projected(direction, replacement, None, Default::default())
+        self.page_projected(direction, replacement, None, None)
             .await
     }
 
@@ -190,7 +241,7 @@ impl Tab {
         direction: Direction,
         replacement: Option<TableQuery>,
         columns: Option<Vec<String>>,
-        cancel: Arc<AtomicBool>,
+        cancel: Cancel,
     ) -> Result<DuckdbDataPage> {
         use driver::data::Window;
         let query = replacement.as_ref().unwrap_or(&self.view.query).clone();
@@ -274,9 +325,17 @@ impl Tab {
             )
             .await
         {
-            Ok(page) => page,
+            Ok(page) => {
+                self.view.rows_unread = false;
+                page
+            }
             // A cancelled read leaves the current page as it was.
-            Err(e) if cancelled(&e, &cancel) => return Ok(self.view.clone()),
+            Err(e) if cancelled(&e, &cancel) => {
+                return Ok(DuckdbDataPage {
+                    stopped: true,
+                    ..self.view.clone()
+                });
+            }
             Err(e) if e.native_type.as_deref() == Some(driver::data::KEY_NOT_FOUND) => {
                 return Err(error(
                     Kind::Invalid,
@@ -383,16 +442,24 @@ impl LocalSource {
         profiles: &Profiles,
         id: Uuid,
         command: DuckdbDataCommand,
-        cancel: Arc<AtomicBool>,
+        cancel: Cancel,
+        page: u64,
     ) -> Result<Option<DuckdbDataPage>> {
         match command {
-            DuckdbDataCommand::Open { table_id } => {
+            DuckdbDataCommand::Open { table_id, .. } => {
                 if let Some(tab) = self.data.get(&id) {
                     return if tab.view.table_id == table_id {
                         Ok(Some(tab.view.clone()))
                     } else {
                         Err(stale())
                     };
+                }
+                // A reload's release can reach the source after the new page's first
+                // open, so an open retires the earlier pages' tabs itself, as the release
+                // would; they no longer count, and no ninth tab is ever open. A close
+                // error is dropped here as the release drops it; the tab is gone either way.
+                if self.data.values().any(|tab| tab.page < page) {
+                    let _ = self.release_tabs(page).await;
                 }
                 if self.data.len() >= 8 {
                     return Err(error(
@@ -426,6 +493,7 @@ impl LocalSource {
                     .map_err(|_| journal_error())?;
                 let mut tab = Tab {
                     client,
+                    page,
                     activity,
                     connection,
                     start: Some(0),
@@ -444,6 +512,8 @@ impl LocalSource {
                         row_count: None,
                         estimate: None,
                         from_end: false,
+                        stopped: false,
+                        rows_unread: false,
                         keyed_paging: false,
                         query: TableQuery::default(),
                         columns: vec![],
@@ -465,7 +535,18 @@ impl LocalSource {
                         batch_verification: None,
                     },
                 };
-                match tab.page(Direction::Refresh, None).await {
+                // A cancelled first read opens no tab: the person can open it again.
+                let opened = match tab
+                    .page_projected(Direction::Refresh, None, None, cancel)
+                    .await
+                {
+                    Ok(page) if page.stopped => Err(error(
+                        Kind::Unavailable,
+                        "Opening Table Data was cancelled. Open the table again to retry.",
+                    )),
+                    opened => opened,
+                };
+                match opened {
                     Ok(page) => {
                         self.data.insert(id, tab);
                         Ok(Some(page))
@@ -512,6 +593,7 @@ impl LocalSource {
                 version,
                 columns,
                 query,
+                ..
             } => {
                 let tab = self
                     .data
@@ -535,6 +617,32 @@ impl LocalSource {
             }
         }
     }
+
+    /// Close every Table Data tab opened by a page before `page`, as Close would.
+    pub(in crate::workbench) async fn release_tabs(
+        &mut self,
+        page: u64,
+    ) -> std::result::Result<(), String> {
+        let replaced: Vec<Uuid> = self
+            .data
+            .iter()
+            .filter(|(_, tab)| tab.page < page)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut errors = vec![];
+        for id in replaced {
+            if let Some(tab) = self.data.remove(&id)
+                && let Err(e) = tab.close().await
+            {
+                errors.push(e.message);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join(" "))
+        }
+    }
 }
 
 #[tauri::command]
@@ -546,29 +654,92 @@ pub(crate) async fn duckdb_source_data(
     command: DuckdbDataCommand,
 ) -> Result<Option<DuckdbDataPage>> {
     let id = Uuid::parse_str(&data_id).map_err(|_| stale())?;
+    // The window page this command belongs to, read before anything can wait.
+    let page = workbench.duckdb_page.load(Ordering::SeqCst);
     let reads = workbench.duckdb_count.clone();
     if let DuckdbDataCommand::Cancel { token } = &command {
-        // Cancel reaches the running native read without waiting for the source lock.
+        // Cancel reaches the read without waiting for the source lock, whether the read
+        // is running or still waiting for the lock. A cancel that arrives first is kept.
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
-        let running = reads.lock().map_err(|_| worker())?;
-        if let Some(read) = running
-            .as_ref()
-            .filter(|r| r.session == session_id && r.tab == id && r.token == token)
+        let mut reads = reads.lock().map_err(|_| worker())?;
+        match reads
+            .iter()
+            .find(|r| r.session == session_id && r.tab == id && r.token == token)
         {
-            read.cancel.store(true, Ordering::Release);
+            Some(read) => read.cancel.store(true, Ordering::Release),
+            None => {
+                // Keep only the latest few early cancels; a finished read never claims one.
+                let early = reads.iter().filter(|r| !r.waiting).count();
+                if early >= EARLY_CANCELS
+                    && let Some(oldest) = reads.iter().position(|r| !r.waiting)
+                {
+                    reads.remove(oldest);
+                }
+                reads.push(DuckdbCount {
+                    session: session_id,
+                    tab: id,
+                    token,
+                    cancel: Arc::new(AtomicBool::new(true)),
+                    waiting: false,
+                });
+            }
         }
         return Ok(None);
     }
     let token = match &command {
-        DuckdbDataCommand::Page { token, .. } | DuckdbDataCommand::Query { token, .. } => token
+        DuckdbDataCommand::Page { token, .. }
+        | DuckdbDataCommand::Query { token, .. }
+        | DuckdbDataCommand::Open { token, .. }
+        | DuckdbDataCommand::Columns { token, .. } => token
             .as_deref()
             .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
             .transpose()?,
         _ => None,
     };
+    // Registered before the source lock, so a Cancel while this read waits is not lost.
+    let cancel = match token {
+        Some(token) => Some({
+            let mut reads = reads.lock().map_err(|_| worker())?;
+            let early = reads.iter().position(|r| {
+                !r.waiting && r.session == session_id && r.tab == id && r.token == token
+            });
+            let cancel = match early {
+                Some(index) => {
+                    reads[index].waiting = true;
+                    reads[index].cancel.clone()
+                }
+                None => {
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    reads.push(DuckdbCount {
+                        session: session_id.clone(),
+                        tab: id,
+                        token,
+                        cancel: cancel.clone(),
+                        waiting: true,
+                    });
+                    cancel
+                }
+            };
+            // The window's page was replaced after this command was sent.
+            if workbench.duckdb_page.load(Ordering::SeqCst) != page {
+                cancel.store(true, Ordering::Release);
+            }
+            cancel
+        }),
+        None => None,
+    };
+    // Close does not wait behind a read of this tab: it cancels the reads first.
+    if matches!(command, DuckdbDataCommand::Close) {
+        cancel_reads(&reads, |read| read.session == session_id && read.tab == id)?;
+    }
     let state = workbench.state.clone();
     let profiles = profiles.inner().clone();
+    let registered = Registered {
+        reads: reads.clone(),
+        read: token.map(|token| (id, token)),
+    };
     tokio::spawn(async move {
+        let _registered = registered;
         let mut state = state.lock().await;
         let State::Duckdb(source) = &mut *state else {
             return Err(stale());
@@ -576,19 +747,9 @@ pub(crate) async fn duckdb_source_data(
         if source.receipt.session_id != session_id || source.revoked.load(Ordering::Acquire) {
             return Err(stale());
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        if let Some(token) = token {
-            *reads.lock().map_err(|_| worker())? = Some(DuckdbCount {
-                session: session_id,
-                tab: id,
-                token,
-                cancel: cancel.clone(),
-            });
-        }
-        let result = source.data_command(&profiles, id, command, cancel).await;
-        if token.is_some() {
-            *reads.lock().map_err(|_| worker())? = None;
-        }
+        let result = source
+            .data_command(&profiles, id, command, cancel, page)
+            .await;
         if let Err(e) = &result
             && matches!(e.kind, Kind::Missing | Kind::Replaced | Kind::Protected)
         {
@@ -598,4 +759,17 @@ pub(crate) async fn duckdb_source_data(
     })
     .await
     .map_err(|_| worker())?
+}
+
+/// Cancels every registered read that `matches`, so Close or disconnect, which take the
+/// source lock, do not wait behind a read until it ends.
+pub(crate) fn cancel_reads(
+    reads: &std::sync::Mutex<Vec<DuckdbCount>>,
+    matches: impl Fn(&DuckdbCount) -> bool,
+) -> Result<()> {
+    let reads = reads.lock().map_err(|_| worker())?;
+    for read in reads.iter().filter(|read| read.waiting && matches(read)) {
+        read.cancel.store(true, Ordering::Release);
+    }
+    Ok(())
 }

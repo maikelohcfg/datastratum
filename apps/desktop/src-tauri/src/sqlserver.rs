@@ -98,6 +98,19 @@ pub(crate) struct SqlServer {
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
     grids: grid::Grids,
 }
+/// Close the SQL Server editors of a replaced page; see
+/// `workbench_windows::page_loaded` and `SqlServer::release_page`.
+pub(crate) fn release_page_editors<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    owner: &str,
+) -> crate::workbench_windows::Release {
+    let exporting = crate::query_export::exporting_editors(app);
+    match app.try_state::<SqlServer>() {
+        Some(server) => crate::workbench_windows::release(server.release_page(owner, &exporting)),
+        None => crate::workbench_windows::release(std::future::ready(())),
+    }
+}
+
 impl SqlServer {
     #[cfg(test)]
     pub(crate) fn new(enabled: bool) -> Self {
@@ -136,6 +149,44 @@ impl SqlServer {
             });
         }
     }
+    /// A window's page was replaced and its editor ids went with it. Close the
+    /// window's editors as their Close does: the running statement is cancelled now
+    /// and the session ends, which rolls back an open transaction. An editor running
+    /// a query export stays until that export ends, since the export list can still
+    /// cancel it. Grid tabs are not touched here.
+    pub(crate) fn release_page(
+        &self,
+        owner: &str,
+        exporting: &crate::query_export::ExportingEditors,
+    ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let mut kept = Vec::new();
+        if let Ok(mut editors) = self.editors() {
+            editors.retain(|id, tab| {
+                if tab.owner != owner {
+                    return true;
+                }
+                if exporting.contains(*id) {
+                    kept.push(*id);
+                    return true;
+                }
+                if let Some((_, cancel)) = &tab.executing {
+                    cancel.send_replace(true);
+                }
+                false
+            });
+        }
+        let editors = self.editors.clone();
+        let exporting = exporting.clone();
+        async move {
+            for id in kept {
+                exporting.ended(id).await;
+                if let Ok(mut editors) = editors.lock() {
+                    editors.remove(&id);
+                }
+            }
+        }
+    }
+
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {
         self.editors.lock().map_err(|_| Failure::Local(GONE))
     }
@@ -252,10 +303,12 @@ impl SqlServer {
         request_id: Uuid,
         sequence: u32,
         sql: &str,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<Execution> {
         let (cancel, token) = watch::channel(false);
         let mut session = self.claim(id, owner, request_id, sequence, None, cancel)?;
         let run = Uuid::new_v4();
+        session.set_time_limit(time_limit);
         let result = session
             .execute_retained_in(sql, token, &self.directory)
             .await;
@@ -920,10 +973,30 @@ pub(crate) async fn sqlserver_execute<R: tauri::Runtime>(
     scope: String,
     start: u32,
     end: u32,
+    time_limit_seconds: Option<u32>,
 ) -> Result<Execution> {
     let selected = datastratum_sqlserver::scoped_sql(&sql, &scope, start, end)?;
+    // The editor screen sends the operator's choice for this saved connection,
+    // if any. Without one, a saved Production connection gets the Production
+    // default and any other session runs until it ends or is cancelled.
+    let production = state
+        .saved_source(session_id, window.label())?
+        .is_some_and(|saved| saved.production);
+    let time_limit =
+        datastratum_core::editor_time_limit(time_limit_seconds, production).map_err(|_| {
+            Failure::Local(
+                "The statement time limit must be between 1 second and 7 days, or no limit.",
+            )
+        })?;
     state
-        .execute_editor(session_id, window.label(), request_id, sequence, selected)
+        .execute_editor(
+            session_id,
+            window.label(),
+            request_id,
+            sequence,
+            selected,
+            time_limit,
+        )
         .await
 }
 

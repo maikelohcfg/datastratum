@@ -9,6 +9,10 @@ publish.workspace = true
 rust-version.workspace = true
 description = "File-scoped DuckDB previews and read-only analytical SQL"
 
+[features]
+# Test builds only: lets tests hold a Table Data read past its time bound.
+test-hooks = []
+
 [dependencies]
 datastratum-core.workspace = true
 datastratum-duckdb-native-sys = { path = "../duckdb-native-sys" }

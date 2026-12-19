@@ -121,6 +121,12 @@ function installBridge() {
           state.mode = "";
           return null;
         }
+        if (state.mode === "stuck-pick") {
+          state.mode = "";
+          state.stopping = "file";
+          await new Promise((stop) => (state.stop = stop));
+          throw problem("Reading the file was stopped.");
+        }
         const token = crypto.randomUUID(),
           format = args.format;
         const file = {
@@ -230,8 +236,23 @@ function installBridge() {
         save();
         return structuredClone(j);
       }
+      if (command === "import_stop") {
+        if (args.kind !== state.stopping) throw Error("Wrong stop kind " + args.kind);
+        state.stop?.();
+        state.stop = null;
+        return;
+      }
       if (command === "import_verify") {
         const j = job(args.jobId);
+        if (state.mode === "stuck-verify") {
+          state.mode = "";
+          state.stopping = "verification";
+          await new Promise((stop) => (state.stop = stop));
+          j.phase = "verification_pending";
+          j.problem = problem("The verification was stopped. Verify again to finish it.");
+          save();
+          return structuredClone(j);
+        }
         if (j.requiresSource && !state.grants.has(args.token)) throw problem("Select the original file.");
         if (state.mode === "wrong-file") {
           state.mode = "";
@@ -302,6 +323,12 @@ export async function verifyPostgresImport(browser, origin, watch) {
     await setMode("cancel-pick");
     await button("Choose file…").click();
     await receipt("File selection cancelled.");
+    // A file read has no size or time limit; the person can stop it.
+    await setMode("stuck-pick");
+    await button("Choose file…").click();
+    await button("Stop reading file").click();
+    await receipt("Reading the file was stopped.");
+    assert.equal(await button("Stop reading file").count(), 0);
     assert.ok(await button("Map columns").isDisabled());
     await setMode("slow-pick");
     await button("Choose file…").click();
@@ -446,6 +473,17 @@ export async function verifyPostgresImport(browser, origin, watch) {
     await page.evaluate(() => (window.importFixture.verify = "verification_pending"));
     await button("Verify in fresh session").click();
     await receipt("Verification incomplete");
+    // A verification compares every reviewed row with no time limit; it can be stopped.
+    await setMode("stuck-verify");
+    await button("Verify in fresh session").click();
+    await button("Stop verification").click();
+    await receipt("Verification incomplete");
+    await button("Stop verification").waitFor({ state: "detached" });
+    assert.equal(
+      // The page reloaded since the stopped file read, which clears the calls.
+      await page.evaluate(() => window.importFixture.calls.filter((c) => c.command === "import_stop").length),
+      1,
+    );
     await page.evaluate(() => (window.importFixture.verify = "verified_absent"));
     await button("Verify in fresh session").click();
     await receipt("All keys are absent");

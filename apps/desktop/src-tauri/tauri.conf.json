@@ -273,7 +273,7 @@
             "allow-mongo-aggregate-preview", "allow-mongo-aggregate-run", "allow-mongo-aggregate-cancel",
             "allow-mongo-edit-field", "allow-mongo-edit-stage", "allow-mongo-edit-discard", "allow-mongo-edit-apply",
             "allow-mongo-edit-receipt", "allow-mongo-edit-rebase", "allow-mongo-edit-verify",
-            "allow-import-pick", "allow-import-release", "allow-import-review", "allow-import-start", "allow-import-list", "allow-import-status", "allow-import-cancel", "allow-import-verify",
+            "allow-import-pick", "allow-import-release", "allow-import-review", "allow-import-start", "allow-import-list", "allow-import-status", "allow-import-cancel", "allow-import-verify", "allow-import-stop",
             "allow-export-formats", "allow-export-pick-destination", "allow-export-release-destination",
             "allow-export-start", "allow-export-list", "allow-export-job", "allow-export-cancel", "allow-export-check", "allow-export-cleanup",
             "allow-query-export-options", "allow-query-export-pick-destination", "allow-query-export-release-destination", "allow-query-export-start",

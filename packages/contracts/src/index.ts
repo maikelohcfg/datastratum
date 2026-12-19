@@ -1136,9 +1136,25 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
+rowStart?: number,
+/**
+ * The page was read from the end and is the final page; its distance
+ * from the start is unknown until a count.
+ */
+fromEnd: boolean,
+/**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
+/**
+ * Approximate total from the database's statistics. Shown as "about",
+ * never used for page arithmetic.
+ */
+estimate?: string, sessionId: string, requestId: string, dataId: string, objectName: string, objectKind: SqliteObjectKind, schemaVersion: number, access: SqliteFileAccess, version: number, columns: Array<SqliteTableField>, columnOptions: Array<string>, columnLimit: number, keyColumns: Array<number>, rows: Array<SqliteTableRow>, page: number, hasNext: boolean, hasPrevious: boolean, limited: boolean, readOnlyReason: string | null, draft: SqliteTableDraft | null, receipt: SqliteTableReceipt | null, readError: SqliteCatalogError | null, query: TableQuery, canDelete: boolean, batch: TableDraft, batchReview: TableChangeReview | null, batchReceipt: TableApplyReceipt | null, batchVerification: TableVerification | null, };
 
-export type SqliteTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
+export type SqliteTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous" | "last" | { "go_to_key": Array<Value> };
 
 export type SqliteTableResolution = "discard" | "rebase";
 
@@ -1148,25 +1164,73 @@ export type DuckdbSourceKind = "database" | "parquet";
 
 export type AnalyticsInput = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, };
 
-export type AnalyticsDataset = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>, rows: number, encodedBytes: number, name: string, path: string, table: string | null, };
+export type AnalyticsDataset = { kind: DuckdbSourceKind, alias: string, columns: Array<Column>,
+/**
+ * Rows copied, as a decimal string.
+ */
+rows: string,
+/**
+ * Disk the copy takes in the workspace file, when the workspace is on disk.
+ */
+storedBytes?: string, name: string, path: string, table: string | null, };
 
 export type AnalyticsSelection = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, tables: Array<DuckdbSourceTable>, tablesLimited: boolean, };
 
-export type AnalyticsReview = { reviewId: string, selectionId: string, kind: DuckdbSourceKind, name: string, path: string, table: string | null, columns: Array<Column>, schemaMatches: boolean, };
+export type AnalyticsReview = { reviewId: string, selectionId: string, kind: DuckdbSourceKind, name: string, path: string, table: string | null, columns: Array<Column>, schemaMatches: boolean,
+/**
+ * Rows the source holds according to its metadata.
+ */
+estimatedRows?: string,
+/**
+ * Disk the copy is expected to take, estimated from the source's metadata.
+ */
+neededBytes?: string,
+/**
+ * Disk left for copies: the workspace budget less what it uses, and no more than
+ * the free disk space less a reserve.
+ */
+availableBytes?: string,
+/**
+ * False when the estimate is larger than the space left. This only warns: the
+ * estimate can be several times the stored size, and the copy stops at the budget.
+ */
+fits: boolean, };
 
 export type AnalyticsConfig = { leftKey: string, rightKey: string, group: string, measure: string, };
 
-export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Column>, joinedRows: Array<Array<Value>>, chartColumns: Array<Column>, chartRows: Array<Array<Value>>, joinedSql: string, chartSql: string, };
+export type AnalyticsOutput = { config: AnalyticsConfig, joinedColumns: Array<Column>, joinedRows: Array<Array<Value>>, chartColumns: Array<Column>, chartRows: Array<Array<Value>>,
+/**
+ * All rows the join matched. `joined_rows` holds at most the first 1,000.
+ */
+matchedRows: string,
+/**
+ * `joined_rows` stops before a row that holds a value too large to show.
+ */
+joinedValueTooLarge: boolean, joinedSql: string, chartSql: string, };
+
+export type AnalyticsStorage = { usedBytes: string, budgetBytes: string, };
 
 export type AnalyticsOperation = "copy" | "join";
 
 export type AnalyticsJobState = "running" | "cancelling" | "completed" | "cancelled" | "failed";
 
-export type AnalyticsJob = { id: string, operation: AnalyticsOperation, state: AnalyticsJobState, kind: DuckdbSourceKind | null, message: string | null, };
+export type AnalyticsJob = { id: string, operation: AnalyticsOperation, state: AnalyticsJobState, kind: DuckdbSourceKind | null, message: string | null,
+/**
+ * Rows copied so far by a running copy, as a decimal string.
+ */
+copiedRows?: string,
+/**
+ * The rows the source was expected to hold when the copy started.
+ */
+expectedRows?: string, };
 
 export type AnalyticsDefinition = { id: string, name: string, inputs: Array<AnalyticsInput>, config: AnalyticsConfig, };
 
-export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null, };
+export type AnalyticsSnapshot = { duckdbVersion: string, workspaceId: string, revision: number, datasets: Array<AnalyticsDataset>, definition: AnalyticsDefinition | null, job: AnalyticsJob | null, output: AnalyticsOutput | null,
+/**
+ * Absent when the workspace is held in memory.
+ */
+storage?: AnalyticsStorage, };
 
 export type DuckdbSourceChoice = { selectionId: string, kind: DuckdbSourceKind, name: string, path: string, canWrite: boolean, };
 
@@ -1197,6 +1261,15 @@ estimate?: string,
  */
 fromEnd: boolean,
 /**
+ * A cancel stopped the read or count, and this is the page that was already shown.
+ */
+stopped: boolean,
+/**
+ * A save or discard took effect, and the rows could not be read again within the
+ * 5-second bound of that refresh: the page is empty until the rows are read again.
+ */
+rowsUnread: boolean,
+/**
  * The order ends in a primary key or DuckDB row identifier: Last, Previous and
  * going to a key read by key at any depth, without a count.
  */
@@ -1204,11 +1277,11 @@ keyedPaging: boolean, sessionId: string, tableId: string | null, dataId: string,
 
 export type DuckdbDataDirection = "first" | "last" | "next" | "previous" | "refresh" | { "seek": number } | { "key": Array<Value> } | "count";
 
-export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, token?: string, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
 /**
- * Identifies this read for `Cancel`.
+ * Identifies this read for `Cancel`. Without a token the read stops after 5 s.
  */
-token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
+token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, token?: string, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 
@@ -1379,7 +1452,11 @@ rowCount?: string,
  * The collection's document count from its metadata, shown as "about".
  * Absent while a filter applies.
  */
-estimate?: string, };
+estimate?: string,
+/**
+ * Why the automatic count of a small collection failed.
+ */
+countProblem?: string, };
 
 export type MongoDesktopPage = { sessionId: string, generation: number, pageId: string, data: MongoDesktopData, };
 
@@ -1487,13 +1564,29 @@ rowCount?: string,
 /**
  * Zero-based position of the first row in the filtered order, when known.
  */
-rowStart?: number, source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
+rowStart?: number,
+/**
+ * The page was read from the end and is the final page; its distance
+ * from the start is unknown until a count.
+ */
+fromEnd: boolean,
+/**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
+/**
+ * Approximate total from the database's statistics. Shown as "about",
+ * never used for page arithmetic.
+ */
+estimate?: string, source: MysqlCatalogSource, dataId: string, objectName: string, version: number, columns: Array<MysqlTableField>, columnOptions: Array<string>, columnLimit: number,
 /**
  * None represents an unavailable cell. SQL NULL is encoded as Value::Null.
  */
 rows: Array<Array<Value | null>>, page: number, hasNext: boolean, hasPrevious: boolean, keyColumn: number | null, keyColumns: Array<number>, canInsert: boolean, canDelete: boolean, query: TableQuery, batch: MysqlGridBatch | null, readOnlyReason: string | null, draft: MysqlTableDraft | null, receipt: MysqlTableReceipt | null, readError: MysqlCatalogError | null, };
 
-export type MysqlTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous";
+export type MysqlTableDirection = "first" | { "count": string } | { "cancel_count": string } | { "seek": number } | "refresh" | "next" | "previous" | "last" | { "go_to_key": Array<Value> };
 
 export type MysqlTableResolution = "discard" | "discard_conflict" | "rebase" | "archive" | "resume";
 
@@ -1725,7 +1818,22 @@ export type TableDataPage = {
 /**
  * Exact filtered count, returned only for an explicit count request.
  */
-rowCount?: string, rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null, };
+rowCount?: string, rows: Array<TableDataRow>, hasMore: boolean, nextCursor: string | null,
+/**
+ * Reads the rows before this page, backwards. Absent when the page starts at the first row.
+ */
+previousCursor?: string,
+/**
+ * The page starts at the first row of the query.
+ */
+atStart: boolean, paging?: TablePaging,
+/**
+ * About how many rows the query returns, from the database's statistics. Shown only,
+ * never used to number pages. First pages only, where statistics exist.
+ */
+estimate?: string, };
+
+export type TablePaging = "key" | "row_id" | "offset";
 
 export type TableReadError = { "kind": "session_closed", message: string, } | { "kind": "read_failed", message: string, };
 

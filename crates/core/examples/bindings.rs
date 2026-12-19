@@ -15,7 +15,7 @@ use datastratum_core::{
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDataset, AnalyticsDefinition, AnalyticsInput, AnalyticsJob,
     AnalyticsJobState, AnalyticsOperation, AnalyticsOutput, AnalyticsReview, AnalyticsSelection,
-    AnalyticsSnapshot,
+    AnalyticsSnapshot, AnalyticsStorage,
 };
 use datastratum_core::{
     BackupCheck, BackupDifference, BackupEndpoint, BackupEntry, BackupOperation, BackupPhase,
@@ -529,6 +529,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         AnalyticsReview::decl(&config),
         AnalyticsConfig::decl(&config),
         AnalyticsOutput::decl(&config),
+        AnalyticsStorage::decl(&config),
         AnalyticsOperation::decl(&config),
         AnalyticsJobState::decl(&config),
         AnalyticsJob::decl(&config),
@@ -740,6 +741,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         TableDataInfo::decl(&config),
         TableDataRow::decl(&config),
         TableDataPage::decl(&config),
+        datastratum_core::TablePaging::decl(&config),
         datastratum_core::TableReadError::decl(&config),
         TableFieldEdit::decl(&config),
         TableEditRequest::decl(&config),

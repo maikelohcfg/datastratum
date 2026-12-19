@@ -22,8 +22,9 @@ export const mysqlEditor = {
   outline: (owner:MysqlEditorOwner,sql:string) => invoke<MysqlEditorOutline>("mysql_editor_outline",{...owner,sql}),
   validateFormat: (owner:MysqlEditorOwner,sql:string,start:number,end:number,formatted:string) =>
     invoke<void>("mysql_editor_validate_format",{...owner,sql,start,end,formatted}),
-  run: (owner:MysqlEditorOwner,input:MysqlSqlInput,previousRunId:string | null) =>
-    invoke<MysqlEditorSnapshot>("mysql_editor_run",{...owner,...input,previousRunId}),
+  run: (owner:MysqlEditorOwner,input:MysqlSqlInput,previousRunId:string | null,timeLimitSeconds?:number) =>
+    invoke<MysqlEditorSnapshot>("mysql_editor_run",{...owner,...input,previousRunId,
+      ...(timeLimitSeconds!==undefined ? {timeLimitSeconds} : {})}),
   cancel: (owner:MysqlEditorOwner,runId:string) => invoke<MysqlEditorSnapshot>("mysql_editor_cancel",{...owner,runId}),
   page: (owner:MysqlEditorOwner,runId:string,statement:number,result:number,page:number,pageSize?:number) =>
     invoke<MysqlEditorPage>("mysql_editor_page",{...owner,runId,statement,result,page,pageSize}),

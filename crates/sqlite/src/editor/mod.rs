@@ -106,6 +106,7 @@ type Stream<'a> = dyn FnMut(StreamEvent<'_>) -> Result<(), String> + 'a;
 pub struct Editor {
     file: Session,
     denied: Arc<AtomicBool>,
+    time_limit: Option<std::time::Duration>,
 }
 impl Session {
     pub fn open_editor(&self) -> Result<Editor, crate::Error> {
@@ -114,7 +115,11 @@ impl Session {
         let denied = policy::install(&mut file.db, self.access == Access::ReadOnly)?;
         file.status()?;
         self.status()?;
-        Ok(Editor { file, denied })
+        Ok(Editor {
+            file,
+            denied,
+            time_limit: None,
+        })
     }
 }
 impl Editor {
@@ -130,8 +135,13 @@ impl Editor {
     pub fn close(self) -> Result<(), crate::Error> {
         self.file.close()
     }
+    /// Set the statement time limit for later runs. `None` lets a statement run
+    /// until it ends or is cancelled. An export has no time limit.
+    pub fn set_time_limit(&mut self, limit: Option<std::time::Duration>) {
+        self.time_limit = limit;
+    }
     pub fn execute(&mut self, unit: &Unit, cancelled: Arc<AtomicBool>) -> Outcome {
-        self.execute_with(unit, cancelled, None, false)
+        self.execute_with(unit, cancelled, None, false, self.time_limit)
     }
     pub fn execute_streaming(
         &mut self,
@@ -139,7 +149,7 @@ impl Editor {
         cancelled: Arc<AtomicBool>,
         mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
     ) -> Outcome {
-        self.execute_with(unit, cancelled, Some((&mut stream, true)), false)
+        self.execute_with(unit, cancelled, Some((&mut stream, true)), false, None)
     }
     /// Capture the original execution without collecting an in-memory preview.
     pub fn execute_captured(
@@ -149,7 +159,8 @@ impl Editor {
         exporting: bool,
         mut stream: impl FnMut(StreamEvent<'_>) -> Result<(), String>,
     ) -> Outcome {
-        self.execute_with(unit, cancelled, Some((&mut stream, exporting)), true)
+        let limit = if exporting { None } else { self.time_limit };
+        self.execute_with(unit, cancelled, Some((&mut stream, exporting)), true, limit)
     }
     fn execute_with(
         &mut self,
@@ -157,9 +168,13 @@ impl Editor {
         cancelled: Arc<AtomicBool>,
         stream: Option<(&mut Stream<'_>, bool)>,
         capture_only: bool,
+        limit: Option<std::time::Duration>,
     ) -> Outcome {
         let mut output = Outcome::default();
-        let start = Instant::now();
+        let start = native::Clock {
+            start: Instant::now(),
+            limit,
+        };
         let result = (|| {
             self.status()
                 .map_err(|e| Error::new(Failure::File, e.code))?;
@@ -171,9 +186,7 @@ impl Editor {
                 .db
                 .progress_handler(
                     256,
-                    Some(move || {
-                        probe.load(Ordering::Acquire) || start.elapsed() >= native::RUN_TIME
-                    }),
+                    Some(move || probe.load(Ordering::Acquire) || start.expired()),
                 )
                 .map_err(|e| {
                     Error::new(Failure::Rejected, e.sqlite_error().map(|e| e.extended_code))
@@ -208,7 +221,7 @@ impl Editor {
                 if e.kind == Failure::Interrupted
                     && e.code.is_some()
                     && !cancelled.load(Ordering::Acquire)
-                    && start.elapsed() >= native::RUN_TIME
+                    && start.expired()
                 {
                     e.kind = Failure::Limit;
                 }

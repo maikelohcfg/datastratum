@@ -120,6 +120,7 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
     if !workspaces.is_window(caller.label()) {
         return Err(REFUSED.into());
     }
+    // The label counts as a window for the close question only once its window exists.
     let workspace = workspaces.register_window(&label)?;
     let windows = app.state::<WorkbenchWindows>();
 
@@ -174,6 +175,8 @@ pub(crate) async fn workbench_window_open<R: Runtime>(
             #[cfg(target_os = "macos")]
             let _ = _window
                 .with_webview(|view| unsafe { crate::ds_install_editor_history(view.inner()) });
+            // Another workbench window now exists: an open last-window question says so.
+            changes::refresh_open(&app);
             Ok(())
         }
         Err(_) => {
@@ -282,6 +285,103 @@ pub(crate) async fn workbench_window_close<R: Runtime>(
         .map_err(|_| "The workbench window could not be closed.".into())
 }
 
+/// Work that a replaced page started and can no longer reach, ending in the background.
+pub(crate) type Release = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+/// Wrap one engine's release; its result is not needed.
+pub(crate) fn release<T>(work: impl std::future::Future<Output = T> + Send + 'static) -> Release {
+    Box::pin(async move {
+        let _ = work.await;
+    })
+}
+
+/// A window's page was replaced: reloaded, or reloaded after its web content process
+/// ended. The old page's cleanup never ran and the new page cannot name what it opened,
+/// so each engine releases that work here, as closing it would. A first load has nothing
+/// to release.
+///
+/// Each engine adds one line below. A release must:
+/// - signal the stop at call time, through a flag or channel the running read observes;
+///   this is the main thread, so any network cancel runs in the returned future or in
+///   the read's own task;
+/// - touch only the workspaces (or the work) of `label`, the window that loaded;
+/// - take no workspace state lock and wait for no I/O before it returns;
+/// - take the set it releases at call time, so a tab or editor the new page opens
+///   afterwards is untouched.
+///
+/// An engine whose tabs and cancels live inside the workbench state lock (MySQL,
+/// MariaDB and SQLite today) first needs a registry of its running reads outside that
+/// lock, so that no release takes the state lock.
+pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    let Some(workspaces) = app.try_state::<Workspaces>() else {
+        return;
+    };
+    let mut releases: Vec<Release> = Vec::new();
+    for workspace in workspaces.owned_by(label) {
+        // PostgreSQL Data tabs.
+        releases.push(release(workspace.workbench.release_tables()));
+        // MySQL, MariaDB and SQLite Data tabs.
+        releases.push(release(workspace.workbench.release_engine_tables()));
+        // DuckDB Table Data tabs and MongoDB collection reads.
+        releases.push(release(workspace.workbench.release_duckdb_tables()));
+        releases.push(release(workspace.mongo.release_reads()));
+        // SQL editors on every engine but SQL Server; one running a query export is
+        // closed when the export ends.
+        releases.push(crate::query_export::release_page_editors(app, &workspace));
+        // PostgreSQL import file reads and verifications; an import's append keeps going.
+        releases.push(crate::import_commands::release_page(app, &workspace));
+        // Add each engine's release for one of the window's workspaces here.
+    }
+    // SQL Server editors, kept per window outside the workspaces.
+    releases.push(crate::sqlserver::release_page_editors(app, label));
+    // Add the release of work kept per window outside the workspaces here.
+    tauri::async_runtime::spawn(async move {
+        let mut running = tokio::task::JoinSet::new();
+        for release in releases {
+            running.spawn(release);
+        }
+        while running.join_next().await.is_some() {}
+    });
+}
+
+/// The app is exiting: stop what is running, then close every workspace. Data tab stops
+/// (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB and MongoDB reads) and backup and restore
+/// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
+/// MariaDB and SQLite Data tabs are then closed by a task on the runtime. The closes, the
+/// utilities' ends, the running table exports' cancels through their journal and the
+/// MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`.
+pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
+    let workspaces = app.state::<Workspaces>();
+    workspaces.stop_table_reads();
+    let reads = workspaces.release_reads();
+    let utilities = app
+        .try_state::<crate::backup_commands::Backups>()
+        .map(|backups| backups.stop_for_exit());
+    let exports = app
+        .try_state::<crate::export_commands::Exports>()
+        .map(|exports| exports.stop_for_exit());
+    tauri::async_runtime::block_on(async {
+        let utilities = async {
+            let ended = async {
+                let backups = async {
+                    if let Some(ended) = utilities {
+                        ended.await;
+                    }
+                };
+                let exports = async {
+                    if let Some(ended) = exports {
+                        ended.await;
+                    }
+                };
+                tokio::join!(backups, exports)
+            };
+            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
+        };
+        let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
+        let _ = tokio::join!(workspaces.close_all(), utilities, reads);
+    });
+}
+
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if !app.state::<Workspaces>().revoke_window(label) {
         return;
@@ -297,6 +397,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
         .lock()
         .expect("new workbench setup")
         .remove(label);
+    changes::refresh_open(app);
     if windows.release_exit(label)
         && let Some(host) = hold_scheduled_exit(app)
     {

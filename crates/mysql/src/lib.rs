@@ -18,8 +18,8 @@ pub use editor::{
 pub use table::{
     HIDDEN_TRIGGERS, INSERT_BLOCKER, MovementColumn, MovementDefinition, MovementForeignKey,
     MovementIndex, MovementReadLimit, MovementTable, MovementUpdateReference, MovementWrite,
-    TABLE_GRID_COLUMN_LIMIT, TABLE_GRID_SEEK_LIMIT, TableApply, TableColumn, TableError,
-    TableFailure, TableGridApply, TableGridBatch, TableGridCursor, TableGridEvidence, TablePage,
+    TABLE_GRID_COLUMN_LIMIT, TableApply, TableCancel, TableColumn, TableError, TableFailure,
+    TableGridApply, TableGridBatch, TableGridCursor, TableGridEvidence, TableGridRead, TablePage,
     TableReview,
 };
 

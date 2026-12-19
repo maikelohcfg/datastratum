@@ -80,6 +80,18 @@ pub struct SqliteTableSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub row_start: Option<u32>,
+    /// The page was read from the end and is the final page; its distance
+    /// from the start is unknown until a count.
+    pub from_end: bool,
+    /// The tab holds no rows yet: it was opened, or a save, apply or
+    /// resolution changed the table. The window reads them with a read token,
+    /// so the read can run as long as it needs and be cancelled.
+    pub needs_read: bool,
+    /// Approximate total from the database's statistics. Shown as "about",
+    /// never used for page arithmetic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimate: Option<String>,
     pub session_id: String,
     pub request_id: String,
     pub data_id: String,
@@ -149,6 +161,11 @@ pub enum SqliteTableDirection {
     Refresh,
     Next,
     Previous,
+    /// Read the final page from the end, without a count.
+    Last,
+    /// Start at the row with these key values, in key column order. A table
+    /// without a declared key may accept its row identifier instead.
+    GoToKey(Vec<Value>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]

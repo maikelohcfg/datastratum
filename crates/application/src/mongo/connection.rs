@@ -566,7 +566,20 @@ impl MongoConnection {
         .await
     }
 
-    /// A Table Data reader of one collection by key in both directions.
+    /// Refuses a view or a time series collection, which the grid cannot page by `_id`.
+    /// The check owns its own handle, so the caller need not hold the connection while
+    /// it waits for the server.
+    pub fn refuse_views(
+        &self,
+        collection: &str,
+    ) -> impl Future<Output = Result<(), datastratum_mongodb::Error>> + Send + 'static {
+        let database = self.database.clone();
+        let collection = collection.to_owned();
+        async move { datastratum_mongodb::keyset::refuse_views(&database, &collection).await }
+    }
+
+    /// A Table Data reader of one collection by key in both directions. Check the name
+    /// with [`Self::refuse_views`] first.
     pub async fn grid(
         &self,
         collection: &str,

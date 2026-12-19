@@ -20,3 +20,8 @@
   .st-reason {font-size:10px;padding:3px 8px;}
   .st-workspace .mt-field .st-storage {font-size:10px;}
 }
+
+/* Go to key needs its own pager line on narrow panes; keep the rows visible there instead. */
+@container (max-width: 760px) {
+  .table-data-pager .table-page-key {display:none}
+}

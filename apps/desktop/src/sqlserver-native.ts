@@ -8,8 +8,8 @@ export const server={
   catalogObjects:(workspaceKey:string,sessionId:string,afterId:number,search="",schema:string|null=null,exact=false)=>
     invoke<SqlServerObjects>("sqlserver_objects",{workspaceKey,sessionId,afterId,limit:50,search,schema,exact},{workspace:workspaceKey}),
   columns:(sessionId:string,objectId:number)=>invoke<SqlServerCatalogColumn[]>("sqlserver_columns",{sessionId,objectId}),
-  execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number)=>
-    invoke<SqlServerExecution>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end}),
+  execute:(sessionId:string,requestId:string,sequence:number,sql:string,scope:"batch"|"selection"|"all",start:number,end:number,timeLimitSeconds?:number)=>
+    invoke<SqlServerExecution>("sqlserver_execute",{sessionId,requestId,sequence,sql,scope,start,end,...(timeLimitSeconds!==undefined ? {timeLimitSeconds} : {})}),
   page:(sessionId:string,runId:string,result:number,index:number,size?:number)=>
     invoke<EditorPage>("sqlserver_page",{sessionId,runId,result,index,size}),
   execution:(sessionId:string,sequence:number)=>

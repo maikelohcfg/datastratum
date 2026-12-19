@@ -78,6 +78,10 @@ impl Tab {
 }
 
 impl MysqlEditors {
+    pub(super) fn forget(&mut self, released: &[Uuid]) {
+        self.open.retain(|id, _| !released.contains(id));
+    }
+
     pub(super) async fn close_all(self) -> Result<(), String> {
         let mut closing = tokio::task::JoinSet::new();
         for tab in self.open.into_values() {
@@ -214,6 +218,9 @@ impl Workbench {
         });
         match self.mysql_source(&mut state, &source).await {
             Ok(session) => {
+                let page = Arc::downgrade(&tab);
+                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
+                self.page_editors.register(editor_id, page);
                 session.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }
@@ -332,8 +339,14 @@ pub(crate) async fn mysql_editor_run(
     end: u32,
     scope: EditorScope,
     previous_run_id: Option<String>,
+    time_limit_seconds: Option<u32>,
 ) -> Result<MysqlEditorSnapshot, EditorStartError> {
     let rejected = |message: String| EditorStartError::Rejected { message };
+    let time_limit = datastratum_core::editor_time_limit(
+        time_limit_seconds,
+        workbench.production_target().await,
+    )
+    .map_err(|error| rejected(error.to_string()))?;
     let tab = workbench
         .mysql_tab(&source, &editor_id)
         .await
@@ -343,8 +356,14 @@ pub(crate) async fn mysql_editor_run(
         .await
         .map_err(rejected)?;
     tab.current_revision().await.map_err(rejected)?;
-    tab.start(statements, scope, mode, previous_run_id.as_deref())
-        .map_err(rejected)
+    tab.start(
+        statements,
+        scope,
+        mode,
+        previous_run_id.as_deref(),
+        time_limit,
+    )
+    .map_err(rejected)
 }
 
 #[tauri::command]

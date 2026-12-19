@@ -254,6 +254,9 @@ struct Submission {
     end: u32,
     scope: EditorScope,
     bindings: Bindings,
+    /// The statement time limit for this run. `None` waits as long as the
+    /// statement runs; Cancel always remains available.
+    time_limit: Option<std::time::Duration>,
 }
 
 impl Submission {
@@ -279,6 +282,11 @@ impl Submission {
             EditorScope::All => 2,
         }]);
         text(&mut hash, &self.source);
+        hash.update(
+            self.time_limit
+                .map_or(u64::MAX, |limit| limit.as_secs())
+                .to_be_bytes(),
+        );
         for (key, value) in &self.bindings.0 {
             text(&mut hash, key);
             hash.update([u8::from(value.is_some())]);
@@ -663,6 +671,24 @@ impl Editor {
         scope: EditorScope,
         bindings: Vec<EditorBinding>,
     ) -> Result<EditorSnapshot, EditorError> {
+        self.start_within(previous, id, source, start, end, scope, bindings, None)
+            .await
+    }
+
+    /// As [`Self::start_bound`], with a statement time limit. `None` lets each
+    /// statement run until it ends or the operator cancels it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_within(
+        &self,
+        previous: Option<Uuid>,
+        id: Uuid,
+        source: String,
+        start: u32,
+        end: u32,
+        scope: EditorScope,
+        bindings: Vec<EditorBinding>,
+        time_limit: Option<std::time::Duration>,
+    ) -> Result<EditorSnapshot, EditorError> {
         self.submit(
             Submission {
                 previous,
@@ -672,6 +698,7 @@ impl Editor {
                 end,
                 scope,
                 bindings: Bindings::new(bindings)?,
+                time_limit,
             },
             None,
         )
@@ -703,6 +730,9 @@ impl Editor {
                     EditorScope::Selection
                 },
                 bindings: Bindings::new(input.bindings)?,
+                // An export has no total deadline. The export job checks that
+                // rows keep arriving and offers Cancel.
+                time_limit: None,
             },
             Some(sink),
         )
@@ -845,6 +875,7 @@ impl Editor {
             end,
             scope,
             bindings: Bindings::new(bindings)?,
+            time_limit: None,
         };
         let fingerprint = submission.fingerprint(self.0.shared.replay_salt);
         let (response, ticket) = oneshot::channel();
@@ -1016,6 +1047,13 @@ impl Editor {
             first_row: (range.rows.start + 1).to_string(),
             page_count: Some(range.page_count),
         })
+    }
+
+    /// Send close's stop now, without waiting: the running statement's cancel
+    /// is requested and no further statement is dispatched. [`Self::close`]
+    /// then waits for the worker to end.
+    pub fn begin_close(&self) {
+        self.0.stop();
     }
 
     pub async fn close(&self) -> Result<(), EditorError> {

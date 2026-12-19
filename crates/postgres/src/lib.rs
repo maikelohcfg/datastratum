@@ -448,6 +448,7 @@ impl Session {
             transport: self.transport.clone(),
             state: Arc::new(AtomicU8::new(QUEUED)),
             wakeup: Arc::new(Notify::new()),
+            stop: Arc::default(),
         };
         Ok(Operation {
             session: self,
@@ -756,6 +757,9 @@ pub struct Cancellation {
     transport: Transport,
     state: Arc<AtomicU8>,
     wakeup: Arc<Notify>,
+    /// Set by [`Cancellation::request_stop`]. The server's acknowledgement of
+    /// that interrupt proves it was consumed, so the session stays usable.
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -768,6 +772,31 @@ pub enum CancelDispatch {
 }
 
 impl Cancellation {
+    /// Ask the server to stop a running statement whose remaining rows the
+    /// caller no longer needs, while the caller keeps reading what the server
+    /// already sent. Unlike [`Self::request`], a consumer that is still
+    /// accepting pages is not woken with an unknown outcome: the statement ends
+    /// with the server's own cancellation error, or with its normal completion
+    /// if it finished first. In that second case the session is retired, as
+    /// after any cancel that raced completion: the client cannot know when the
+    /// interrupt reaches the backend (a pooler or proxy may forward it later),
+    /// so it could otherwise reach a later statement.
+    pub async fn request_stop(&self) -> Result<CancelDispatch, Error> {
+        self.stop.store(true, Ordering::Release);
+        match self
+            .state
+            .compare_exchange(RUNNING, REQUESTED, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => {
+                cancel_backend(&self.token, &self.transport).await?;
+                Ok(CancelDispatch::Requested)
+            }
+            Err(REQUESTED) => Ok(CancelDispatch::AlreadyRequested),
+            Err(DELIVERING | DELIVERY_STOPPED) => Ok(CancelDispatch::ServerCompleted),
+            Err(_) => Ok(CancelDispatch::Inactive),
+        }
+    }
+
     pub async fn request(&self) -> Result<CancelDispatch, Error> {
         let result = self
             .state
@@ -921,6 +950,29 @@ impl Operation<'_> {
             .await
     }
 
+    /// Run with an optional time limit. `None` waits for as long as the
+    /// statement runs; the caller's [`Cancellation`] can still stop it.
+    pub async fn run_within<F, Fut>(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+        limits: PageLimits,
+        limit: Option<Duration>,
+        sink: F,
+    ) -> Result<Completion, Error>
+    where
+        F: FnMut(Event) -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+    {
+        match limit {
+            Some(deadline) => {
+                self.run_with_deadline(sql, params, limits, deadline, sink)
+                    .await
+            }
+            None => self.execute(sql, params, limits, sink).await,
+        }
+    }
+
     /// At expiry, request native cancellation and allow a short interval for
     /// a definitive response. A dropped request never implies a rolled-back write.
     pub async fn run_with_deadline<F, Fut>(
@@ -1060,7 +1112,8 @@ impl Operation<'_> {
         let mut acknowledged_cancel = false;
         let result: Result<(Completion, Option<ResultPage>), Error> = async {
             let mut native_error = |error| {
-                acknowledged_cancel = self.reuse_after_confirmed_read_cancel
+                acknowledged_cancel = (self.reuse_after_confirmed_read_cancel
+                    || self.cancel.stop.load(Ordering::Acquire))
                     && acknowledged_user_cancel(&error);
                 self.session.error(error, true)
             };
@@ -1071,12 +1124,32 @@ impl Operation<'_> {
             futures_util::pin_mut!(stream);
             let mut page = page::Builder::new(limits);
             let mut returned_rows = 0;
-            while let Some(row) = stream
-                .as_mut()
-                .try_next()
-                .await
-                .map_err(&mut native_error)?
-            {
+            loop {
+                // A page whose first row has waited is sent on a timer, so rows
+                // that arrive far apart are not held until the next one. The
+                // read of the next row is kept and polled again afterwards,
+                // never dropped.
+                let next = stream.try_next();
+                tokio::pin!(next);
+                let row = loop {
+                    let Some(at) = page.send_at() else {
+                        break next.await;
+                    };
+                    tokio::select! {
+                        biased;
+                        row = &mut next => break row,
+                        () = tokio::time::sleep_until(at.into()) => {
+                            tokio::select! {
+                                biased;
+                                _ = self.cancel.wakeup.notified() => return Err(Error::OutcomeUnknown),
+                                result = sink(Event::Page(page.take())) => result.map_err(|_| Error::ConsumerClosed)?,
+                            }
+                        }
+                    }
+                };
+                let Some(row) = row.map_err(&mut native_error)? else {
+                    break;
+                };
                 let (values, size) = value::decode_row(&row, limits.max_bytes())?;
                 if page.needs_flush(size)? || page.full() {
                     tokio::select! {

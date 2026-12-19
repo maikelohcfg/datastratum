@@ -10,7 +10,7 @@ use crate::{MongoBrowser, activity::journal, profiles::Profiles};
 use datastratum_application::read_activity::ReadActivity;
 use datastratum_core::{
     AnalyticsConfig, AnalyticsDefinition, AnalyticsInput, AnalyticsJobState, AnalyticsSnapshot,
-    DuckdbSourceError as Error, DuckdbSourceErrorKind as ErrorKind,
+    AnalyticsStorage, DuckdbSourceError as Error, DuckdbSourceErrorKind as ErrorKind,
 };
 use datastratum_duckdb::analytics::Workspace;
 use std::{collections::HashMap, sync::Arc};
@@ -70,6 +70,10 @@ pub(super) struct Local {
     saves: HashMap<Uuid, (String, String)>,
     audit: Arc<Mutex<ReadActivity>>,
     closing: bool,
+    /// Rows appended by the running copy, readable while the worker holds the workspace.
+    copied: Arc<std::sync::atomic::AtomicU64>,
+    /// The folder of an on-disk workspace and its disk budget.
+    folder: Option<(std::path::PathBuf, u64)>,
     #[cfg(test)]
     receipt_gate: Option<jobs::Gate>,
 }
@@ -80,6 +84,24 @@ impl Local {
     }
     fn changed(&mut self) {
         self.snapshot.revision += 1;
+    }
+    /// Refreshes the running copy's row count and the disk the workspace uses. Neither
+    /// changes the revision: they are measurements, not new state.
+    fn observe(&mut self) {
+        if let Some(job) = self.snapshot.job.as_mut()
+            && self.worker.is_some()
+            && job.operation == datastratum_core::AnalyticsOperation::Copy
+        {
+            job.copied_rows = Some(
+                self.copied
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    .to_string(),
+            );
+        }
+        self.snapshot.storage = self.folder.as_ref().map(|(dir, budget)| AnalyticsStorage {
+            used_bytes: datastratum_duckdb::resources::folder_bytes(dir).to_string(),
+            budget_bytes: budget.to_string(),
+        });
     }
     fn ready(&self) -> Result<()> {
         if self.closing || self.native.is_none() && self.worker.is_none() {
@@ -173,6 +195,11 @@ pub(crate) async fn analytics_open(
     let audit = ReadActivity::open(journal(dir).await.map_err(|_| unavailable())?, request, 1)
         .await
         .map_err(|_| unavailable())?;
+    let copied = native.copied_rows();
+    let folder = native
+        .folder()
+        .map(|dir| dir.to_path_buf())
+        .zip(native.space().map(|space| space.budget));
     let snapshot = AnalyticsSnapshot {
         workspace_id: audit.session_id().to_string(),
         revision: 1,
@@ -181,6 +208,10 @@ pub(crate) async fn analytics_open(
         definition,
         job: None,
         output: None,
+        storage: folder.as_ref().map(|(_, budget)| AnalyticsStorage {
+            used_bytes: native.space().map_or(0, |space| space.used).to_string(),
+            budget_bytes: budget.to_string(),
+        }),
     };
     mongo.selected_other().await;
     workbench.keys.selected_other().await;
@@ -197,6 +228,8 @@ pub(crate) async fn analytics_open(
         saves: HashMap::new(),
         audit: Arc::new(Mutex::new(audit)),
         closing: false,
+        copied,
+        folder,
         #[cfg(test)]
         receipt_gate: None,
     }));
@@ -211,6 +244,7 @@ pub(crate) async fn analytics_status(
     let mut state = workbench.state.lock().await;
     let active = local(&mut state, &workspace_id)?;
     active.settle(false).await;
+    active.observe();
     Ok(active.snapshot.clone())
 }
 

@@ -313,3 +313,147 @@ fn big_browsing_measure() {
         std::fs::read_dir(&spill).map(|d| d.count()).unwrap_or(0)
     );
 }
+
+/// Copies 10 million rows from the large fixture's table and its Parquet file into an
+/// on-disk analytics workspace, joins them, cancels a copy, and checks that every
+/// workspace file is removed. Prints one line per step.
+#[test]
+#[ignore = "needs the large fixture; run through scripts/fixtures/big/duckdb.py analytics"]
+fn big_analytics_measure() {
+    use crate::analytics::{JoinSpec, Workspace};
+    use crate::resources::{Analytics, folder_bytes};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let dir =
+        std::path::PathBuf::from(std::env::var("DS_BIG_DUCKDB_DIR").expect("DS_BIG_DUCKDB_DIR"));
+    let state = dir.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    // The values the desktop configures at startup.
+    let settings = Analytics {
+        root: state.join("analytics-workspaces"),
+        memory_bytes: crate::resources::machine_memory_bytes()
+            .map_or(1 << 30, |m| (m / 8).clamp(512 << 20, 4 << 30)),
+        threads: std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 2).clamp(1, 8) as u32),
+        disk_budget_bytes: 64 << 30,
+    };
+    println!(
+        "memory limit {} MiB, {} threads, disk budget {} GiB",
+        settings.memory_bytes >> 20,
+        settings.threads,
+        settings.disk_budget_bytes >> 30
+    );
+    let peak = || {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        let raw = usage.ru_maxrss as u64;
+        if cfg!(target_os = "macos") {
+            raw >> 20
+        } else {
+            raw >> 10
+        }
+    };
+    let step = |label: &str, run: &mut dyn FnMut() -> String| {
+        let started = Instant::now();
+        let detail = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or_else(|_| "FAILED".into());
+        println!(
+            "| {label} | {} ms | {} MiB | {detail} |",
+            started.elapsed().as_millis(),
+            peak()
+        );
+    };
+    let never = AtomicBool::new(false);
+    let db = Selection::capture(&dir.join("big.duckdb"), &state, SourceKind::Database)
+        .unwrap()
+        .open()
+        .unwrap();
+    let pq = Selection::capture(&dir.join("big.parquet"), &state, SourceKind::Parquet)
+        .unwrap()
+        .open()
+        .unwrap();
+    let table = db
+        .tables()
+        .iter()
+        .find(|t| t.name == "numeric_key")
+        .cloned();
+    step("estimate · DuckDB table", &mut || {
+        format!("{:?}", db.analytics_size(table.as_ref()).unwrap())
+    });
+    step("estimate · Parquet file", &mut || {
+        format!("{:?}", pq.analytics_size(None).unwrap())
+    });
+    let mut ws = Workspace::on_disk(&settings).unwrap();
+    let folder = ws.folder().unwrap().to_path_buf();
+    let db_columns = db.analytics_columns(table.as_ref()).unwrap();
+    let pq_columns = pq.analytics_columns(None).unwrap();
+    step("copy · DuckDB table numeric_key", &mut || {
+        let d = ws
+            .copy(&db, table.as_ref(), "regions", &db_columns, &never)
+            .unwrap();
+        format!("{} rows, {:?} bytes stored", d.rows, d.stored_bytes)
+    });
+    step("copy · Parquet file", &mut || {
+        let d = ws.copy(&pq, None, "samples", &pq_columns, &never).unwrap();
+        format!("{} rows, {:?} bytes stored", d.rows, d.stored_bytes)
+    });
+    println!(
+        "workspace folder after both copies: {} MiB",
+        folder_bytes(&folder) >> 20
+    );
+    let spec = JoinSpec {
+        left_key: "id".into(),
+        right_key: "id".into(),
+        group: "note".into(),
+        // The Parquet file's `amount` is a DOUBLE, which is not an exact measure.
+        measure: "id".into(),
+    };
+    step("join · id = id, sum id by note", &mut || {
+        let j = ws.join(&spec, &never).unwrap();
+        format!(
+            "{} matched, {} rows shown, {} groups",
+            j.matched,
+            j.joined.rows.len(),
+            j.chart.rows.len()
+        )
+    });
+    println!(
+        "workspace folder after the join: {} MiB",
+        folder_bytes(&folder) >> 20
+    );
+    // Cancel a copy one second in, in a second workspace.
+    let mut other = Workspace::on_disk(&settings).unwrap();
+    let other_folder = other.folder().unwrap().to_path_buf();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = cancel.clone();
+    let copied = other.copied_rows();
+    let timer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        signal.store(true, Ordering::Release);
+        Instant::now()
+    });
+    let outcome = other.copy(&pq, None, "samples", &pq_columns, &cancel);
+    let stopped = Instant::now();
+    let requested = timer.join().unwrap();
+    println!(
+        "| cancel a Parquet copy after 1 s | stopped {} ms after the request | {} MiB | {} rows appended before the stop, {:?}, folder {} MiB |",
+        stopped.saturating_duration_since(requested).as_millis(),
+        peak(),
+        copied.load(Ordering::Acquire),
+        outcome.map(|_| ()).unwrap_err().native_type,
+        folder_bytes(&other_folder) >> 20
+    );
+    drop(other);
+    drop(ws);
+    println!(
+        "workspace folders left: {} (cancelled one exists: {}, main one exists: {})",
+        std::fs::read_dir(&settings.root)
+            .map(|d| d.count())
+            .unwrap_or(0),
+        other_folder.exists(),
+        folder.exists()
+    );
+}

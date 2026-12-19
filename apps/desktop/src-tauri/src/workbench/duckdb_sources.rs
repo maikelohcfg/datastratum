@@ -67,27 +67,44 @@ pub(crate) const SOURCE_SPILL_BUDGET_BYTES: u64 = 8 << 30;
 /// Memory one DuckDB source may use: a sixteenth of the machine, within these bounds.
 const SOURCE_MEMORY_FLOOR_BYTES: u64 = 256 << 20;
 const SOURCE_MEMORY_CEILING_BYTES: u64 = 2 << 30;
+/// The most disk one analytics workspace may use for its copies, log and spill files.
+/// Copies also stop before free disk falls under the reserve the driver keeps.
+pub(crate) const ANALYTICS_DISK_BUDGET_BYTES: u64 = 64 << 30;
+/// Memory an analytics workspace may use: an eighth of the machine, within these bounds.
+const ANALYTICS_MEMORY_FLOOR_BYTES: u64 = 512 << 20;
+const ANALYTICS_MEMORY_CEILING_BYTES: u64 = 4 << 30;
 
-/// Sets the browsing resources for DuckDB sources and removes spill folders an earlier
-/// run left behind. Spill files live in the private state folder, never next to the source.
+/// Sets the resources for DuckDB sources and analytics workspaces, and removes the spill
+/// and workspace folders an earlier run left behind. Both live in the private state
+/// folder, never next to a source.
 pub(crate) fn configure_resources(state: &std::path::Path) {
     use driver::resources;
     let root = state.join("duckdb-spill");
     resources::remove_leftover_spill(&root);
+    let analytics = state.join("analytics-workspaces");
+    resources::remove_leftover_spill(&analytics);
+    resources::configure_analytics(resources::Analytics {
+        root: analytics,
+        memory_bytes: resources::machine_memory_bytes().map_or(1 << 30, |total| {
+            (total / 8).clamp(ANALYTICS_MEMORY_FLOOR_BYTES, ANALYTICS_MEMORY_CEILING_BYTES)
+        }),
+        threads: std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 2).clamp(1, 8) as u32),
+        disk_budget_bytes: ANALYTICS_DISK_BUDGET_BYTES,
+    });
     let memory_bytes = resources::machine_memory_bytes().map_or(512 << 20, |total| {
         (total / 16).clamp(SOURCE_MEMORY_FLOOR_BYTES, SOURCE_MEMORY_CEILING_BYTES)
     });
     let threads =
         std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4) as u32);
-    // Leave most of the disk to everything else: at most a quarter of what is free.
-    let budget_bytes = resources::free_disk_bytes(state)
-        .map_or(SOURCE_SPILL_BUDGET_BYTES, |free| {
-            SOURCE_SPILL_BUDGET_BYTES.min(free / 4)
-        });
+    // Each source reads the free disk space again when it opens and keeps to a quarter.
     resources::configure_browsing(resources::Resources {
         memory_bytes,
         threads,
-        spill: Some(resources::Spill { root, budget_bytes }),
+        spill: Some(resources::Spill {
+            root,
+            budget_bytes: SOURCE_SPILL_BUDGET_BYTES,
+        }),
     });
 }
 
@@ -688,6 +705,9 @@ pub(crate) async fn workbench_disconnect(
     mongo: crate::workspaces::Scoped<MongoBrowser>,
     session_id: String,
 ) -> Result<WorkbenchContext> {
+    // A running Table Data read holds the source lock, which the profile action below
+    // waits for: cancel this session's reads first so disconnect does not wait for them.
+    data::cancel_reads(&workbench.duckdb_count, |read| read.session == session_id)?;
     let _action = workbench.profile_action(&profiles.actions).await;
     let _route = mongo.route.lock().await;
     let mut state = workbench.state.lock().await;

@@ -331,6 +331,10 @@ impl Ledger {
             Ok(r.job)
         })
     }
+    /// Whether a job is still waiting for its worker, not cancelled.
+    pub(super) fn queued(&self, id: Uuid) -> Result<bool> {
+        self.transact(|tx| Ok(Self::get(tx, id)?.ok_or(STORAGE)?.job.phase == Phase::Queued))
+    }
     pub(super) fn preparing(&self, id: Uuid, original: Original) -> Result<bool> {
         self.transact(|tx| {
             let mut r = Self::get(tx, id)?.ok_or(STORAGE)?;

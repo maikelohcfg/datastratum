@@ -162,10 +162,11 @@ impl Tab {
         request: Uuid,
         previous: Option<Uuid>,
         digest: [u8; 32],
+        time_limit: Option<std::time::Duration>,
     ) -> Result<DuckdbEditorSnapshot, String> {
         let (snapshot, cancel) = self.begin(&units, scope, request, previous, digest)?;
         if let Some(cancel) = cancel {
-            tokio::spawn(self.run(units, cancel, None));
+            tokio::spawn(self.run(units, cancel, None, time_limit));
         }
         Ok(snapshot)
     }
@@ -187,7 +188,7 @@ impl Tab {
         let cancel = cancel.ok_or("This export run has already been submitted.")?;
         tokio::spawn(async move {
             let signal = sink.clone();
-            let execution = self.clone().run(units, cancel, Some(sink));
+            let execution = self.clone().run(units, cancel, Some(sink), None);
             tokio::pin!(execution);
             tokio::select! {
                 biased;
@@ -287,6 +288,7 @@ impl Tab {
         units: Vec<Unit>,
         cancel: Cancel,
         sink: Option<QueryExportSink>,
+        time_limit: Option<std::time::Duration>,
     ) -> Result<(), String> {
         let mut audit = self.audit.lock().await;
         let mut export_receipt = Err("DuckDB did not send the export statement.".into());
@@ -310,6 +312,8 @@ impl Tab {
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut native = tab.native.lock().ok()?;
                 let editor = native.as_mut()?;
+                // An export has no time limit; the export job watches its progress.
+                editor.set_time_limit(if capture.is_some() { None } else { time_limit });
                 let dispatched = || {
                     tab.view().entries()[index].state = State::Running;
                 };
@@ -398,5 +402,18 @@ impl Tab {
             self.retire_owner().await;
         }
         export_receipt
+    }
+}
+
+impl crate::workbench::page_editors::PageEditor for Tab {
+    /// Retiring interrupts the running statement at once.
+    fn begin_close(&self) {
+        self.retire();
+    }
+
+    fn close_rest(self: Arc<Self>) -> crate::workbench::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
     }
 }

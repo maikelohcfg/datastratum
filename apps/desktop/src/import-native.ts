@@ -32,6 +32,8 @@ export const importApi = {
   cancel: (owner: ImportOwner, jobId: string) => invoke<ImportJob>("import_cancel", { ...owner, jobId }),
   verify: (owner: ImportOwner, jobId: string, token: string | null) =>
     invoke<ImportJob>("import_verify", { ...owner, jobId, token }),
+  /** Stop this tab's file reads or its verification. An append has its own Cancel. */
+  stop: (owner: ImportOwner, kind: "file" | "verification") => invoke<void>("import_stop", { ...owner, kind }),
 };
 export function jobForTable(j: ImportJob, table: TableDataInfo) {
   return (

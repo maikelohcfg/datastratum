@@ -11,8 +11,10 @@ const call = (name: string, args: object) => invoke<SqliteTableSnapshot>("sqlite
 export const sqliteTable = {
   open: (sessionId: string, selection: TableSelection, requestId: string) => call("open",{sessionId,pageId:selection.pageId,objectId:selection.objectId,requestId}),
   status: (owner: Owner) => call("status",owner),
-  page: (owner: Versioned, direction: SqliteTableDirection) => call("page",{...owner,direction}),
-  grid: (owner: Versioned, command: SqliteGridCommand) => call("grid",{...owner,command}),
+  page: (owner: Versioned, direction: SqliteTableDirection, readToken?: string) =>
+    call("page",readToken ? {...owner,direction,readToken} : {...owner,direction}),
+  grid: (owner: Versioned, command: SqliteGridCommand, readToken?: string) =>
+    call("grid",readToken ? {...owner,command,readToken} : {...owner,command}),
   stage: (owner: Versioned, rowId: string, column: number, integer: string) => call("stage",{...owner,rowId,column,integer}),
   review: (owner: Versioned) => call("review",owner),
   apply: (owner: Owner, reviewId: string) => call("apply",{...owner,reviewId}),

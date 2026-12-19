@@ -50,7 +50,7 @@ pub(crate) const EDITOR_SLOTS: usize = 20;
 pub(crate) const MAX_WORKSPACES: usize = 32;
 /// How long `workspace_close` waits for a workspace's sessions to end before it reports
 /// the close as unconfirmed. The close keeps running after that.
-const CLOSE_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 const UNNAMED: &str = "This request does not identify an open connection.";
 const CLOSED: &str = "That connection workspace is no longer open.";
@@ -375,11 +375,6 @@ impl Workspaces {
             .contains(owner)
     }
 
-    pub(crate) fn is_last_window(&self, owner: &str) -> bool {
-        let owners = self.owners.lock().expect("workspace owners");
-        owners.len() == 1 && owners.contains(owner)
-    }
-
     /// Register a native workbench and reserve its initial workspace before the page loads.
     pub(crate) fn register_window(&self, owner: &str) -> Result<Arc<Workspace>, String> {
         let mut owners = self.owners.lock().expect("workspace owners");
@@ -644,6 +639,46 @@ impl Workspaces {
                 .retain(|(label, _), _| label != owner);
         }
         removed
+    }
+
+    /// The workspaces a window owns, including any that are closing.
+    pub(crate) fn owned_by(&self, owner: &str) -> Vec<Arc<Workspace>> {
+        self.all()
+            .into_iter()
+            .filter(|w| w.owner() == owner)
+            .collect()
+    }
+
+    /// Tell every Data tab's running request to stop, in every workspace. An exit calls
+    /// this before it closes the workspaces, so a held state lock cannot delay the stops.
+    pub(crate) fn stop_table_reads(&self) {
+        for workspace in self.all() {
+            workspace.workbench.stop_tables();
+        }
+    }
+
+    /// Stop every DuckDB Table Data read and MongoDB collection read, in every workspace,
+    /// before an exit closes them: the stops are sent before this returns, without a state
+    /// lock, and the future stops the MongoDB reads on the server.
+    pub(crate) fn release_reads(&self) -> impl Future<Output = ()> + Send + use<> {
+        use crate::workbench_windows::{Release, release};
+        let releases: Vec<Release> = self
+            .all()
+            .iter()
+            .flat_map(|w| {
+                [
+                    release(w.workbench.release_duckdb_tables()),
+                    release(w.mongo.release_reads()),
+                ]
+            })
+            .collect();
+        async move {
+            let mut running = tokio::task::JoinSet::new();
+            for work in releases {
+                running.spawn(work);
+            }
+            while running.join_next().await.is_some() {}
+        }
     }
 
     /// End only the destroyed window's sessions. Closing entries remain alive until they retire.
@@ -967,8 +1002,12 @@ impl Workspaces {
 }
 
 pub(crate) mod database_targets;
+#[cfg(all(test, feature = "fixtures"))]
+mod editor_reload_proof;
 pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
+#[cfg(all(test, feature = "fixtures"))]
+mod table_reload_proof;
 #[cfg(test)]
 pub(crate) mod tests;

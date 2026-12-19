@@ -6,6 +6,7 @@ pub(super) async fn launch(
     app: &Backups,
     profiles: &Profiles,
     jobs: &crate::background_jobs::Jobs,
+    window: &str,
     id: Uuid,
     mut r: Record,
     lease: File,
@@ -67,12 +68,31 @@ pub(super) async fn launch(
         .lock()
         .map_err(|_| "The backup service stopped.")?
         .insert(id, stop.clone());
+    if let Ok(mut windows) = app.windows.lock() {
+        windows.insert(id, window.to_owned());
+    }
+    let entries = Entries {
+        backups: app.clone(),
+        id,
+    };
     let app = app.clone();
     let profiles = profiles.clone();
+    let progress = app.progress.clone();
+    let report = move |p: &pg::Progress| {
+        if let Ok(mut progress) = progress.lock() {
+            progress.insert(id, p.describe());
+        }
+    };
     tauri::async_runtime::spawn(async move {
         let (_lease, _permit, _global) = (lease, permit, global);
+        let _entries = entries;
         let original_id = r.status.id.clone();
         let on_commit = || {
+            // Held while the record is written, so an exit either stops this restore
+            // before the record or leaves it to commit.
+            let Ok(mut committing) = app.committing.lock() else {
+                return false;
+            };
             if stop.load(Ordering::Acquire) {
                 return false;
             }
@@ -95,9 +115,17 @@ pub(super) async fn launch(
                 );
                 app.ledger()?.save(&mut intent)
             };
-            persist().is_ok()
+            let persisted = persist().is_ok();
+            if persisted {
+                committing.insert(id);
+            }
+            // The commit stage replaces the progress of the applied statements.
+            if let Ok(mut progress) = app.progress.lock() {
+                progress.remove(&id);
+            }
+            persisted
         };
-        let result = run(&mut r, connection, archive, &stop, &on_commit).await;
+        let result = run(&mut r, connection, archive, &stop, &on_commit, &report).await;
         if let Err(e) = result {
             r.status.exit_code = e.exit_code;
             r.status.sqlstate = e.sqlstate.clone();
@@ -113,11 +141,33 @@ pub(super) async fn launch(
         }
         // A failure to persist the terminal outcome leaves the durable intent available to recovery.
         let _ = app.ledger().and_then(|s| s.save(&mut r));
-        if let Ok(mut running) = app.running.lock() {
-            running.remove(&id);
-        }
     });
     Ok(response)
+}
+
+/// A running job's entries, removed when its worker ends, also by a panic, so an
+/// ended job never keeps the close and quit question asking or the exit waiting.
+pub(super) struct Entries {
+    pub(super) backups: Backups,
+    pub(super) id: Uuid,
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        let (backups, id) = (&self.backups, &self.id);
+        if let Ok(mut windows) = backups.windows.lock() {
+            windows.remove(id);
+        }
+        if let Ok(mut running) = backups.running.lock() {
+            running.remove(id);
+        }
+        if let Ok(mut committing) = backups.committing.lock() {
+            committing.remove(id);
+        }
+        if let Ok(mut progress) = backups.progress.lock() {
+            progress.remove(id);
+        }
+    }
 }
 async fn run(
     r: &mut Record,
@@ -125,13 +175,14 @@ async fn run(
     archive: Option<pg::Archive>,
     stop: &AtomicBool,
     on_commit: &(dyn Fn() -> bool + Send + Sync),
+    report: &(dyn Fn(&pg::Progress) + Send + Sync),
 ) -> std::result::Result<(), pg::Error> {
     if let Some(a) = archive {
         let target = r
             .target
             .as_ref()
             .expect("a ready restore has a checked target");
-        pg::restore(
+        pg::restore_with(
             &mut db.live.session,
             target,
             &r.tools,
@@ -139,6 +190,7 @@ async fn run(
             &r.status.id,
             stop,
             on_commit,
+            report,
         )
         .await?;
         r.status.exit_code = Some(0);
@@ -160,13 +212,14 @@ async fn run(
             ca_pem: db.ca.as_deref(),
         };
 
-        let a = pg::dump(
+        let a = pg::dump_with(
             &mut db.live.session,
             &r.origin,
             &access,
             &r.tools,
             &r.path,
             stop,
+            report,
         )
         .await?;
         r.status.archive_bytes = Some(a.bytes.to_string());

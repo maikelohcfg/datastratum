@@ -65,6 +65,10 @@ impl Tab {
     }
 }
 impl Editors {
+    pub(super) fn forget(&mut self, released: &[Uuid]) {
+        self.open.retain(|id, _| !released.contains(id));
+    }
+
     pub(super) async fn close_all(self) -> Result<(), String> {
         for tab in self.open.values() {
             tab.retire();
@@ -162,6 +166,9 @@ impl Workbench {
         });
         match source(&mut state, &session_id).await {
             Ok(current) => {
+                let page = Arc::downgrade(&tab);
+                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
+                self.page_editors.register(editor_id, page);
                 current.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }
@@ -278,11 +285,15 @@ pub(crate) async fn sqlite_editor_run(
     scope: EditorScope,
     request_id: String,
     previous_run_id: Option<String>,
+    time_limit_seconds: Option<u32>,
 ) -> Result<SqliteEditorSnapshot, EditorStartError> {
     let rejected = |message: String| EditorStartError::Rejected { message };
     if sql.len() > MAX_SQL_BYTES {
         return Err(rejected("This SQL draft exceeds 512 KiB.".into()));
     }
+    // A local file is never classified Production: no default limit.
+    let time_limit = datastratum_core::editor_time_limit(time_limit_seconds, false)
+        .map_err(|error| rejected(error.to_string()))?;
     let request = id(&request_id).map_err(rejected)?;
     let previous = previous_run_id
         .as_deref()
@@ -303,7 +314,7 @@ pub(crate) async fn sqlite_editor_run(
         .finalize()
         .into();
     let statements = plan(sql, start, end, scope).await.map_err(rejected)?;
-    tab.start(statements, scope, request, previous, digest)
+    tab.start(statements, scope, request, previous, digest, time_limit)
         .map_err(rejected)
 }
 #[tauri::command]

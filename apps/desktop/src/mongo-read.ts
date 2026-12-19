@@ -50,6 +50,10 @@ export function rowStart(page: MongoDesktopPage | null) {
   return page?.data.kind === "documents" && typeof page.data.rowStart === "number" ? page.data.rowStart : null;
 }
 
+/** Why the automatic count of a small collection failed, or nothing. */
+const countProblem = (page: MongoDesktopPage) =>
+  page.data.kind === "documents" && page.data.countProblem ? "The documents could not be counted: " + page.data.countProblem : "";
+
 function matches(page: MongoDesktopPage, owner: Owner, same = false) {
   if (!page || page.sessionId !== owner.sessionId || page.generation !== owner.generation
     || typeof page.pageId !== "string" || !page.pageId || page.pageId === owner.page?.pageId && !same) return false;
@@ -64,6 +68,7 @@ function matches(page: MongoDesktopPage, owner: Owner, same = false) {
     && ["more", "exhausted", "document_too_large", "unrepresentable"].includes(data.end)
     && (data.end !== "more" || data.documents.length > 0)
     && optional(data.hasPrevious, "boolean") && optional(data.fromEnd, "boolean") && optional(data.rowStart, "number")
+    && optional(data.countProblem, "string")
     && [data.rowCount, data.estimate].every(value => optional(value, "string") && (typeof value !== "string" || /^\d+$/.test(value)));
 }
 
@@ -107,18 +112,24 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
     }
     const owner: Owner = { sessionId, slot, generation, advancing: false, page: null, limit };
     active.current = owner;
-    setRead({ ...initial, busy: true });
+    // A collection's first page and automatic count have no time limit, so they carry a token
+    // that Cancel and Close stop. The catalog keeps its time limits.
+    const token = slot === "collection" ? crypto.randomUUID() : undefined;
+    owner.reading = token;
+    setRead({ ...initial, busy: true, reading: token ? { token, startedAt: Date.now(), label: "Opening the collection" } : null });
     try {
       const page = await invoke<MongoDesktopPage>("mongo_open", {
         sessionId, slot, generation, limit, collection: collection ?? null, filter: filter ?? null,
-        ...(query?.sort || query?.comparison ? { query } : {}),
+        ...(query?.sort || query?.comparison ? { query } : {}), ...(token ? { token } : {}),
       });
+      if (owner.reading === token) owner.reading = undefined;
       if (active.current !== owner) { close(owner); return; }
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not match this collection read." };
       owner.page = page;
-      setRead({ ...initial, page, number: 1 });
+      setRead({ ...initial, page, number: 1, problem: countProblem(page) });
       return { page };
     } catch (reason) {
+      if (owner.reading === token) owner.reading = undefined;
       if (active.current !== owner) return;
       active.current = null;
       close(owner);
@@ -167,11 +178,15 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       if (active.current !== owner || owner.page !== previous) return;
       if (!matches(page, owner, true)) throw { kind: "read", message: "The native page does not continue this collection read." };
       owner.page = page;
-      const cancelled = owner.cancelled === token;
+      // A cancel that lands after the read finished leaves the new page, and says nothing.
+      // The host returns the same page when it stops a read, and no count when it stops one.
+      const stopped = owner.cancelled === token && (turn === "count"
+        ? page.data.kind === "documents" && page.data.rowCount == null
+        : page.pageId === previous.pageId);
       const start = rowStart(page);
       setRead(current => ({ ...current, page, busy: false, error: null, reading: null,
         number: start === null ? null : Math.floor(start / owner.limit) + 1, before: start ?? 0,
-        problem: !cancelled ? "" : turn === "count" ? "The count was cancelled." : "The read was cancelled. The previous page is still shown." }));
+        problem: !stopped ? countProblem(page) : turn === "count" ? "The count was cancelled." : "The read was cancelled. The previous page is still shown." }));
     } catch (reason) {
       if (active.current !== owner) return;
       const error = readError(reason);

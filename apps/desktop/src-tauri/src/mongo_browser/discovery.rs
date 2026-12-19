@@ -152,6 +152,7 @@ impl MongoBrowser {
         after: Option<&str>,
     ) -> Result<ConnectionDiscoveryPage, String> {
         validate_cursor(after, 36)?;
+        let page = self.page.load(std::sync::atomic::Ordering::SeqCst);
         let connection = self.connection(session_id).await.map_err(|e| e.message)?;
         let mut slot = connection.discovery_catalog.lock().await;
         let result = if let Some(page_id) = after {
@@ -170,8 +171,17 @@ impl MongoBrowser {
                 crate::database_discovery::NAME_PAGE_SIZE as u16,
             )
             .map_err(|e| e.message)?;
-            slot.begin(&connection, session_id, generation, request)
-                .await
+            // A catalog page is a browse read with its own time limits.
+            slot.begin(
+                &connection,
+                session_id,
+                generation,
+                request,
+                "",
+                datastratum_mongodb::keyset::Stop::Bounded,
+                page,
+            )
+            .await
         };
         drop(slot);
         self.validate(&connection).await.map_err(|e| e.message)?;

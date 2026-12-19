@@ -12,6 +12,7 @@ export async function verifyQueryExport(browser, origin, watch) {
       clearInterval(timer);
       const normal = bridge.invoke;
       const jobs = new Map();
+      window.queryExportJobs = jobs;
       window.queryExportCalls = [];
       window.queryExportLimited = false;
       bridge.invoke = async (command, args, options) => {
@@ -36,7 +37,9 @@ export async function verifyQueryExport(browser, origin, watch) {
             previousRunId: source.previousRunId, requestId: jobId, editorId: source.editorId, sessionId: source.sessionId });
         }
         const job = { id: jobId, sourceTabId: request.source.editorId, format, phase: "queued", rows: "0", message: null };
-        jobs.set(jobId, { ...job, phase: "published", rows: scope === "page" ? "1" : "2" });
+        jobs.set(jobId, window.queryExportIdle
+          ? { ...job, phase: "streaming", rows: "1", message: window.queryExportIdle }
+          : { ...job, phase: "published", rows: scope === "page" ? "1" : "2" });
         if (window.loseExportReply) throw "Fixture transport lost after admission.";
         return job;
       };
@@ -79,6 +82,24 @@ export async function verifyQueryExport(browser, origin, watch) {
   assert.deepEqual(retained[1].request.source.page, { index: 1, size: 50 });
   assert.equal(retained[1].request.source.runId, retained[0].request.source.runId);
   assert.equal((await runs()).length, 1);
+
+  // No rows written for a while: the progress says so next to Cancel, and the
+  // export goes on until it ends or the operator cancels it.
+  const idle = "No rows written for 45 s. The statement may still be working: rows can wait in the database, or in a partly filled page, before they are written. Cancel stops it.";
+  await page.evaluate(notice => { window.queryExportIdle = notice; }, idle);
+  await button("Export loaded rows…").click();
+  await saved.getByRole("radio", { name: "Current page · 1 row" }).check();
+  await saved.getByRole("button", { name: "Choose destination…" }).click();
+  await saved.getByRole("button", { name: "Start export" }).click();
+  await page.getByText(`Export · 1 row written. ${idle}`, { exact: true }).waitFor();
+  await button("Cancel export").waitFor();
+  await page.evaluate(() => {
+    window.queryExportIdle = null;
+    const id = window.queryExportCalls.filter(({command}) => command === "query_export_start").at(-1).args.jobId;
+    const job = window.queryExportJobs.get(id);
+    window.queryExportJobs.set(id, { ...job, phase: "published", message: null });
+  });
+  await page.getByText("Exported 1 row.", { exact: true }).waitFor();
 
   const boundSql = "select :value::integer;";
   await page.evaluate(sql => {

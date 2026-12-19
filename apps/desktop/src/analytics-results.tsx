@@ -56,14 +56,18 @@ export function JoinResult({result}:{result:AnalyticsOutput}) {
   const [panel,setPanel]=useState<Panel>("Chart");
   return <section className="an-output" aria-label="Join result">
     <header><div className="an-line"><h2>Join result</h2><strong><Icon name="check"/> Completed</strong></div>
-      <p>{result.joinedRows.length} matched {result.joinedRows.length===1?"row":"rows"} · {result.chartRows.length} {result.chartRows.length===1?"group":"groups"} · In-memory copies</p>
+      <p>{BigInt(result.matchedRows).toLocaleString()} matched {result.matchedRows==="1"?"row":"rows"}
+        {result.joinedValueTooLarge
+          ? result.joinedRows.length ? ` · Joined rows shows the first ${result.joinedRows.length.toLocaleString()}; the next row holds a value too large to show` : " · Joined rows cannot show the first row: it holds a value too large to show"
+          : BigInt(result.matchedRows)>BigInt(result.joinedRows.length)?` · Joined rows shows the first ${result.joinedRows.length.toLocaleString()}`:""}
+        {" · "}{result.chartRows.length} {result.chartRows.length===1?"group":"groups"} · Workspace copies</p>
     </header>
     <div className="an-switches" role="group" aria-label="Result views">
       {panels.map(p=><button key={p} aria-pressed={p===panel} onClick={()=>setPanel(p)}>{p}</button>)}
     </div>
     <section className="an-result-pane" aria-label={panel}>
       {panel==="SQL" ? <><h3>Chart query</h3><pre>{result.chartSql}</pre><details><summary>Joined rows query</summary><pre>{result.joinedSql}</pre></details></>
-        : !result.joinedRows.length ? <p>No matching rows for these join columns.</p>
+        : result.matchedRows==="0" ? <p>No matching rows for these join columns.</p>
         : panel==="Chart" ? <BarChart result={result}/>
         : panel==="Chart data" ? <ExactTable label="Exact chart data" columns={result.chartColumns} rows={result.chartRows}/>
         : <ExactTable label="Exact joined rows" columns={result.joinedColumns} rows={result.joinedRows}/>}

@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod counters;
+#[cfg(all(test, feature = "fixtures"))]
+mod measure;
 
 enum Input {
     Page(Vec<Row>),
@@ -79,7 +81,10 @@ fn encode(
 }
 
 /// Checkpoint on the clock even when PostgreSQL stops sending pages. Unchanged
-/// counters do not take the SQLite writer lock.
+/// counters do not take the SQLite writer lock. A destination volume below its
+/// free-space reserve ends the export as Cancel does, with that reason. The
+/// free-space probe, like the checkpoint, can block on a stalled volume, so
+/// both run off the async task.
 async fn report_progress(run: &Arc<Run>, interval: Duration) -> String {
     let mut timer = tokio::time::interval(interval);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -87,15 +92,19 @@ async fn report_progress(run: &Arc<Run>, interval: Duration) -> String {
     loop {
         timer.tick().await;
         let current = run.last_written();
-        if current != reported
-            && let Some((rows, bytes)) = current
-        {
-            let owner = Arc::clone(run);
-            match tokio::task::spawn_blocking(move || owner.progress(rows, bytes)).await {
-                Ok(Ok(())) => reported = current,
-                Ok(Err(error)) => return error,
-                Err(_) => return "The export progress checkpoint stopped unexpectedly.".into(),
-            }
+        // Unchanged counters need neither a checkpoint nor a new space probe.
+        let Some((rows, bytes)) = current.filter(|_| current != reported) else {
+            continue;
+        };
+        let owner = Arc::clone(run);
+        let checked = tokio::task::spawn_blocking(move || {
+            owner.check_space(bytes)?;
+            owner.progress(rows, bytes)
+        });
+        match checked.await {
+            Ok(Ok(())) => reported = current,
+            Ok(Err(error)) => return error,
+            Err(_) => return "The export progress checkpoint stopped unexpectedly.".into(),
         }
     }
 }

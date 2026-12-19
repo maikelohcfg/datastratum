@@ -1,7 +1,34 @@
 use super::{TableColumn, Target, numeric_type};
 use datastratum_core::{Column, ExportFormat, Row, Value};
-use datastratum_import::{Cell, Input, Problem, Result};
+use datastratum_import::{Cell, Input, Problem, Result, SourceField};
 use std::{collections::HashSet, sync::Arc};
+
+/// The most rejected rows a review keeps. The total is always counted.
+pub const MAX_REJECTED: usize = 100;
+
+/// How source rows map to target columns. It holds no rows, so a source of any
+/// size can be checked and loaded through it one row at a time.
+#[derive(Clone)]
+pub struct Plan {
+    pub columns: Vec<Column>,
+    pub(super) fingerprint: String,
+    pub(super) attnums: Vec<i16>,
+    pub(super) keys: Vec<usize>,
+    order: Vec<(usize, TableColumn)>,
+    width: usize,
+}
+
+/// A full read of a source through a [`Plan`]: its preview, row count and the
+/// first [`MAX_REJECTED`] rows that cannot be appended, with their total.
+#[derive(Clone)]
+pub struct Review {
+    pub plan: Plan,
+    pub preview: Vec<Row>,
+    pub preview_keys: Vec<String>,
+    pub row_count: usize,
+    pub rejected: Vec<Problem>,
+    pub rejected_rows: usize,
+}
 
 #[derive(Clone)]
 pub struct Prepared {
@@ -9,10 +36,8 @@ pub struct Prepared {
     pub preview: Vec<Row>,
     pub row_count: usize,
     pub preview_keys: Vec<String>,
-    pub(super) fingerprint: String,
-    pub(super) attnums: Vec<i16>,
+    pub plan: Plan,
     pub(super) rows: Arc<Vec<Vec<Option<String>>>>,
-    pub(super) keys: Vec<usize>,
 }
 pub(super) fn key_label(row: &[Option<String>], keys: &[usize]) -> String {
     // Values in labels are intentionally bounded independently of import rows.
@@ -104,18 +129,18 @@ fn native(c: &TableColumn, cell: &Cell) -> Result<(Option<String>, Value)> {
     Ok((Some(text), value))
 }
 
-pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -> Result<Prepared> {
-    if input.row_count() == 0 {
-        return Err(Problem::new(
-            "The selected file contains no rows to append.",
-        ));
-    }
-    if mapping.len() != input.fields.len() {
+pub(super) fn plan(
+    target: &Target,
+    fields: &[SourceField],
+    format: ExportFormat,
+    mapping: &[Option<i16>],
+) -> Result<Plan> {
+    if mapping.len() != fields.len() {
         return Err(Problem::new(
             "The mapping must include each source field exactly once.",
         ));
     }
-    let mut order = Vec::new();
+    let mut order: Vec<(usize, TableColumn)> = Vec::new();
     for (position, attnum) in mapping.iter().enumerate() {
         if let Some(attnum) = attnum {
             let c = target
@@ -125,14 +150,11 @@ pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -
                 .ok_or_else(|| {
                     Problem::new("The selected target column cannot be appended and verified.")
                 })?;
-            if order
-                .iter()
-                .any(|(_, c): &(usize, &TableColumn)| c.attnum == *attnum)
-            {
+            if order.iter().any(|(_, c)| c.attnum == *attnum) {
                 return Err(Problem::new("A target column is mapped more than once."));
             }
-            let ty = &input.fields[position].native_type;
-            if input.format == ExportFormat::Parquet
+            let ty = &fields[position].native_type;
+            if format == ExportFormat::Parquet
                 && !matches!((ty.as_str(), c.type_oid), ("BIGINT", 20) | ("VARCHAR", 25))
                 && !(ty.starts_with("DECIMAL(") && c.type_oid == 1700)
             {
@@ -141,7 +163,7 @@ pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -
                 )
                 .at(1, Some(&c.name)));
             }
-            order.push((position, c));
+            order.push((position, c.clone()));
         }
     }
     let key = target.table.key.as_ref().expect("admitted primary key");
@@ -167,48 +189,135 @@ pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -
                 .expect("mapped key")
         })
         .collect();
-    let mut values = Vec::with_capacity(input.row_count());
-    let mut preview = vec![];
-    let mut preview_keys = vec![];
-    let mut preview_bytes = 2usize;
-    let mut bytes = 0usize;
-    let mut showing = true;
-    for (i, row) in input.rows().enumerate() {
-        if row.len() != mapping.len() {
+    Ok(Plan {
+        columns: order
+            .iter()
+            .map(|(_, c)| Column {
+                name: c.name.clone(),
+                native_type: c.native_type.clone(),
+            })
+            .collect(),
+        fingerprint: target.fingerprint.clone(),
+        attnums: order.iter().map(|(_, c)| c.attnum).collect(),
+        keys,
+        order,
+        width: fields.len(),
+    })
+}
+
+impl Plan {
+    /// Map one source row to the canonical text PostgreSQL will store and the
+    /// typed values shown in a preview. `index` is the one-based source row.
+    pub fn map(&self, index: usize, row: &[Cell]) -> Result<(Vec<Option<String>>, Vec<Value>)> {
+        if row.len() != self.width {
             return Err(Problem::new(
                 "The source no longer matches the reviewed field mapping.",
             ));
         }
-        bytes += std::mem::size_of::<Vec<Option<String>>>();
-        let mut canonical = Vec::with_capacity(order.len());
-        let mut display = Vec::with_capacity(order.len());
-        for &(src, c) in &order {
-            let (s, v) = native(c, &row[src]).map_err(|e| e.at(i + 1, Some(&c.name)))?;
-            bytes += s.as_ref().map_or(0, String::capacity) + std::mem::size_of::<Option<String>>();
-            if bytes > 64 * 1024 * 1024 {
-                return Err(Problem::new("Mapped rows exceed the 64 MiB decoded limit."));
-            }
+        let mut canonical = Vec::with_capacity(self.order.len());
+        let mut display = Vec::with_capacity(self.order.len());
+        for (src, c) in &self.order {
+            let (s, v) = native(c, &row[*src]).map_err(|e| e.at(index, Some(&c.name)))?;
             canonical.push(s);
             display.push(v);
         }
-        if preview_keys.len() < 20 {
-            preview_keys.push(key_label(&canonical, &keys));
+        Ok((canonical, display))
+    }
+
+    pub fn key_label(&self, row: &[Option<String>]) -> String {
+        key_label(row, &self.keys)
+    }
+
+    /// Start a full read of the source through this plan.
+    pub fn review(&self) -> Reviewer {
+        Reviewer {
+            review: Review {
+                plan: self.clone(),
+                preview: vec![],
+                preview_keys: vec![],
+                row_count: 0,
+                rejected: vec![],
+                rejected_rows: 0,
+            },
+            preview_bytes: 2,
+            showing: true,
         }
-        if showing && preview.len() < 20 {
+    }
+}
+
+pub struct Reviewer {
+    review: Review,
+    preview_bytes: usize,
+    showing: bool,
+}
+impl Reviewer {
+    /// Check one source row. A row that cannot be appended is recorded and the
+    /// review continues. A row that cannot be shown in the preview fails it.
+    pub fn push(&mut self, index: usize, row: &[Cell]) -> Result<()> {
+        let review = &mut self.review;
+        review.row_count += 1;
+        let (canonical, display) = match review.plan.map(index, row) {
+            Ok(mapped) => mapped,
+            Err(problem) => {
+                review.rejected_rows += 1;
+                if review.rejected.len() < MAX_REJECTED {
+                    review.rejected.push(problem);
+                }
+                return Ok(());
+            }
+        };
+        if review.preview_keys.len() < 20 {
+            review
+                .preview_keys
+                .push(key_label(&canonical, &review.plan.keys));
+        }
+        if self.showing && review.preview.len() < 20 {
             let size = serde_json::to_vec(&display)
                 .map_err(|_| Problem::new("The preview could not be encoded."))?
                 .len();
-            preview_bytes += size + usize::from(i > 0);
-            showing = preview_bytes <= 128 * 1024;
-            if showing {
-                preview.push(display);
+            self.preview_bytes += size + usize::from(review.row_count > 1);
+            self.showing = self.preview_bytes <= 128 * 1024;
+            if self.showing {
+                review.preview.push(display);
             }
+        }
+        Ok(())
+    }
+    pub fn finish(self) -> Review {
+        self.review
+    }
+}
+
+/// Map a source held in memory, refusing it at its first invalid or repeated row.
+pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -> Result<Prepared> {
+    if input.row_count() == 0 {
+        return Err(Problem::new(
+            "The selected file contains no rows to append.",
+        ));
+    }
+    let plan = plan(target, &input.fields, input.format, mapping)?;
+    let mut reviewer = plan.review();
+    let mut values = Vec::with_capacity(input.row_count());
+    let mut bytes = 0usize;
+    for (i, row) in input.rows().enumerate() {
+        let (canonical, _) = plan.map(i + 1, row)?;
+        reviewer.push(i + 1, row)?;
+        bytes += std::mem::size_of::<Vec<Option<String>>>()
+            + canonical
+                .iter()
+                .map(|s| {
+                    s.as_ref().map_or(0, String::capacity) + std::mem::size_of::<Option<String>>()
+                })
+                .sum::<usize>();
+        if bytes > 64 * 1024 * 1024 {
+            return Err(Problem::new("Mapped rows exceed the 64 MiB decoded limit."));
         }
         values.push(canonical);
     }
     let mut seen = HashSet::with_capacity(values.len());
     for (i, row) in values.iter().enumerate() {
-        let key: Vec<_> = keys
+        let key: Vec<_> = plan
+            .keys
             .iter()
             .map(|k| row[*k].as_deref().expect("non-null primary key"))
             .collect();
@@ -217,20 +326,13 @@ pub(super) fn prepare(target: &Target, input: &Input, mapping: &[Option<i16>]) -
         }
     }
     drop(seen);
+    let review = reviewer.finish();
     Ok(Prepared {
-        columns: order
-            .iter()
-            .map(|(_, c)| Column {
-                name: c.name.clone(),
-                native_type: c.native_type.clone(),
-            })
-            .collect(),
-        preview,
-        preview_keys,
+        columns: plan.columns.clone(),
+        preview: review.preview,
+        preview_keys: review.preview_keys,
         row_count: values.len(),
-        fingerprint: target.fingerprint.clone(),
-        attnums: order.iter().map(|(_, c)| c.attnum).collect(),
+        plan,
         rows: Arc::new(values),
-        keys,
     })
 }

@@ -1,5 +1,6 @@
 import { useLocalFileName } from "./workspace-documents";
 import { SqlExecutionTarget } from "./sql-execution-target";
+import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-limit";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {SqlActionDialog} from "./sql-action-dialog";
 import type { Column, SqliteEditorSnapshot } from "../../../packages/contracts/src/index";
@@ -12,7 +13,7 @@ import { sqliteEditor, sqliteSessionStatus, sqliteTransaction } from "./sqlite-e
 import { SqliteSqlResults } from "./sqlite-sql-results";
 import type { FileReceipt } from "./sqlite-file-native";
 import {useLocalSqlDraft} from "./use-local-sql-draft";
-import { useSqliteEditorRun } from "./use-sqlite-editor-run";
+import { sqliteTimeLimitKey, useSqliteEditorRun } from "./use-sqlite-editor-run";
 import "./sql-workspace.css";
 import "./mysql-sql.css";
 
@@ -56,6 +57,8 @@ export default function SqliteSqlWorkspace({initial,initialSql = "",receipt,avai
         <button className="sql-button sql-format" disabled={!formatOK} onClick={()=>void format()} aria-keyshortcuts="Alt+Shift+F"><Icon name="format"/>{formatting?"Formatting…":"Format SQL"}</button>
         <button className="sql-button" aria-haspopup="dialog" aria-label={"Transaction · "+sqliteTransaction[snapshot.transaction]} disabled={locked}
           onClick={()=>setMenu("tx")}><Icon name="transaction"/><span><span className="sql-transaction-prefix">Transaction · </span>{sqliteTransaction[snapshot.transaction]}</span>⌄</button>
+        <TimeLimitControl connection={sqliteTimeLimitKey(initial)} production={false}/>
+        <RunElapsed active={!!snapshot.batch?.active} run={snapshot.batch?.id} limit={editorTimeLimit(sqliteTimeLimitKey(initial),false)}/>
         <button className="sql-button sql-cancel" aria-label="Cancel" disabled={!available || closing || run.working || !snapshot.batch?.active || snapshot.batch.cancelRequested || run.cancelPending}
           onClick={()=>void run.cancel()}><Icon name="stop"/><span>Cancel</span></button>
         <button className="sql-button sql-run-all" title="Run all statements in this editor" disabled={!canRun("all")} onClick={()=>execute("all")} aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter"><Icon name="runAll"/>Run all</button>

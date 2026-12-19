@@ -19,6 +19,8 @@ import {CloseReview} from "./workbench";
 import {useDuckdbQueryTabs} from "./use-duckdb-query-tabs";
 import {liveDiagram} from "./live-diagram-native";
 import "./sqlite-query-shell.css";
+import {SlowReadNotice} from "./table-data-controls";
+import {useSlowRead} from "./table-slow-read";
 const DuckdbSqlWorkspace=lazy(()=>import("./duckdb-sql-workspace"));
 const LiveDiagramWorkspace=lazy(()=>import("./live-diagram-workspace"));
 import "./duckdb-source.css";
@@ -182,6 +184,7 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
   };
   const activeData = dataDocs.find(doc => doc.dataId === panel);
   useActiveExplorerObject(live && activeData ? objectIdentity(activeData.tableId) : null);
+  const openRead=useSlowRead(cause=>{if(mounted.current)setDataProblem(sourceProblem(cause,receipt.kind).message);});
   async function browseData(id=tableId) {
     if(!live || closing || dataGate.current || (database && !relations.some(table=>table.tableId===id)))return;
     const found=dataDocs.find(doc=>doc.tableId===id);
@@ -190,7 +193,10 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
     dataOpening.current={id:key,tableId:id};
     setDataPending(true);setDataProblem("");dataGate.current=true;
     try {
-      const result=checkedDuckdbData(await duckdbDataCommand(receipt.sessionId,key,{kind:"open",tableId:id},workspace),receipt.sessionId,key,id);
+      // The first page and a small table's count have no deadline; past 5 s the person can keep waiting or cancel.
+      const opened=await openRead.run("Opening table data",token=>duckdbDataCommand(receipt.sessionId,key,{kind:"cancel",token},workspace),
+        token=>duckdbDataCommand(receipt.sessionId,key,{kind:"open",tableId:id,token},workspace));
+      const result=checkedDuckdbData(opened,receipt.sessionId,key,id);
       if(!mounted.current){await duckdbDataCommand(receipt.sessionId,key,{kind:"close"},workspace);return;}
       dataOpening.current=null;
       setDataDocs(old=>[...old,result]);visit(result.dataId);
@@ -272,7 +278,8 @@ export default function DuckdbWorkbench({ receipt, confirmed, retired, accept, r
       </span>)}
       {queries.docs.length>0 && <button className="sqlite-new-tab" aria-label="New query tab" disabled={!canOpen} onClick={newQuery}><Icon name="plus"/></button>}</DocumentTabs>
       {(queries.opening||queries.error) && <p className="sqlite-query-notice" role="status">{queries.error||"Opening query session…"}</p>}
-      {(dataPending||dataProblem) && <p className="sqlite-query-notice" role="status">{dataProblem||"Opening table data…"}</p>}
+      {openRead.slow ? <SlowReadNotice read={openRead.slow}/>
+        : (dataPending||dataProblem) && <p className="sqlite-query-notice" role="status">{dataProblem||"Opening table data…"}</p>}
       {panel==="none" && (live ? <ConnectedHome connection={{
         name: title, database: receipt.databaseName, engine: "DuckDB", environment: "Local file",
         icon: database ? "database" : "file", browse: database && shared?.browse ? () => shared.browse?.(receipt.sessionId) : () => void browseData(),

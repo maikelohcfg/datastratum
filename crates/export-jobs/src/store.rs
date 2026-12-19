@@ -1,12 +1,12 @@
-use super::{Destination, ExportJob, ExportPhase as Phase, Record, active, files, now_ms};
+use super::{Destination, ExportJob, ExportPhase as Phase, Record, active, files, now_ms, space};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -25,6 +25,7 @@ const APPLICATION_ID: i32 = 0x44534558;
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     leases: PathBuf,
+    space: space::FreeSpace,
 }
 
 struct Lease {
@@ -43,6 +44,10 @@ pub struct Run {
     id: Uuid,
     written: Mutex<Option<(u64, u64)>>,
     acknowledged: AtomicBool,
+    /// The destination's folder, once the temporary file exists.
+    folder: OnceLock<PathBuf>,
+    /// Written bytes at the last free-space check.
+    space_checked: AtomicU64,
     _lease: Lease,
 }
 
@@ -59,6 +64,12 @@ pub enum Admission {
 }
 
 impl Store {
+    /// Read the destination volume's free space with `probe` instead of the
+    /// file system. Tests use it to stand in for a full volume.
+    pub fn with_free_space(mut self, probe: space::FreeSpace) -> Self {
+        self.space = probe;
+        self
+    }
     pub fn open(directory: &Path) -> Result<Self, String> {
         fs::create_dir_all(directory).map_err(|_| STORE)?;
         let root = directory.canonicalize().map_err(|_| STORE)?;
@@ -134,6 +145,7 @@ impl Store {
         let store = Self {
             db: Arc::new(Mutex::new(db)),
             leases,
+            space: Arc::new(space::free_space),
         };
         store.transact(|tx| store.recover(tx))?;
         Ok(store)
@@ -334,6 +346,8 @@ impl Store {
                 id,
                 written: Mutex::new(None),
                 acknowledged: AtomicBool::new(false),
+                folder: OnceLock::new(),
+                space_checked: AtomicU64::new(0),
                 _lease: lease,
             }))
         })
@@ -468,6 +482,21 @@ impl Run {
         *self.written.lock().expect("export encoder progress")
     }
 
+    /// Each time another [`space::SPACE_CHECK`] bytes are written, confirm the
+    /// destination volume still has [`space::RESERVE`] free. The error names
+    /// both figures; the caller stops the export as Cancel does.
+    pub fn check_space(&self, written: u64) -> Result<(), String> {
+        let Some(folder) = self.folder.get() else {
+            return Ok(());
+        };
+        let checked = self.space_checked.load(Ordering::Acquire);
+        if written.saturating_sub(checked) < space::SPACE_CHECK {
+            return Ok(());
+        }
+        self.space_checked.store(written, Ordering::Release);
+        space::ensure(&self.store.space, folder)
+    }
+
     /// The database completed the statement this job runs. Cancellation or a
     /// file failure after this point cannot undo it, so every later outcome
     /// says so.
@@ -487,12 +516,17 @@ impl Run {
         ))
     }
 
+    /// Create the temporary file, once the destination volume has
+    /// [`space::RESERVE`] free.
     pub fn start_file(&self, session: Uuid) -> Result<File, String> {
         self.store.edit(self.id, |r| {
             if r.job.phase != Phase::Queued {
                 return Err(STOPPED.into());
             }
+            let folder = r.destination.path().parent().ok_or(MISSING)?.to_owned();
+            space::ensure(&self.store.space, &folder)?;
             let (file, partial) = r.destination.create(self.id)?;
+            let _ = self.folder.set(folder);
             r.partial = Some(partial);
             r.job.session_id = Some(session.to_string());
             r.phase(Phase::Streaming, None);
@@ -509,6 +543,20 @@ impl Run {
             r.job.bytes = Some(bytes.to_string());
             r.job.elapsed_ms = now_ms().saturating_sub(r.job.started_at_ms);
             Ok(())
+        })
+    }
+
+    /// While the job streams, say how long no rows have been written, or clear
+    /// that notice with `None`. Returns whether the job was still streaming;
+    /// once it has left that phase its own message stands.
+    pub fn idle(&self, notice: Option<String>) -> Result<bool, String> {
+        self.store.edit(self.id, |r| {
+            if r.job.phase != Phase::Streaming {
+                return Ok(false);
+            }
+            r.job.message = notice;
+            r.job.elapsed_ms = now_ms().saturating_sub(r.job.started_at_ms);
+            Ok(true)
         })
     }
 

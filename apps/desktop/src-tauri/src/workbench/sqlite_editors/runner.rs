@@ -104,11 +104,12 @@ impl Tab {
         request: Uuid,
         previous: Option<Uuid>,
         digest: [u8; 32],
+        time_limit: Option<std::time::Duration>,
     ) -> Result<SqliteEditorSnapshot, String> {
         let (snapshot, started) = self.begin(&units, scope, request, previous, digest)?;
         if started {
             tokio::spawn(async move {
-                let _ = self.run(units, None).await;
+                let _ = self.run(units, None, time_limit).await;
             });
         }
         Ok(snapshot)
@@ -133,7 +134,7 @@ impl Tab {
         }
         tokio::spawn(async move {
             let signal = sink.clone();
-            let execution = self.run(units, Some(sink));
+            let execution = self.run(units, Some(sink), None);
             tokio::pin!(execution);
             tokio::select! {
                 biased;
@@ -244,7 +245,12 @@ impl Tab {
         *receipt = Some(result.clone());
         result
     }
-    async fn run(&self, units: Vec<Unit>, sink: Option<QueryExportSink>) -> Result<(), String> {
+    async fn run(
+        &self,
+        units: Vec<Unit>,
+        sink: Option<QueryExportSink>,
+        time_limit: Option<std::time::Duration>,
+    ) -> Result<(), String> {
         let mut guard = self.runtime.lock().await;
         let Some(runtime) = guard.as_mut() else {
             self.view().end();
@@ -282,6 +288,7 @@ impl Tab {
             let lose = self.lose_next_reply.swap(false, Ordering::AcqRel);
             let outcome = tokio::task::spawn_blocking(move || {
                 let mut editor = editor.lock().ok()?;
+                editor.set_time_limit(time_limit);
                 let mut output = capture.map(BlockingRows::new);
                 let exporting = output.is_some();
                 let mut saved = None;
@@ -413,4 +420,17 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
     let journal = runtime.audit.close().await;
     closed.map_err(|_| "SQLite editor shutdown was interrupted.")??;
     journal.map_err(|_| "The local activity journal could not close the query session.".into())
+}
+
+impl crate::workbench::page_editors::PageEditor for Tab {
+    /// Retiring interrupts the running statement at once.
+    fn begin_close(&self) {
+        self.retire();
+    }
+
+    fn close_rest(self: Arc<Self>) -> crate::workbench::page_editors::Closing {
+        Box::pin(async move {
+            let _ = self.close().await;
+        })
+    }
 }

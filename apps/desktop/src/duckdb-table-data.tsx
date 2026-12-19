@@ -28,8 +28,11 @@ export function duckdbDataCommand(sessionId: string, dataId: string, command: Du
 export const DUCKDB_READ_BUDGET_MS = 5000;
 
 /** The typed key for one key column, or for a composite key its comma-separated parts. DuckDB parses each part. */
-export function duckdbKeyValues(text:string, parts:number):Value[]|null {
-  const values = parts===1 ? [text] : text.split(",").map(part=>part.trim());
+/** One value per key column. Text parts keep their spaces; other types drop the space around the commas. */
+export function duckdbKeyValues(text:string, types:string[]):Value[]|null {
+  const parts=types.length;
+  const isText=(type:string)=>/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)\b/i.test(type);
+  const values = parts===1 ? [text] : text.split(",").map((part,i)=>types[i]!==undefined && isText(types[i]) ? part : part.trim());
   return values.length===parts && values.every(part=>part.length>0 && part.length<=1024) ? values.map(value=>({kind:"text",value})) : null;
 }
 
@@ -102,7 +105,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     transaction?:()=>Promise<DuckdbDataPage>) {
     if(busy.current || !isVisible.current)return;
     const count=command.kind==="page" && command.direction==="count";
-    const token=command.kind==="page" || command.kind==="query" ? command.token : undefined;
+    const token=command.kind==="page" || command.kind==="query" || command.kind==="columns" || command.kind==="open" ? command.token : undefined;
     const issued=activation.current;
     busy.current=true;setPending(true);setProblem("");
     if(token){
@@ -114,7 +117,8 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       if(!alive.current)return;
       if(response.version<page.version)throw new Error("An earlier native page was returned.");
       setPage(response);update(response);setUncertain(false);
-      if(token && cancelled.current===token){
+      // Only a read the cancel stopped keeps the previous page; a read that finished first shows its page.
+      if(token && cancelled.current===token && response.stopped){
         setProblem(count?"The count was cancelled.":"The read was cancelled. The previous page is still shown.");
         return;
       }
@@ -153,7 +157,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       .catch(cause=>setProblem(sourceProblem(cause,receipt.kind).message));
   }
   function goToKey(text:string) {
-    const values=duckdbKeyValues(text,keyColumns.length);
+    const values=duckdbKeyValues(text,keyColumns.map(i=>columns[i].nativeType));
     if(!values){setProblem(keyColumns.length>1?"Enter one value per key column, separated by commas.":"Enter a key value.");return;}
     turn({key:values});
   }
@@ -294,7 +298,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     <header className="mt-heading"><div><small>{receipt.kind==="database"?"DuckDB · Table":"Parquet · File"}</small><h1>{catalogText(name).text}</h1></div>
       {!!keyColumns.length && <span><Icon name="key"/>Primary key · {keyColumns.map(i=>columns[i].name).join(", ")}</span>}</header>
     <div className="mt-tools">
-      <button className="sc-button" disabled={!available || pending || unknown || !!inline && !uncertain} onClick={()=>uncertain || awaitingReceipt?void run({kind:"open",tableId:page.tableId}):turn("refresh")}><Icon name="refresh"/>{uncertain || awaitingReceipt?"Check table state":"Refresh rows"}</button>
+      <button className="sc-button" disabled={!available || pending || unknown || !!inline && !uncertain} onClick={()=>uncertain || awaitingReceipt?void run({kind:"open",tableId:page.tableId,token:crypto.randomUUID()}):turn("refresh")}><Icon name="refresh"/>{uncertain || awaitingReceipt?"Check table state":"Refresh rows"}</button>
       <button className="sc-button" disabled={!isOpen || pending || !!inline || !rows.length} onClick={()=>setModal("inspect")}><Icon name="search"/>Inspect value</button>
       {page.columnOptions?.length>columns.length && <button className="sc-button" disabled={!isOpen || pending || !!inline || !!batch.changes.length}
         onClick={()=>{setProblem("");setModal("columns");}}><Icon name="columns"/>
@@ -313,6 +317,9 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     {(problem || pending || !available || page.limited || batchReceipt?.message || !page.canWrite) && <div className="mt-notice" role="status">
       {!available?"The selected source is unavailable.":problem || (pending?"Working on table data…":batchReceipt?.message ||
         <>{page.limited && "The page reached a capture limit. "}{!page.canWrite && readOnlyReason}</>)}</div>}
+    {page.rowsUnread && !pending && <div className="mt-notice" role="status">
+      {batchReceipt?.state==="committed"?"The save succeeded.":"The changes were discarded."} The rows could not be read again within 5 seconds.{" "}
+      <button className="sc-button" disabled={!available} onClick={()=>turn("refresh")}>Refresh rows</button></div>}
     {gridQuery.chips}
     {shown && inline && editingColumn && <TableCellEditor
       field={catalogText(editingColumn.name).text} nativeType={editingColumn.nativeType} kind={gridValueKind(editingColumn.nativeType)}
@@ -360,7 +367,7 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       current={columns.map(c=>c.name)} required={keyColumns.map(i=>columns[i].name)} limit={page.columnLimit}
       busy={pending} problem={problem} close={()=>{if(!pending)setModal(null);}}
       apply={chosen=>void run({kind:"columns",version:page.version,columns:chosen,
-        query:projectedTableQuery(query,columns.map(c=>c.name),chosen)},
+        query:projectedTableQuery(query,columns.map(c=>c.name),chosen),token:crypto.randomUUID()},
         ()=>{setModal(null);setPosition({row:0,column:0});})}/>}
     {gridQuery.dialog}
     {shown && isOpen && modal==="inspect" && rows[point.row] && <TableDialog compact title="Inspect value"

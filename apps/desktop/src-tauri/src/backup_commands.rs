@@ -14,7 +14,7 @@ use datastratum_postgres::backup as pg;
 use routes::{BoundSource, destinations, open_connection, profile};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -53,6 +53,15 @@ pub(crate) struct Backups {
     store: Result<Arc<store::Store>>,
     instance: Uuid,
     running: Arc<Mutex<HashMap<Uuid, Arc<AtomicBool>>>>,
+    /// Restores that recorded `commit_possible` and may send COMMIT. An exit never stops
+    /// them, so that record and its recovery at the next start stay as they are. The
+    /// record is written under this lock, and an exit takes it before it stops a job.
+    committing: Arc<Mutex<HashSet<Uuid>>>,
+    /// The window that started each running backup or restore. Closing and quitting ask
+    /// about them.
+    windows: Arc<Mutex<HashMap<Uuid, String>>>,
+    /// The latest progress of each running utility, shown instead of its start message.
+    progress: Arc<Mutex<HashMap<Uuid, String>>>,
     workers: Arc<tokio::sync::Semaphore>,
     inspections: Arc<tokio::sync::Semaphore>,
 }
@@ -103,8 +112,62 @@ impl Backups {
             store: store::Store::open(dir).map(Arc::new),
             instance: Uuid::new_v4(),
             running: Default::default(),
+            committing: Default::default(),
+            windows: Default::default(),
+            progress: Default::default(),
             workers: Arc::new(tokio::sync::Semaphore::new(2)),
             inspections: Arc::new(tokio::sync::Semaphore::new(3)),
+        }
+    }
+    /// Tests: a running job started in `window`, until the returned entries drop.
+    #[cfg(test)]
+    pub(crate) fn running_in(&self, window: &str) -> impl Drop + use<> {
+        let id = Uuid::new_v4();
+        if let Ok(mut running) = self.running.lock() {
+            running.insert(id, Arc::default());
+        }
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.insert(id, window.to_owned());
+        }
+        worker::Entries {
+            backups: self.clone(),
+            id,
+        }
+    }
+    /// The window of each running backup and restore, one entry per job.
+    pub(crate) fn running_owners(&self) -> Vec<String> {
+        self.windows
+            .lock()
+            .map(|windows| windows.values().cloned().collect())
+            .unwrap_or_default()
+    }
+    /// At exit, stop every running backup, and every restore that has not recorded that
+    /// COMMIT may be sent, as **Stop** does: cancel on the server, then end the utility.
+    /// The stops are set before this returns; the future resolves once those jobs have
+    /// ended and recorded their outcome. The caller bounds the wait.
+    pub(crate) fn stop_for_exit(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let stopped: Vec<Uuid> = match self.committing.lock() {
+            Ok(committing) => match self.running.lock() {
+                Ok(running) => running
+                    .iter()
+                    .filter(|(id, _)| !committing.contains(id))
+                    .map(|(id, stop)| {
+                        stop.store(true, Ordering::Release);
+                        *id
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            },
+            Err(_) => Vec::new(),
+        };
+        let running = self.running.clone();
+        async move {
+            while running
+                .lock()
+                .is_ok_and(|running| stopped.iter().any(|id| running.contains_key(id)))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
     }
     fn ledger(&self) -> Result<&store::Store> {
@@ -145,6 +208,14 @@ impl Backups {
                     "Stop requested",
                     "Waiting for the operating system and PostgreSQL to report the outcome.",
                 );
+            } else if matches!(s.phase, Phase::Dumping | Phase::Restoring)
+                && let Some(progress) = self
+                    .progress
+                    .lock()
+                    .map_err(|_| "The backup service stopped.")?
+                    .get(&id)
+            {
+                s.message = progress.clone();
             }
             return Ok(s);
         };
@@ -296,6 +367,11 @@ async fn select(
             "Archive path occupied",
             "Choose an unused local filename for the backup.",
         );
+    } else if let Some(reason) = origin.scale.beyond_design() {
+        // Say so before the utility runs, not after it has written the archive.
+        stage(&mut s, Phase::Blocked, "Database too large", &reason);
+    } else if let Some(warning) = origin.scale.may_exceed() {
+        s.message = format!("{} {warning}", s.message);
     }
     let mut record = Record {
         status: s,
@@ -340,7 +416,20 @@ pub(crate) async fn backup_start(
     if actual.oid != r.origin.oid || actual.cluster != r.origin.cluster {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), &source.profiles, &w.jobs, id, r, lease).await
+    if let Some(reason) = actual.scale.beyond_design() {
+        return Err(reason);
+    }
+    let window = w.workspace().owner().to_owned();
+    worker::launch(
+        app.inner(),
+        &source.profiles,
+        &w.jobs,
+        &window,
+        id,
+        r,
+        lease,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -392,7 +481,9 @@ pub(crate) async fn backup_prepare(
         db.check(&profiles)?;
         Ok(checked)
     };
-    let admission: Result<pg::Database> = tokio::time::timeout(INSPECTION_DEADLINE, admission)
+    // Checking the archive's fingerprint reads all of it. Allow one second per 64 MiB.
+    let deadline = INSPECTION_DEADLINE + Duration::from_secs(archive.bytes / (64 * 1024 * 1024));
+    let admission: Result<pg::Database> = tokio::time::timeout(deadline, admission)
         .await
         .unwrap_or_else(|_| {
             Err(
@@ -455,7 +546,17 @@ pub(crate) async fn backup_restore(
     {
         return Err(STALE.into());
     }
-    worker::launch(app.inner(), profiles.inner(), &w.jobs, id, r, lease).await
+    let window = w.workspace().owner().to_owned();
+    worker::launch(
+        app.inner(),
+        profiles.inner(),
+        &w.jobs,
+        &window,
+        id,
+        r,
+        lease,
+    )
+    .await
 }
 #[tauri::command]
 pub(crate) async fn backup_status(app: State<'_, Backups>, id: String) -> Result<BackupStatus> {

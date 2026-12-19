@@ -111,7 +111,13 @@ export async function verifyMongoPaging(browser, origin, watch) {
           generation = args.generation;
           if (args.slot === "catalog") return { sessionId: target.sessionId, generation, pageId: "catalog-" + generation,
             data: { kind: "catalog", collections: ["orders"], hasMore: false } };
-          current = view(0);
+          if (window.holdOpen) {
+            // A held open ends only when Cancel stops it, with the host's cancelled error.
+            window.holdOpen = false;
+            await new Promise(resolve => { window.releaseHeld = resolve; });
+            throw { kind: "read", code: null, message: "Opening the collection was cancelled. Open it again to retry." };
+          }
+          current = view(0, window.countProblem ? { countProblem: window.countProblem } : {});
           return current;
         }
         if (command === "mongo_cancel") {
@@ -120,6 +126,13 @@ export async function verifyMongoPaging(browser, origin, watch) {
           return;
         }
         if (command === "mongo_turn") {
+          const held = args.turn !== "count" && window.holdTurn;
+          if (held) {
+            window.holdTurn = null;
+            await new Promise(resolve => { window.releaseHeld = resolve; });
+            // A stopped read returns the page that was shown; a late cancel finds the read done.
+            if (held === "stopped") return current;
+          }
           const start = current.data.rowStart ?? 975;
           if (args.turn === "next") current = view(start + 25);
           else if (args.turn === "previous") current = view(Math.max(0, start - 25));
@@ -171,5 +184,42 @@ export async function verifyMongoPaging(browser, origin, watch) {
   await pager.getByText("The count was cancelled.").waitFor();
   const token = await page.evaluate(() => window.mongoCalls.filter(call => call.command === "mongo_turn").at(-1).args.token);
   assert.equal(await page.evaluate(() => window.cancelled), token);
+
+  // Cancel during a read keeps the page and says so; a cancel that lands after the read
+  // finished shows the new page and no cancel message.
+  const cancelled = "The read was cancelled. The previous page is still shown.";
+  await page.evaluate(() => { window.holdTurn = "stopped"; });
+  await step("Next").click();
+  await pager.getByRole("button", { name: "Cancel", exact: true }).click({ timeout: 9000 });
+  await pager.getByText(cancelled).waitFor();
+  await pager.getByText("501–525").waitFor();
+  await page.evaluate(() => { window.holdTurn = "late"; });
+  await step("Next").click();
+  await pager.getByRole("button", { name: "Cancel", exact: true }).click({ timeout: 9000 });
+  await pager.getByText("526–550").waitFor();
+  assert.equal(await pager.getByText(cancelled).count(), 0);
+
+  // A failed automatic count is reported with the page instead of being dropped.
+  await page.evaluate(() => { window.countProblem = "MongoDB rejected the read (code 13). · Server code 13"; });
+  await page.locator("#refresh").click();
+  await pager.getByText("The documents could not be counted: MongoDB rejected the read (code 13). · Server code 13").waitFor();
+  await pager.getByText("1–25").waitFor();
+
+  // Opening a collection again (here Refresh) has no time limit: after 5 s it offers Keep
+  // waiting and Cancel, Cancel stops the open with its own token, and Try again reopens it.
+  await page.evaluate(() => { window.holdOpen = true; window.countProblem = null; });
+  await page.locator("#refresh").click();
+  const view = page.locator("#collection-view");
+  assert.equal(await view.getByRole("button", { name: "Keep waiting" }).count(), 0);
+  await view.getByRole("button", { name: "Keep waiting" }).click({ timeout: 9000 });
+  await view.getByRole("button", { name: "Cancel", exact: true }).click({ timeout: 9000 });
+  await view.getByText("Opening the collection was cancelled. Open it again to retry.").waitFor();
+  const open = await page.evaluate(() => window.mongoCalls.filter(call => call.command === "mongo_open").at(-1).args);
+  assert.match(open.token, /^[0-9a-f-]{36}$/);
+  assert.equal(await page.evaluate(() => window.cancelled), open.token);
+  await view.getByRole("button", { name: "Try again" }).click();
+  await pager.getByText("1–25").waitFor();
+  const reopened = await page.evaluate(() => window.mongoCalls.filter(call => call.command === "mongo_open").at(-1).args);
+  assert.notEqual(reopened.token, open.token);
   await page.close();
 }

@@ -8,17 +8,21 @@ use datastratum_core::{
     ExportFormat, ImportJob as Job, ImportObservation, ImportObserved, ImportPhase,
     ImportProblem as Problem, ImportReview, ImportSelection, ImportSourceField, ImportTargetColumn,
 };
-use datastratum_import::{Input, Problem as DecodeProblem};
+use datastratum_import::Problem as DecodeProblem;
 use datastratum_postgres::table::{TableError, import::Target};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tauri::State;
 use uuid::Uuid;
 
+mod source;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -54,7 +58,9 @@ fn decode_problem(p: DecodeProblem) -> Problem {
 }
 fn target_problem(e: TableError) -> Problem {
     // Native error detail can contain row contents. The SQLSTATE remains actionable.
-    let mut issue = if matches!(e, TableError::Native(_)) {
+    let mut issue = if datastratum_postgres::table::import::lock_refused(&e) {
+        problem(datastratum_postgres::table::import::LOCKED)
+    } else if matches!(e, TableError::Native(_)) {
         problem("PostgreSQL could not inspect the reviewed target.")
     } else {
         problem(&e.to_string())
@@ -79,8 +85,10 @@ async fn capture(w: &Workbench, owner: Owner) -> Result<TableExportSource> {
     Ok(source)
 }
 
+/// A cheap check that the selected file keeps its identity, size and
+/// modification time. Every full read also proves its bytes.
 async fn check_file(file: Arc<FileGrant>) -> Result<()> {
-    tokio::task::spawn_blocking(move || file.read().map(drop))
+    tokio::task::spawn_blocking(move || file.unchanged())
         .await
         .map_err(|_| "The import source reader stopped.")?
 }
@@ -138,6 +146,44 @@ impl Registry {
             .map(|(_, f)| Arc::clone(f))
     }
 }
+/// A file read or a verification that the person can stop from the import view
+/// of its tab. These have no time limit: a file has no size limit, and a
+/// verification compares every reviewed row.
+#[derive(Default)]
+struct Stop {
+    stopped: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+impl Stop {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    async fn wait(&self) {
+        loop {
+            // A Notified future sees notify_waiters from its creation on.
+            let notified = self.notify.notified();
+            if self.stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+/// What a person can stop from a tab's import view, each with its own button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reading {
+    /// Choosing a file and reviewing it.
+    File,
+    /// Verifying an import after a lost acknowledgement.
+    Verification,
+}
+/// The running reads of each tab, forgotten once they end.
+type Stops = Arc<Mutex<Vec<(Owner, Reading, Weak<Stop>)>>>;
 #[derive(Clone)]
 pub struct Imports {
     store: Result<Ledger>,
@@ -145,7 +191,25 @@ pub struct Imports {
     registry: Arc<Mutex<Registry>>,
     reads: Arc<tokio::sync::Semaphore>,
     picker: Arc<tokio::sync::Semaphore>,
+    stops: Stops,
 }
+/// Stop the import file reads and verifications of one workspace of a replaced
+/// page, as their Stop buttons would; see `workbench_windows::page_loaded`. The
+/// stops are signalled before this returns. An append keeps going, and its
+/// Cancel import is still reached by table.
+pub(crate) fn release_page<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    workspace: &crate::workspaces::Workspace,
+) -> crate::workbench_windows::Release {
+    use tauri::Manager;
+    if let Some(imports) = app.try_state::<Imports>() {
+        // A Data tab that is closing is still listed until its close settles.
+        imports
+            .stop_owned(|(catalog, tab)| workspace.workbench.attached_table(catalog, tab).is_ok());
+    }
+    crate::workbench_windows::release(std::future::ready(()))
+}
+
 impl Imports {
     pub fn open(directory: &Path) -> Self {
         Self {
@@ -154,6 +218,48 @@ impl Imports {
             registry: Default::default(),
             reads: Arc::new(tokio::sync::Semaphore::new(3)),
             picker: Arc::new(tokio::sync::Semaphore::new(1)),
+            stops: Default::default(),
+        }
+    }
+    /// Register a read of `kind` for `owner` that [`Self::stop_reads`] can stop.
+    fn reading(&self, owner: Owner, kind: Reading) -> Result<Arc<Stop>> {
+        let stop = Arc::new(Stop::default());
+        let mut stops = self
+            .stops
+            .lock()
+            .map_err(|_| "The import reads are unavailable.")?;
+        stops.retain(|(_, _, s)| s.strong_count() > 0);
+        stops.push((owner, kind, Arc::downgrade(&stop)));
+        Ok(stop)
+    }
+    /// Stop the reads of `kind` running for `owner`.
+    fn stop_reads(&self, owner: Owner, kind: Reading) -> Result<()> {
+        let stops = self
+            .stops
+            .lock()
+            .map_err(|_| "The import reads are unavailable.")?;
+        for stop in stops
+            .iter()
+            .filter(|(o, k, _)| *o == owner && *k == kind)
+            .filter_map(|(_, _, s)| s.upgrade())
+        {
+            stop.stop();
+        }
+        Ok(())
+    }
+    /// Stop every file read and verification of the Data tabs `owned` accepts, as
+    /// their Stop buttons would. A replaced page has lost the tab ids it needs to
+    /// press them. An append keeps going: its Cancel import is reached by table.
+    pub(crate) fn stop_owned(&self, owned: impl Fn(Owner) -> bool) {
+        let Ok(stops) = self.stops.lock() else {
+            return;
+        };
+        for stop in stops
+            .iter()
+            .filter(|(owner, _, _)| owned(*owner))
+            .filter_map(|(_, _, s)| s.upgrade())
+        {
+            stop.stop();
         }
     }
     fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
@@ -173,25 +279,19 @@ impl Imports {
                 .is_none();
         job
     }
-    async fn decode(
+    async fn scan(
         &self,
         file: Arc<FileGrant>,
         format: ExportFormat,
-    ) -> std::result::Result<Input, Problem> {
+        stop: Arc<Stop>,
+    ) -> std::result::Result<source::Scan, Problem> {
         let directory = self.directory.clone();
         tokio::task::spawn_blocking(move || {
-            let bytes = file.read().map_err(|e| problem(&e))?;
-            let input = if format == ExportFormat::Parquet {
-                let decoded = datastratum_import::decode_parquet(file.path(), &directory, &bytes);
-                file.read().map_err(|e| problem(&e))?;
-                decoded
-            } else {
-                datastratum_import::decode(format, &bytes)
-            };
-            input.map_err(decode_problem)
+            source::scan(&file, format, &directory, &|| stop.stopped())
         })
         .await
         .map_err(|_| problem("The import reader stopped."))?
+        .map_err(decode_problem)
     }
     async fn inspect(source: &TableExportSource) -> std::result::Result<Target, Problem> {
         let mut live = source.connect().await.map_err(|e| problem(&e))?;
@@ -210,20 +310,22 @@ impl Imports {
             .reads
             .try_acquire()
             .map_err(|_| "Three import previews are active. Try again when one finishes.")?;
+        let stop = self.reading(owner, Reading::File)?;
         let source = capture(w, owner).await?;
         let directory = self.directory.clone();
+        let hashing = stop.clone();
         let file = tokio::task::spawn_blocking(move || {
-            FileGrant::capture(&path, &directory).map(Arc::new)
+            FileGrant::capture_until(&path, &directory, &|| hashing.stopped()).map(Arc::new)
         })
         .await
         .map_err(|_| "The import reader stopped.")??;
         let data = self
-            .decode(file.clone(), format)
+            .scan(file.clone(), format, stop)
             .await
             .map_err(|e| e.message)?;
         let target = Self::inspect(&source).await.map_err(|p| p.message)?;
         capture(w, owner).await?;
-        let rows = data.row_count() as u32;
+        let rows = data.rows;
         let fields: Vec<_> = data
             .fields
             .into_iter()
@@ -348,6 +450,7 @@ pub async fn import_review(
 ) -> Result<ImportReview> {
     let owner = owner(&session_id, &tab_id)?;
     let token = id(&token)?;
+    let stop = imports.reading(owner, Reading::File)?;
     let stamp = Uuid::new_v4();
     let chosen = {
         let mut r = imports.registry()?;
@@ -367,10 +470,6 @@ pub async fn import_review(
         .ledger()?
         .call(move |s| s.before_review(&scope))
         .await?;
-    let input = match imports.decode(chosen.file.clone(), chosen.format).await {
-        Ok(data) => data,
-        Err(p) => return Ok(invalid(chosen.rows, p)),
-    };
     let target = match Imports::inspect(&source).await {
         Ok(t) if t.fingerprint() == chosen.target => t,
         Ok(_) => {
@@ -381,18 +480,39 @@ pub async fn import_review(
         }
         Err(p) => return Ok(invalid(chosen.rows, p)),
     };
-    let (map, prepared) = tokio::task::spawn_blocking(move || {
-        let prepared = target.prepare(&input, &mapping);
-        (mapping, prepared)
+    let (file, format, directory) = (
+        chosen.file.clone(),
+        chosen.format,
+        imports.directory.clone(),
+    );
+    let (map, reviewed) = tokio::task::spawn_blocking(move || {
+        let stopped = || stop.stopped();
+        let reviewed = source::review(&file, format, &directory, &target, &mapping, &stopped);
+        (mapping, reviewed)
     })
     .await
     .map_err(|_| "The import preview stopped.")?;
-    let prepared = match prepared {
-        Ok(p) => p,
+    let reviewed = match reviewed {
+        Ok(r) if r.row_count == chosen.rows as usize => r,
+        Ok(_) => {
+            return Ok(invalid(
+                chosen.rows,
+                problem("The source row count changed. Choose the file again."),
+            ));
+        }
         Err(e) => return Ok(invalid(chosen.rows, decode_problem(e))),
     };
-    if let Err(e) = check_file(chosen.file.clone()).await {
-        return Ok(invalid(chosen.rows, problem(&e)));
+    if let Some(first) = reviewed.rejected.first() {
+        // The review keeps the first rejected rows and counts all of them. The
+        // review contract carries one problem: the first, with the total.
+        let mut issue = decode_problem(first.clone());
+        if reviewed.rejected_rows > 1 {
+            issue.message = format!(
+                "{} {} rows in the file cannot be appended.",
+                issue.message, reviewed.rejected_rows
+            );
+        }
+        return Ok(invalid(chosen.rows, issue));
     }
     capture(&workbench, owner).await?;
     let mut r = imports.registry()?;
@@ -409,10 +529,10 @@ pub async fn import_review(
     });
     Ok(ImportReview {
         review_id: Some(review.to_string()),
-        rows: prepared.row_count as u32,
-        columns: prepared.columns,
-        preview: prepared.preview,
-        key_preview: prepared.preview_keys,
+        rows: chosen.rows,
+        columns: reviewed.plan.columns,
+        preview: reviewed.preview,
+        key_preview: reviewed.preview_keys,
         problem: None,
     })
 }
@@ -580,5 +700,22 @@ pub async fn import_verify(
     let chosen = token
         .map(|t| Ok::<_, String>(imports.registry()?.current(id(&t)?, owner)?.clone()))
         .transpose()?;
-    worker::verify(&imports, source, id(&job_id)?, chosen).await
+    worker::verify(&imports, owner, source, id(&job_id)?, chosen).await
+}
+/// Stop the file reads (choosing and reviewing a file) or the verification of
+/// this tab's import view. An append has its own Cancel. Only a tab of the
+/// calling window's workspace can be stopped, as for Cancel.
+#[tauri::command]
+pub fn import_stop(
+    imports: State<'_, Imports>,
+    workbench: crate::workspaces::Scoped<Workbench>,
+    session_id: String,
+    tab_id: String,
+    kind: Reading,
+) -> Result<()> {
+    let owner = owner(&session_id, &tab_id)?;
+    // The tab must be one of this window's workspace. The lookup takes no
+    // workbench lock and opens no connection, so a stop never waits.
+    workbench.attached_table(owner.0, owner.1)?;
+    imports.stop_reads(owner, kind)
 }

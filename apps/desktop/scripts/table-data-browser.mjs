@@ -143,6 +143,8 @@ export async function verifyTableData(browser, origin, watch) {
           };
         if (args.sessionId !== "catalog") throw Error("wrong owner");
         if (command === "table_open") return args.name === "orders" ? table : disabled;
+        if (command === "table_page" && args.tabId === disabled.tabId && args.count)
+          return { rows: [], hasMore: false, nextCursor: null, rowCount: "200" };
         if (command === "table_page" && args.tabId === disabled.tabId)
           return {
             rows: Array.from({ length: args.query.limit }, (_, index) => {
@@ -155,6 +157,9 @@ export async function verifyTableData(browser, origin, watch) {
             }),
             hasMore: !args.after,
             nextCursor: args.after ? null : "view-next",
+            previousCursor: args.after ? "view-previous" : undefined,
+            atStart: !args.after,
+            paging: "offset",
           };
         if (command === "table_page") {
           const rows = [{ ...row, values: original }];
@@ -273,6 +278,30 @@ export async function verifyTableData(browser, origin, watch) {
     await page.evaluate(() => window.closeReview.trigger({ ticket: "open-cell", quit: false, windows: 1 }));
     await page.getByRole("dialog", { name: "Close this window?", exact: true }).getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false }]);
+    // A running table export: closing the window lets it finish; quitting stops it.
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-close", quit: false, windows: 1, exports: 1, edits: false }));
+    const exportClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
+    assert.equal(await exportClose.locator("p").first().innerText(), "A table export started in this window keeps running and saves its file after the window closes.");
+    await exportClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
+    await exportClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "backup-close", quit: false, windows: 1, exports: 0, backups: 1, edits: false }));
+    const backupClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
+    assert.equal(await backupClose.locator("p").first().innerText(), "A backup or restore started in this window keeps running after the window closes.");
+    await backupClose.getByRole("button", { name: "Keep window open", exact: true }).click();
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
+    const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running table exports\. Their files are not saved unless they are already being saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
+    await exportQuit.getByRole("button", { name: "Discard and quit", exact: true }).waitFor();
+    await exportQuit.getByRole("button", { name: "Keep editing", exact: true }).click();
+    // Closing the last workbench window quits DataStratum, so it is asked as a quit.
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-last", quit: false, last: true, windows: 1, exports: 1, backups: 0, edits: false }));
+    const exportLast = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.equal(await exportLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting stops the running table export. Its file is not saved unless it is already being saved.");
+    await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
+    await exportLast.getByRole("button", { name: "Keep running", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
+      { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false }, { ticket: "export-quit", discard: false },
+      { ticket: "export-last", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");
@@ -434,6 +463,16 @@ export async function verifyTableData(browser, origin, watch) {
     assert.ok((await grid.getByRole("row").count()) < 40);
     assert.ok((await grid.getByRole("columnheader").count()) < 30);
     await page.getByText("Best-effort paging", { exact: true }).waitFor();
+    // Paging by position offers no Last and no page number, even after a count.
+    const viewPager = page.getByRole("group", { name: "Table pagination", exact: true });
+    const noJumps = async () => {
+      assert.equal(await viewPager.getByRole("button", { name: "Last row page", exact: true }).count(), 0);
+      assert.equal(await viewPager.getByRole("textbox", { name: "Page number", exact: true }).count(), 0);
+    };
+    await noJumps();
+    await viewPager.getByRole("button", { name: "Count matching rows", exact: true }).click();
+    await viewPager.getByText("1–100 of 200", { exact: true }).waitFor();
+    await noJumps();
     assert.equal(await sizes.inputValue(), "100");
     await page.getByRole("button", { name: "Next row page", exact: true }).click();
     await grid.getByText("field_0/100", { exact: true }).waitFor();
@@ -484,6 +523,144 @@ export async function verifyTableData(browser, origin, watch) {
     await productionReview.getByRole("table", { name: "Values to save" }).getByText('"pa\\u{202E}id"', { exact: true }).waitFor();
     assert.equal(await productionReview.evaluate(node => /\u202E/.test(node.textContent)), false);
     await productionReview.getByRole("button", { name: "Back to data" }).click();
+  } finally {
+    await page.close();
+  }
+  await verifyLargeTable(browser, origin, watch);
+}
+
+// A 50-million-row keyed table: the estimate, Last and Previous without a count, Go to a
+// key value, and a slow read that offers Keep waiting and Cancel.
+async function verifyLargeTable(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  watch(page);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.isTauri = true;
+    const target = { connectionId: "connection", connectionRevision: 3, sessionId: "catalog", connectionName: "Development",
+      environment: "Development", database: "commerce", schema: "public", host: "127.0.0.1", port: 15432,
+      engine: "PostgreSQL 16", transaction: "Idle" };
+    const column = (number, name, nativeType) => ({ number, name, nativeType, comparable: true, nullable: number !== 1,
+      hasDefault: false, generated: false, identity: false, insertable: true, updatable: true });
+    const table = { tabId: "events-session", connectionId: "connection", connectionRevision: 3, schema: "public", name: "events",
+      kind: "table", role: "fixture_reader", columns: [column(1, "id", "bigint"), column(2, "label", "text")], keyColumns: [1],
+      foreignKeys: [], canInsert: false, canUpdate: false, canDelete: false, readOnlyReason: "Read-only fixture." };
+    const rows = (from, count) => Array.from({ length: count }, (_, i) => ({ rowId: "r" + (from + i), hasEditIdentity: false,
+      values: [{ kind: "int64", value: String(from + i) }, { kind: "text", value: "label-" + (from + i) }] }));
+    const total = 50_000_000;
+    window.largeCalls = [];
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        window.largeCalls.push({ command, args });
+        if (command === "workbench_context") return { state: "connected", target };
+        if (command === "profiles_list" || command === "export_list") return [];
+        if (command === "shell_ready" || command === "table_close") return;
+        if (command === "schema_objects")
+          return { context: { connectionId: "connection", connectionRevision: 3, sessionId: "catalog", operationId: "catalog-read" },
+            schema: "public", nextAfter: null, objects: [{ kind: "BASE TABLE", name: "events" }] };
+        if (command === "table_open") return table;
+        if (command === "table_draft") return { version: 0, changes: [] };
+        if (command === "table_cancel") {
+          window.rejectHeld?.({ kind: "read_failed", message: "The read was cancelled on the server. The rows shown are unchanged." });
+          return;
+        }
+        if (command === "table_page") {
+          const limit = args.query.limit;
+          if (window.holdNextRead) {
+            window.holdNextRead = false;
+            return new Promise((_, reject) => { window.rejectHeld = reject; });
+          }
+          const page = (from, extra) => ({ rows: rows(from, Math.min(limit, total - from + 1)), hasMore: from + limit <= total,
+            nextCursor: from + limit <= total ? "after-" + (from + limit - 1) : null,
+            previousCursor: from > 1 ? "before-" + from : undefined, atStart: from === 1, paging: "key", ...extra });
+          if (args.last) return { ...page(total - limit + 1), hasMore: false, nextCursor: null };
+          if (args.key != null) return /^\d+$/.test(args.key) && Number(args.key) <= total ? page(Number(args.key))
+            : { rows: [], hasMore: false, nextCursor: null, atStart: false, paging: "key" };
+          if (args.seek != null) return page(args.seek + 1);
+          if (args.before && window.splitBefore) {
+            // A backward read cut by the page byte limit: only the rows nearest the cursor.
+            const end = Number(args.before.slice(7)) - 1, count = window.splitBefore;
+            window.splitBefore = 0;
+            return { ...page(end - count + 1), rows: rows(end - count + 1, count) };
+          }
+          if (args.before) return page(Math.max(1, Number(args.before.slice(7)) - limit));
+          if (args.after) return page(Number(args.after.slice(6)) + 1);
+          return page(1, { estimate: String(total) });
+        }
+        throw Error("unexpected fixture operation " + command);
+      },
+    };
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole("button", { name: "events", exact: true }).click();
+    const pager = page.getByRole("group", { name: "Table pagination", exact: true });
+    const button = name => pager.getByRole("button", { name, exact: true });
+    const grid = page.getByRole("grid", { name: "Table data" });
+    await grid.getByText("label-1", { exact: true }).waitFor();
+    await pager.getByText("about 50,000,000 rows", { exact: true }).waitFor();
+    // A large estimate does not start a count.
+    assert.equal(await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page" && call.args.count).length), 0);
+    await button("Last row page").click();
+    await grid.getByText("label-49999901", { exact: true }).waitFor();
+    await pager.getByText("Last 100 rows", { exact: true }).waitFor();
+    assert.equal(await pager.getByRole("textbox", { name: "Page number", exact: true }).inputValue(), "");
+    assert.equal(await button("Next row page").isDisabled(), true);
+    assert.equal(await button("Last row page").isDisabled(), true);
+    await button("Previous row page").click();
+    await grid.getByText("label-49999801", { exact: true }).waitFor();
+    const calls = await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page").map(call => call.args));
+    assert.equal(calls.at(-2).last, true);
+    assert.equal(calls.at(-1).before, "before-49999901");
+    assert.equal(calls.at(-1).count, undefined);
+    await button("Next row page").click();
+    await grid.getByText("label-49999901", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page").at(-1).args.after), "after-49999900");
+    // Go to a key value. The text is sent as typed.
+    const key = pager.getByRole("textbox", { name: "Go to id", exact: true });
+    await key.fill("4000000");
+    await key.press("Enter");
+    await grid.getByText("label-4000000", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page").at(-1).args.key), "4000000");
+    await button("Previous row page").click();
+    await grid.getByText("label-3999900", { exact: true }).waitFor();
+    await key.fill("90000000");
+    await key.press("Enter");
+    await pager.getByRole("alert").getByText("No row matches that key value with the current filters.").waitFor();
+    await grid.getByText("label-3999900", { exact: true }).waitFor();
+    // A typed page number far past 500,000 rows is sent as one page read.
+    const number = pager.getByRole("textbox", { name: "Page number", exact: true });
+    await number.fill("250000");
+    await number.press("Enter");
+    await grid.getByText("label-24999901", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.largeCalls.filter(call => call.command === "table_page").at(-1).args.seek), 24_999_900);
+    // A slow read: Keep waiting, then Cancel keeps the rows shown and the tab usable.
+    await page.evaluate(() => { window.holdNextRead = true; });
+    await button("First row page").click();
+    // The prompt appears after 5 seconds, as on every engine.
+    await page.clock.fastForward(4_000);
+    assert.equal(await button("Keep waiting").count(), 0);
+    await page.clock.fastForward(2_000);
+    await pager.getByRole("timer").getByText(/^Reading rows… [56] s$/).waitFor();
+    await button("Keep waiting").click();
+    assert.equal(await button("Keep waiting").count(), 0);
+    await button("Cancel").click();
+    await page.getByText("Read cancelled. The rows shown are from before it.", { exact: true }).waitFor();
+    await grid.getByText("label-24999901", { exact: true }).waitFor();
+    assert.equal(await pager.getByRole("timer").count(), 0);
+    assert.ok(await page.evaluate(() => window.largeCalls.some(call => call.command === "table_cancel")));
+    await button("First row page").click();
+    await grid.getByText("label-1", { exact: true }).waitFor();
+    // A Previous cut by the byte limit starts where its rows start, not a full page back.
+    await button("Next row page").click();
+    await grid.getByText("label-101", { exact: true }).waitFor();
+    await button("Next row page").click();
+    await grid.getByText("label-201", { exact: true }).waitFor();
+    await pager.getByText("201–300", { exact: true }).waitFor();
+    await page.evaluate(() => { window.splitBefore = 40; });
+    await button("Previous row page").click();
+    await grid.getByText("label-161", { exact: true }).waitFor();
+    await pager.getByText("161–200", { exact: true }).waitFor();
   } finally {
     await page.close();
   }

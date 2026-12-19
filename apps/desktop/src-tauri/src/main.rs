@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod activity;
 mod ai_context;
@@ -69,6 +70,8 @@ mod mysql_catalog_ipc_tests;
 mod mysql_profile_tests;
 #[cfg(test)]
 mod mysql_sql_ipc_tests;
+#[cfg(test)]
+mod mysql_table_exit_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
 mod native_entry;
@@ -405,6 +408,12 @@ fn main() {
                 });
             }
             Ok(())
+        })
+        .on_page_load(|webview, payload| {
+            // Started comes once the new document has replaced the old one.
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                workbench_windows::page_loaded(webview.app_handle(), webview.label());
+            }
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -799,6 +808,7 @@ fn main() {
             import_commands::import_status,
             import_commands::import_cancel,
             import_commands::import_verify,
+            import_commands::import_stop,
             export_commands::export_formats,
             export_commands::export_pick_destination,
             export_commands::export_release_destination,
@@ -903,7 +913,7 @@ fn main() {
                     label,
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
-                } if app.state::<Workspaces>().is_last_window(label)
+                } if workbench_windows::changes::last_window(app, label)
                     && app.state::<schedules::Schedules>().closing_request() =>
                 {
                     api.prevent_close();
@@ -928,8 +938,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
-                // Close every open connection workspace concurrently.
-                tauri::async_runtime::block_on(app.state::<Workspaces>().close_all());
+                // Stop running reads, backups and restores, then close every workspace.
+                workbench_windows::exiting(app);
             }
         });
 }

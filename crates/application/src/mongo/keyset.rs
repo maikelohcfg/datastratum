@@ -1,11 +1,12 @@
 //! Table Data reads of one collection by key in both directions. Unlike a browse
 //! session, no cursor stays open between pages: every page is its own bounded read,
-//! journalled as a document browse, with no time limit and a server-side cancel.
+//! journalled as a document browse. A read a person can cancel has no time limit and a
+//! server-side cancel; a read nobody can cancel keeps the server and client time limits.
 use super::Error;
 use crate::{Activity, ObservedTerminal};
 use datastratum_activity::{Action, Actor, SessionLease};
 use datastratum_core::{MongoEqualityFilter, MongoGridQuery, OperationContext, OperationState};
-use datastratum_mongodb::keyset::{Grid, Page, Window};
+use datastratum_mongodb::keyset::{Grid, Page, Stop, Window};
 use mongodb::Database;
 use std::sync::{
     Arc,
@@ -47,7 +48,8 @@ impl GridReader {
         self.lease.clone()
     }
 
-    /// Runs one journalled read. A read stopped through `cancelled` ends as Cancelled.
+    /// Runs one journalled read. A read stopped through `cancelled` ends as Cancelled; any
+    /// other error ends as Failed, even after a cancel.
     async fn journal<T>(
         &self,
         actor: Actor,
@@ -68,7 +70,9 @@ impl GridReader {
         let result = read.await;
         let state = match &result {
             Ok(_) => OperationState::Completed,
-            Err(_) if cancelled.load(Ordering::Acquire) => OperationState::Cancelled,
+            Err(error) if error.cancelled() && cancelled.load(Ordering::Acquire) => {
+                OperationState::Cancelled
+            }
             Err(_) => OperationState::Failed,
         };
         let terminal = ObservedTerminal {
@@ -96,27 +100,26 @@ impl GridReader {
         window: &Window,
         limit: u16,
         comment: &str,
-        cancelled: &AtomicBool,
+        stop: Stop<'_>,
     ) -> Result<Page, Error> {
         self.journal(
             actor,
-            cancelled,
-            self.grid.read(&self.database, window, limit, comment),
+            stop.flag(),
+            self.grid
+                .read_until(&self.database, window, limit, comment, stop),
         )
         .await
     }
 
-    pub async fn count(
-        &self,
-        actor: Actor,
-        comment: &str,
-        cancelled: &AtomicBool,
-    ) -> Result<u64, Error> {
-        self.journal(actor, cancelled, self.grid.count(&self.database, comment))
-            .await
+    pub async fn count(&self, actor: Actor, comment: &str, stop: Stop<'_>) -> Result<u64, Error> {
+        self.journal(
+            actor,
+            stop.flag(),
+            self.grid.count_until(&self.database, comment, stop),
+        )
+        .await
     }
 
-    /// The unfiltered document count from collection metadata, or None with a filter.
     /// The whole collection's document count from its metadata, ignoring any filter.
     pub async fn estimate(&self) -> Option<u64> {
         self.grid.estimate(&self.database).await.ok()

@@ -66,6 +66,10 @@ pub enum ExportError {
     Value { column: usize },
     #[error("The export page, row or Parquet metadata exceeds the writer's size limit.")]
     Limit,
+    #[error(
+        "The Parquet file reached its limit of {groups} row groups for this many columns after {rows} rows. Export as CSV or JSON, or export fewer columns or rows per file."
+    )]
+    ParquetGroups { groups: usize, rows: u64 },
     #[error("The private export file could not be written.")]
     Write,
     #[error("The Parquet encoder could not complete the private file.")]

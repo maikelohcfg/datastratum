@@ -536,6 +536,8 @@ export async function verifySqlserver(browser,origin,watch){
     await p.keyboard.press("Escape");await p.keyboard.press("ControlOrMeta+a");
     await area.focus();await p.keyboard.insertText(source);await b("Run batch").click();
     const dispatch=(await calls("sqlserver_execute")).at(-1);assert.equal(dispatch.scope,"batch");assert.equal(dispatch.start,source.length);assert.equal(dispatch.sql,source);
+    // Without an operator's choice the native side applies the saved connection's default.
+    assert.ok(!("timeLimitSeconds" in dispatch));
     await b("Run all").click();await doc().getByRole("gridcell",{name:"-9007199254740993.0100"}).waitFor();
     const storedRun=(await calls("sqlserver_execute")).at(-1),runCount=(await calls("sqlserver_execute")).length;
     await doc().getByLabel("Rows per page").selectOption("1000");
