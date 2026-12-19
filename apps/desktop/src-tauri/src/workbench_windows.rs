@@ -298,12 +298,17 @@ pub(crate) fn release<T>(work: impl std::future::Future<Output = T> + Send + 'st
 /// to release.
 ///
 /// Each engine adds one line below. A release must:
-/// - stop the work before it returns its future (a stop sent at call time; this is the
-///   main thread, so the future only waits);
+/// - signal the stop at call time, through a flag or channel the running read observes;
+///   this is the main thread, so any network cancel runs in the returned future or in
+///   the read's own task;
 /// - touch only the workspaces (or the work) of `label`, the window that loaded;
 /// - take no workspace state lock and wait for no I/O before it returns;
 /// - take the set it releases at call time, so a tab or editor the new page opens
 ///   afterwards is untouched.
+///
+/// An engine whose tabs and cancels live inside the workbench state lock (MySQL,
+/// MariaDB and SQLite today) first needs a registry of its running reads outside that
+/// lock, so that no release takes the state lock.
 pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     let Some(workspaces) = app.try_state::<Workspaces>() else {
         return;
