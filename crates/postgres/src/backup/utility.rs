@@ -510,6 +510,7 @@ pub(super) async fn create(
     snapshot: &str,
     tools: &Utilities,
     access: &Access<'_>,
+    tag: &str,
     stop: &AtomicBool,
     report: &(dyn Fn(&Progress) + Send + Sync),
     stall: Option<Duration>,
@@ -552,8 +553,7 @@ pub(super) async fn create(
     } else {
         None
     };
-    let tag = format!("ds_backup_{}", Uuid::new_v4().simple());
-    c.env("PGAPPNAME", &tag);
+    c.env("PGAPPNAME", tag);
     let _pass = attach(&mut c, "PGPASSFILE", &passline(access.password)?)?;
     let _ca = if !tls {
         None
