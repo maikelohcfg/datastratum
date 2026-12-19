@@ -75,6 +75,9 @@ pub struct Workbench {
     sqlite_sample_opens: Mutex<HashSet<Uuid>>,
     duck_choices: Mutex<duckdb_sources::Choices>,
     duckdb_count: Arc<std::sync::Mutex<Vec<DuckdbCount>>>,
+    /// The page of this workspace's window that DuckDB Table Data commands belong to,
+    /// advanced when the window's page is replaced. Each tab keeps the page it opened in.
+    duckdb_page: std::sync::atomic::AtomicU64,
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
@@ -208,6 +211,7 @@ impl Workbench {
             sqlite_sample_opens: Default::default(),
             duck_choices: Default::default(),
             duckdb_count: Default::default(),
+            duckdb_page: Default::default(),
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
@@ -639,6 +643,33 @@ impl Workbench {
         &self,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
         self.tables.close_all(None)
+    }
+
+    /// Close the DuckDB Table Data tabs that this workspace's window opened before its page
+    /// was replaced, for `workbench_windows::page_loaded`. Their running reads are told to
+    /// stop before this returns, without waiting for any lock; the future closes the tabs
+    /// once it has the source, so a save in flight ends first, as on a tab close. Tabs the
+    /// new page opens are kept.
+    pub(crate) fn release_duckdb_tables(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
+        use std::sync::atomic::Ordering;
+        // Advanced first: a read of the old page that registers after the stops below
+        // finds the page moved and starts cancelled.
+        let replaced = self.duckdb_page.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(reads) = self.duckdb_count.lock() {
+            for read in reads.iter().filter(|read| read.waiting) {
+                read.cancel.store(true, Ordering::Release);
+            }
+        }
+        let state = self.state.clone();
+        async move {
+            let mut state = state.lock().await;
+            match &mut *state {
+                State::Duckdb(source) => source.release_tabs(replaced).await,
+                _ => Ok(()),
+            }
+        }
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {

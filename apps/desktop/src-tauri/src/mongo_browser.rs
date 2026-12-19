@@ -484,6 +484,8 @@ struct Slot {
     // Kept after close, so a delayed open cannot recreate a dismissed tab.
     generation: u32,
     active: Option<OpenRead>,
+    /// The window page whose open started `active`; see `MongoBrowser::release_reads`.
+    page: u64,
 }
 
 impl Slot {
@@ -495,6 +497,7 @@ impl Slot {
         request: Request,
         comment: &str,
         stop: Stop<'_>,
+        page: u64,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
         connection.ensure_open()?;
         if generation == 0 || generation < self.generation {
@@ -513,6 +516,7 @@ impl Slot {
                 .ok_or_else(stale);
         }
         self.generation = generation;
+        self.page = page;
         self.retire().await?;
         // The grid pages by `_id`, which only a plain collection keeps unique. The check
         // runs without the client lock, which Cancel and close of other reads need.
@@ -712,6 +716,14 @@ impl<'a> Registered<'a> {
         let flag = reads.lock().map_err(|_| stale())?.register(token);
         Ok(Self { reads, token, flag })
     }
+
+    /// Stops a read whose window page was replaced after it was sent: the replaced page's
+    /// release may have run before it registered.
+    fn stop_if_replaced(&self, current: &std::sync::atomic::AtomicU64, page: u64) {
+        if current.load(Ordering::SeqCst) != page {
+            self.flag.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl Drop for Registered<'_> {
@@ -845,7 +857,12 @@ impl Connected {
     /// briefly until each read is stopped or has ended. A token that has not registered
     /// yet is kept, and its read is cancelled when it registers.
     async fn stop_read(&self, token: Option<Uuid>) -> Result<(), MongoDesktopError> {
-        let mut left = self.running.lock().map_err(|_| stale())?.stop(token);
+        let left = self.running.lock().map_err(|_| stale())?.stop(token);
+        self.kill(left).await
+    }
+
+    /// Stops these reads on the server, whose flags are already set; see `stop_read`.
+    async fn kill(&self, mut left: Vec<Uuid>) -> Result<(), MongoDesktopError> {
         for _ in 0..50 {
             if left.is_empty() {
                 break;
@@ -976,6 +993,12 @@ pub struct MongoBrowser {
     recovery: Arc<Mutex<editing::Recovery>>,
     /// Serialize a window's engine selection with a lazy launcher connection or retry.
     pub route: Mutex<()>,
+    /// The page of this workspace's window that collection reads belong to, advanced
+    /// when the window's page is replaced.
+    page: std::sync::atomic::AtomicU64,
+    /// The connection as of the last release of the state lock, so a replaced page's
+    /// reads can be stopped without taking it.
+    published: std::sync::Mutex<std::sync::Weak<Connected>>,
 }
 
 /// The document browser's state lock. Releasing it publishes what the browser holds.
@@ -986,6 +1009,12 @@ struct MongoGuard<'a> {
 
 impl Drop for MongoGuard<'_> {
     fn drop(&mut self) {
+        if let Ok(mut published) = self.browser.published.lock() {
+            *published = match &*self.guard {
+                Status::Connected(c) | Status::Closing { connection: c, .. } => Arc::downgrade(c),
+                _ => std::sync::Weak::new(),
+            };
+        }
         self.browser.held.set(match &*self.guard {
             Status::Connected(c) | Status::Closing { connection: c, .. } => Held::connection(
                 c.target.connection_id.clone(),
@@ -1058,6 +1087,50 @@ impl MongoBrowser {
             held,
             recovery: Arc::default(),
             route: Mutex::new(()),
+            page: Default::default(),
+            published: Default::default(),
+        }
+    }
+
+    /// Release the collection reads that this workspace's window started before its page
+    /// was replaced, for `workbench_windows::page_loaded`. Their stop flags are set before
+    /// this returns, without waiting for any lock; the future stops them on the server
+    /// and closes the reads the old page left open. Reads the new page starts are kept.
+    pub(crate) fn release_reads(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
+        // Advanced first: a read of the old page that registers after the stops below
+        // finds the page moved and starts stopped.
+        let replaced = self.page.fetch_add(1, Ordering::SeqCst) + 1;
+        let connection = self.published.lock().ok().and_then(|c| c.upgrade());
+        let stopped = connection
+            .as_ref()
+            .and_then(|c| c.running.lock().ok().map(|mut reads| reads.stop(None)));
+        async move {
+            let Some(connection) = connection else {
+                return Ok(());
+            };
+            let killed = connection
+                .kill(stopped.unwrap_or_default())
+                .await
+                .map_err(|e| e.message);
+            let mut clean = true;
+            for slot in [
+                &connection.catalog,
+                &connection.discovery_catalog,
+                &connection.collection,
+            ] {
+                let mut slot = slot.lock().await;
+                if slot.page < replaced {
+                    clean &= slot.retire().await.is_ok();
+                }
+            }
+            killed?;
+            if clean {
+                Ok(())
+            } else {
+                Err("The activity journal could not close a MongoDB browsing session.".into())
+            }
         }
     }
 
@@ -1319,6 +1392,8 @@ impl MongoBrowser {
         query: Option<MongoGridQuery>,
         token: Option<&str>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        // The window page this read belongs to, read before anything can wait.
+        let page = self.page.load(Ordering::SeqCst);
         let connection = self.connection(session_id).await?;
         let mut request = Request::new(slot, collection, filter, limit)?;
         if query.is_some() && slot != MongoSlot::Collection {
@@ -1336,6 +1411,9 @@ impl MongoBrowser {
         let registered = token
             .map(|token| Registered::new(&connection.running, token))
             .transpose()?;
+        if let Some(registered) = &registered {
+            registered.stop_if_replaced(&self.page, page);
+        }
         let (comment, stop) = match (token, &registered) {
             (Some(token), Some(registered)) => (
                 format!("datastratum:{token}"),
@@ -1347,7 +1425,15 @@ impl MongoBrowser {
             Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
             Ok(mut locked) => {
                 locked
-                    .begin(&connection, session_id, generation, request, &comment, stop)
+                    .begin(
+                        &connection,
+                        session_id,
+                        generation,
+                        request,
+                        &comment,
+                        stop,
+                        page,
+                    )
                     .await
             }
             Err(error) => Err(error),
@@ -1382,12 +1468,14 @@ impl MongoBrowser {
         turn: MongoTurn,
         token: Option<&str>,
     ) -> Result<MongoDesktopPage, MongoDesktopError> {
+        let page = self.page.load(Ordering::SeqCst);
         let connection = self.connection(session_id).await?;
         let token = token
             .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
             .transpose()?
             .unwrap_or_else(Uuid::new_v4);
         let registered = Registered::new(&connection.running, token)?;
+        registered.stop_if_replaced(&self.page, page);
         let cancelled = &registered.flag;
         let outcome = connection.lock_for_page_change(MongoSlot::Collection).await;
         let outcome = match outcome {

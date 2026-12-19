@@ -290,6 +290,10 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
         return;
     };
     tauri::async_runtime::spawn(workspaces.release_window_tables(label));
+    tauri::async_runtime::spawn(
+        workspaces.release_window(label, |w| w.workbench.release_duckdb_tables()),
+    );
+    tauri::async_runtime::spawn(workspaces.release_window(label, |w| w.mongo.release_reads()));
 }
 
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {

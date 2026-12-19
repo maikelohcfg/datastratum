@@ -516,6 +516,34 @@ impl Workspaces {
         self.entries.lock().expect("workspace registry").clone()
     }
 
+    /// One engine's release of what a window's replaced page started: `release` runs for
+    /// each workspace `owner` owns before this returns, and the future waits for all of
+    /// the work it returned. See `workbench_windows::page_loaded`.
+    pub(crate) fn release_window<F, R>(
+        &self,
+        owner: &str,
+        release: R,
+    ) -> impl Future<Output = ()> + Send + use<F, R>
+    where
+        R: Fn(&Workspace) -> F,
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let releases: Vec<F> = self
+            .all()
+            .iter()
+            .filter(|w| w.owner() == owner)
+            .map(|workspace| release(workspace))
+            .collect();
+        async move {
+            let mut running = tokio::task::JoinSet::new();
+            for work in releases {
+                running.spawn(work);
+            }
+            while running.join_next().await.is_some() {}
+        }
+    }
+
     fn routable(&self) -> Vec<Arc<Workspace>> {
         let owners = self.owners.lock().expect("workspace owners");
         self.entries
