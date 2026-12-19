@@ -68,6 +68,34 @@ async fn run(session: &mut Session, sql: &str) -> Batch {
     session.execute(sql, Limits::default(), rx).await.unwrap()
 }
 
+/// For a failing case's message only: `sql` from a fresh connection of the runner's
+/// login, with a lock wait of at most 3 seconds, so a blocked catalog read reports error
+/// 1222 instead of hanging. Returns the rows or the error, and the time it took.
+async fn probe(sql: &str) -> String {
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut session = Session::connect(fixture()).await?;
+        let (_sender, rx) = watch::channel(false);
+        let batch = session
+            .execute(
+                &format!("SET LOCK_TIMEOUT 3000; {sql}"),
+                Limits::default(),
+                rx,
+            )
+            .await;
+        let _ = session.close().await;
+        batch.map(|batch| {
+            batch
+                .sets
+                .into_iter()
+                .map(|set| set.rows)
+                .collect::<Vec<_>>()
+        })
+    })
+    .await;
+    format!("{answer:?} after {:?}", started.elapsed())
+}
+
 #[path = "conformance/diagram_fixture.rs"]
 mod diagram_fixture;
 

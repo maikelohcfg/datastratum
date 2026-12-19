@@ -1,4 +1,4 @@
-use super::{fixture, read_fixture, run};
+use super::{fixture, probe, read_fixture, run};
 use datastratum_core::{
     FilterOperator, MovementRowDisposition as Disposition, MovementWriteMode as Mode,
     TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery, TableSort, Value,
@@ -1168,7 +1168,24 @@ async fn sqlserver_grid_reads_backwards_by_key_goes_to_keys_and_cancels_blocked_
 
     // The estimate comes from partition statistics, and from sys.partitions for a login
     // without VIEW DATABASE STATE. Neither path costs the session.
-    assert_eq!(grid.grid_estimate(&table).await, Some(9));
+    let started = std::time::Instant::now();
+    let estimate = grid.grid_estimate(&table).await;
+    let took = started.elapsed();
+    if estimate != Some(9) {
+        // The estimate gives up after 5 seconds or on any error, and says neither, so
+        // the failure reports the time it took and both of its reads from a fresh
+        // connection, each with its error if it has one.
+        let id = table.object_id;
+        let stats = probe(&format!("SELECT CAST(SUM(row_count) AS bigint) FROM sys.dm_db_partition_stats WHERE object_id = {id} AND index_id IN (0, 1);")).await;
+        let partitions = probe(&format!("SELECT CAST(SUM(rows) AS bigint) FROM sys.partitions WHERE object_id = {id} AND index_id IN (0, 1);")).await;
+        panic!(
+            "grid_estimate returned {estimate:?} after {took:?} (its limit is 5 s); session open {}, \
+             transaction {:?}\nsys.dm_db_partition_stats from a fresh connection: {stats}\n\
+             sys.partitions from a fresh connection: {partitions}",
+            grid.is_open(),
+            grid.transaction(),
+        );
+    }
     assert!(grid.is_open());
     if let Some(reader) = read_fixture() {
         let mut reader = Session::connect(reader).await.unwrap();
