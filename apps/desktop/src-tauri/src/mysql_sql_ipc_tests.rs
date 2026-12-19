@@ -408,7 +408,8 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     first.last = status["batch"]["id"].clone();
     // The export record's transaction mark: the session's state as each export's
     // statement is sent.
-    let mark = |previous: &Value, sql: &str| {
+    // The exported statement's recorded transaction state, and the rows it sent.
+    let mark_rows = |previous: &Value, sql: &str| {
         let run = QueryRunSource {
             previous_run_id: Some(previous.as_str().unwrap().to_owned()),
             sql: sql.into(),
@@ -419,10 +420,17 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         let captured = block_on(host.capture_mysql_run(&run)).unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let sent = Arc::clone(&rows);
         let id = Uuid::new_v4().to_string();
         let sink = QueryExportSink::new(
             id.clone(),
-            |_| Box::pin(async { Ok(()) }),
+            move |chunk| {
+                if let QueryExportChunk::Rows(chunk) = chunk {
+                    sent.lock().unwrap().extend(chunk);
+                }
+                Box::pin(async { Ok(()) })
+            },
             |_| panic!("MySQL uses the async export sink"),
             || false,
             || false,
@@ -431,7 +439,12 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         .on_transaction(move |state| recorded.lock().unwrap().push(state));
         block_on((captured.execute)(sink)).unwrap();
         let last = seen.lock().unwrap().last().copied();
-        (json!(id), last)
+        let rows = std::mem::take(&mut *rows.lock().unwrap());
+        (json!(id), last, rows)
+    };
+    let mark = |previous: &Value, sql: &str| {
+        let (run, last, _) = mark_rows(previous, sql);
+        (run, last)
     };
     let (run, idle) = mark(&first.last, "SELECT 1");
     first.last = run;
@@ -461,6 +474,38 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     let tab_after_autocommit = tab_transaction(&first);
     first.all("ROLLBACK");
     first.all("SET autocommit=1");
+    // Recheck n3: the state counts once the procedure has ended, whatever the order
+    // inside it. One that commits, and one that rolls back after returning the row
+    // it changed, are recorded outside a transaction; the second's file holds a
+    // change that was undone. One that returns rows and then starts a transaction,
+    // touching no table, is recorded inside one.
+    let (run, procedure_committed) = mark(&first.last, "CALL editor_commit_rows()");
+    first.last = run;
+    let tab_after_commit = tab_transaction(&first);
+    let ledger = |editor: &mut Editor| {
+        editor.all("SELECT amount FROM editor_ledger WHERE id=1");
+        editor.page(0, 0)["page"]["rows"][0][0]["value"]
+            .as_str()
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+    };
+    let before_undo = ledger(&mut first);
+    let (run, procedure_undone, undone_rows) =
+        mark_rows(&first.last, "CALL editor_rollback_rows()");
+    first.last = run;
+    let tab_after_undo = tab_transaction(&first);
+    let after_undo = ledger(&mut first);
+    let (run, rows_then_open) = mark(&first.last, "CALL editor_rows_then_open()");
+    first.last = run;
+    let tab_after_late_open = tab_transaction(&first);
+    first.all("ROLLBACK");
+    println!(
+        "{family} export marks (recheck n3): start, rows, commit {procedure_committed:?} (tab then {tab_after_commit}); \
+         start, change, rows, rollback {procedure_undone:?} (tab then {tab_after_undo}), exported {undone_rows:?}, \
+         amount {before_undo} before and {after_undo} after; rows, then START TRANSACTION {rows_then_open:?} \
+         (tab then {tab_after_late_open})"
+    );
     // XA START before an export.
     let xa_start = first.all("XA START 'ds_export_mark'");
     let tab_after_xa = (
@@ -518,6 +563,27 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     assert_eq!(committed, Some(ExportTransaction::Idle));
     assert_eq!(procedure_txn, Some(ExportTransaction::Open));
     assert_eq!(procedure_autocommit, Some(ExportTransaction::Open));
+    assert_eq!(tab_after_txn, json!("active"));
+    assert_eq!(tab_after_autocommit, json!("active"));
+    assert_eq!(procedure_committed, Some(ExportTransaction::Idle));
+    assert_eq!(tab_after_commit, json!("idle"));
+    assert_eq!(procedure_undone, Some(ExportTransaction::Idle));
+    assert_eq!(tab_after_undo, json!("idle"));
+    assert_eq!(
+        after_undo, before_undo,
+        "the procedure rolled its change back"
+    );
+    assert_eq!(undone_rows.len(), 1);
+    assert!(
+        format!("{:?}", undone_rows[0][0]).contains(&(before_undo + 1000).to_string()),
+        "the file holds the undone change: {undone_rows:?}"
+    );
+    assert_eq!(
+        rows_then_open,
+        Some(ExportTransaction::Open),
+        "rows, then START TRANSACTION: tab {tab_after_late_open}"
+    );
+    assert_eq!(tab_after_late_open, json!("active"));
     // MariaDB runs XA START from a SQL tab and reports the transaction; MySQL 8.4
     // refuses it (1295), so no XA transaction starts and nothing is open.
     if family == "mariadb" {

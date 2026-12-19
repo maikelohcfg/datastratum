@@ -169,9 +169,11 @@ impl QueryExportSink {
 
     /// The session's state once the exported statement or batch has ended, for a
     /// statement that can open a transaction and leave it open (a MySQL `CALL`, a SQL
-    /// Server batch). A transaction open after it overrides the state read before;
-    /// a reading that failed turns `idle` into `unknown`; `idle` after it replaces
-    /// only an unknown state. `open` is never replaced.
+    /// Server batch). `open` after it overrides the state read before (`idle`,
+    /// `unknown` or none). `unknown` after it (no reading) turns `idle`, or no state
+    /// read before, into `unknown`. `idle` after it replaces only `unknown` or no
+    /// state read before. `open` is never replaced, and an `unknown` before stays
+    /// `unknown` when nothing more is known after.
     pub fn after_statement(&self, after: crate::ExportTransaction) {
         use crate::ExportTransaction::{Idle, Open, Unknown};
         let next = {
