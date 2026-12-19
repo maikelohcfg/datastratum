@@ -103,7 +103,7 @@ impl Folder {
     pub(crate) fn create_with(
         root: &Path,
         prefix: &str,
-        lock: impl FnOnce(&std::fs::File) -> std::result::Result<(), std::fs::TryLockError>,
+        lock: impl Fn(&std::fs::File) -> std::result::Result<(), std::fs::TryLockError>,
     ) -> Result<Self> {
         private_dir(root)?;
         let dir = tempfile::Builder::new()
@@ -120,7 +120,13 @@ impl Folder {
                 .write(true)
                 .create_new(true)
                 .open(&claiming)?;
-            match lock(&file) {
+            // A lock daemon that is briefly unreachable can refuse once on a file
+            // system that supports locks: try again before going without one.
+            let locked = match lock(&file) {
+                Err(std::fs::TryLockError::Error(_)) => lock(&file),
+                other => other,
+            };
+            match locked {
                 Ok(()) => {
                     std::fs::rename(&claiming, dir.join(OWNER))?;
                     Ok(Some(file))

@@ -44,7 +44,9 @@ enum Work {
     Join(AnalyticsConfig),
 }
 enum Product {
-    Dataset(AnalyticsDataset),
+    /// A new copy, and the stored size of every copy as of now: a checkpoint can
+    /// correct the size of an earlier copy that had stayed in the log.
+    Dataset(AnalyticsDataset, Vec<(String, Option<u64>)>),
     Output(AnalyticsOutput),
 }
 struct Finished {
@@ -82,16 +84,23 @@ impl Work {
                 let copy = workspace
                     .copy(&source, table.as_ref(), &alias, &review.columns, cancel)
                     .map_err(native)?;
-                Ok(Product::Dataset(AnalyticsDataset {
-                    kind: copy.kind,
-                    alias: copy.alias,
-                    columns: copy.columns,
-                    rows: copy.rows.to_string(),
-                    stored_bytes: copy.stored_bytes.map(|bytes| bytes.to_string()),
-                    name: review.name,
-                    path: review.path,
-                    table: review.table,
-                }))
+                Ok(Product::Dataset(
+                    AnalyticsDataset {
+                        kind: copy.kind,
+                        alias: copy.alias,
+                        columns: copy.columns,
+                        rows: copy.rows.to_string(),
+                        stored_bytes: copy.stored_bytes.map(|bytes| bytes.to_string()),
+                        name: review.name,
+                        path: review.path,
+                        table: review.table,
+                    },
+                    workspace
+                        .datasets()
+                        .iter()
+                        .map(|d| (d.alias.clone(), d.stored_bytes))
+                        .collect(),
+                ))
             }
             Self::Join(config) => {
                 let spec = JoinSpec {
@@ -339,9 +348,16 @@ impl Local {
             Ok(product) => {
                 match product {
                     Product::Output(a) => self.snapshot.output = Some(a),
-                    Product::Dataset(d) => {
+                    Product::Dataset(d, stored) => {
                         job.copied_rows = Some(d.rows.clone());
-                        self.snapshot.datasets.push(d)
+                        self.snapshot.datasets.push(d);
+                        for dataset in &mut self.snapshot.datasets {
+                            if let Some((_, bytes)) =
+                                stored.iter().find(|(alias, _)| *alias == dataset.alias)
+                            {
+                                dataset.stored_bytes = bytes.map(|b| b.to_string());
+                            }
+                        }
                     }
                 }
                 job.state = JobState::Completed;
