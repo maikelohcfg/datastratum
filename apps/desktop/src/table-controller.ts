@@ -34,7 +34,7 @@ const seekLimit = 500_000;
 /** An estimate at or below this runs an exact count automatically. */
 const autoCountLimit = 100_000;
 /** A read or count that runs longer offers Keep waiting and Cancel. */
-const readBudget = 10_000;
+const readBudget = 5_000;
 
 export function useTableController(table: TableDataInfo, target: Target, initialQuery?: TableQuery) {
   const session = target.sessionId,

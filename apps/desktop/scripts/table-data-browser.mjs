@@ -594,8 +594,11 @@ async function verifyLargeTable(browser, origin, watch) {
     // A slow read: Keep waiting, then Cancel keeps the rows shown and the tab usable.
     await page.evaluate(() => { window.holdNextRead = true; });
     await button("First row page").click();
-    await page.clock.fastForward(11_000);
-    await pager.getByRole("timer").getByText(/^Reading rows… 1[01] s$/).waitFor();
+    // The prompt appears after 5 seconds, as on every engine.
+    await page.clock.fastForward(4_000);
+    assert.equal(await button("Keep waiting").count(), 0);
+    await page.clock.fastForward(2_000);
+    await pager.getByRole("timer").getByText(/^Reading rows… [56] s$/).waitFor();
     await button("Keep waiting").click();
     assert.equal(await button("Keep waiting").count(), 0);
     await button("Cancel").click();
