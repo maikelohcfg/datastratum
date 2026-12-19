@@ -8,7 +8,7 @@ import "../src/workbench.css";
 type Config = {
   page?: number; rowCount?: number; pageSize?: number; canPrevious?: boolean; canNext?: boolean;
   rowStart?: number | null; total?: string | null; counting?: boolean; disabled?: boolean;
-  fromEnd?: boolean; estimate?: string | null; keyLabel?: string; seekLimit?: number;
+  fromEnd?: boolean; positionUnknown?: boolean; estimate?: string | null; keyLabel?: string; seekLimit?: number;
   slow?: { startedAt: number; label?: string; keepWaiting?: boolean } | null;
   callbacks?: string[];
 };
@@ -38,7 +38,7 @@ function Fixture() {
       canPrevious={config.canPrevious ?? false} canNext={config.canNext ?? true}
       first={has("first")} seek={has("seek")} seekLimit={config.seekLimit} last={has("last")}
       rowStart={config.rowStart} total={config.total} count={has("count")} cancelCount={has("cancelCount")}
-      counting={config.counting} fromEnd={config.fromEnd} estimate={config.estimate}
+      counting={config.counting} fromEnd={config.fromEnd} positionUnknown={config.positionUnknown} estimate={config.estimate}
       goToKey={config.keyLabel ? { label: config.keyLabel, go: record("goToKey") } : undefined}
       slow={slow} disabled={config.disabled}/>
     <button type="button">Outside the pager</button>
