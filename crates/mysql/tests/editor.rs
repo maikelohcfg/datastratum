@@ -1452,6 +1452,128 @@ async fn a_plain_account_stops_its_own_procedure() {
     other.disconnect().await.unwrap();
 }
 
+/// An account with PROCESS but no right to stop other accounts' statements
+/// sees a definer-rights CALL under the definer's name, and the server refuses
+/// its KILL QUERY (1095) at once: Cancel answers Control with 1095 within a
+/// second, not after the 10 s deadline, and the CALL goes on. At a time limit
+/// the editor cannot tell what happened, reports Unknown and retires the
+/// session at once. Negative control: the same account without PROCESS cannot
+/// see the CALL, and Cancel answers Control only after its deadline.
+#[tokio::test]
+#[ignore = "requires this checkout's MySQL or MariaDB fixture root login"]
+async fn an_account_that_sees_but_cannot_stop_a_definer_call() {
+    use mysql_async::prelude::Queryable;
+    let Some((_, family, port, _)) = root_opts() else {
+        return;
+    };
+    let (_, mut other) = root_sessions().await.unwrap();
+    let lab = Lab::new(&mut other).await;
+    let user = format!("ds_cs_{}", &Uuid::new_v4().simple().to_string()[..12]);
+    let pass = format!("{}-Aa1", Uuid::new_v4().simple());
+    for sql in [
+        format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{pass}'"),
+        format!("GRANT SELECT, INSERT, UPDATE, EXECUTE ON datastratum_fixture.* TO '{user}'@'%'"),
+    ] {
+        other.query_drop(sql).await.unwrap();
+    }
+    let open = || async {
+        MysqlConnection::connect_saved(
+            family,
+            "127.0.0.1",
+            port,
+            "datastratum_fixture",
+            &user,
+            Some(pass.as_bytes()),
+            false,
+            None,
+            None,
+            Packets::EditorQuery,
+        )
+        .await
+        .unwrap()
+        .into_editor()
+        .await
+        .unwrap()
+    };
+    let call = format!("CALL {}_wait()", lab.n);
+    // (PROCESS granted, a 1 s time limit instead of Cancel)
+    for (process, limited) in [(false, false), (true, false), (true, true)] {
+        if process {
+            other
+                .query_drop(format!("GRANT PROCESS ON *.* TO '{user}'@'%'"))
+                .await
+                .unwrap();
+        }
+        lab.clear(&mut other).await;
+        let mut editor = open().await;
+        let holder = Mutex::new(Some(lab.hold().await));
+        let id = Uuid::new_v4();
+        let cancel = editor.cancel_handle();
+        cancel.arm(id).unwrap();
+        editor.set_time_limit(limited.then(|| Duration::from_secs(1)));
+        let started = std::time::Instant::now();
+        let ((out, ended), requested) = tokio::join!(
+            async {
+                let out = editor.execute(id, &call).await;
+                (out, started.elapsed())
+            },
+            async {
+                let requested = if limited {
+                    None
+                } else {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let r = cancel.request(id).await.map_err(|e| (e.kind, e.code));
+                    Some((r, started.elapsed()))
+                };
+                // Let the CALL go on for a while, then let it end.
+                tokio::time::sleep(Duration::from_secs(13).saturating_sub(started.elapsed())).await;
+                holder.lock().unwrap().take();
+                requested
+            }
+        );
+        holder.lock().unwrap().take();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let rows = lab.rows(&mut other).await;
+        println!(
+            "PROCESS {process}, {}: {requested:?}; the editor answered after {ended:?} with {:?}; session kept: {}; rows: {rows:?}",
+            if limited { "1 s limit" } else { "Cancel" },
+            out.error.as_ref().map(|e| (e.kind, e.code)),
+            out.state.is_some()
+        );
+        match (process, limited) {
+            (false, _) => {
+                let (r, answered) = requested.unwrap();
+                assert_eq!(r.map_err(|e| e.0), Err(EditorFailure::Control));
+                assert!(answered >= Duration::from_secs(10), "{answered:?}");
+                assert!(out.error.is_none(), "{:?}", out.error);
+            }
+            (true, false) => {
+                let (r, answered) = requested.unwrap();
+                assert_eq!(r, Err((EditorFailure::Control, Some(1095))));
+                assert!(answered < Duration::from_secs(2), "{answered:?}");
+                assert!(out.error.is_none(), "{:?}", out.error);
+            }
+            (true, true) => {
+                assert_eq!(
+                    out.error.as_ref().map(|e| e.kind),
+                    Some(EditorFailure::Unknown)
+                );
+                assert!(out.state.is_none(), "the session was kept");
+                assert!(ended < Duration::from_secs(3), "{ended:?}");
+            }
+        }
+        // The CALL went on to its end in every case.
+        assert_eq!(rows, [1, 2]);
+        let _ = editor.close().await;
+    }
+    other
+        .query_drop(format!("DROP USER '{user}'@'%'"))
+        .await
+        .unwrap();
+    lab.drop(&mut other).await;
+    other.disconnect().await.unwrap();
+}
+
 /// A plain read is stopped on the server at the display cap only outside a
 /// transaction. The stop is reported as an interruption, not a success.
 #[tokio::test]
