@@ -1,7 +1,7 @@
 use super::*;
 use crate::profile_network::LiveDatabase;
 use datastratum_postgres::table::import::{
-    self as driver, Original, Outcome, Phase, Prepared, RowState,
+    self as driver, Original, Outcome, Phase, Plan, RowState, SourceRow,
 };
 use store::Lease;
 
@@ -12,13 +12,17 @@ async fn prepare(
     source: &TableExportSource,
     file: Arc<FileGrant>,
     record: &Record,
-) -> Checked<(LiveDatabase, Target, Prepared)> {
+) -> Checked<(
+    LiveDatabase,
+    Target,
+    Plan,
+    tokio::sync::mpsc::Receiver<SourceRow>,
+)> {
     if file.fingerprint() != record.file {
         return Err(problem(
             "Choose the original reviewed file with the same identity and contents.",
         ));
     }
-    let input = service.decode(file, record.job.format).await?;
     let mut live = source.connect().await.map_err(|e| problem(&e))?;
     let target = Target::inspect(&mut live.session, &source.table)
         .await
@@ -28,18 +32,16 @@ async fn prepare(
             "The reviewed PostgreSQL table, role or endpoint changed.",
         ));
     }
-    let mapping = record.mapping.clone();
-    let (target, prepared) = tokio::task::spawn_blocking(move || {
-        let prepared = target.prepare(&input, &mapping);
-        (target, prepared)
-    })
-    .await
-    .map_err(|_| problem("The import validator stopped."))?;
-    let prepared = prepared.map_err(decode_problem)?;
-    if prepared.row_count != record.job.rows as usize {
-        return Err(problem("The source row count changed after review."));
-    }
-    Ok((live, target, prepared))
+    let (plan, rows) = source::rows(
+        file,
+        record.job.format,
+        service.directory.clone(),
+        target.clone(),
+        record.mapping.clone(),
+        record.job.rows,
+    )
+    .await?;
+    Ok((live, target, plan, rows))
 }
 
 struct Guard<'a> {
@@ -99,7 +101,7 @@ async fn execute(
     file: Arc<FileGrant>,
     record: &Record,
 ) -> Checked<(ImportPhase, Option<Problem>)> {
-    let (mut live, target, data) = prepare(service, source, file.clone(), record).await?;
+    let (mut live, target, plan, rows) = prepare(service, source, file.clone(), record).await?;
     let original = Original::capture(&mut live.session)
         .await
         .map_err(decode_problem)?;
@@ -120,7 +122,7 @@ async fn execute(
         checked: Mutex::new(None),
         failure: Mutex::new(None),
     };
-    let outcome = driver::append(&mut live.session, &target, &data, |phase| {
+    let outcome = driver::append_rows(&mut live.session, &target, &plan, rows, |phase| {
         guard.allowed(phase)
     })
     .await;
@@ -223,8 +225,8 @@ pub(super) async fn verify(
                 "The reviewed source is unavailable. Choose the original file again.",
             ));
         }
-        let (mut live, target, data) = prepare(service, &source, file, &record).await?;
-        let v = driver::verify(&mut live.session, &target, &data, original)
+        let (mut live, target, plan, rows) = prepare(service, &source, file, &record).await?;
+        let v = driver::verify_rows(&mut live.session, &target, &plan, original, rows)
             .await
             .map_err(decode_problem)?;
         source.check_revision().await.map_err(|e| problem(&e))?;
@@ -233,7 +235,7 @@ pub(super) async fn verify(
                 "The original PostgreSQL session is still active. Verify again after it ends.",
             ));
         }
-        if v.matched + v.absent + v.different != data.row_count {
+        if v.matched + v.absent + v.different != record.job.rows as usize {
             return Err(problem(
                 "The verification did not cover every reviewed key.",
             ));

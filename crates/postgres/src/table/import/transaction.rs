@@ -1,19 +1,29 @@
-use super::{Prepared, Target, rows::key_label, table_problem};
+use super::{Plan, Prepared, Target, table_problem};
 use crate::table::{
     ReadTransaction, TableError, catalog_rows,
     changes::{ActiveBatch, ApplyOutcome, MutationError, MutationErrorKind},
     command,
 };
-use crate::{EditorParameter, Event, PageLimits, Session, TransactionStatus};
+use crate::{Session, TransactionStatus};
+use bytes::{BufMut, BytesMut};
 use datastratum_core::Value;
 use datastratum_import::{Problem, Result};
+use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
-use std::{
-    future::{Future, ready},
-    time::Duration,
-};
+use std::{future::Future, time::Duration};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
-use tokio_postgres::types::ToSql;
+
+/// One message from the reader of a reviewed source. The reader sends `End`
+/// only after the bytes it read hash to the reviewed digest.
+pub enum SourceRow {
+    Row(Vec<Option<String>>),
+    End,
+    Failed(Problem),
+}
+
+/// Bytes of COPY data sent to PostgreSQL at a time.
+const COPY_CHUNK: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Original {
@@ -78,7 +88,7 @@ fn backend(error: crate::Error) -> Problem {
     let mut p = Problem::new("PostgreSQL did not complete the append.");
     if let crate::Error::Database { sqlstate, .. } = error {
         if sqlstate == "23505" {
-            p.message = "A target key already exists.".into();
+            p.message = "The row's key is already in the table or earlier in the file.".into();
         }
         p.sqlstate = Some(sqlstate);
     }
@@ -90,17 +100,51 @@ fn receipt(e: MutationError) -> Problem {
     p
 }
 
+/// Append rows held in memory. See [`append_rows`].
 pub async fn append<F, Fut>(
     session: &mut Session,
     target: &Target,
     prepared: &Prepared,
+    guard: F,
+) -> Outcome
+where
+    F: FnMut(Phase) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let rows = feed(prepared);
+    append_rows(session, target, &prepared.plan, rows, guard).await
+}
+
+fn feed(prepared: &Prepared) -> mpsc::Receiver<SourceRow> {
+    let (send, receive) = mpsc::channel(64);
+    let rows = prepared.rows.clone();
+    tokio::spawn(async move {
+        for row in rows.iter() {
+            if send.send(SourceRow::Row(row.clone())).await.is_err() {
+                return;
+            }
+        }
+        let _ = send.send(SourceRow::End).await;
+    });
+    receive
+}
+
+/// Append every row the reader sends in one transaction with COPY. The
+/// transaction commits only after the reader has confirmed the source and
+/// PostgreSQL has stored every row; on any failure or a refused guard it rolls
+/// back and the target is unchanged.
+pub async fn append_rows<F, Fut>(
+    session: &mut Session,
+    target: &Target,
+    plan: &Plan,
+    rows: mpsc::Receiver<SourceRow>,
     mut guard: F,
 ) -> Outcome
 where
     F: FnMut(Phase) -> Fut,
     Fut: Future<Output = bool>,
 {
-    if prepared.fingerprint != target.fingerprint
+    if plan.fingerprint != target.fingerprint
         || session.transaction_status() != TransactionStatus::Idle
     {
         return Outcome::Rejected(Problem::new(
@@ -110,26 +154,21 @@ where
     if !guard(Phase::Inserting { done: 0 }).await {
         return Outcome::Rejected(rejected());
     }
-    let deadline = Instant::now() + Duration::from_secs(300);
     let batch = ActiveBatch {
         session,
         settled: false,
     };
-    if !matches!(timeout_at(deadline, command(batch.session, "BEGIN ISOLATION LEVEL READ COMMITTED")).await,
+    if !matches!(timeout(Duration::from_secs(30), command(batch.session, "BEGIN ISOLATION LEVEL READ COMMITTED")).await,
         Ok(Ok(())) if batch.session.transaction_status() == TransactionStatus::Active)
     {
         return Outcome::Aborted(Problem::new(
             "PostgreSQL did not acknowledge the start of the append.",
         ));
     }
-    let result = timeout_at(
-        deadline,
-        insert_all(batch.session, target, prepared, &mut guard),
-    )
-    .await;
-    let problem = match result {
-        Ok(Ok(())) => {
+    let problem = match load(batch.session, target, plan, rows, &mut guard).await {
+        Ok(()) => {
             // Nothing can send COMMIT before this caller-owned durable phase transition.
+            let deadline = Instant::now() + Duration::from_secs(300);
             if matches!(
                 timeout_at(deadline, guard(Phase::Committing)).await,
                 Ok(true)
@@ -145,8 +184,7 @@ where
             }
             rejected()
         }
-        Ok(Err(e)) => e,
-        Err(_) => Problem::new("The append reached its execution deadline before commit."),
+        Err(e) => e,
     };
     match batch
         .rollback(MutationError::new(MutationErrorKind::GuardRejected))
@@ -157,10 +195,55 @@ where
     }
 }
 
-async fn insert_all<F, Fut>(
+/// Settings of the job transaction while it reads the catalog.
+async fn private_settings(s: &mut Session) -> Result<()> {
+    command(s, "SET LOCAL search_path TO pg_catalog,pg_temp")
+        .await
+        .map_err(table_problem)?;
+    command(s, "SET LOCAL lock_timeout TO '3s'")
+        .await
+        .map_err(table_problem)?;
+    command(s, "SET LOCAL statement_timeout TO '15s'")
+        .await
+        .map_err(table_problem)
+}
+
+fn escape_copy(out: &mut BytesMut, value: &str) {
+    for b in value.bytes() {
+        match b {
+            b'\\' => out.put_slice(b"\\\\"),
+            b'\n' => out.put_slice(b"\\n"),
+            b'\r' => out.put_slice(b"\\r"),
+            b'\t' => out.put_slice(b"\\t"),
+            _ => out.put_u8(b),
+        }
+    }
+}
+
+/// The failure of a COPY, with the source row PostgreSQL names in its context.
+/// Only the line number is read from the context, never row contents.
+fn copy_failure(s: &Session, error: tokio_postgres::Error) -> Problem {
+    let line = error
+        .as_db_error()
+        .and_then(|db| db.where_())
+        .and_then(|context| context.split(", line ").nth(1))
+        .and_then(|rest| {
+            rest.split(|c: char| !c.is_ascii_digit())
+                .next()
+                .and_then(|n| n.parse::<usize>().ok())
+        });
+    let problem = backend(s.error(error, true));
+    match line {
+        Some(n) => problem.at(n, None),
+        None => problem,
+    }
+}
+
+async fn load<F, Fut>(
     s: &mut Session,
     target: &Target,
-    data: &Prepared,
+    plan: &Plan,
+    mut rows: mpsc::Receiver<SourceRow>,
     guard: &mut F,
 ) -> Result<()>
 where
@@ -180,34 +263,23 @@ where
             "The job session settings could not be confirmed.",
         ));
     };
-    command(s, "SET LOCAL search_path TO pg_catalog,pg_temp")
-        .await
-        .map_err(table_problem)?;
-    command(s, "SET LOCAL lock_timeout TO '3s'")
-        .await
-        .map_err(table_problem)?;
-    command(s, "SET LOCAL statement_timeout TO '15s'")
-        .await
-        .map_err(table_problem)?;
+    private_settings(s).await?;
     target.recheck(s, true).await.map_err(table_problem)?;
-    let cols = data
+    let names = plan
         .attnums
         .iter()
-        .map(|n| target.table.column(*n).expect("reviewed column"))
-        .collect::<Vec<_>>();
-    let names = cols
-        .iter()
-        .map(|c| c.quoted_name())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let binds = cols
-        .iter()
-        .enumerate()
-        .map(|(i, c)| c.bind_text(i + 1))
+        .map(|n| {
+            target
+                .table
+                .column(*n)
+                .expect("reviewed column")
+                .quoted_name()
+        })
         .collect::<Vec<_>>()
         .join(", ");
     // Defaults and constraint functions run under the connection's ordinary
-    // search path. Qualify the binary comparison as well as every cast in DML.
+    // search path. COPY parses each value with its column type's input
+    // function, as the reviewed `$n::text::type` cast did, and fires no rules.
     catalog_rows(
         s,
         "SELECT pg_catalog.set_config('search_path',$1,true)",
@@ -216,72 +288,116 @@ where
     )
     .await
     .map_err(table_problem)?;
-    let checks = cols.iter().enumerate().map(|(i,c)| {
-        let name = c.quoted_name();
-        let n = i + 1;
-        format!(r#"(CASE WHEN r.{name} IS NULL THEN ${n}::pg_catalog.text IS NULL ELSE
-            (r.{name}::pg_catalog.text COLLATE pg_catalog."C") OPERATOR(pg_catalog.=) (${n}::pg_catalog.text COLLATE pg_catalog."C") END)"#)
-    }).collect::<Vec<_>>().join(" AND ");
-    let sql = format!(
-        "INSERT INTO {} AS r ({names}) VALUES ({binds}) RETURNING r.tableoid, CASE WHEN false THEN r.* END, ({checks})",
-        target.table.qualified_name()
-    );
-    let oid = target.table.oid.to_string();
-    for (index, row) in data.rows.iter().enumerate() {
-        if !guard(Phase::Inserting { done: index }).await {
+    command(s, "SET LOCAL statement_timeout TO 0")
+        .await
+        .map_err(table_problem)?;
+    let client = s
+        .client
+        .as_ref()
+        .ok_or(crate::Error::SessionClosed)
+        .map_err(backend)?;
+    let sink = client
+        .copy_in::<_, bytes::Bytes>(&format!(
+            "COPY {} ({names}) FROM STDIN",
+            target.table.qualified_name()
+        ))
+        .await;
+    let sink = sink.map_err(|e| copy_failure(s, e))?;
+    futures_util::pin_mut!(sink);
+    let mut chunk = BytesMut::with_capacity(COPY_CHUNK + 64 * 1024);
+    let mut count = 0usize;
+    let width = plan.attnums.len();
+    loop {
+        let row = match rows.recv().await {
+            Some(SourceRow::Row(row)) => row,
+            Some(SourceRow::End) => break,
+            Some(SourceRow::Failed(problem)) => return Err(problem),
+            None => return Err(Problem::new("The import source reader stopped.")),
+        };
+        // Dropping the sink unfinished makes PostgreSQL fail the COPY.
+        if !guard(Phase::Inserting { done: count }).await {
             return Err(rejected());
         }
-        let bound: Vec<_> = row
-            .iter()
-            .map(|v| EditorParameter::new(v.as_deref()))
-            .collect();
-        let params: Vec<_> = bound.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        let mut exact = false;
-        let result = {
-            let op = s.operation().map_err(backend)?.expect_relation(target.table.oid,1,target.table.row_type_oid);
-            let work = op.run(&sql, &params, PageLimits::default(), |event| {
-                if let Event::Page(page) = event {
-                    exact = matches!(page.rows.as_slice(), [row] if
-                        matches!(row.as_slice(), [Value::UInt64(tableoid), Value::Null, Value::Bool(true)] if tableoid == &oid));
-                }
-                ready(Ok(()))
-            });
-            tokio::pin!(work);
-            loop {
-                tokio::select! {
-                    result = &mut work => break result,
-                    _ = tokio::time::sleep(Duration::from_millis(120)) => {
-                        if !guard(Phase::Inserting { done: index }).await {
-                            // The editor cancel token retires its backend because a delayed
-                            // PostgreSQL cancel packet could hit the next statement. Here
-                            // the only next statement is ROLLBACK. Drain this bounded row
-                            // so the job can collect the server's rollback acknowledgment.
-                            let _ = work.await;
-                            return Err(rejected());
-                        }
-                    }
-                }
+        if row.len() != width {
+            return Err(Problem::new(
+                "The source no longer matches the reviewed field mapping.",
+            ));
+        }
+        for (i, value) in row.iter().enumerate() {
+            if i > 0 {
+                chunk.put_u8(b'\t');
             }
-        }.map_err(|e| backend(e).at(index + 1, None))?;
-        if result.affected_rows != Some(1) || result.returned_rows != 1 || !exact {
-            return Err(
-                Problem::new("The target did not return exactly the reviewed row.")
-                    .at(index + 1, None),
-            );
+            match value {
+                Some(v) => escape_copy(&mut chunk, v),
+                None => chunk.put_slice(b"\\N"),
+            }
+        }
+        chunk.put_u8(b'\n');
+        count += 1;
+        if chunk.len() >= COPY_CHUNK {
+            let data = chunk.split().freeze();
+            sink.send(data).await.map_err(|e| copy_failure(s, e))?;
         }
     }
+    if count == 0 {
+        return Err(Problem::new(
+            "The selected file contains no rows to append.",
+        ));
+    }
+    if !chunk.is_empty() {
+        sink.send(chunk.split().freeze())
+            .await
+            .map_err(|e| copy_failure(s, e))?;
+    }
+    let finish = sink.as_mut().finish();
+    tokio::pin!(finish);
+    // PostgreSQL checks unique keys and constraints as the rows arrive; the last
+    // rows can still take a while. Cancel stays available until it answers.
+    let copied = loop {
+        tokio::select! {
+            result = &mut finish => break result.map_err(|e| copy_failure(s, e))?,
+            _ = tokio::time::sleep(Duration::from_millis(120)) => {
+                if !guard(Phase::Inserting { done: count }).await {
+                    return Err(rejected());
+                }
+            }
+        }
+    };
+    if copied != count as u64 {
+        return Err(Problem::new(
+            "The target did not accept exactly the reviewed rows.",
+        ));
+    }
     command(s, "SET LOCAL search_path TO pg_catalog, pg_temp")
+        .await
+        .map_err(table_problem)?;
+    command(s, "SET LOCAL statement_timeout TO '15s'")
         .await
         .map_err(table_problem)?;
     target.recheck(s, true).await.map_err(table_problem)?;
     Ok(())
 }
 
+/// Compare rows held in memory. See [`verify_rows`].
 pub async fn verify(
     fresh: &mut Session,
     target: &Target,
     data: &Prepared,
     original: &Original,
+) -> Result<Verification> {
+    let rows = feed(data);
+    verify_rows(fresh, target, &data.plan, original, rows).await
+}
+
+/// After a lost commit acknowledgement, prove the original writer ended, then
+/// stage the reader's rows again and compare every key and mapped value with
+/// the table in one snapshot.
+pub async fn verify_rows(
+    fresh: &mut Session,
+    target: &Target,
+    data: &Plan,
+    original: &Original,
+    rows: mpsc::Receiver<SourceRow>,
 ) -> Result<Verification> {
     if target.fingerprint != data.fingerprint {
         return Err(Problem::new(
@@ -328,13 +444,14 @@ pub async fn verify(
     let mut read = ReadTransaction::snapshot(fresh)
         .await
         .map_err(table_problem)?;
-    let verified = timeout(
-        Duration::from_secs(120),
-        verify_rows(read.session, target, data),
-    )
-    .await
-    .unwrap_or(Err(TableError::QueryLimit));
-    let observations = read.finish(verified).await.map_err(table_problem)?;
+    let verified = compare(read.session, target, data, rows).await;
+    let observations = match verified {
+        Ok(v) => read.finish(Ok(v)).await.map_err(table_problem)?,
+        Err(p) => {
+            let _ = read.finish(Ok(())).await;
+            return Err(p);
+        }
+    };
     drop(read);
     // Recheck current catalog identity outside the earlier MVCC snapshot. This
     // detects replacement while a read was waiting for its relation lock.
@@ -346,20 +463,27 @@ pub async fn verify(
     }
     Ok(observations)
 }
-async fn verify_rows(
+/// Rows and input bytes compared per query. The bytes bound the JSON input
+/// even when most fields contain escapes.
+const COMPARE_ROWS: usize = 2_000;
+const COMPARE_BYTES: usize = 1024 * 1024;
+
+async fn compare(
     s: &mut Session,
     target: &Target,
-    data: &Prepared,
-) -> std::result::Result<Verification, TableError> {
-    command(s, "SET LOCAL search_path TO pg_catalog,pg_temp").await?;
-    target.recheck(s, false).await?;
-    let mut outcome = Verification::default();
-    let cols = data
+    plan: &Plan,
+    mut rows: mpsc::Receiver<SourceRow>,
+) -> Result<Verification> {
+    command(s, "SET LOCAL search_path TO pg_catalog,pg_temp")
+        .await
+        .map_err(table_problem)?;
+    target.recheck(s, false).await.map_err(table_problem)?;
+    let cols = plan
         .attnums
         .iter()
         .map(|a| target.table.column(*a).expect("reviewed column"))
         .collect::<Vec<_>>();
-    let on = data
+    let on = plan
         .keys
         .iter()
         .map(|&i| {
@@ -380,29 +504,50 @@ async fn verify_rows(
         target.table.qualified_name()
     );
     let target_oid = target.table.oid.to_string();
-    let mut at = 0;
-    while at < data.rows.len() {
-        // A chunk is bounded in rows and input bytes, even when most fields contain escapes.
-        let start = at;
+    let mut outcome = Verification::default();
+    let mut ended = false;
+    while !ended {
+        let mut batch: Vec<Vec<Option<String>>> = Vec::new();
         let mut bytes = 0;
-        while at < data.rows.len() && at - start < 128 && bytes < 512 * 1024 {
-            bytes += data.rows[at]
-                .iter()
-                .map(|s| s.as_ref().map_or(4, |v| v.len() * 6 + 3))
-                .sum::<usize>();
-            at += 1;
+        while batch.len() < COMPARE_ROWS && bytes < COMPARE_BYTES {
+            match rows.recv().await {
+                Some(SourceRow::Row(row)) => {
+                    if row.len() != cols.len() {
+                        return Err(Problem::new(
+                            "The source no longer matches the reviewed field mapping.",
+                        ));
+                    }
+                    bytes += row
+                        .iter()
+                        .map(|s| s.as_ref().map_or(4, |v| v.len() * 6 + 3))
+                        .sum::<usize>();
+                    batch.push(row);
+                }
+                Some(SourceRow::End) => {
+                    ended = true;
+                    break;
+                }
+                Some(SourceRow::Failed(problem)) => return Err(problem),
+                None => return Err(Problem::new("The import source reader stopped.")),
+            }
+        }
+        if batch.is_empty() {
+            continue;
         }
         let input =
-            serde_json::to_string(&data.rows[start..at]).map_err(|_| TableError::InvalidInput)?;
-        let op = s
-            .operation()?
-            .expect_relation(target.table.oid, 1, target.table.row_type_oid);
-        let rows =
-            crate::table::bounded_rows(op, &q, &[&super::BoundText(&input)], at - start).await?;
-        if rows.len() != at - start {
-            return Err(TableError::Catalog);
+            serde_json::to_string(&batch).map_err(|_| table_problem(TableError::InvalidInput))?;
+        let op = s.operation().map_err(backend)?.expect_relation(
+            target.table.oid,
+            1,
+            target.table.row_type_oid,
+        );
+        let found = crate::table::bounded_rows(op, &q, &[&super::BoundText(&input)], batch.len())
+            .await
+            .map_err(table_problem)?;
+        if found.len() != batch.len() {
+            return Err(table_problem(TableError::Catalog));
         }
-        for (i, row) in rows.into_iter().enumerate() {
+        for (row, values) in found.into_iter().zip(&batch) {
             let state = match row.as_slice() {
                 [Value::Null, Value::Null, Value::Text(v)] if v == "absent" => {
                     outcome.absent += 1;
@@ -420,11 +565,11 @@ async fn verify_rows(
                     outcome.different += 1;
                     RowState::Different
                 }
-                _ => return Err(TableError::Catalog),
+                _ => return Err(table_problem(TableError::Catalog)),
             };
             if outcome.observations.len() < 20 {
                 outcome.observations.push(Observation {
-                    key: key_label(&data.rows[start + i], &data.keys),
+                    key: plan.key_label(values),
                     state,
                 });
             }

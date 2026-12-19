@@ -19,7 +19,7 @@ use engine::Engine;
 use error::Result;
 pub use error::{Error, Kind};
 pub use lease::FileLease;
-pub use source::ReadOnlyFile;
+pub use source::{Contents, ReadOnlyFile};
 use source::{EnginePath, Pinned};
 use std::{path::Path, sync::Arc};
 

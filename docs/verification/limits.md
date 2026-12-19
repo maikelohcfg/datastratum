@@ -48,7 +48,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 
 ## Data exchange
 
-- PostgreSQL import holds the reviewed file in memory: at most 32 MiB, 100,000 rows and 64 columns.
+- PostgreSQL import reads CSV and JSON as streams, with no size, row or time limit. A record can hold up to 1,600 fields and 1 MiB of text, with up to 64 KiB in one field. Parquet sources are held in memory: at most 32 MiB and 100,000 rows. A review lists only the first rejected row and the total, not every rejected row. Its row counts are 32-bit, so a file of more than 4,294,967,295 rows is refused.
 - PostgreSQL backups and restores need `pg_dump` and `pg_restore` with the same major version as the server, from a release that supports `--restrict-key`: 15.14, 16.10, 17.6, any 18, or later. Archives are limited to 1 GiB.
 - Backups leave out ownership, grants, tablespace placement, publications and subscriptions. A restore creates the objects as the restoring login.
 - A backup and a restore each decode the archive to SQL for checking, limited to 64 MiB of SQL. Most databases reach this before the 1 GiB archive limit. `pg_dump` and `pg_restore` must each finish within 15 minutes.

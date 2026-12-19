@@ -81,3 +81,32 @@ and 5 columns. Before this change, Parquet refused files over its row ceiling.
   and with the five-minute check that rows keep arriving
   (`only_rows_that_stopped_arriving_count_as_stalled`).
 - Linux and Windows were not measured.
+
+## Streaming PostgreSQL file import
+
+Measured on 19 December 2026 with the same machine and PostgreSQL 16.16
+fixture. The file comes from `scripts/fixtures/big/import_file.py`: 20,000,000
+rows of `id,amount,note` (535,571,209 bytes). It goes into
+`items(id bigint PRIMARY KEY, amount numeric(20,2), note text)`, which holds
+one row of its own beforehand.
+`import_commands::tests::fixture::measure_large_file_import` runs the desktop
+commands: selection, review, start, status and cancel. It uses a release test
+binary.
+
+| Run | Selection scan | Review (every row) | Load | Result | Table afterwards | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| Append | 6.6 s | 9.4 s | 21.8 s | committed, 20,000,000 rows | 20,000,001 rows | 27 MB |
+| Last row repeats the first key (`--fail-last`) | 6.3 s | 9.4 s | 27.6 s | rolled back, row 20,000,000, SQLSTATE 23505 | only its own row | 29 MB |
+| Cancel 10 s into the load | 6.2 s | 9.3 s | 10.2 s | cancelled at 8,740,683 rows sent | only its own row | 27 MB |
+
+Memory stays flat with the file size. The reader holds at most 256 mapped
+rows ahead of PostgreSQL and sends COPY data in 256 KiB chunks.
+
+The ignored PostgreSQL driver tests (`table_import`, `import_capacity`) and
+the desktop import fixture test also passed on the streaming path. They cover
+a rejected row and the total in the review, a changed file, a cancel during a
+lock wait, a duplicate key and verification in a fresh session.
+
+Not measured at this size: verification after a lost commit acknowledgement.
+It reads the file again and compares 2,000 rows per query; only the fixture
+tests ran it.
