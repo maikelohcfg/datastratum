@@ -514,11 +514,17 @@ impl MysqlConnection {
                 self.usable = true;
                 Ok(rows)
             }
-            // The server answered with an error, so the protocol is in step:
-            // keep the session and show no estimate.
+            // The server answered with an error, so the protocol is in step
+            // and the session stays usable. Its own time limit (MySQL 3024,
+            // MariaDB 1969) means no estimate; any other error is returned, so
+            // a caller that relies on the estimate can refuse.
             Err(error) if error.kind != TableFailure::Connection => {
                 self.usable = true;
-                Ok(None)
+                if matches!(error.code, Some(3024 | 1969)) {
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
             }
             Err(error) => Err(error),
         }
