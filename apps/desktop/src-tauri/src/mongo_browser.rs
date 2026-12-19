@@ -1134,13 +1134,25 @@ impl MongoBrowser {
                 .kill(stopped.unwrap_or_default())
                 .await
                 .map_err(|e| e.message);
+            // A connection that is closing keeps its readers until its own close has
+            // recorded the last write results.
+            if connection.closed.load(Ordering::Acquire) {
+                return killed;
+            }
             let mut clean = true;
-            for slot in [
-                &connection.catalog,
-                &connection.discovery_catalog,
-                &connection.collection,
-            ] {
-                let mut slot = slot.lock().await;
+            {
+                let mut slot = connection.discovery_catalog.lock().await;
+                if slot.page < replaced {
+                    clean &= slot.retire().await.is_ok();
+                }
+            }
+            for kind in [MongoSlot::Catalog, MongoSlot::Collection] {
+                // As on Close: a collection reader closes only after any write result
+                // observed on its lease is recorded; if that fails, it stays open.
+                let Ok(mut slot) = connection.lock_for_page_change(kind).await else {
+                    clean = false;
+                    continue;
+                };
                 if slot.page < replaced {
                     clean &= slot.retire().await.is_ok();
                 }
