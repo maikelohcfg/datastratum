@@ -303,20 +303,25 @@ pub(super) async fn write(
         Ok(low_space) => (low_space, None),
         Err(error) => (None, Some(error)),
     };
+    // Engine adapters report this sentinel only after the database has settled.
+    let settled = match &outcome {
+        Ok(_) => true,
+        Err(error) => error == OUTPUT_CLOSED && written.is_err(),
+    };
+    if dispatch && settled {
+        // Every later failure, including cancellation and a full volume, is
+        // recorded with this, so nobody runs a completed write again.
+        run.statement_acknowledged();
+    }
     // The monitor stopped the statement for lack of space: say so, rather than
     // the cancellation the engine reports.
     if let Some(reason) = low_space {
         return Err(reason);
     }
     let expected = match outcome {
-        // Engine adapters report this sentinel only after the database has settled.
         Err(error) if error == OUTPUT_CLOSED && written.is_err() => None,
         outcome => outcome?,
     };
-    if dispatch {
-        // Every later failure, including cancellation, is recorded with this.
-        run.statement_acknowledged();
-    }
     let written = written?;
     if let Some(error) = monitor_error {
         return Err(error);

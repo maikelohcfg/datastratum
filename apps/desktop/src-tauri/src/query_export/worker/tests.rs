@@ -407,3 +407,65 @@ async fn an_export_stops_before_the_destination_volume_is_full() {
         0
     );
 }
+
+/// The statement completes in the same moment the volume falls below the
+/// reserve: the job fails for lack of space and still says the database
+/// acknowledged the statement, so it is not run again by mistake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_volume_after_the_statement_completed_records_that_it_completed() {
+    use datastratum_export_jobs::{RESERVE, SPACE_CHECK};
+    use std::sync::atomic::AtomicU64;
+    const MIB: u64 = 1024 * 1024;
+    let free = Arc::new(AtomicU64::new(RESERVE + 10 * 1024 * MIB));
+    let probe = {
+        let free = Arc::clone(&free);
+        Arc::new(move |_: &std::path::Path| Some(free.load(Ordering::Acquire)))
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path())
+        .unwrap()
+        .with_free_space(probe);
+    let (store, id, run, path, origin) = fixture_in(store, directory.path(), ExportFormat::Csv);
+    let filling = Arc::clone(&free);
+    let capture = Capture::Run(RunCapture {
+        origin,
+        review_sql: "fixture DML RETURNING".into(),
+        guard: Arc::new(|| Box::pin(async { Ok(()) })),
+        execute: Box::new(move |sink| {
+            Box::pin(async move {
+                let column = Column {
+                    name: "value".into(),
+                    native_type: "text".into(),
+                };
+                sink.send(QueryExportChunk::Columns(vec![column])).await?;
+                let row = vec![Value::Text("x".repeat(MIB as usize))];
+                for _ in 0..(SPACE_CHECK / MIB + 1) {
+                    sink.send(QueryExportChunk::Rows(vec![row.clone()])).await?;
+                }
+                filling.store(RESERVE - 300 * MIB, Ordering::Release);
+                // The monitor finds the volume full; the database had already
+                // committed and answers as finished.
+                sink.cancelled().await;
+                Ok(())
+            })
+        }),
+    });
+    let failure = tokio::time::timeout(
+        Duration::from_secs(30),
+        write(&run, capture, None, ExportFormat::Csv, id),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(failure.contains("keeps 1024 MiB free"), "{failure}");
+    record_failure(&run, failure).unwrap();
+    let job = store.get(id).unwrap().unwrap();
+    assert_eq!(job.phase, ExportPhase::Failed);
+    assert!(job.statement_completed);
+    let message = job.message.unwrap();
+    assert!(
+        message.contains("database acknowledged the statement"),
+        "{message}"
+    );
+    assert!(!path.exists());
+}
