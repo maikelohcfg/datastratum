@@ -746,16 +746,42 @@ pub(super) async fn apply_decoded(
 /// A source of admitted items: pg_restore's output, or text in a test.
 pub(super) trait Items {
     async fn next(&mut self) -> Result<Item>;
+    /// Reports a statement running on the server, or with None that it finished.
+    fn server(&mut self, waited: Option<Duration>);
 }
 impl Items for Decoding<'_> {
     async fn next(&mut self) -> Result<Item> {
         Decoding::next(self).await
+    }
+    fn server(&mut self, waited: Option<Duration>) {
+        self.decoder.meter().server(waited);
     }
 }
 
 impl<R: tokio::io::AsyncRead + Unpin> Items for Decoder<'_, R> {
     async fn next(&mut self) -> Result<Item> {
         Decoder::next(self).await
+    }
+    fn server(&mut self, waited: Option<Duration>) {
+        self.meter().server(waited);
+    }
+}
+
+/// Waits for PostgreSQL and reports the wait while it lasts.
+async fn on_server<T>(
+    items: &mut impl Items,
+    work: impl std::future::Future<Output = std::result::Result<T, tokio_postgres::Error>>,
+) -> Result<T> {
+    let started = tokio::time::Instant::now();
+    let mut work = std::pin::pin!(work);
+    loop {
+        tokio::select! {
+            result = &mut work => {
+                items.server(None);
+                return Ok(result?);
+            }
+            _ = tokio::time::sleep(super::stream::SERVER_TICK) => items.server(Some(started.elapsed())),
+        }
     }
 }
 
@@ -767,7 +793,7 @@ pub(super) async fn apply_items(c: &Client, decoding: &mut impl Items) -> Result
             // statement and refuses it if it holds more than one command, whatever
             // the session's settings make of quotes and escapes.
             Item::Sql(sql) => {
-                c.execute(sql.as_str(), &[]).await?;
+                on_server(decoding, c.execute(sql.as_str(), &[])).await?;
             }
             Item::Copy(sql) => {
                 let sink = c.copy_in::<_, Bytes>(sql.as_str()).await?;
@@ -783,7 +809,7 @@ pub(super) async fn apply_items(c: &Client, decoding: &mut impl Items) -> Result
                         }
                     }
                 }
-                sink.finish().await?;
+                on_server(decoding, sink.finish()).await?;
             }
             Item::End => return Ok(()),
             Item::Data(_) | Item::CopyEnd => {

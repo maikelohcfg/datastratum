@@ -14,6 +14,8 @@ const CHUNK: usize = 64 * 1024;
 const TICK: Duration = Duration::from_secs(5);
 /// A utility that sends nothing for this long is reported as idle.
 pub(super) const STALL: Duration = Duration::from_secs(120);
+/// How often a statement running on the server is reported.
+pub(super) const SERVER_TICK: Duration = TICK;
 
 /// Counts the work of one utility run, reports it, and stops it on request.
 pub(super) struct Meter<'a> {
@@ -58,6 +60,18 @@ impl<'a> Meter<'a> {
     pub fn statement(&mut self) {
         self.now.statements += 1;
         if self.last_report.elapsed() >= Duration::from_secs(1) {
+            self.publish();
+        }
+    }
+    /// Reports how long PostgreSQL has been running the current statement, or, with
+    /// None, that it finished. Time spent by the server is not utility idle time.
+    pub fn server(&mut self, waited: Option<Duration>) {
+        let was = self.now.server.is_some();
+        self.now.server = waited;
+        if waited.is_none() {
+            self.last_data = Instant::now();
+        }
+        if waited.is_some() || was {
             self.publish();
         }
     }
@@ -156,6 +170,9 @@ impl<'a, R: AsyncRead + Unpin> Decoder<'a, R> {
             state: State::Preamble,
             pending: String::new(),
         }
+    }
+    pub fn meter(&mut self) -> &mut Meter<'a> {
+        &mut self.meter
     }
     /// Reads more input after what is buffered. Returns false at the end.
     async fn fill(&mut self) -> Result<bool> {

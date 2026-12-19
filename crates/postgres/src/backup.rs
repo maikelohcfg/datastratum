@@ -71,6 +71,15 @@ pub struct Progress {
     pub statements: u64,
     /// Set when the utility has sent nothing for two minutes or more.
     pub idle: Option<Duration>,
+    /// How long PostgreSQL has been running the current statement, once it passes
+    /// a few seconds.
+    pub server: Option<Duration>,
+}
+fn span(d: Duration) -> String {
+    match d.as_secs() {
+        s if s < 60 => format!("{s} s"),
+        s => format!("{} min", s / 60),
+    }
 }
 impl Progress {
     /// A short description for the operator.
@@ -88,6 +97,13 @@ impl Progress {
                 grouped(self.statements)
             ),
         };
+        if let Some(server) = self.server {
+            return format!(
+                "{done} Waiting for PostgreSQL on statement {} for {}.",
+                grouped(self.statements),
+                span(server)
+            );
+        }
         match self.idle {
             Some(idle) => format!(
                 "{done} The utility has sent no data for {} min. Keep waiting, or stop.",
@@ -361,6 +377,9 @@ pub async fn dump_with(
             .query_one("SELECT pg_export_snapshot()", &[])
             .await?
             .get(0);
+        // The manifest's counts and samples read whole tables. Stop ends them, not a
+        // time limit (ADR-016 revision 2).
+        c.batch_execute("SET LOCAL statement_timeout = 0").await?;
         let baseline = capture(c).await?;
         let (bytes, sha256) =
             utility::create(c, path, &snap, tools, access, stop, report, transport).await?;
@@ -374,7 +393,8 @@ pub async fn dump_with(
     };
     let result = tokio::select! {
         biased;
-        _=stopped(stop)=>{s.retire();return Err(Error::new("The backup was stopped."))},
+        // A read-only transaction: cancel what runs on the server, then close.
+        _=stopped(stop)=>{s.settle(true);return Err(Error::new("The backup was stopped."))},
         r=res=>r
     };
     c.batch_execute("ROLLBACK").await?;
@@ -555,6 +575,9 @@ async fn apply(
         }
         utility::apply_decoded(c, scratch, tools, stop, report).await?;
         c.batch_execute(SETTINGS).await?;
+        // Comparing reads whole tables; after hours of applying, a time limit here
+        // would roll everything back. Stop ends it instead.
+        c.batch_execute("SET LOCAL statement_timeout = 0").await?;
         if capture(c).await?.digest != archive.baseline.digest {
             return Err(Error::new(
                 "The staged definitions or sampled rows differ from the archive. The transaction was rolled back.",
@@ -562,7 +585,9 @@ async fn apply(
         }
         check_stop(stop)
     };
-    let result = tokio::select! { biased; _=stopped(stop)=>{ s.retire(); return Err(Error::new("The native writer was closed before COMMIT.")); }, r=work=>r };
+    // COMMIT has not been sent: cancel the running statement, such as an index
+    // build, so it does not keep its locks and the restore lock, then close.
+    let result = tokio::select! { biased; _=stopped(stop)=>{ s.settle(true); return Err(Error::new("The native writer was closed before COMMIT.")); }, r=work=>r };
     if let Err(e) = result {
         let _ = c.batch_execute("ROLLBACK").await;
         return Err(e);
@@ -732,6 +757,7 @@ mod tests {
             bytes: 3 * 1024 * 1024 + 1,
             statements: 12_345,
             idle: None,
+            server: None,
         };
         assert_eq!(
             p.describe(),
@@ -742,6 +768,13 @@ mod tests {
         assert_eq!(
             p.describe(),
             "pg_dump has written 4 MiB. The utility has sent no data for 3 min. Keep waiting, or stop."
+        );
+        p.step = Step::Applying;
+        p.idle = None;
+        p.server = Some(Duration::from_secs(1_830));
+        assert_eq!(
+            p.describe(),
+            "Applied 12,345 statements from 4 MiB of decoded SQL in the restore transaction. Waiting for PostgreSQL on statement 12,345 for 30 min."
         );
     }
 }

@@ -331,6 +331,104 @@ async fn stop_leaves_no_archive_and_rolls_back_a_restore_that_has_applied_statem
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn stop_cancels_a_long_statement_on_the_server_and_progress_shows_the_wait() {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("ds_stream_src_{id}");
+    let target = format!("ds_stream_dst_{id}");
+    let (s, t) = (source.clone(), target.clone());
+    with_databases(&[&source, &target], async move {
+        // Building the index calls slow() for every row: 10 ms each unless ds.fast
+        // is set. It is set only for the source database, which pg_dump does not copy.
+        let mut admin = session(&env::var("PGDATABASE").unwrap()).await;
+        sql(&mut admin, &format!("ALTER DATABASE {s} SET ds.fast = on")).await;
+        admin.close().await.unwrap();
+        let mut db = session(&s).await;
+        for statement in [
+            "CREATE FUNCTION public.slow(i int) RETURNS int LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN IF pg_catalog.current_setting('ds.fast', true) IS DISTINCT FROM 'on' THEN PERFORM pg_catalog.pg_sleep(0.01); END IF; RETURN i; END $$",
+            "CREATE TABLE public.t(id int)",
+            "INSERT INTO public.t SELECT n FROM generate_series(1, 20000) n",
+            "CREATE INDEX t_slow ON public.t (public.slow(id))",
+            "ANALYZE",
+        ] {
+            sql(&mut db, statement).await;
+        }
+        let origin = probe(&mut db).await.unwrap();
+        let tools = discover(origin.major).unwrap();
+        let password = env::var("PGPASSWORD").unwrap();
+        let access = Access {
+            host: "localhost",
+            hostaddr: Some("127.0.0.1"),
+            port: env::var("PGPORT").unwrap().parse().unwrap(),
+            database: &s,
+            user: &origin.role,
+            password: password.as_bytes(),
+            ca_pem: None,
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("slow.dump");
+        let never = AtomicBool::new(false);
+        let archive = dump_with(&mut db, &origin, &access, &tools, &path, &never, &|_| {})
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        let mut target = session(&t).await;
+        let checked = prepare(&mut target, &archive, &tools).await.unwrap();
+        let stop = AtomicBool::new(false);
+        let waiting = Mutex::new(None::<String>);
+        let report = |p: &Progress| {
+            if p.step == Step::Applying && p.server.is_some() {
+                *waiting.lock().unwrap() = Some(p.describe());
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        };
+        let error = restore_with(
+            &mut target,
+            &checked,
+            &tools,
+            &archive,
+            "ds_stream_slow",
+            &stop,
+            &|| true,
+            &report,
+        )
+        .await
+        .unwrap_err();
+        let stopped = Instant::now();
+        assert_eq!(error.message, "The native writer was closed before COMMIT.");
+        let waiting = waiting.into_inner().unwrap().expect("progress reported the wait");
+        assert!(
+            waiting.contains("Waiting for PostgreSQL on statement "),
+            "{waiting}"
+        );
+        drop(target);
+
+        // The index build was cancelled: nothing runs in the target and the restore
+        // lock is free well before the build could have finished (about 200 s).
+        let mut admin = session(&env::var("PGDATABASE").unwrap()).await;
+        let busy = format!(
+            "SELECT (count(*) FILTER (WHERE a.datname = '{t}' AND a.pid <> pg_backend_pid())\
+             + (SELECT count(*) FROM pg_locks l WHERE l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = '{t}')))::text \
+             FROM pg_stat_activity a"
+        );
+        loop {
+            if text(&mut admin, &busy).await == "0" {
+                break;
+            }
+            assert!(
+                stopped.elapsed() < std::time::Duration::from_secs(20),
+                "the statement kept running after Stop"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        println!("Stopped during: {waiting} Released after {:?}.", stopped.elapsed());
+        admin.close().await.unwrap();
+    })
+    .await;
+}
+
 /// Measures a round trip of the whole fixture database, including the tables of
 /// `scripts/fixtures/big/postgres.py`, into a new database on the same server.
 #[tokio::test]

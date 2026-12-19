@@ -34,8 +34,9 @@ The last form is new. It admits only a COPY from the client, into a named table 
 
 **No fixed size or time.** Revision 2 has no limit on archive size, decoded size or duration. Instead:
 
-- The operator can stop a backup or restore at any time. A stopped restore rolls back.
-- Progress reports the bytes read from the archive or written by `pg_dump`, and the statements applied.
+- The operator can stop a backup or restore at any time. Stop sends PostgreSQL a cancel request for the running statement, such as an index build, and then closes the session, so the statement does not keep its locks. A stopped restore rolls back.
+- Progress reports the bytes read from the archive or written by `pg_dump`, and the statements applied. While PostgreSQL runs one statement for more than a few seconds, progress says which statement and for how long.
+- The verification manifest is read without a statement time limit, before `pg_dump` and again at the end of a restore, because it counts whole tables. Only **Verify restored database**, a separate read afterwards, keeps its limit of 60 seconds per statement.
 - When the utility sends no data for 2 minutes, progress says so. The work continues until it finishes or the operator stops it.
 - Before a backup and while `pg_dump` writes, the folder of the archive must keep 1 GiB free, or the backup stops and removes its partial file. Before a restore copies the archive, the private temporary folder must have room for the archive and 1 GiB more.
 - `pg_dump` runs without a statement time limit, because one table's COPY is one statement.
