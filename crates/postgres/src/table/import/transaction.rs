@@ -91,7 +91,10 @@ fn backend(error: crate::Error) -> Problem {
     let mut p = Problem::new("PostgreSQL did not complete the append.");
     if let crate::Error::Database { sqlstate, .. } = error {
         if sqlstate == "23505" {
-            p.message = "The row's key is already in the table or earlier in the file.".into();
+            // Any unique constraint or index, not only the primary key.
+            p.message =
+                "A value that must be unique is already in the table or earlier in the file."
+                    .into();
         }
         p.sqlstate = Some(sqlstate);
     }
@@ -223,20 +226,29 @@ fn escape_copy(out: &mut BytesMut, value: &str) {
     }
 }
 
+/// The data row PostgreSQL names in a COPY error context, which begins
+/// `COPY <relation>, line <n>`. The prefix is matched with the target's own
+/// name, so a name or a value that contains ", line " cannot move it. Each COPY
+/// line carries one reviewed row, so `n` is the row number of the source, not a
+/// line of the file: a CSV record can span several lines. Nothing after the
+/// number, which can quote row contents, is read.
+fn copy_row(context: &str, relation: &str) -> Option<usize> {
+    let rest = context
+        .strip_prefix("COPY ")?
+        .strip_prefix(relation)?
+        .strip_prefix(", line ")?;
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    rest[..digits].parse().ok().filter(|n| *n > 0)
+}
+
 /// The failure of a COPY, with the source row PostgreSQL names in its context.
-/// Only the line number is read from the context, never row contents.
-fn copy_failure(s: &Session, error: tokio_postgres::Error) -> Problem {
-    let line = error
+fn copy_failure(s: &Session, relation: &str, error: tokio_postgres::Error) -> Problem {
+    let row = error
         .as_db_error()
         .and_then(|db| db.where_())
-        .and_then(|context| context.split(", line ").nth(1))
-        .and_then(|rest| {
-            rest.split(|c: char| !c.is_ascii_digit())
-                .next()
-                .and_then(|n| n.parse::<usize>().ok())
-        });
+        .and_then(|context| copy_row(context, relation));
     let problem = backend(s.error(error, true));
-    match line {
+    match row {
         Some(n) => problem.at(n, None),
         None => problem,
     }
@@ -328,6 +340,7 @@ where
         .await
         .map_err(table_problem)?;
     let cancel = s.backend_cancel();
+    let relation = target.table.name.as_str();
     let client = s
         .client
         .as_ref()
@@ -339,7 +352,7 @@ where
             target.table.qualified_name()
         ))
         .await;
-    let sink = sink.map_err(|e| copy_failure(s, e))?;
+    let sink = sink.map_err(|e| copy_failure(s, relation, e))?;
     futures_util::pin_mut!(sink);
     let mut chunk = BytesMut::with_capacity(COPY_CHUNK + 64 * 1024);
     let mut count = 0usize;
@@ -379,7 +392,7 @@ where
             let data = chunk.split().freeze();
             // A send waits while PostgreSQL is still storing earlier rows.
             match guarded(sink.send(data), guard, count).await {
-                Some(sent) => sent.map_err(|e| copy_failure(s, e))?,
+                Some(sent) => sent.map_err(|e| copy_failure(s, relation, e))?,
                 None => {
                     cancel_copy(cancel.as_ref()).await;
                     return Err(rejected());
@@ -394,7 +407,7 @@ where
     }
     if !chunk.is_empty() {
         match guarded(sink.send(chunk.split().freeze()), guard, count).await {
-            Some(sent) => sent.map_err(|e| copy_failure(s, e))?,
+            Some(sent) => sent.map_err(|e| copy_failure(s, relation, e))?,
             None => {
                 cancel_copy(cancel.as_ref()).await;
                 return Err(rejected());
@@ -409,7 +422,7 @@ where
     // stop that work and waits briefly for its answer, so the ROLLBACK that
     // follows is not queued behind it.
     let copied = match guarded(&mut finish, guard, count).await {
-        Some(result) => result.map_err(|e| copy_failure(s, e))?,
+        Some(result) => result.map_err(|e| copy_failure(s, relation, e))?,
         None => {
             cancel_copy(cancel.as_ref()).await;
             let _ = tokio::time::timeout(CANCEL_ANSWER, &mut finish).await;
@@ -631,3 +644,26 @@ async fn compare(
     Ok(outcome)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::copy_row;
+
+    #[test]
+    fn the_row_number_comes_only_from_the_copy_prefix() {
+        assert_eq!(copy_row("COPY t, line 7, column id: \"x\"", "t"), Some(7));
+        assert_eq!(copy_row("COPY t, line 12", "t"), Some(12));
+        // A table name that contains ", line ".
+        assert_eq!(
+            copy_row("COPY a, line 3, line 9, column n: \"1\"", "a, line 3"),
+            Some(9)
+        );
+        // A value that contains ", line " is never read.
+        assert_eq!(
+            copy_row("COPY t, line 4, column n: \", line 8\"", "t"),
+            Some(4)
+        );
+        assert_eq!(copy_row("COPY other, line 4", "t"), None);
+        assert_eq!(copy_row("COPY t, line ", "t"), None);
+        assert_eq!(copy_row("SQL statement \"…\"", "t"), None);
+    }
+}

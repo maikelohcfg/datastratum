@@ -9,6 +9,22 @@ use tokio::sync::{mpsc, oneshot};
 
 /// Rows a reader may hold ahead of PostgreSQL.
 const AHEAD: usize = 256;
+/// Bytes of row text, in KiB, a reader may hold ahead of PostgreSQL. A single
+/// row larger than this still passes, alone.
+const AHEAD_KIB: u32 = 16 * 1024;
+/// Rows the forwarder hands to PostgreSQL's side at a time, outside the budget.
+const HANDED: usize = 8;
+
+/// The budget a row takes, in KiB: its text plus a little per field.
+fn row_kib(row: &[Option<String>]) -> u32 {
+    let bytes = row
+        .iter()
+        .map(|v| v.as_ref().map_or(0, String::len) + 16)
+        .sum::<usize>();
+    u32::try_from(bytes.div_ceil(1024))
+        .unwrap_or(u32::MAX)
+        .clamp(1, AHEAD_KIB)
+}
 
 pub(super) struct Scan {
     pub fields: Vec<SourceField>,
@@ -126,7 +142,26 @@ pub(super) async fn rows(
     stopped: impl std::future::Future<Output = ()>,
 ) -> std::result::Result<Option<(Plan, mpsc::Receiver<SourceRow>)>, Problem> {
     let (planned, plan) = oneshot::channel();
-    let (send, receive) = mpsc::channel(AHEAD);
+    // Rows in flight are bounded by count and by bytes: the reader takes budget
+    // for a row before it queues it, and the forwarder returns that budget once
+    // the row was handed on. At most AHEAD_KIB of queued rows plus HANDED rows
+    // wait for PostgreSQL.
+    let budget = Arc::new(tokio::sync::Semaphore::new(AHEAD_KIB as usize));
+    let (send, mut queued) =
+        mpsc::channel::<(SourceRow, Option<tokio::sync::OwnedSemaphorePermit>)>(AHEAD);
+    let (handed, receive) = mpsc::channel(HANDED);
+    let held = budget.clone();
+    tokio::spawn(async move {
+        while let Some((row, permit)) = queued.recv().await {
+            if handed.send(row).await.is_err() {
+                break;
+            }
+            drop(permit);
+        }
+        // Wake a reader waiting for budget once nobody takes its rows.
+        held.close();
+    });
+    let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut planned = Some(planned);
         let current = RefCell::new(None::<Plan>);
@@ -148,8 +183,12 @@ pub(super) async fn rows(
                     .as_ref()
                     .expect("the header precedes rows")
                     .map(index, &cells)?;
-                send.blocking_send(SourceRow::Row(canonical))
-                    .map_err(|_| DecodeProblem::new("The import stopped reading the source."))
+                let stopped = || DecodeProblem::new("The import stopped reading the source.");
+                let permit = runtime
+                    .block_on(budget.clone().acquire_many_owned(row_kib(&canonical)))
+                    .map_err(|_| stopped())?;
+                send.blocking_send((SourceRow::Row(canonical), Some(permit)))
+                    .map_err(|_| stopped())
             },
         );
         let last = match result {
@@ -165,7 +204,7 @@ pub(super) async fn rows(
                 _ => DecodeProblem::new("The source has no header."),
             }));
         }
-        let _ = send.blocking_send(last);
+        let _ = send.blocking_send((last, None));
     });
     let plan = tokio::select! {
         biased;
