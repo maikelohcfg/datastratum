@@ -578,3 +578,124 @@ fn typed_grid_query_batch_and_concurrent_change_use_native_table() {
             == 1
     );
 }
+
+/// Send one `sqlite_table_page` call on its own thread, as the WebView's pending invoke.
+fn in_flight(
+    f: &Fixture,
+    snap: &Value,
+    args: Value,
+) -> std::sync::mpsc::Receiver<Result<Value, Value>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (main, args) = (f.desktop.main.clone(), f.args(snap, args));
+    std::thread::spawn(move || {
+        let _ = sender.send(invoke(&main, "sqlite_table_page", args));
+    });
+    receiver
+}
+
+/// A replaced page stops the SQLite Data tab reads and counts it started. A read with a
+/// read token, such as a tab's first read, and a count have no deadline, and the new page
+/// cannot address the tab, so before the page-load release nothing could stop them.
+#[test]
+fn a_replaced_page_stops_its_data_tab_reads() {
+    use std::time::{Duration, Instant};
+    let desktop = Desktop::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slow.sqlite3");
+    // Four million rows. The first page of `v` orders a billion rows in full; `w` lists
+    // sixteen billion in key order, so its first page is quick and its count takes minutes.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE n (x INTEGER PRIMARY KEY, m INTEGER NOT NULL);
+             INSERT INTO n
+               WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000)
+               SELECT x, (x * 7919) % 1000003 FROM c;
+             CREATE VIEW v AS SELECT a.m AS m, b.x AS y FROM n AS a CROSS JOIN n AS b WHERE b.x <= 256;
+             CREATE VIEW w AS SELECT b.x AS y, a.x AS z FROM n AS b CROSS JOIN n AS a WHERE b.x <= 4096;",
+        )
+        .unwrap();
+    let selection = desktop.capture(&path, SqliteFileIntent::Open);
+    let session = invoke(
+        &desktop.main,
+        "sqlite_file_admit",
+        request(&selection, "read_only"),
+    )
+    .unwrap()["receipt"]["sessionId"]
+        .clone();
+    let f = Fixture {
+        desktop,
+        _dir: dir,
+        path,
+        session,
+    };
+    let replaced = || {
+        crate::workbench_windows::page_loaded(
+            f.desktop.app.handle(),
+            crate::workspaces::MAIN_WINDOW,
+        );
+        Instant::now()
+    };
+    // The first read of a tab, with its read token.
+    let view = invoke(&f.desktop.main, "sqlite_table_open", f.opening("v")).unwrap();
+    let read = in_flight(
+        &f,
+        &view,
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(read.try_recv().is_err(), "the read is still running");
+    let stopped = replaced();
+    let result = read.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = stopped.elapsed();
+    println!("sqlite read: still running at 5 s; page_loaded ended it after {took:?}: {result:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(f.call(&view, "status", json!({})).is_err());
+
+    // A count on a tab the new page opened.
+    let view = f.open("w");
+    let count = in_flight(
+        &f,
+        &view,
+        json!({"direction":{"count":Uuid::new_v4().to_string()}}),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    let early = count.try_recv();
+    assert!(early.is_err(), "the count is still running: {early:?}");
+    let stopped = replaced();
+    let result = count.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = stopped.elapsed();
+    let row_count = result.as_ref().map(|s| &s["rowCount"]);
+    println!(
+        "sqlite count: still running at 5 s; page_loaded ended it after {took:?}: {row_count:?}"
+    );
+    assert!(
+        result.is_err() || result.as_ref().is_ok_and(|s| s["rowCount"].is_null()),
+        "{result:?}"
+    );
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(f.call(&view, "status", json!({})).is_err());
+
+    // A tab the new page opens afterwards reads, and the file session stays.
+    let table = f.open("n");
+    assert_eq!(table["rows"].as_array().unwrap().len(), 100);
+    assert!(f.call(&table, "status", json!({})).is_ok());
+
+    // Ending the file session, as closing the window does, stops a read first.
+    let view = invoke(&f.desktop.main, "sqlite_table_open", f.opening("v")).unwrap();
+    let read = in_flight(
+        &f,
+        &view,
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(read.try_recv().is_err(), "the read is still running");
+    let closing = Instant::now();
+    f.desktop.close(&f.session).unwrap();
+    let result = read.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = closing.elapsed();
+    println!("sqlite session close: the read ended after {took:?}: {result:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}

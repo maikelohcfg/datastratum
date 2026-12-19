@@ -17,6 +17,7 @@ pub(super) struct Data {
     // The active page owns the only browsable row images; its cursors continue both ways.
     origin: Origin,
     place: Place,
+    closed: Option<Result<()>>,
 }
 
 impl Data {
@@ -37,6 +38,7 @@ impl Data {
             column_selection: None,
             origin: Origin::First,
             place: Place::Start(0),
+            closed: None,
             snapshot: Snapshot {
                 source,
                 data_id: id.to_string(),
@@ -115,7 +117,12 @@ impl Data {
         self.snapshot.read_only_reason = Some(issue.message.clone());
         self.snapshot.read_error = Some(issue);
     }
+    /// Close the session once; a second close, such as the window's close after the
+    /// page-load release, returns the first result.
     pub async fn close(&mut self) -> Result<()> {
+        if let Some(done) = &self.closed {
+            return done.clone();
+        }
         let socket = if let Some(client) = self.client.take() {
             client
                 .close()
@@ -125,7 +132,9 @@ impl Data {
             Ok(())
         };
         let lease = self.audit.close().await.map_err(|_| journal_error());
-        socket.and(lease)
+        let done = socket.and(lease);
+        self.closed = Some(done.clone());
+        done
     }
     /// Drop the rows after the table changed. The window reads them again
     /// with a read token, at the same place, so the read has no deadline and

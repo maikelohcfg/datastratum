@@ -6,7 +6,12 @@ pub(crate) mod edit;
 pub(crate) mod grid_edit;
 #[cfg(test)]
 mod reads;
-use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
+use super::{
+    State, Workbench,
+    catalog::source_matches,
+    mysql::MysqlSession,
+    table_release::{Closing, Release, Settle},
+};
 use crate::{activity::journal, profiles::Profiles};
 use data::Data;
 use datastratum_activity::Action;
@@ -164,9 +169,27 @@ pub(super) struct Tables {
     closed: VecDeque<(Uuid, Uuid, Result<()>)>,
 }
 impl Tables {
+    /// Record a tab the page-load release closed, as a close from the window would.
+    pub(super) fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
+        if !self
+            .open
+            .get(&id)
+            .is_some_and(|open| Arc::ptr_eq(open, tab))
+        {
+            return;
+        }
+        self.open.remove(&id);
+        if self.closed.len() == 512 {
+            self.closed.pop_front();
+        }
+        self.closed.push_back((id, tab.request, result));
+    }
+    /// Retire every tab and tell its running read or count to stop, as the session closes.
     pub(super) fn retire_all(&self) {
         for tab in self.open.values() {
-            tab.owner.retired.store(true, Ordering::Release);
+            if let Some(stop) = tab.retire() {
+                tokio::spawn(stop);
+            }
         }
     }
     pub(super) async fn close_all(self) -> std::result::Result<(), String> {
@@ -214,6 +237,9 @@ impl Workbench {
         request: Uuid,
         origin: OpenOrigin,
     ) -> Result<Snapshot> {
+        // Read before the state lock: a page replaced while this open waits or connects
+        // cannot address the tab it makes.
+        let page = self.releases.page();
         let mut state = self.state.lock().await;
         let session = self.table_source(&mut state, &source).await?;
         if let Some(tab) = session.tables.open.values().find(|t| t.request == request) {
@@ -265,22 +291,64 @@ impl Workbench {
             return Err(e);
         }
         let snapshot = data.snapshot.clone();
-        session.tables.open.insert(
+        let tab = Arc::new(Tab {
+            owner,
+            request,
+            origin,
+            object,
+            data: Mutex::new(data),
+            count: std::sync::Mutex::new(None),
+        });
+        if !self.releases.list(
+            page,
             id,
-            Arc::new(Tab {
-                owner,
-                request,
-                origin,
-                object,
-                data: Mutex::new(data),
-                count: std::sync::Mutex::new(None),
-            }),
-        );
+            Arc::downgrade(&tab) as std::sync::Weak<dyn Release>,
+        ) {
+            tab.owner.retired.store(true, Ordering::Release);
+            let _ = tab.data.lock().await.close().await;
+            return Err(closed());
+        }
+        session.tables.open.insert(id, tab);
         Ok(snapshot)
     }
 }
 
+impl Release for Tab {
+    fn release(self: Arc<Self>, id: Uuid) -> Closing {
+        let stop = self.retire();
+        Box::pin(async move {
+            if let Some(stop) = stop {
+                tokio::spawn(stop);
+            }
+            let result = self.close().await;
+            Box::new(move |state: &mut State| {
+                if let State::Mysql(session) = state {
+                    session.tables.released(id, &self, result);
+                }
+            }) as Settle
+        })
+    }
+}
+
 impl Tab {
+    /// Retire the tab and record the stop of its running read or count before this
+    /// returns. The future asks the server to stop the statement.
+    fn retire(&self) -> Option<impl std::future::Future<Output = ()> + Send + use<>> {
+        self.owner.retired.store(true, Ordering::Release);
+        let stop = self
+            .count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(token, _, cancel)| cancel.stop(*token))?;
+        Some(async move {
+            let _ = stop.await;
+        })
+    }
+    /// Close the tab's session once its running request has ended.
+    async fn close(&self) -> Result<()> {
+        self.data.lock().await.close().await
+    }
     async fn snapshot(&self) -> Result<Snapshot> {
         let data = self.data.lock().await;
         self.owner.current().await?;
@@ -379,6 +447,11 @@ pub(crate) async fn mysql_table_page(
             .arm(token)
             .map_err(|_| invalid("The database operation could not be started."))?;
         *tab.count.lock().map_err(|_| closed())? = Some((token, version, cancel.clone()));
+        // A release that retired the tab before the handle was listed did not see it.
+        if tab.owner.retired.load(Ordering::Acquire) {
+            *tab.count.lock().map_err(|_| closed())? = None;
+            return Err(closed());
+        }
         Ok(cancel)
     };
     match direction {

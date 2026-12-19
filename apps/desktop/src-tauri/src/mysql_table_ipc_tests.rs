@@ -391,3 +391,224 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     );
     checkpoint(&dir, "closed");
 }
+
+/// Send one command on its own thread, as the WebView's pending invoke.
+fn in_flight(
+    view: &WebviewWindow<MockRuntime>,
+    command: &'static str,
+    args: Value,
+) -> std::sync::mpsc::Receiver<Result<Value, Value>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let view = view.clone();
+    std::thread::spawn(move || {
+        let _ = sender.send(invoke(&view, command, args));
+    });
+    receiver
+}
+
+/// A replaced page stops the Table Data reads and counts it started, and a save in flight
+/// ends as when the person closes the tab during it. A read with a read token, such as a
+/// tab's first read, and a count have no deadline, and the new page cannot address the
+/// tab. Closing the window stops them too. `fixture_gated` waits for a named lock the
+/// script holds.
+#[test]
+#[ignore = "requires scripts/check-mysql-table-desktop.py"]
+fn a_replaced_page_stops_its_data_tab_reads() {
+    let dir = std::path::PathBuf::from(std::env::var_os("DS_MYSQL_TABLE_IPC").unwrap());
+    let family = fs::read_to_string(dir.join("family")).unwrap();
+    let engine = if family == "mysql" {
+        ProfileEngine::Mysql
+    } else {
+        ProfileEngine::Mariadb
+    };
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(Profiles::new(private.path().into()))
+        .manage(crate::workspaces::Workspaces::single_with_mongo(
+            Workbench::new(None),
+            MongoBrowser::new(None),
+        ))
+        .manage(crate::workbench_windows::WorkbenchWindows::default())
+        .invoke_handler(tauri::generate_handler![
+            profile_commands::profile_save,
+            profile_commands::profile_connect,
+            catalog::mysql_catalog_objects,
+            t::mysql_table_open,
+            t::mysql_table_status,
+            t::mysql_table_page,
+            edit::mysql_table_stage,
+            edit::mysql_table_review,
+            edit::mysql_table_apply,
+        ])
+        .build(desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, crate::workspaces::MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    let d = block_on(draft_as(&app, &dir, engine, false, "ds_table_writer"));
+    let args = json!({"draftId":d.draft_id,"fields":d.fields});
+    invoke(&main, "profile_save", args.clone()).unwrap();
+    let target = invoke(&main, "profile_connect", args).unwrap()["target"].clone();
+    let source = json!({"connectionId":target["connectionId"],"connectionRevision":target["connectionRevision"],"sessionId":target["sessionId"],"database":target["database"]});
+    let mut pages = std::collections::HashMap::new();
+    let mut after = Value::Null;
+    while !(pages.contains_key("fixture_gated") && pages.contains_key("fixture_type_samples")) {
+        let listing = invoke(
+            &main,
+            "mysql_catalog_objects",
+            json!({"source":source,"after":after}),
+        )
+        .unwrap();
+        for object in listing["objects"].as_array().unwrap() {
+            pages.insert(
+                object["name"].as_str().unwrap().to_owned(),
+                listing["pageId"].clone(),
+            );
+        }
+        after = listing["nextAfter"].clone();
+        assert!(!after.is_null() || pages.contains_key("fixture_gated"));
+    }
+    let open = |name: &str| {
+        invoke(
+            &main,
+            "mysql_table_open",
+            json!({"source":source,"objectName":name,"pageId":pages[name],"requestId":Uuid::new_v4().to_string()}),
+        )
+        .unwrap()
+    };
+    let page = |tab: &Value, extra: Value| {
+        let mut args = json!({"source":source,"dataId":tab["dataId"],"version":tab["version"]});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        in_flight(&main, "mysql_table_page", args)
+    };
+    let status = |tab: &Value| {
+        invoke(
+            &main,
+            "mysql_table_status",
+            json!({"source":source,"dataId":tab["dataId"]}),
+        )
+    };
+    let replaced = || {
+        crate::workbench_windows::page_loaded(app.handle(), crate::workspaces::MAIN_WINDOW);
+        Instant::now()
+    };
+
+    // A count behind the lock. Counting needs rows, so the tab reads its first page
+    // before the script takes the lock.
+    let gated = open("fixture_gated");
+    let gated = page(
+        &gated,
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    )
+    .recv_timeout(Duration::from_secs(20))
+    .unwrap()
+    .unwrap();
+    assert_eq!(gated["needsRead"], false);
+    checkpoint(&dir, "hold");
+    let count = page(
+        &gated,
+        json!({"direction":{"count":Uuid::new_v4().to_string()}}),
+    );
+    checkpoint(&dir, "count_waiting");
+    // Past the 10 s every read had before reads took a read token.
+    std::thread::sleep(Duration::from_secs(15));
+    assert!(count.try_recv().is_err(), "the count is still waiting");
+    checkpoint(&dir, "count_still");
+    let stopped = replaced();
+    let result = count.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = stopped.elapsed();
+    let row_count = result.as_ref().map(|s| &s["rowCount"]);
+    println!(
+        "{family} count: still waiting at 15 s; page_loaded ended it after {took:?}: {row_count:?}"
+    );
+    assert!(
+        result.is_err() || result.as_ref().is_ok_and(|s| s["rowCount"].is_null()),
+        "{result:?}"
+    );
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    checkpoint(&dir, "count_stopped");
+    assert!(status(&gated).is_err());
+
+    // The first read of a tab the new page opened, behind the lock.
+    let gated = open("fixture_gated");
+    let read = page(
+        &gated,
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    checkpoint(&dir, "read_waiting");
+    std::thread::sleep(Duration::from_secs(15));
+    assert!(read.try_recv().is_err(), "the read is still waiting");
+    let stopped = replaced();
+    let result = read.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = stopped.elapsed();
+    println!(
+        "{family} first read: still waiting at 15 s; page_loaded ended it after {took:?}: {result:?}"
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    checkpoint(&dir, "read_stopped");
+    assert!(status(&gated).is_err());
+
+    // A tab the new page opens afterwards reads. A save in flight behind a row lock finds
+    // the tab retired after its UPDATE and rolls back before COMMIT, as on a tab close.
+    let mut tab = Tab {
+        view: &main,
+        source: source.clone(),
+        snapshot: open("fixture_type_samples"),
+    };
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    assert!(!tab.snapshot["rows"].as_array().unwrap().is_empty());
+    tab.stage("12345678901234567890.123456789012345681");
+    let review = tab.review();
+    checkpoint(&dir, "save_hold");
+    let apply = in_flight(
+        &main,
+        "mysql_table_apply",
+        json!({"source":source,"dataId":tab.snapshot["dataId"],"reviewId":review}),
+    );
+    checkpoint(&dir, "save_waiting");
+    let stopped = replaced();
+    checkpoint(&dir, "save_release");
+    let result = apply.recv_timeout(Duration::from_secs(20)).unwrap();
+    let took = stopped.elapsed();
+    println!("{family} save: page_loaded during its UPDATE; it ended after {took:?}: {result:?}");
+    assert!(
+        result
+            .as_ref()
+            .map_or(true, |s| s["receipt"]["state"] != "committed"),
+        "{result:?}"
+    );
+    assert!(status(&tab.snapshot).is_err());
+    let journal = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
+    let outcomes = journal
+        .prepare("SELECT state FROM operation WHERE action='table_apply' ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(outcomes, ["failed"]);
+    checkpoint(&dir, "save_rolled_back");
+
+    // Closing the window ends its connection, and stops a read behind the lock first.
+    checkpoint(&dir, "close_hold");
+    let gated = open("fixture_gated");
+    let read = page(
+        &gated,
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    checkpoint(&dir, "close_waiting");
+    let closed = Instant::now();
+    crate::workbench_windows::destroyed(app.handle(), crate::workspaces::MAIN_WINDOW);
+    let result = read.recv_timeout(Duration::from_secs(15)).unwrap();
+    let took = closed.elapsed();
+    println!("{family} window close: the read ended after {took:?}: {result:?}");
+    assert!(result.is_err(), "{result:?}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    checkpoint(&dir, "close_stopped");
+}

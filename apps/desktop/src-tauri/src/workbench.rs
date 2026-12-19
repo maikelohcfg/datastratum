@@ -36,6 +36,7 @@ pub(crate) mod sqlserver;
 mod state_cell;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
+mod table_release;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_tests;
 mod tables;
@@ -78,6 +79,8 @@ pub struct Workbench {
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
+    /// MySQL and SQLite Data tabs, reachable without the state lock.
+    releases: table_release::Releases,
     draft_handoffs: builder::Handoffs,
     /// PostgreSQL editor sessions draw from one desktop-wide pool shared by every
     /// open connection workspace.
@@ -211,6 +214,7 @@ impl Workbench {
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
+            releases: Default::default(),
             draft_handoffs: builder::Handoffs::default(),
             state: StateCell::new(state),
             unconfirmed: Default::default(),

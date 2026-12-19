@@ -13,6 +13,7 @@ pub(crate) use grid::{
 use super::{
     State, Workbench,
     sqlite_files::{self, LocalSession},
+    table_release::{Closing, Release, Settle},
 };
 use crate::{activity::journal, profiles::Profiles};
 use data::Data;
@@ -119,8 +120,29 @@ impl Tab {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Uuid::parse_str(token).map_err(|_| stale())?;
-        *self.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+        self.arm(token, version, &cancel)?;
         Ok(Some(cancel))
+    }
+    /// List a running read or count for Cancel and the page-load release.
+    fn arm(&self, token: Uuid, version: u32, cancel: &Arc<AtomicBool>) -> Result<()> {
+        *self.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+        // A release that retired the tab before the flag was listed did not see it.
+        if self.retired.load(Ordering::Acquire) {
+            *self.count.lock().map_err(|_| worker_error())? = None;
+            return Err(closed());
+        }
+        Ok(())
+    }
+    /// Retire the tab and stop its running read or count, before this returns.
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        if let Some((_, _, cancel)) = &*self.count.lock().unwrap_or_else(|e| e.into_inner()) {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+    /// Close the tab's session once its running request has ended.
+    async fn close(&self) -> Result<()> {
+        self.data.lock().await.close().await
     }
     fn settle(&self, token: Option<&str>) {
         if token.is_some()
@@ -144,6 +166,20 @@ impl Tab {
     }
 }
 
+impl Release for Tab {
+    fn release(self: Arc<Self>, id: Uuid) -> Closing {
+        self.retire();
+        Box::pin(async move {
+            let result = self.close().await;
+            Box::new(move |state: &mut State| {
+                if let State::Sqlite(session) = state {
+                    session.tables.released(id, &self, result);
+                }
+            }) as Settle
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Tables {
     open: HashMap<Uuid, Arc<Tab>>,
@@ -155,9 +191,29 @@ struct ClosedTab {
     result: Result<()>,
 }
 impl Tables {
+    /// Record a tab the page-load release closed, as a close from the window would.
+    pub(super) fn released(&mut self, id: Uuid, tab: &Arc<Tab>, result: Result<()>) {
+        if !self
+            .open
+            .get(&id)
+            .is_some_and(|open| Arc::ptr_eq(open, tab))
+        {
+            return;
+        }
+        self.open.remove(&id);
+        if self.closed.len() == 512 {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(ClosedTab {
+            id,
+            opening: tab.opening,
+            result,
+        });
+    }
+    /// Retire every tab and stop its running read or count, as the session closes.
     pub(super) fn retire(&self) {
         for tab in self.open.values() {
-            tab.retired.store(true, Ordering::Release);
+            tab.retire();
         }
     }
     pub(super) async fn close_all(self) -> std::result::Result<(), String> {
@@ -215,6 +271,9 @@ impl Workbench {
         origin: (String, String),
         request: Uuid,
     ) -> Result<Snapshot> {
+        // Read before the state lock: a page replaced while this open waits or opens the
+        // table cannot address the tab it makes.
+        let page = self.releases.page();
         let mut state = self.state.lock().await;
         let session = source(&mut state, &session_id).await?;
         if let Some(tab) = session.tables.open.values().find(|t| t.opening == request) {
@@ -325,19 +384,25 @@ impl Workbench {
         let snapshot = data.snapshot.clone();
         match source(&mut state, &session_id).await {
             Ok(session) => {
-                session.tables.open.insert(
-                    data_id,
-                    Arc::new(Tab {
-                        opening: request,
-                        origin,
-                        file,
-                        retired: Default::default(),
-                        data: AsyncMutex::new(data),
-                        count: Mutex::new(None),
-                        #[cfg(test)]
-                        lose_commit: Default::default(),
-                    }),
-                );
+                let tab = Arc::new(Tab {
+                    opening: request,
+                    origin,
+                    file,
+                    retired: Default::default(),
+                    data: AsyncMutex::new(data),
+                    count: Mutex::new(None),
+                    #[cfg(test)]
+                    lose_commit: Default::default(),
+                });
+                if !self
+                    .releases
+                    .list(page, data_id, Arc::downgrade(&tab) as Weak<dyn Release>)
+                {
+                    tab.retired.store(true, Ordering::Release);
+                    let _ = tab.data.lock().await.close().await;
+                    return Err(closed());
+                }
+                session.tables.open.insert(data_id, tab);
                 Ok(snapshot)
             }
             Err(e) => {
@@ -415,7 +480,7 @@ pub(crate) async fn sqlite_table_page(
         Direction::Count(token) => {
             let token = Uuid::parse_str(&token).map_err(|_| stale())?;
             let cancel = Arc::new(AtomicBool::new(false));
-            *tab.count.lock().map_err(|_| worker_error())? = Some((token, version, cancel.clone()));
+            tab.arm(token, version, &cancel)?;
             let result = data.count(cancel).await;
             *tab.count.lock().map_err(|_| worker_error())? = None;
             result?;
