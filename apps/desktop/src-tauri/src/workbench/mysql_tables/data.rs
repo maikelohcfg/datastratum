@@ -49,6 +49,7 @@ impl Data {
                 page: 1,
                 row_start: Some(0),
                 from_end: false,
+                needs_read: true,
                 estimate: None,
                 row_count: None,
                 has_next: false,
@@ -126,6 +127,19 @@ impl Data {
         let lease = self.audit.close().await.map_err(|_| journal_error());
         socket.and(lease)
     }
+    /// Drop the rows after the table changed. The window reads them again
+    /// with a read token, at the same place, so the read has no deadline and
+    /// Cancel reaches it.
+    pub(super) fn needs_rows(&mut self) {
+        self.page = None;
+        self.snapshot.rows.clear();
+        self.snapshot.row_count = None;
+        self.snapshot.has_next = false;
+        self.snapshot.has_previous = false;
+        self.snapshot.needs_read = true;
+    }
+    /// A read without a read token, for tests: it keeps the 10 second limit.
+    #[cfg(test)]
     pub async fn read_page(&mut self, obj: &CatalogObject, direction: Direction) -> Result<()> {
         self.read_query(obj, direction, None, None, None).await
     }
@@ -458,6 +472,7 @@ impl Data {
                     .collect();
                 self.snapshot.rows = page.rows.clone();
                 self.snapshot.read_error = None;
+                self.snapshot.needs_read = false;
                 self.page = Some(page);
             }
             Err(error) if error.kind == Kind::Closed => {

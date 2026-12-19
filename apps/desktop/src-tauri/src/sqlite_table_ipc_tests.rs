@@ -59,8 +59,26 @@ impl Fixture {
             .unwrap();
         json!({"sessionId":self.session,"pageId":page["pageId"],"objectId":object["objectId"],"requestId":Uuid::new_v4().to_string()})
     }
+    /// Opens a tab and reads its first page, as the window does: the open reads no
+    /// rows, and the window reads them with a read token.
     fn open(&self, name: &str) -> Value {
-        invoke(&self.desktop.main, "sqlite_table_open", self.opening(name)).unwrap()
+        let opened = invoke(&self.desktop.main, "sqlite_table_open", self.opening(name)).unwrap();
+        assert_eq!(opened["needsRead"], true);
+        assert_eq!(opened["rows"], json!([]));
+        self.read(&opened)
+    }
+    /// Reads the rows of a tab that holds none, with a read token, as the window does.
+    fn read(&self, snap: &Value) -> Value {
+        assert_eq!(snap["needsRead"], true);
+        let read = self
+            .call(
+                snap,
+                "page",
+                json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+            )
+            .unwrap();
+        assert_eq!(read["needsRead"], false);
+        read
     }
     fn args(&self, snap: &Value, mut args: Value) -> Value {
         args["sessionId"] = self.session.clone();
@@ -121,11 +139,12 @@ fn open_row_and_page_grants_are_bound_to_the_file_session() {
     let mut named = args.clone();
     named["objectId"] = json!("events");
     assert!(invoke(&f.desktop.main, "sqlite_table_open", named).is_err());
-    let first = invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap();
+    let opened = invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap();
     assert_eq!(
         invoke(&f.desktop.main, "sqlite_table_open", args.clone()).unwrap(),
-        first
+        opened
     );
+    let first = f.read(&opened);
     assert_eq!(first["query"]["limit"], 100);
     assert_eq!(first["rows"].as_array().unwrap().len(), 100);
     assert_eq!(
@@ -241,9 +260,13 @@ fn concurrent_replies_commit_one_review_once_and_keep_journal_private() {
     assert_eq!(a, b);
     assert_eq!(a["receipt"]["state"], "committed");
     assert!(a["draft"].is_null());
-    assert_eq!(a["rows"][0]["values"][1]["value"], "9007199254740994");
+    // The commit drops the rows; the window reads them again with a read token.
+    assert_eq!(a["rows"], json!([]));
+    let reread = f.read(&a);
+    assert_eq!(reread["rows"][0]["values"][1]["value"], "9007199254740994");
     assert_eq!(f.readonly_value(), 9007199254740994);
-    assert_eq!(f.apply(&reviewed), a);
+    // A repeated reply commits nothing and returns the tab as it is now.
+    assert_eq!(f.apply(&reviewed), reread);
     let journal = Connection::open(f.desktop.private.path().join("activity.sqlite")).unwrap();
     let count: i64 = journal.query_row(
         "SELECT count(*) FROM operation WHERE action='table_apply' AND state='completed' AND id=?1",
@@ -519,7 +542,7 @@ fn typed_grid_query_batch_and_concurrent_change_use_native_table() {
     assert_eq!(conflict["batchReceipt"]["state"], "conflict", "{conflict}");
     assert_eq!(conflict["batchReceipt"]["currentRow"][3]["value"], "new");
     assert_eq!(f.readonly_value(), 9007199254740993);
-    let refreshed = grid(&conflict, json!({"kind":"discard","changeId":null}));
+    let refreshed = f.read(&grid(&conflict, json!({"kind":"discard","changeId":null})));
     let staged = grid(&refreshed, changes(&refreshed));
     let reviewed = grid(&staged, json!({"kind":"review"}));
     let review_id = reviewed["batchReview"]["id"].clone();

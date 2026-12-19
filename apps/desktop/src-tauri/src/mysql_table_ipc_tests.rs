@@ -146,6 +146,14 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
         "{}",
         tab.snapshot["readError"]
     );
+    // The open reads no rows; the window reads them with a read token.
+    assert_eq!(tab.snapshot["needsRead"], true);
+    assert_eq!(tab.snapshot["rows"], json!([]));
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    assert_eq!(tab.snapshot["needsRead"], false);
     let rows = &tab.snapshot["rows"];
     assert_eq!(rows[0][1]["value"], "18446744073709551615");
     assert_eq!(rows[0][3]["value"], json!([0, 255, 171]));
@@ -236,6 +244,12 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     assert_ne!(rebased, review);
     tab.call("mysql_table_apply", json!({"reviewId":rebased}));
     assert_eq!(tab.snapshot["receipt"]["state"], "committed");
+    // The commit drops the rows; the window reads them again with a read token.
+    assert_eq!(tab.snapshot["needsRead"], true);
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
     assert_eq!(tab.snapshot["rows"][0][2]["value"], proposed);
     tab.call("mysql_table_apply", json!({"reviewId":rebased}));
     assert_eq!(tab.snapshot["receipt"]["observed"], true);
@@ -299,6 +313,13 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     invoke(&main, "mysql_table_close", close).unwrap();
     assert!(invoke(&main, "mysql_table_open", open).is_err());
     tab.snapshot = fresh;
+    // The fresh tab reads its rows with a read token, as the window does.
+    assert_eq!(tab.snapshot["needsRead"], true);
+    tab.call(
+        "mysql_table_page",
+        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    );
+    assert_eq!(tab.snapshot["needsRead"], false);
     let failed = invoke(
         &main,
         "mysql_table_page",
@@ -329,6 +350,14 @@ fn guarded_apply_and_fresh_observation_through_the_saved_profile() {
     .unwrap();
     assert_ne!(fresh["dataId"], tab.snapshot["dataId"]);
     assert!(fresh["readError"].is_null());
+    assert_eq!(fresh["needsRead"], true);
+    let fresh = invoke(
+        &main,
+        "mysql_table_page",
+        json!({"source":source,"dataId":fresh["dataId"],"version":fresh["version"],
+            "direction":"refresh","readToken":Uuid::new_v4().to_string()}),
+    )
+    .unwrap();
     assert_eq!(fresh["rows"][0][0]["value"], "2");
     invoke(&main, "mysql_table_close", tab.args(json!({}))).unwrap();
     let peer = Profiles::new(private.path().into());

@@ -257,12 +257,9 @@ impl Workbench {
         let (client, audit) = owner.connect().await?;
         let id = audit.session_id();
         let mut data = Data::new(source, id, &object, client, audit);
-        let opened = async {
-            owner.current().await?;
-            data.read_page(&object, Direction::Refresh).await?;
-            owner.current().await
-        }
-        .await;
+        // The open reads no rows: the window reads them with a read token, so
+        // the first read has no deadline and Cancel reaches it.
+        let opened = owner.current().await;
         if let Err(e) = opened {
             let _ = data.close().await;
             return Err(e);

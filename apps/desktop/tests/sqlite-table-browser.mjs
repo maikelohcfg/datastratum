@@ -30,6 +30,8 @@ function tableHost(){
       if(f.rich)Object.assign(s,{query:{filters:[],order:[],limit:100},columnOptions:columns.map(c=>c.name),columnLimit:64,
         canDelete:!view,batch:{version:0,changes:[]},batchReview:null,batchReceipt:null});
       if(f.pager)Object.assign(s,{rowStart:0,rows:Array.from({length:100},(_,i)=>({...rows(db,1)[0],values:[t("north"),i64(i+1),i64(i+1),nil,nil]}))});
+      // The open reads no rows; the window reads them with a read token.
+      if(f.unread)Object.assign(s,{rows:[],needsRead:true,hasNext:false});
       const handle={s,db};files.set(s.dataId,handle);opens.set(a.requestId,handle);return copy(s);
     }
     const h=files.get(a.dataId);if(!h || h.s.sessionId!==a.sessionId)throw "Unknown table session.";
@@ -43,6 +45,8 @@ function tableHost(){
     }
     if(s.receipt?.state==="outcome_unknown" && op!=="verify")throw "Session retired.";
     if(op==="page"){
+      // The rows an open, a save or a resolution left out are read with a read token.
+      const reread=s.needsRead && a.direction==="refresh" && typeof a.readToken==="string";
       if(f.pager){
         const d=a.direction;
         if(d.count){
@@ -60,6 +64,7 @@ function tableHost(){
           f.stopRead=null;
           throw {kind:"unavailable",message:"The read was cancelled."};
         }
+        if(reread){s.needsRead=false;f.rereads=(f.rereads??0)+1;}
         const size=s.query.limit;
         const at=(start,known)=>{
           s.hasPrevious=start>0;s.hasNext=start+size<255;
@@ -79,6 +84,7 @@ function tableHost(){
         if(d==="refresh")delete s.rowCount;
         s.version++;return copy(s);
       }
+      if(reread){s.needsRead=false;f.rereads=(f.rereads??0)+1;}
       s.page=a.direction==="next"?2:a.direction==="previous"?1:s.page;s.rowStart=(s.page-1)*(s.query?.limit??25);s.rows=rows(db,s.page);
       s.hasNext=s.page===1 && !!s.keyColumns.length;s.hasPrevious=s.page===2;
     }else if(op==="grid"){
@@ -103,7 +109,7 @@ function tableHost(){
           currentVersion:null,originalVersion:null,matchedRows:null,auditRecorded:true};
         if(f.mode==="committed"){
           db[0][2]=i(s.batch.changes[0].fields[0].value);
-          s.batch={version:s.batch.version+1,changes:[]};s.batchReview=null;s.rows=rows(db,s.page);
+          s.batch={version:s.batch.version+1,changes:[]};s.batchReview=null;s.rows=[];s.needsRead=true;
         }
         if(f.lose){f.lose=false;s.version++;throw "The Table Data reply was lost.";}
       }else if(cmd.kind==="discard"){
@@ -123,11 +129,13 @@ function tableHost(){
       if(f.mode==="conflict"){db[0][3]=t("");s.receipt.current=copy(db[0]);d.reviewId=null;}
       if(f.mode==="rolled_back"){s.receipt.code=5;d.reviewId=null;}
       if(f.mode==="outcome_unknown"){s.rows=[];s.hasPrevious=false;s.hasNext=false;}
-      if(f.mode==="committed"){db[0][2]=i(d.integer);s.draft=null;s.rows=rows(db,s.page);}
+      if(f.mode==="committed"){db[0][2]=i(d.integer);s.draft=null;s.rows=[];s.needsRead=true;}
       if(f.lose){f.lose=false;s.version++;throw "The Table Data reply was lost.";}
     }else if(op==="resolve"){
+      const conflicted=s.receipt?.state==="conflict";
       if(a.resolution==="discard"){s.draft=null;}else{s.draft.row=copy(s.receipt.current);s.draft.reviewId=null;}
-      s.receipt=null;s.rows=rows(db,s.page);
+      s.receipt=null;
+      if(conflicted){s.rows=[];s.needsRead=true;}else s.rows=rows(db,s.page);
     }else if(op==="verify"){
       const d=s.draft,r=s.receipt;r.verificationSession="fresh-read-"+ ++seq;r.verification=f.verify;
       r.current=["missing","unavailable"].includes(f.verify)?null:copy(d.row);
@@ -326,6 +334,20 @@ export async function verifySqliteTable(browser,origin,watch){
     assert.equal(await pager.getByRole("textbox",{name:/^Go to /}).count(),0);
     await b("First row page").click();await pager.getByText("1–250 of 255",{exact:true}).waitFor();
     await b("Last row page").click();await pager.getByText("251–255 of 255",{exact:true}).waitFor();
+    assert.ok(await page.evaluate(()=>window.tableFixture.rereads>=1),"the rows after a save are read again with a read token");
+    // A tab opens without rows and reads them with a read token, so Cancel reaches that read too.
+    await b("Close Table Data").click();await set({unread:true,holdRead:true});await b("Browse data").click();
+    await timer.waitFor({timeout:10_000});
+    await pager.getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"The read was cancelled."}).waitFor();await timer.waitFor({state:"hidden"});
+    const opening=await calls("page"),opened=opening.findLast(c=>c.direction==="refresh");
+    assert.equal(typeof opened.readToken,"string","the first read carries a read token");
+    assert.equal(opening.findLast(c=>c.direction.cancel_count).direction.cancel_count,opened.readToken);
+    // A cancelled first read is not repeated by itself; Refresh rows reads the rows.
+    await page.waitForTimeout(300);
+    assert.equal((await calls("page")).length,opening.length);
+    await b("Refresh rows").click();await cell("warehouse").waitFor();
+    await set({unread:false});
     console.log("SQLite Table Data passed · catalog entry, native cell classes, seven layouts, remembered page sizes, direct exact saves, conflict, rollback, lost receipt, fresh verification and read-only files.");
   }finally{await page.close();}
 }

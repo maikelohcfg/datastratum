@@ -168,13 +168,7 @@ impl Data {
         } else if state == OperationState::Completed {
             self.review = None;
             self.snapshot.draft = None;
-            if tab.owner.current().await.is_ok()
-                && let Err(e) = self.read_page(&tab.object, Direction::Refresh).await
-            {
-                self.page = None;
-                self.snapshot.rows.clear();
-                self.snapshot.read_error = Some(e);
-            }
+            self.needs_rows();
         }
         Ok(())
     }
@@ -345,7 +339,7 @@ pub(crate) async fn mysql_table_resolve(
             data.snapshot.receipt = None;
             data.snapshot.version += 1;
             if refresh {
-                data.read_page(&tab.object, Direction::Refresh).await?;
+                data.needs_rows();
                 tab.owner.current().await?;
             }
         }

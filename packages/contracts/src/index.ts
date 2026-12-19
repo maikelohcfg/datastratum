@@ -1143,6 +1143,12 @@ rowStart?: number,
  */
 fromEnd: boolean,
 /**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
+/**
  * Approximate total from the database's statistics. Shown as "about",
  * never used for page arithmetic.
  */
@@ -1559,6 +1565,12 @@ rowStart?: number,
  * from the start is unknown until a count.
  */
 fromEnd: boolean,
+/**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
 /**
  * Approximate total from the database's statistics. Shown as "about",
  * never used for page arithmetic.

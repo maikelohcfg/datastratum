@@ -4,6 +4,8 @@ mod big;
 mod data;
 mod edit;
 mod grid;
+#[cfg(test)]
+mod reads;
 pub(crate) use grid::{
     __cmd__sqlite_table_grid, __tauri_command_name_sqlite_table_grid, sqlite_table_grid,
 };
@@ -293,6 +295,7 @@ impl Workbench {
             page: 1,
             row_start: Some(0),
             from_end: false,
+            needs_read: true,
             estimate: None,
             row_count: None,
             has_next: false,
@@ -315,11 +318,9 @@ impl Workbench {
             batch_receipt: None,
             batch_verification: None,
         };
+        // The open reads no rows: the window reads them with a read token, so
+        // the first read has no budget and Cancel reaches it.
         let mut data = Data::new(snapshot, client, audit, selection);
-        if let Err(e) = data.read(Direction::Refresh).await {
-            let _ = data.close().await;
-            return Err(e);
-        }
         let file = Arc::downgrade(&session.file);
         let snapshot = data.snapshot.clone();
         match source(&mut state, &session_id).await {
