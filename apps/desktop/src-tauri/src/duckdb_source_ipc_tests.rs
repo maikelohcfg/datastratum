@@ -547,11 +547,15 @@ const SLOW: &str = "slow_reads";
 
 /// While set, reads of `slow_saves` are held too, so a save's refresh reaches its bound.
 static HOLD_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The same for `reload_saves`, so the reload test and the save test, which share the
+/// installed hook, do not hold each other's reads.
+static HOLD_RELOAD_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn slow_reads(table: &str, filtered: bool) -> bool {
     table == SLOW
         || (filtered && table == "slow_reads_filtered")
         || (table == "slow_saves" && HOLD_SAVES.load(std::sync::atomic::Ordering::Acquire))
+        || (table == "reload_saves" && HOLD_RELOAD_SAVES.load(std::sync::atomic::Ordering::Acquire))
 }
 
 /// A disposable database whose reads the test build holds for minutes once the hook is
@@ -578,8 +582,9 @@ assert lib.duckdb_connect(db,c.byref(conn))==0
 for name in (sys.argv[3], sys.argv[3] + "_filtered"):
     text = "CREATE TABLE " + name + " (x BIGINT); INSERT INTO " + name + " VALUES (1)"
     assert lib.duckdb_query(conn,text.encode(),None)==0,text
-text = "CREATE TABLE slow_saves (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO slow_saves VALUES (1, 10), (2, 20)"
-assert lib.duckdb_query(conn,text.encode(),None)==0,text
+for name in ("slow_saves", "reload_saves"):
+    text = "CREATE TABLE " + name + " (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO " + name + " VALUES (1, 10), (2, 20)"
+    assert lib.duckdb_query(conn,text.encode(),None)==0,text
 lib.duckdb_disconnect(c.byref(conn))
 lib.duckdb_close(c.byref(db))
 "#,
@@ -818,4 +823,145 @@ fn a_save_whose_refresh_reaches_its_bound_says_so_and_refresh_rows_reads_them() 
         refreshed["rows"].to_string().contains("\"11\""),
         "{refreshed}"
     );
+}
+
+/// A replaced page cannot name the Table Data tabs it opened. `page_loaded` stops their
+/// running reads at once and closes them once it has the source, after a save in flight
+/// has ended as on a tab close. Tabs the new page opens are kept.
+#[test]
+fn a_replaced_page_stops_and_closes_its_table_data_tabs() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let bound = datastratum_duckdb::data::UNCANCELLABLE_READ;
+    let desktop = Desktop::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = slow_fixture(directory.path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let grant = capture(&desktop, &path, Kind::Database);
+    let mut request = args(&grant);
+    request["writable"] = json!(true);
+    let receipt = open(&desktop, request).unwrap()["receipt"].clone();
+    let session = receipt["sessionId"].clone();
+    let table = |name: &str| {
+        receipt["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["tableId"]
+            .clone()
+    };
+    let (slow, saves) = (table(SLOW), table("reload_saves"));
+    let run = |id: &str, command: Value| {
+        invoke(
+            &desktop.main,
+            "duckdb_source_data",
+            json!({"sessionId":session,"dataId":id,"command":command}),
+        )
+    };
+    let open_tab = |table: &Value| {
+        let id = Uuid::new_v4().to_string();
+        let page = run(
+            &id,
+            json!({"kind":"open","tableId":table,"token":Uuid::new_v4().to_string()}),
+        );
+        (id, page)
+    };
+    let reload = || {
+        let started = Instant::now();
+        crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
+        started.elapsed()
+    };
+    // Waits until the old tab is closed: its commands then find no tab.
+    let closed = |id: &str, version: &Value| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while run(
+            id,
+            json!({"kind":"page","version":version,"direction":"refresh"}),
+        )
+        .is_ok()
+        {
+            assert!(Instant::now() < deadline, "the old tab stayed open");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // The old page has seven tabs and an eighth opening, with no deadline.
+    let old: Vec<_> = (0..7).map(|_| open_tab(&saves)).collect();
+    let old_version = old[0].1.as_ref().unwrap()["version"].clone();
+    let (opening, waited, took) = std::thread::scope(|threads| {
+        let opening = threads.spawn(|| {
+            let started = Instant::now();
+            let opened = open_tab(&slow).1;
+            (opened, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let took = reload();
+        let (opened, waited) = opening.join().unwrap();
+        (opened, waited, took)
+    });
+    eprintln!("reload: page_loaded returned in {took:?}; the old open ended after {waited:?}");
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    let error = opening.unwrap_err();
+    assert!(waited < bound, "{waited:?} {error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("cancelled"),
+        "{error}"
+    );
+    closed(&old[0].0, &old_version);
+    for (id, page) in &old[1..] {
+        closed(id, &page.as_ref().unwrap()["version"]);
+    }
+
+    // The new page can open all eight tabs again.
+    let new: Vec<_> = (0..8).map(|_| open_tab(&saves)).collect();
+    for (_, page) in &new {
+        page.as_ref().unwrap();
+    }
+    let (id, page) = (&new[0].0, new[0].1.as_ref().unwrap());
+
+    // A save in flight when the page is replaced ends, then its tab closes. A tab opened
+    // after the reload is kept.
+    let staged = run(
+        id,
+        json!({"kind":"stage","version":page["version"],"changes":[
+        {"kind":"update","rowId":page["rowIds"][0],"fields":[{"column":1,"value":"11"}]}]}),
+    )
+    .unwrap();
+    let reviewed = run(id, json!({"kind":"review","version":staged["version"]})).unwrap();
+    HOLD_RELOAD_SAVES.store(true, Ordering::Release);
+    let (saved, took, kept) = std::thread::scope(|threads| {
+        let saving = threads.spawn(|| {
+            run(
+                id,
+                json!({"kind":"apply","reviewId":reviewed["batchReview"]["id"]}),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let took = reload();
+        // Sent by the new page while the save still holds the source.
+        let kept = threads.spawn(|| open_tab(&saves));
+        let saved = saving.join().unwrap();
+        HOLD_RELOAD_SAVES.store(false, Ordering::Release);
+        (saved, took, kept.join().unwrap())
+    });
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    let saved = saved.unwrap();
+    assert_eq!(saved["batchReceipt"]["state"], "committed", "{saved}");
+    closed(id, &saved["version"]);
+    for (id, page) in &new[1..] {
+        closed(id, &page.as_ref().unwrap()["version"]);
+    }
+    let (kept, page) = (kept.0, kept.1.unwrap());
+    let read = run(
+        &kept,
+        json!({"kind":"page","version":page["version"],"direction":"refresh"}),
+    )
+    .unwrap();
+    assert!(read["rows"].to_string().contains("\"11\""), "{read}");
 }
