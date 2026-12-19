@@ -104,13 +104,14 @@ pub struct Grid {
 }
 
 /// Whether a bounded find that failed with `error` is read again without bounds: on any
-/// server error but Cancel (11601, 237) and the time limit (50), which end an unbounded
-/// read too. The index may have been dropped, hidden or replaced after the check, or a
+/// server error but Cancel (11601, 237) and a time limit (50, and 262 for an exceeded
+/// time limit), which end an unbounded read too. Any other error, a transient replica
+/// set one included, makes the order read without bounds from then on. The index may have been dropped, hidden or replaced after the check, or a
 /// second index of the same key pattern may make the hint ambiguous; the server then
 /// answers BadValue (2), IndexNotFound (27), 51174 for another collation, or another
 /// code. The read without bounds is always correct, and costs one page read.
 fn retry_unbounded(error: &Error) -> bool {
-    matches!(error, Error::Server(code) if !matches!(code, 11601 | 237 | 50))
+    matches!(error, Error::Server(code) if !matches!(code, 11601 | 237 | 50 | 262))
 }
 
 /// One page's find. `index` is the hinted key pattern and its `min` and `max`.
@@ -379,7 +380,8 @@ fn explain_rules_out_arrays(explained: &BsonDocument, index: &str, field: &str) 
 
 /// Whether the explain of a bounded page's find, hinted by `key`, shows that the bounds
 /// still hold: it is not a sharded plan, and it scans an index with that key pattern
-/// that is not partial and reports `field` as not multikey, in every scan.
+/// that reports itself as not partial and `field` as not multikey, in every scan. A scan
+/// that reports neither keeps the bounds off.
 fn explain_keeps_bounds(explained: &BsonDocument, key: &BsonDocument, field: &str) -> bool {
     let plan = Bson::Document(explained.clone());
     if sharded(&plan) {
@@ -393,7 +395,7 @@ fn explain_keeps_bounds(explained: &BsonDocument, key: &BsonDocument, field: &st
     index_scans(&plan, &pattern, &mut found);
     !found.is_empty()
         && found.iter().all(|scan| {
-            multikey(scan, field) == Some(false) && scan.get_bool("isPartial") != Ok(true)
+            multikey(scan, field) == Some(false) && scan.get_bool("isPartial") == Ok(false)
         })
 }
 
@@ -1402,6 +1404,7 @@ mod bound_tests {
             Error::Server(11601),
             Error::Server(237),
             Error::Server(50),
+            Error::Server(262),
             Error::Cancelled,
             Error::TimedOut,
             Error::Read,
@@ -1466,5 +1469,11 @@ mod bound_tests {
         let only_flag =
             doc! { "stage": "IXSCAN", "keyPattern": { "v": 1, "_id": 1 }, "isMultiKey": true };
         assert!(!explain_keeps_bounds(&explained(only_flag), &key, "v"));
+        // A scan that does not say whether its index is partial keeps the bounds off.
+        let unsaid = doc! {
+            "stage": "IXSCAN", "keyPattern": { "v": 1, "_id": 1 },
+            "isMultiKey": false, "multiKeyPaths": { "v": [], "_id": [] },
+        };
+        assert!(!explain_keeps_bounds(&explained(unsaid), &key, "v"));
     }
 }
