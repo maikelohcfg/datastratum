@@ -84,11 +84,16 @@ impl Exports {
             running: Arc::default(),
         }
     }
-    /// The window of each running table export, one entry per export.
-    pub(crate) fn running_owners(&self) -> Vec<String> {
+    /// The id and starting window of each running table export.
+    pub(crate) fn running_jobs(&self) -> Vec<(Uuid, String)> {
         self.running
             .lock()
-            .map(|running| running.values().cloned().collect())
+            .map(|running| {
+                running
+                    .iter()
+                    .map(|(id, owner)| (*id, owner.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
     /// Quitting: ask every running table export to stop, as Cancel export does, and
