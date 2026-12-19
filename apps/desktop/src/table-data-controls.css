@@ -53,3 +53,7 @@
   .table-page-controls .mc-button {padding-inline:6px}
   .table-page-controls .table-page-action {gap:2px}
 }
+.table-page-estimate {color:var(--sub);font-weight:400}
+.table-page-slow {display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--ink)}
+.table-page-slow [role=timer] {font-variant-numeric:tabular-nums;white-space:nowrap}
+.table-page-key input {width:clamp(90px,14vw,180px);font-family:var(--mono)}
