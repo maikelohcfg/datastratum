@@ -188,6 +188,12 @@ export function useTableController(table: TableDataInfo, target: Target, initial
           return;
         }
         if (reply.atStart) next = { ...next, start: 0, fromEnd: false };
+        else if (request.kind === "previous" && next.start !== null) {
+          // The page ends where the earlier page began. A read cut by the page byte limit
+          // returns fewer rows than the page size, so the page starts later than a full page.
+          const start = next.start + next.query.limit - reply.rows.length;
+          next = { ...next, start: start >= 0 ? start : null };
+        }
         else if (request.kind === "last" && totalRef.current !== null && !invalidateCount) {
           // A counted total gives the last rows their position.
           const start = Number(BigInt(totalRef.current) - BigInt(reply.rows.length));
@@ -668,8 +674,9 @@ export function useTableController(table: TableDataInfo, target: Target, initial
     previous: () => {
       const current = nav.current, cursor = page?.previousCursor;
       if (locked || gate.current || !cursor) return;
+      // Provisional: a full page before this one. The reply gives the true start.
       const start = current.start === null ? null : current.start - current.query.limit;
-      void load({ query: current.query, start: start !== null && start >= 0 ? start : null, fromEnd: false,
+      void load({ query: current.query, start, fromEnd: false,
         request: { kind: "previous", cursor } });
     },
     last: () => {

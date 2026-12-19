@@ -540,6 +540,12 @@ async function verifyLargeTable(browser, origin, watch) {
           if (args.last) return { ...page(total - limit + 1), hasMore: false, nextCursor: null };
           if (args.key != null) return /^\d+$/.test(args.key) && Number(args.key) <= total ? page(Number(args.key))
             : { rows: [], hasMore: false, nextCursor: null, atStart: false, paging: "key" };
+          if (args.before && window.splitBefore) {
+            // A backward read cut by the page byte limit: only the rows nearest the cursor.
+            const end = Number(args.before.slice(7)) - 1, count = window.splitBefore;
+            window.splitBefore = 0;
+            return { ...page(end - count + 1), rows: rows(end - count + 1, count) };
+          }
           if (args.before) return page(Math.max(1, Number(args.before.slice(7)) - limit));
           if (args.after) return page(Number(args.after.slice(6)) + 1);
           return page(1, { estimate: String(total) });
@@ -599,6 +605,16 @@ async function verifyLargeTable(browser, origin, watch) {
     assert.ok(await page.evaluate(() => window.largeCalls.some(call => call.command === "table_cancel")));
     await button("First row page").click();
     await grid.getByText("label-1", { exact: true }).waitFor();
+    // A Previous cut by the byte limit starts where its rows start, not a full page back.
+    await button("Next row page").click();
+    await grid.getByText("label-101", { exact: true }).waitFor();
+    await button("Next row page").click();
+    await grid.getByText("label-201", { exact: true }).waitFor();
+    await pager.getByText("201–300", { exact: true }).waitFor();
+    await page.evaluate(() => { window.splitBefore = 40; });
+    await button("Previous row page").click();
+    await grid.getByText("label-161", { exact: true }).waitFor();
+    await pager.getByText("161–200", { exact: true }).waitFor();
   } finally {
     await page.close();
   }
