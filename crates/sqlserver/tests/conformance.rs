@@ -44,6 +44,19 @@ fn owner_fixture() -> Connect {
         .expect("DS_SQLSERVER_FIXTURE_OWNER_USER names the runner's owner login");
     input
 }
+/// One of the runner's two guard logins, named by `user` with its own password file named
+/// by `password`. They have no server role and no database user until a case maps them,
+/// so its checks of limited rights run on real connections, not under `EXECUTE AS`,
+/// which the driver refuses by retiring a connection whose identity changes.
+fn guard_fixture(user: &str, password: &str) -> Connect {
+    let mut input = fixture();
+    input.user = env::var(user).unwrap_or_else(|_| panic!("{user} names a runner guard login"));
+    input.password = String::from_utf8(file_from_env(password, 4096))
+        .unwrap()
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    input
+}
 fn read_fixture() -> Option<Connect> {
     let user = env::var("DS_SQLSERVER_FIXTURE_READONLY_USER").ok()?;
     let mut input = fixture();

@@ -81,10 +81,21 @@ def qualify(directory, major, desktop):
     # Owns the disposable database, so it is its dbo, for the cases that create schemas,
     # functions, security policies and users. It has no server role and no other database.
     owner = "ds_owner_" + secrets.token_hex(8)
-    password = "Ds8!" + secrets.token_hex(24)
-    password_file = directory / "login"
-    password_file.write_text(password)
-    password_file.chmod(0o600)
+    # Two logins with no server role and no database user, each with its own password,
+    # that the transfer-guard case maps to users it grants and denies.
+    guard = "ds_guard_" + secrets.token_hex(8)
+    denied = "ds_denied_" + secrets.token_hex(8)
+
+    def password_in(name):
+        secret = "Ds8!" + secrets.token_hex(24)
+        path = directory / name
+        path.write_text(secret)
+        path.chmod(0o600)
+        return secret, path
+
+    password, password_file = password_in("login")
+    guard_password, guard_password_file = password_in("guard")
+    denied_password, denied_password_file = password_in("denied")
 
     def root(*args):
         return command(["docker", "exec", "--user", "0", cid, *args])
@@ -112,6 +123,7 @@ def qualify(directory, major, desktop):
     sql(f"IF DB_ID(N'{DATABASE}') IS NOT NULL THROW 51000, 'Existing fixture database', 1;\nGO\n")
     root("mkdir", "-m", "0700", STAGING)
     backup_ready = changed = created = login_created = readonly_created = owner_created = False
+    guard_created = denied_created = False
     try:
         root("bash", "-ec", f'if [ -e "{CONFIG}" ]; then cp -p "{CONFIG}" "{STAGING}/previous.conf"; '
              f'else touch "{STAGING}/previously-absent"; fi')
@@ -139,6 +151,10 @@ def qualify(directory, major, desktop):
         sql(f"CREATE LOGIN [{owner}] WITH PASSWORD=N'{password}', DEFAULT_DATABASE=[{DATABASE}];\nGO\n")
         owner_created = True
         sql(f"ALTER AUTHORIZATION ON DATABASE::[{DATABASE}] TO [{owner}];\nGO\n")
+        sql(f"CREATE LOGIN [{guard}] WITH PASSWORD=N'{guard_password}', DEFAULT_DATABASE=[{DATABASE}];\nGO\n")
+        guard_created = True
+        sql(f"CREATE LOGIN [{denied}] WITH PASSWORD=N'{denied_password}', DEFAULT_DATABASE=[{DATABASE}];\nGO\n")
+        denied_created = True
         sql(f"USE [{DATABASE}];\nGO\nCREATE USER [{login}] FOR LOGIN [{login}];\n"
             f"GRANT CREATE TABLE TO [{login}];\n"
             f"GRANT ALTER, SELECT, INSERT, UPDATE, DELETE, REFERENCES, VIEW DEFINITION ON SCHEMA::dbo TO [{login}];\n"
@@ -146,7 +162,10 @@ def qualify(directory, major, desktop):
         env = dict(os.environ, DS_SQLSERVER_FIXTURE="1", DS_SQLSERVER_FIXTURE_MAJOR=str(major),
                    DS_SQLSERVER_FIXTURE_USER=login, DS_SQLSERVER_FIXTURE_READONLY_USER=readonly,
                    DS_SQLSERVER_FIXTURE_OWNER_USER=owner, DS_SQLSERVER_FIXTURE_PORT=str(port),
-                   DS_SQLSERVER_FIXTURE_CA_FILE=str(ca), DS_SQLSERVER_FIXTURE_PASSWORD_FILE=str(password_file))
+                   DS_SQLSERVER_FIXTURE_CA_FILE=str(ca), DS_SQLSERVER_FIXTURE_PASSWORD_FILE=str(password_file),
+                   DS_SQLSERVER_FIXTURE_GUARD_USER=guard, DS_SQLSERVER_FIXTURE_GUARD_PASSWORD_FILE=str(guard_password_file),
+                   DS_SQLSERVER_FIXTURE_DENIED_USER=denied,
+                   DS_SQLSERVER_FIXTURE_DENIED_PASSWORD_FILE=str(denied_password_file))
         subprocess.run(["cargo", "test", "--locked", "-p", "datastratum-sqlserver", "--test", "conformance",
                         "--", "--ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
         if desktop:
@@ -167,6 +186,10 @@ def qualify(directory, major, desktop):
                 sql(f"DROP LOGIN [{readonly}];\nGO\n")
             if owner_created:
                 sql(f"DROP LOGIN [{owner}];\nGO\n")
+            if guard_created:
+                sql(f"DROP LOGIN [{guard}];\nGO\n")
+            if denied_created:
+                sql(f"DROP LOGIN [{denied}];\nGO\n")
         finally:
             if backup_ready and changed:
                 root("bash", "-ec", f'if [ -f "{STAGING}/previous.conf" ]; then cp -p "{STAGING}/previous.conf" "{CONFIG}"; '

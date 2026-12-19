@@ -1,10 +1,15 @@
 //! Transfer guards for foreign keys, triggers and row-level security. The setup
 //! runs as the fixture database's owner (`dbo`), because it creates a schema, a
-//! function, a security policy and users; the limited checks run as users it
-//! creates. On the x64 SQL Server 2022 image under emulation, the setup and the
-//! owner's checks run, and the limited checks do not yet: the driver retires a
-//! connection whose identity changes, so `EXECUTE AS USER` ends the session.
-use super::{owner_fixture, run};
+//! function, a security policy and users. The limited checks connect as the runner's
+//! two guard logins, which have no server role and no database user until the setup
+//! maps each to a user it grants and denies. They are real connections, not
+//! `EXECUTE AS`: the driver retires a connection whose identity changes.
+//!
+//! Not passed yet. On the x64 SQL Server 2022 image under emulation, the setup, the
+//! owner's checks and the limited user's checks pass; the denied user's first check
+//! fails. Its DENY of VIEW DEFINITION on the schema also hides the table's indexes, so
+//! `unlisted_reference_columns` comes back empty, not with `code`.
+use super::{guard_fixture, owner_fixture, run};
 use datastratum_sqlserver::{Session, grid::GridTable};
 
 async fn table(session: &mut Session, schema: &str, name: &str) -> GridTable {
@@ -18,11 +23,19 @@ async fn table(session: &mut Session, schema: &str, name: &str) -> GridTable {
 }
 
 #[tokio::test]
-#[ignore = "requires the project-owned TLS SQL Server fixture; does not pass yet: EXECUTE AS retires the session"]
+#[ignore = "requires the project-owned TLS SQL Server fixture; does not pass yet: a schema DENY hides the unique key from the guard"]
 async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() {
     let mut owner = Session::connect(owner_fixture()).await.unwrap();
     let schema = format!("movement_guard_{}", owner.identity().spid);
     let user = format!("{schema}_limited");
+    let limited_login = guard_fixture(
+        "DS_SQLSERVER_FIXTURE_GUARD_USER",
+        "DS_SQLSERVER_FIXTURE_GUARD_PASSWORD_FILE",
+    );
+    let denied_login = guard_fixture(
+        "DS_SQLSERVER_FIXTURE_DENIED_USER",
+        "DS_SQLSERVER_FIXTURE_DENIED_PASSWORD_FILE",
+    );
     for statement in [
         format!("CREATE SCHEMA {schema}"),
         format!(
@@ -53,12 +66,15 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
         format!(
             "CREATE SECURITY POLICY {schema}.tenant_filter ADD FILTER PREDICATE {schema}.own_tenant(tenant) ON {schema}.tenants WITH (STATE = ON)"
         ),
-        format!("CREATE USER {user} WITHOUT LOGIN"),
+        format!("CREATE USER {user} FOR LOGIN [{}]", limited_login.user),
         format!("GRANT SELECT, INSERT, UPDATE ON {schema}.parent TO {user}"),
         format!("GRANT SELECT, INSERT, UPDATE ON {schema}.audited TO {user}"),
         format!("GRANT SELECT ON {schema}.tenants TO {user}"),
         // VIEW DEFINITION on the database, but denied on this schema.
-        format!("CREATE USER {user}_denied WITHOUT LOGIN"),
+        format!(
+            "CREATE USER {user}_denied FOR LOGIN [{}]",
+            denied_login.user
+        ),
         format!("GRANT VIEW DEFINITION TO {user}_denied"),
         format!("DENY VIEW DEFINITION ON SCHEMA::{schema} TO {user}_denied"),
         format!("GRANT SELECT, INSERT, UPDATE ON {schema}.parent TO {user}_denied"),
@@ -118,18 +134,24 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
 
     // A user with write rights but no VIEW DEFINITION. Whatever the catalog
     // shows it, the guards must not report complete visibility.
-    run(&mut owner, &format!("EXECUTE AS USER = '{user}'")).await;
-    let limited = owner.movement_guards(&parent).await;
-    let audited_limited = owner.movement_guards(&audited).await;
-    let tenants_limited = owner.movement_guards(&tenants).await;
+    let mut session = Session::connect(limited_login).await.unwrap();
+    let whoami = run(
+        &mut session,
+        "SELECT USER_NAME(), IS_SRVROLEMEMBER('sysadmin')",
+    )
+    .await;
+    println!("limited connection: {whoami:?}");
+    let limited = session.movement_guards(&parent).await;
+    let audited_limited = session.movement_guards(&audited).await;
+    let tenants_limited = session.movement_guards(&tenants).await;
     let seen = run(
-        &mut owner,
+        &mut session,
         &format!(
             "SELECT COUNT(*) FROM sys.triggers WHERE parent_id=OBJECT_ID(N'{schema}.audited')"
         ),
     )
     .await;
-    run(&mut owner, "REVERT").await;
+    session.close().await.unwrap();
     println!("triggers visible to a user with INSERT only: {seen:?}");
     let limited = limited.unwrap();
     assert!(
@@ -144,10 +166,16 @@ async fn sqlserver_movement_guards_report_update_actions_triggers_and_filters() 
 
     // A DENY on the schema overrides the database-level grant. Only sysadmin
     // and dbo count as seeing everything.
-    run(&mut owner, &format!("EXECUTE AS USER = '{user}_denied'")).await;
-    let denied = owner.movement_guards(&parent).await;
-    let audited_denied = owner.movement_guards(&audited).await;
-    run(&mut owner, "REVERT").await;
+    let mut session = Session::connect(denied_login).await.unwrap();
+    let whoami = run(
+        &mut session,
+        "SELECT USER_NAME(), IS_SRVROLEMEMBER('sysadmin')",
+    )
+    .await;
+    println!("denied connection: {whoami:?}");
+    let denied = session.movement_guards(&parent).await;
+    let audited_denied = session.movement_guards(&audited).await;
+    session.close().await.unwrap();
     let denied = denied.unwrap();
     assert!(
         denied
