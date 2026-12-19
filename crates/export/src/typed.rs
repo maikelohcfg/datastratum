@@ -1,5 +1,5 @@
 use super::schema::{Column, Kind, decimal_parts};
-use super::{ExportError, ExportProgress, MAX_ROW_BYTES, row_size};
+use super::{ExportError, ExportProgress, row_size};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use datastratum_core::{Row, Value};
 use parquet::basic::{LogicalType, Repetition, TimeUnit, Type as Physical};
@@ -13,12 +13,19 @@ use parquet::schema::types::{Type, TypePtr};
 use std::fs::File;
 use std::sync::Arc;
 
-const GROUP_ROWS: usize = 1024;
-const GROUP_BYTES: usize = MAX_ROW_BYTES;
-// The implementation retains footer metadata for every column in each group.
-// Bound it independently of the number of data pages and turn exhaustion into
-// a failed private export before another group is allocated.
-const MAX_COLUMN_CHUNKS: usize = 65_536;
+// A row group is buffered in memory before its columns are encoded, so its
+// size is bounded by the in-memory size of its rows rather than by a small row
+// count. Narrow rows fill a group with hundreds of thousands of rows; a group
+// of wide rows ends sooner. Either way the number of groups, and with it the
+// footer metadata the writer keeps for every column chunk until the file is
+// finished, grows with the size of the data and not with its row count.
+const GROUP_ROWS: usize = 1 << 20;
+const GROUP_BYTES: usize = 64 << 20;
+// The footer metadata limit: at most this many column chunks (row groups times
+// columns), a few hundred bytes each. With full groups this allows well over a
+// terabyte of row data, far beyond the earlier limit of 65,536 chunks of 1,024
+// rows, which ended a ten-column export near 6.7 million rows.
+const MAX_COLUMN_CHUNKS: usize = 1 << 18;
 
 pub struct ParquetWriter {
     file: SerializedFileWriter<File>,

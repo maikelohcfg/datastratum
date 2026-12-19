@@ -70,8 +70,28 @@ fn sink(
     )
 }
 
+/// An export has no total deadline. Once rows have started to arrive, it stops
+/// when none arrive for this long: the statement is cancelled and the job
+/// fails with a message that says so. Before the first row the server may
+/// still be computing the result, so only the operator's Cancel applies.
+pub(crate) const STALL_AFTER: Duration = Duration::from_secs(300);
+
+/// Whether rows that started to arrive have stopped for longer than `limit`.
+fn stalled(current: Option<(u64, u64)>, unchanged_for: Duration, limit: Duration) -> bool {
+    current.is_some_and(|(rows, _)| rows > 0) && unchanged_for >= limit
+}
+
 async fn monitor(run: Arc<Run>, cancelled: watch::Sender<bool>) -> Result<(), String> {
+    monitor_within(run, cancelled, STALL_AFTER).await
+}
+
+async fn monitor_within(
+    run: Arc<Run>,
+    cancelled: watch::Sender<bool>,
+    stall_after: Duration,
+) -> Result<(), String> {
     let mut previous = None;
+    let mut changed = std::time::Instant::now();
     loop {
         let owner = Arc::clone(&run);
         let outcome = tokio::task::spawn_blocking(move || {
@@ -93,7 +113,18 @@ async fn monitor(run: Arc<Run>, cancelled: watch::Sender<bool>) -> Result<(), St
         .await
         .map_err(|_| "The export progress check stopped.")??;
         match outcome {
-            Some(current) => previous = current,
+            Some(current) => {
+                if current != previous {
+                    changed = std::time::Instant::now();
+                } else if stalled(current, changed.elapsed(), stall_after) {
+                    cancelled.send_replace(true);
+                    return Err(format!(
+                        "No rows arrived for {} minutes, so the export stopped and asked the database to cancel the statement.",
+                        stall_after.as_secs() / 60
+                    ));
+                }
+                previous = current;
+            }
             None => {
                 cancelled.send_replace(true);
                 return Ok(());

@@ -211,3 +211,15 @@ async fn file_cleanup_does_not_claim_database_cancellation_was_confirmed() {
     );
     assert!(!path.exists());
 }
+
+#[test]
+fn only_rows_that_stopped_arriving_count_as_stalled() {
+    use super::stalled;
+    use std::time::Duration;
+    let limit = Duration::from_secs(300);
+    // Before the first row the server may still be computing: never stalled.
+    assert!(!stalled(None, Duration::from_secs(3600), limit));
+    assert!(!stalled(Some((0, 512)), Duration::from_secs(3600), limit));
+    assert!(!stalled(Some((10, 512)), Duration::from_secs(299), limit));
+    assert!(stalled(Some((10, 512)), limit, limit));
+}
