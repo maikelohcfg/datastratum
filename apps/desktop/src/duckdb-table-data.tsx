@@ -317,6 +317,9 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
     {(problem || pending || !available || page.limited || batchReceipt?.message || !page.canWrite) && <div className="mt-notice" role="status">
       {!available?"The selected source is unavailable.":problem || (pending?"Working on table data…":batchReceipt?.message ||
         <>{page.limited && "The page reached a capture limit. "}{!page.canWrite && readOnlyReason}</>)}</div>}
+    {page.rowsUnread && !pending && <div className="mt-notice" role="status">
+      {batchReceipt?.state==="committed"?"The save succeeded.":"The changes were discarded."} The rows could not be read again within 5 seconds.{" "}
+      <button className="sc-button" disabled={!available} onClick={()=>turn("refresh")}>Refresh rows</button></div>}
     {gridQuery.chips}
     {shown && inline && editingColumn && <TableCellEditor
       field={catalogText(editingColumn.name).text} nativeType={editingColumn.nativeType} kind={gridValueKind(editingColumn.nativeType)}

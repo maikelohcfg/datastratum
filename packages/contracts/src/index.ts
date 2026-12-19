@@ -1259,6 +1259,11 @@ fromEnd: boolean,
  */
 stopped: boolean,
 /**
+ * A save or discard took effect, and the rows could not be read again within the
+ * 5-second bound of that refresh: the page is empty until the rows are read again.
+ */
+rowsUnread: boolean,
+/**
  * The order ends in a primary key or DuckDB row identifier: Last, Previous and
  * going to a key read by key at any depth, without a count.
  */

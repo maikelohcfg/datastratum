@@ -110,6 +110,9 @@ pub struct DuckdbDataPage {
     pub from_end: bool,
     /// A cancel stopped the read or count, and this is the page that was already shown.
     pub stopped: bool,
+    /// A save or discard took effect, and the rows could not be read again within the
+    /// 5-second bound of that refresh: the page is empty until the rows are read again.
+    pub rows_unread: bool,
     /// The order ends in a primary key or DuckDB row identifier: Last, Previous and
     /// going to a key read by key at any depth, without a count.
     pub keyed_paging: bool,

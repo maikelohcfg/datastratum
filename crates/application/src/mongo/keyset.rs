@@ -33,6 +33,7 @@ impl GridReader {
         activity: Activity,
     ) -> Result<Self, Error> {
         let grid = Grid::new(collection, filter, query)?;
+        datastratum_mongodb::keyset::refuse_views(&database, collection).await?;
         let lease = Arc::new(activity.record(|log| log.register_session()).await?);
         Ok(Self {
             database,

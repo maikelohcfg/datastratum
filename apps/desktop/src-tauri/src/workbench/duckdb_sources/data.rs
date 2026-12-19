@@ -212,6 +212,18 @@ impl Tab {
         self.view.page = u32::try_from(start / limit + 1).unwrap_or(u32::MAX);
     }
 
+    /// After a save or discard that took effect: the refresh is a read nobody can cancel,
+    /// so it stops after 5 s. If it fails, the page shows no rows and says why.
+    async fn refresh_after_change(&mut self) {
+        if self.page(Direction::Refresh, None).await.is_err() {
+            self.view.rows.clear();
+            self.view.row_ids.clear();
+            self.view.has_next = false;
+            self.view.has_previous = false;
+            self.view.rows_unread = true;
+        }
+    }
+
     /// A read nobody can cancel, such as the refresh after a save: it stops after 5 s.
     async fn page(
         &mut self,
@@ -311,7 +323,10 @@ impl Tab {
             )
             .await
         {
-            Ok(page) => page,
+            Ok(page) => {
+                self.view.rows_unread = false;
+                page
+            }
             // A cancelled read leaves the current page as it was.
             Err(e) if cancelled(&e, &cancel) => {
                 return Ok(DuckdbDataPage {
@@ -487,6 +502,7 @@ impl LocalSource {
                         estimate: None,
                         from_end: false,
                         stopped: false,
+                        rows_unread: false,
                         keyed_paging: false,
                         query: TableQuery::default(),
                         columns: vec![],

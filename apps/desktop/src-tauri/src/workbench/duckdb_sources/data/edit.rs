@@ -61,8 +61,9 @@ impl Tab {
                     self.view.batch.changes.clear();
                 }
                 self.invalidate_review();
+                // The discard took effect: a refresh that fails does not undo it.
                 if state == Some(TableApplyState::Conflict) {
-                    self.page(Direction::Refresh, None).await?;
+                    self.refresh_after_change().await;
                 }
                 Ok(())
             }
@@ -398,12 +399,7 @@ impl Tab {
             self.plan = None;
             if state == TableApplyState::Committed {
                 self.invalidate_after_commit();
-                if self.page(Direction::Refresh, None).await.is_err() {
-                    self.view.rows.clear();
-                    self.view.row_ids.clear();
-                    self.view.has_next = false;
-                    self.view.has_previous = false;
-                }
+                self.refresh_after_change().await;
             }
         }
         Ok(())

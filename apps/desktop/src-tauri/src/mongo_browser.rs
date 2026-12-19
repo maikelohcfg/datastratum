@@ -56,9 +56,10 @@ fn driver_error(cause: DriverError) -> MongoDesktopError {
         | DriverError::GroupField => InvalidFilter,
         DriverError::Server(13 | 18) | DriverError::Authentication => PermissionDenied,
         DriverError::Server(50) | DriverError::TimedOut => Timeout,
-        DriverError::Server(26) | DriverError::Unavailable | DriverError::CollectionName => {
-            Unavailable
-        }
+        DriverError::Server(26)
+        | DriverError::Unavailable
+        | DriverError::CollectionName
+        | DriverError::NotCollection => Unavailable,
         DriverError::Server(43) | DriverError::Interrupted | DriverError::AggregateUsed => Stale,
         _ => Read,
     };
@@ -667,9 +668,65 @@ struct Connected {
     aggregations: Mutex<aggregation::Runs>,
     closed: AtomicBool,
     profile: Option<(Profiles, (Uuid, u32))>,
-    /// The collection read or count that is running, so Cancel can reach it without
-    /// waiting for the slot it holds.
-    running: std::sync::Mutex<Option<(Uuid, Arc<AtomicBool>)>>,
+    /// The collection reads and counts that are running or waiting for their slot, so
+    /// Cancel can reach each of them without waiting for the slot.
+    running: std::sync::Mutex<Reads>,
+}
+
+/// Early cancels kept for reads that have not registered yet; a finished read never
+/// claims one, so only the latest few are kept.
+const EARLY_CANCELS: usize = 8;
+
+/// Every registered collection read, by token, and the cancels that arrived before
+/// their read registered.
+#[derive(Default)]
+struct Reads {
+    running: Vec<(Uuid, Arc<AtomicBool>)>,
+    early: std::collections::VecDeque<Uuid>,
+}
+
+impl Reads {
+    /// Registers a read. Its flag is already set when its Cancel arrived first.
+    fn register(&mut self, token: Uuid) -> Arc<AtomicBool> {
+        let early = self.early.iter().position(|t| *t == token);
+        let flag = Arc::new(AtomicBool::new(early.is_some()));
+        if let Some(early) = early {
+            self.early.remove(early);
+        }
+        self.running.push((token, flag.clone()));
+        flag
+    }
+    /// Removes this read's own entry, and no other.
+    fn finish(&mut self, token: Uuid, flag: &Arc<AtomicBool>) {
+        self.running
+            .retain(|(t, f)| !(*t == token && Arc::ptr_eq(f, flag)));
+    }
+    /// Sets the flags of the reads `token` names (every read when None) and returns
+    /// their tokens. A token that has not registered is kept as an early cancel.
+    fn stop(&mut self, token: Option<Uuid>) -> Vec<Uuid> {
+        let mut found = vec![];
+        for (t, flag) in &self.running {
+            if token.is_none_or(|token| token == *t) {
+                flag.store(true, Ordering::Release);
+                if !found.contains(t) {
+                    found.push(*t);
+                }
+            }
+        }
+        if let Some(token) = token
+            && found.is_empty()
+            && !self.early.contains(&token)
+        {
+            if self.early.len() >= EARLY_CANCELS {
+                self.early.pop_front();
+            }
+            self.early.push_back(token);
+        }
+        found
+    }
+    fn holds(&self, token: Uuid) -> bool {
+        self.running.iter().any(|(t, _)| *t == token)
+    }
 }
 
 impl Connected {
@@ -738,38 +795,43 @@ impl Connected {
             aggregations: Mutex::default(),
             closed: AtomicBool::new(false),
             profile,
-            running: std::sync::Mutex::new(None),
+            running: std::sync::Mutex::default(),
         }
     }
 
-    /// Stops the running collection read or count on the server: the one with this
-    /// token, or any when `token` is None. The read may not have reached the server yet,
-    /// so the stop is retried briefly until the read ends.
+    /// Stops collection reads and counts on the server: the one with this token, or
+    /// every registered one when `token` is None. The flags are set at once, so a read
+    /// still waiting for its slot ends before it reaches the server. A read may also be
+    /// between its flag check and the server, so the server-side stop is retried
+    /// briefly until each read is stopped or has ended. A token that has not registered
+    /// yet is kept, and its read is cancelled when it registers.
     async fn stop_read(&self, token: Option<Uuid>) -> Result<(), MongoDesktopError> {
-        let running = || {
-            self.running.lock().ok().and_then(|r| {
-                r.as_ref()
-                    .filter(|(t, _)| token.is_none_or(|token| token == *t))
-                    .map(|(t, flag)| (*t, flag.clone()))
-            })
-        };
-        let Some((found, flag)) = running() else {
-            return Ok(());
-        };
-        flag.store(true, Ordering::Release);
-        let comment = format!("datastratum:{found}");
+        let mut left = self.running.lock().map_err(|_| stale())?.stop(token);
         for _ in 0..50 {
-            let stopped = {
-                let client = self.client.lock().await;
-                let Some(client) = client.as_ref() else {
-                    return Ok(());
-                };
-                client.cancel(&comment).await.map_err(driver_error)?
-            };
-            if stopped > 0 || running().is_none_or(|(t, _)| t != found) {
+            if left.is_empty() {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let mut still = vec![];
+            for found in left {
+                let stopped = {
+                    let client = self.client.lock().await;
+                    let Some(client) = client.as_ref() else {
+                        return Ok(());
+                    };
+                    client
+                        .cancel(&format!("datastratum:{found}"))
+                        .await
+                        .map_err(driver_error)?
+                };
+                let holds = self.running.lock().is_ok_and(|r| r.holds(found));
+                if stopped == 0 && holds {
+                    still.push(found);
+                }
+            }
+            left = still;
+            if !left.is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
         }
         Ok(())
     }
@@ -1232,10 +1294,14 @@ impl MongoBrowser {
             }
             _ => None,
         };
-        let cancelled = Arc::new(AtomicBool::new(false));
-        if let Some(token) = token {
-            *connection.running.lock().map_err(|_| stale())? = Some((token, cancelled.clone()));
-        }
+        let cancelled = match token {
+            Some(token) => connection
+                .running
+                .lock()
+                .map_err(|_| stale())?
+                .register(token),
+            None => Arc::new(AtomicBool::new(false)),
+        };
         let (comment, stop) = match token {
             Some(token) => (format!("datastratum:{token}"), Stop::Cancel(&cancelled)),
             None => (String::new(), Stop::Bounded),
@@ -1254,7 +1320,7 @@ impl MongoBrowser {
                 .running
                 .lock()
                 .map_err(|_| stale())?
-                .take_if(|(running, _)| *running == token);
+                .finish(token, &cancelled);
         }
         self.validate(&connection).await?;
         outcome
@@ -1290,8 +1356,11 @@ impl MongoBrowser {
             .map(|t| Uuid::parse_str(t).map_err(|_| stale()))
             .transpose()?
             .unwrap_or_else(Uuid::new_v4);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        *connection.running.lock().map_err(|_| stale())? = Some((token, cancelled.clone()));
+        let cancelled = connection
+            .running
+            .lock()
+            .map_err(|_| stale())?
+            .register(token);
         let outcome = connection.lock_for_page_change(MongoSlot::Collection).await;
         let outcome = match outcome {
             Ok(_) if connection.closed.load(Ordering::Acquire) => Err(stale()),
@@ -1312,7 +1381,7 @@ impl MongoBrowser {
             .running
             .lock()
             .map_err(|_| stale())?
-            .take_if(|(running, _)| *running == token);
+            .finish(token, &cancelled);
         self.validate(&connection).await?;
         outcome
     }
@@ -1506,4 +1575,61 @@ pub async fn mongo_inspect(
     browser
         .inspect(&session_id, generation, &page_id, index, field_offset)
         .await
+}
+
+#[cfg(test)]
+mod reads_tests {
+    use super::{EARLY_CANCELS, Reads};
+    use std::sync::atomic::Ordering;
+    use uuid::Uuid;
+
+    #[test]
+    fn every_overlapping_read_stays_reachable() {
+        let mut reads = Reads::default();
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let a = reads.register(first);
+        let b = reads.register(second);
+        // The second registration does not hide the first: Cancel reaches it alone.
+        assert_eq!(reads.stop(Some(first)), vec![first]);
+        assert!(a.load(Ordering::Acquire) && !b.load(Ordering::Acquire));
+        // Each read removes only its own entry.
+        reads.finish(first, &a);
+        assert!(!reads.holds(first) && reads.holds(second));
+        let c = reads.register(first);
+        assert!(
+            !c.load(Ordering::Acquire),
+            "a finished read leaves no cancel behind"
+        );
+        // Close stops every registered read.
+        let mut all = reads.stop(None);
+        all.sort();
+        let mut expected = vec![first, second];
+        expected.sort();
+        assert_eq!(all, expected);
+        assert!(b.load(Ordering::Acquire) && c.load(Ordering::Acquire));
+        assert!(reads.early.is_empty());
+    }
+
+    #[test]
+    fn a_cancel_before_the_read_registers_is_kept_and_bounded() {
+        let mut reads = Reads::default();
+        let early = Uuid::new_v4();
+        assert!(reads.stop(Some(early)).is_empty());
+        assert!(reads.register(early).load(Ordering::Acquire));
+        assert!(reads.early.is_empty(), "the read claimed its cancel");
+        let late = Uuid::new_v4();
+        assert!(!reads.register(late).load(Ordering::Acquire));
+
+        let tokens: Vec<Uuid> = (0..=EARLY_CANCELS).map(|_| Uuid::new_v4()).collect();
+        for token in &tokens {
+            reads.stop(Some(*token));
+        }
+        assert_eq!(reads.early.len(), EARLY_CANCELS);
+        assert!(!reads.register(tokens[0]).load(Ordering::Acquire));
+        assert!(
+            reads
+                .register(tokens[EARLY_CANCELS])
+                .load(Ordering::Acquire)
+        );
+    }
 }

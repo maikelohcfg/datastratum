@@ -372,8 +372,17 @@ fn configured_sources_spill_within_their_budget_and_remove_the_folder() {
     assert!(!live_path.exists());
 }
 
-/// A table whose reads take minutes: see `data::SLOW_READ_TABLE`.
+/// The table whose reads this test build slows, through the hook it installs.
+const SLOW: &str = "slow_reads";
+
+/// The slow-read hook of these tests: reads of `SLOW` always.
+fn slow_reads(table: &str, _filtered: bool) -> bool {
+    table == SLOW
+}
+
+/// A table whose reads take minutes: see `data::install_slow_read`.
 fn slow_table() -> (TempDir, data::Data) {
+    data::install_slow_read(slow_reads);
     let root = tempfile::tempdir().unwrap();
     let db = root.path().join("slow.duckdb");
     fs::create_dir(root.path().join("state")).unwrap();
@@ -382,7 +391,7 @@ fn slow_table() -> (TempDir, data::Data) {
         .execute(&format!(
             "ATTACH {} AS s; CREATE TABLE s.main.{}(x BIGINT); INSERT INTO s.main.{1} VALUES (1)",
             literal(db.to_str().unwrap()),
-            data::SLOW_READ_TABLE
+            SLOW
         ))
         .unwrap();
     drop(engine);
@@ -392,7 +401,7 @@ fn slow_table() -> (TempDir, data::Data) {
     let table = source
         .data_tables()
         .iter()
-        .find(|t| t.name == data::SLOW_READ_TABLE)
+        .find(|t| t.name == SLOW)
         .unwrap()
         .clone();
     let data = source.open_data(Some(&table)).unwrap();

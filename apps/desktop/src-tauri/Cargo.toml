@@ -56,6 +56,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 [dev-dependencies]
 tauri = { version = "=2.12.7", default-features = false, features = ["test"] }
 datastratum-duckdb = { path = "../../../crates/duckdb", features = ["test-hooks"] }
+datastratum-mongodb = { path = "../../../crates/mongodb", features = ["test-hooks"] }
 tokio = { version = "1", features = ["macros"] }
 
 [target.'cfg(unix)'.dependencies]

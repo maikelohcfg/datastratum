@@ -9,12 +9,19 @@ use std::time::Duration;
 /// cancelled.
 pub const UNCANCELLABLE_READ: Duration = Duration::from_secs(5);
 
-/// Test builds only: a Table Data read of the table with this name, or of a table whose
-/// name starts with it when the read has a filter, first runs a statement that takes
-/// minutes, inside the same read, so a test can hold a read past its bound and stop it
-/// through the real cancel and deadline.
+/// Test builds only: decides, from the table's name and whether the read has filters,
+/// which Table Data reads first run a statement that takes minutes, inside the same
+/// read, so a test can hold a read past its bound and stop it through the real cancel
+/// and deadline. Nothing is slowed until a test installs it.
 #[cfg(any(test, feature = "test-hooks"))]
-pub const SLOW_READ_TABLE: &str = "datastratum_slow_read_test";
+static SLOW_READ: std::sync::OnceLock<fn(&str, bool) -> bool> = std::sync::OnceLock::new();
+
+/// Test builds only: installs the slow-read hook for this process. Only the first
+/// installation counts.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn install_slow_read(slow: fn(&str, bool) -> bool) {
+    let _ = SLOW_READ.set(slow);
+}
 
 /// How a read ends if it runs long. A read a person can cancel has no deadline; a read
 /// nobody can cancel stops at a fixed deadline.
@@ -431,10 +438,14 @@ impl Data {
         engine: &crate::engine::Engine,
         query: &TableQuery,
     ) -> Result<()> {
-        if self.table.as_ref().is_some_and(|table| {
-            table.name == SLOW_READ_TABLE
-                || (table.name.starts_with(SLOW_READ_TABLE) && !query.filters.is_empty())
-        }) {
+        let Some(slow) = SLOW_READ.get() else {
+            return Ok(());
+        };
+        if self
+            .table
+            .as_ref()
+            .is_some_and(|table| slow(&table.name, !query.filters.is_empty()))
+        {
             engine.execute("SELECT count(*) FROM range(100000000000) a WHERE a.range % 7 = 3")?;
         }
         Ok(())

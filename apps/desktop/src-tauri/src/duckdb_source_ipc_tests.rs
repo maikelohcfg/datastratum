@@ -541,11 +541,25 @@ fn table_data_is_a_native_grant_with_exact_filtering_and_a_read_only_boundary() 
     }
 }
 
-/// A disposable database whose reads the test build holds for minutes: the table named
-/// `SLOW_READ_TABLE` always, and the `_filtered` one only when the read has a filter.
+/// The table whose reads this test holds, through the hook it installs; the `_filtered`
+/// one is held only when the read has a filter.
+const SLOW: &str = "slow_reads";
+
+/// While set, reads of `slow_saves` are held too, so a save's refresh reaches its bound.
+static HOLD_SAVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn slow_reads(table: &str, filtered: bool) -> bool {
+    table == SLOW
+        || (filtered && table == "slow_reads_filtered")
+        || (table == "slow_saves" && HOLD_SAVES.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// A disposable database whose reads the test build holds for minutes once the hook is
+/// installed: `SLOW` always, and `SLOW_filtered` only when the read has a filter.
 fn slow_fixture(root: &Path) -> PathBuf {
+    datastratum_duckdb::data::install_slow_read(slow_reads);
     let path = root.join("slow.duckdb");
-    let slow = datastratum_duckdb::data::SLOW_READ_TABLE;
+    let slow = SLOW;
     let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
         .arg("-c")
         .arg(
@@ -564,6 +578,8 @@ assert lib.duckdb_connect(db,c.byref(conn))==0
 for name in (sys.argv[3], sys.argv[3] + "_filtered"):
     text = "CREATE TABLE " + name + " (x BIGINT); INSERT INTO " + name + " VALUES (1)"
     assert lib.duckdb_query(conn,text.encode(),None)==0,text
+text = "CREATE TABLE slow_saves (id BIGINT PRIMARY KEY, v BIGINT); INSERT INTO slow_saves VALUES (1, 10), (2, 20)"
+assert lib.duckdb_query(conn,text.encode(),None)==0,text
 lib.duckdb_disconnect(c.byref(conn))
 lib.duckdb_close(c.byref(db))
 "#,
@@ -605,11 +621,8 @@ fn table_data_open_and_columns_run_until_cancelled_and_keep_the_bound_without_a_
             .unwrap()["tableId"]
             .clone()
     };
-    let slow = table(datastratum_duckdb::data::SLOW_READ_TABLE.to_owned());
-    let filtered = table(format!(
-        "{}_filtered",
-        datastratum_duckdb::data::SLOW_READ_TABLE
-    ));
+    let slow = table(SLOW.to_owned());
+    let filtered = table(format!("{SLOW}_filtered"));
     let run = |id: &str, command: Value| {
         invoke(
             &desktop.main,
@@ -738,4 +751,72 @@ fn table_data_open_and_columns_run_until_cancelled_and_keep_the_bound_without_a_
     disconnected.unwrap();
     assert!(disconnect_took < bound, "{disconnect_took:?}");
     assert!(elapsed < bound, "{elapsed:?}");
+}
+
+/// A save whose refresh reaches its 5 s bound keeps the save: the page says the rows
+/// could not be read again, and Refresh rows reads them.
+#[test]
+fn a_save_whose_refresh_reaches_its_bound_says_so_and_refresh_rows_reads_them() {
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+    let bound = datastratum_duckdb::data::UNCANCELLABLE_READ;
+    let desktop = Desktop::new();
+    let directory = tempfile::tempdir().unwrap();
+    let path = slow_fixture(directory.path());
+    // A writable source must be private to its owner.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+    }
+    let grant = capture(&desktop, &path, Kind::Database);
+    let mut request = args(&grant);
+    request["writable"] = json!(true);
+    let receipt = open(&desktop, request).unwrap()["receipt"].clone();
+    let session = receipt["sessionId"].clone();
+    let table = receipt["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "slow_saves")
+        .unwrap()["tableId"]
+        .clone();
+    let id = Uuid::new_v4().to_string();
+    let run = |command: Value| {
+        invoke(
+            &desktop.main,
+            "duckdb_source_data",
+            json!({"sessionId":session,"dataId":id,"command":command}),
+        )
+    };
+    let page =
+        run(json!({"kind":"open","tableId":table,"token":Uuid::new_v4().to_string()})).unwrap();
+    assert_eq!(page["canWrite"], true, "{page}");
+    assert_eq!(page["rowsUnread"], false);
+    let staged = run(json!({"kind":"stage","version":page["version"],"changes":[
+        {"kind":"update","rowId":page["rowIds"][0],"fields":[{"column":1,"value":"11"}]}]}))
+    .unwrap();
+    let reviewed = run(json!({"kind":"review","version":staged["version"]})).unwrap();
+    HOLD_SAVES.store(true, Ordering::Release);
+    let started = Instant::now();
+    let saved = run(json!({"kind":"apply","reviewId":reviewed["batchReview"]["id"]}));
+    let elapsed = started.elapsed();
+    HOLD_SAVES.store(false, Ordering::Release);
+    let saved = saved.unwrap();
+    assert_eq!(saved["batchReceipt"]["state"], "committed", "{saved}");
+    assert_eq!(saved["rowsUnread"], true, "{saved}");
+    assert!(saved["rows"].as_array().unwrap().is_empty());
+    assert!(elapsed >= bound && elapsed < bound * 3, "{elapsed:?}");
+    let refreshed = run(
+        json!({"kind":"page","version":saved["version"],"direction":"refresh",
+        "token":Uuid::new_v4().to_string()}),
+    )
+    .unwrap();
+    assert_eq!(refreshed["rowsUnread"], false, "{refreshed}");
+    assert!(
+        refreshed["rows"].to_string().contains("\"11\""),
+        "{refreshed}"
+    );
 }

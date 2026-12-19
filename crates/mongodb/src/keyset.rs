@@ -97,6 +97,47 @@ fn field(name: &str) -> Bson {
     Bson::Document(doc! { "$ifNull": [value, Bson::Null] })
 }
 
+/// Test builds only: decides, from the collection's name, which page reads also wait a
+/// second per document on the server, so a test can hold a read past its bound and stop
+/// it through the real cancel and time limits. Nothing is slowed until a test installs it.
+#[cfg(feature = "test-hooks")]
+static SLOW_READ: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
+/// Test builds only: installs the slow-read hook for this process. Only the first
+/// installation counts.
+#[cfg(feature = "test-hooks")]
+pub fn install_slow_read(slow: fn(&str) -> bool) {
+    let _ = SLOW_READ.set(slow);
+}
+
+/// Refuses a name that is a view or a time series collection. The grid pages by `_id`,
+/// which only a plain collection keeps unique: a view can repeat it (`$unwind`), and
+/// pages would then skip the documents that tie at a page edge. A name the role cannot
+/// list, or that does not exist, is left to the read itself.
+pub async fn refuse_views(database: &Database, collection: &str) -> Result<(), Error> {
+    crate::bounded(async {
+        let command = doc! {
+            "listCollections": 1, "nameOnly": true, "authorizedCollections": true,
+            "filter": { "name": collection }, "cursor": { "batchSize": 1 },
+            "maxTimeMS": crate::SERVER_TIME.as_millis() as i64,
+        };
+        let mut cursor = database
+            .run_cursor_command(command)
+            .await?
+            .with_type::<mongodb::bson::RawDocumentBuf>();
+        if cursor.advance().await?
+            && cursor
+                .current()
+                .get_str("type")
+                .is_ok_and(|kind| kind != "collection")
+        {
+            return Err(Error::NotCollection);
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Refuses a server call once the read has been cancelled.
 fn running(cancelled: &AtomicBool) -> Result<(), Error> {
     if cancelled.load(Ordering::Acquire) {
@@ -316,9 +357,17 @@ impl Grid {
             }
         };
         running(cancelled)?;
+        #[allow(unused_mut)]
+        let mut filter = self.filter(extra);
+        #[cfg(feature = "test-hooks")]
+        if SLOW_READ.get().is_some_and(|slow| slow(&self.collection)) {
+            filter = doc! { "$and": [filter, {
+                "$where": "function() { sleep(1000); return false; }"
+            }] };
+        }
         let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
         let mut find = collection
-            .find(self.filter(extra))
+            .find(filter)
             .sort(self.ordering(reverse))
             .collation(Collation::builder().locale("simple").build())
             .limit(i64::from(limit) + 1)

@@ -334,13 +334,16 @@ fn live_cursor_ownership() {
 }
 
 /// Opening a collection has no time limit when the window sends a token: on the fixture's
-/// slow view it runs past the old 8 s server and 10 s client limits until Cancel, and the
-/// collection can be opened again. An open without a token keeps those limits. Cancel
-/// then Close, as the window sends them, and disconnect do not wait behind a read.
+/// `slow_reads` collection, held by the test hook, it runs past the old 8 s server and
+/// 10 s client limits until Cancel, and the collection can be opened again. An open
+/// without a token keeps those limits. Cancel then Close, as the window sends them, and
+/// disconnect do not wait behind a read. Two overlapping reads stay reachable, and a
+/// Cancel that arrives before its open registers still stops it. Views are refused.
 #[test]
 #[ignore = "requires the authenticated check-mongo-browse TLS fixture"]
 fn live_collection_open_runs_until_cancelled_and_keeps_its_bound() {
     use std::time::{Duration, Instant};
+    datastratum_mongodb::keyset::install_slow_read(|collection| collection == "slow_reads");
     let state = tempfile::tempdir().unwrap();
     let app = mock_builder()
         .manage(crate::workspaces::Workspaces::single_with_mongo(
@@ -360,14 +363,15 @@ fn live_collection_open_runs_until_cancelled_and_keeps_its_bound() {
         .unwrap();
     let context = invoke(&main, "workbench_context", json!({})).unwrap();
     let owner = context["target"]["sessionId"].clone();
-    let open = |generation: u32, token: Option<&str>| {
+    let open_named = |collection: &str, generation: u32, token: Option<&str>| {
         let mut args = json!({"sessionId":owner,"slot":"collection","generation":generation,
-            "collection":"slow_reads","filter":null,"limit":1});
+            "collection":collection,"filter":null,"limit":1});
         if let Some(token) = token {
             args["token"] = json!(token);
         }
         invoke(&main, "mongo_open", args)
     };
+    let open = |generation: u32, token: Option<&str>| open_named("slow_reads", generation, token);
     let cancel = |token: &str| {
         invoke(
             &main,
@@ -432,21 +436,106 @@ fn live_collection_open_runs_until_cancelled_and_keeps_its_bound() {
     assert!(took < Duration::from_secs(5), "{took:?}");
     assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
 
-    // Disconnect stops a running open rather than waiting for it.
+    // Two overlapping opens, as a reopen sends them: the second registers while the first
+    // holds the slot, and Cancel still reaches the first, then the second.
+    let (first, second) = (
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    let started = Instant::now();
+    std::thread::scope(|threads| {
+        let a = threads.spawn(|| (open(5, Some(&first)), started.elapsed()));
+        std::thread::sleep(Duration::from_secs(1));
+        let b = threads.spawn(|| (open(6, Some(&second)), started.elapsed()));
+        std::thread::sleep(Duration::from_secs(1));
+        cancel(&first).unwrap();
+        let (a, a_took) = a.join().unwrap();
+        assert!(
+            a.unwrap_err()["message"]
+                .as_str()
+                .unwrap()
+                .contains("cancelled")
+        );
+        assert!(
+            a_took < Duration::from_secs(5),
+            "the first read ended at {a_took:?}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            !b.is_finished(),
+            "the second read runs once the first ended"
+        );
+        cancel(&second).unwrap();
+        let (b, b_took) = b.join().unwrap();
+        assert!(
+            b.unwrap_err()["message"]
+                .as_str()
+                .unwrap()
+                .contains("cancelled")
+        );
+        assert!(
+            b_took < Duration::from_secs(8),
+            "the second read ended at {b_took:?}"
+        );
+    });
+
+    // A Cancel that arrives before its open registers is kept: the open ends at once.
+    let early = uuid::Uuid::new_v4().to_string();
+    cancel(&early).unwrap();
+    let started = Instant::now();
+    let error = open(7, Some(&early)).unwrap_err();
+    assert!(
+        error["message"].as_str().unwrap().contains("cancelled"),
+        "{error}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A view is refused before any read: its _id need not be unique.
+    let error = open_named("view_should_stay_hidden", 8, None).unwrap_err();
+    assert_eq!(error["kind"], "unavailable", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("view"),
+        "{error}"
+    );
+
+    // Disconnect stops every running read rather than waiting for them: one running and
+    // one waiting for the slot.
     let profile =
         uuid::Uuid::parse_str(context["target"]["connectionId"].as_str().unwrap()).unwrap();
     let session = uuid::Uuid::parse_str(owner.as_str().unwrap()).unwrap();
     let host = app.state::<crate::workspaces::Workspaces>().sole();
     let browser = &host.mongo;
-    let token = uuid::Uuid::new_v4().to_string();
-    let (opened, elapsed, disconnected, took) =
-        race(4, Some(&token), Duration::from_secs(1), &|| {
-            tauri::async_runtime::block_on(browser.disconnect(profile, session))
-                .map(|()| Value::Null)
-                .map_err(Value::String)
+    let started = Instant::now();
+    std::thread::scope(|threads| {
+        let a = threads.spawn(|| {
+            (
+                open(9, Some(&uuid::Uuid::new_v4().to_string())),
+                started.elapsed(),
+            )
         });
-    assert!(opened.is_err());
-    disconnected.unwrap();
-    assert!(took < Duration::from_secs(5), "{took:?}");
-    assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+        std::thread::sleep(Duration::from_secs(1));
+        let b = threads.spawn(|| {
+            (
+                open(10, Some(&uuid::Uuid::new_v4().to_string())),
+                started.elapsed(),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let sent = Instant::now();
+        tauri::async_runtime::block_on(browser.disconnect(profile, session)).unwrap();
+        assert!(
+            sent.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            sent.elapsed()
+        );
+        for read in [a, b] {
+            let (opened, took) = read.join().unwrap();
+            assert!(opened.is_err());
+            assert!(took < Duration::from_secs(7), "{took:?}");
+        }
+    });
 }
