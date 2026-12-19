@@ -93,8 +93,16 @@ impl ParquetWriter {
         if self.pending.is_empty() {
             return Ok(());
         }
-        if self.file.flushed_row_groups().len() >= MAX_COLUMN_CHUNKS / columns.len() {
-            return Err(ExportError::Limit);
+        // No row count or size estimate reaches the writer before an export
+        // starts (a filtered export has none), so the limit is checked as
+        // groups are written. With full groups a file holds at least
+        // MAX_COLUMN_CHUNKS / columns groups of GROUP_BYTES each.
+        let groups = MAX_COLUMN_CHUNKS / columns.len();
+        if self.file.flushed_row_groups().len() >= groups {
+            return Err(ExportError::ParquetGroups {
+                groups,
+                rows: self.rows,
+            });
         }
         let mut group = self
             .file
