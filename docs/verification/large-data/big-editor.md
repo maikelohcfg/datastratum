@@ -34,18 +34,28 @@ limits and no time limit. MySQL runs through the driver's editor
   editor keeps them all. The memory figure stays low because the result
   store spills to its private file.
 - On the 50-million-row read, the server returned SQLSTATE 57014 0.3 s after
-  the limit was reached, and the statement shows the stop message. Before
-  this change the editor read the remaining rows. That the session then runs
-  the next statement is checked by the race test below. Integration tests check this without a big table:
+  the limit was reached, and the statement shows the stop message and is
+  marked Cancelled. Before this change the editor read the remaining rows.
+  Integration tests check this without a big table:
   `a_plain_read_stops_on_the_server_at_the_display_cap`,
-  `a_stop_that_races_completion_keeps_the_session`, and the tests that keep
+  `a_stop_that_races_completion_retires_the_session`, and the tests that keep
   reads inside a transaction, and writes with RETURNING, running to their end.
+  The race test runs 40 result sizes around a small cap and requires both
+  outcomes: in one run 15 sizes were stopped by 57014 and kept the session,
+  24 finished as the stop was sent and retired the session, and 1 finished
+  before the cap. With the real limits a race needs the result to end within
+  one cancel round trip of reaching the cap.
 - On MySQL and MariaDB, `KILL QUERY` ended the statement on the server, and
-  the editor reported `stopped_at_cap`. `scripts/check-mysql-editor-native.py
+  the editor reported `stopped_at_cap`. Fixture tests on both servers check
+  that a read inside a transaction is not stopped, that Cancel ends a
+  statement waiting for a metadata lock during prepare, that a `KILL QUERY`
+  on an idle session does not reach its next statement, and that a time
+  limit ends a statement. `scripts/check-mysql-editor-native.py
   mysql mariadb` passed on both servers.
 - The PostgreSQL stop also passed over verified TLS. This used a separate
   disposable container with a test certificate, with and without a host
-  address.
+  address. It was not run over SSH; there, as on every route, a stop that
+  races completion retires the session.
 
 ## A statement longer than two minutes
 
