@@ -7,7 +7,7 @@ Status: proposed. Only the review-time refusal described under "Until then" is b
 A relational transfer (copy, batch copy or migration) runs in two stages today ([worker](../../apps/desktop/src-tauri/src/data_movement/worker.rs)).
 
 1. **Snapshot.** Every selected source table is read in full and saved to a private spool file as JSON lines. While it is read, the worker:
-   - checks every page against the reviewed mapping;
+   - for a batch copy, applies the reviewed mapping to every row. A single-table copy, a migration and a batch's created tables apply it later, page by page as they write;
    - checks that match keys are unique, using a temporary index of key hashes;
    - hashes every row into a SHA-256 manifest.
 
@@ -16,9 +16,9 @@ A relational transfer (copy, batch copy or migration) runs in two stages today (
 
 This gives four guarantees, and any replacement must keep each of them at least as strong:
 
-- **G1.** No destination write happens before every source row has been read and checked.
-- **G2.** The manifest identifies exactly which source rows were transferred. A resume continues only when the source still hashes to the saved manifest.
-- **G3.** Every written row is verified at the destination. A resume first re-verifies the rows the journal says were written.
+- **G1.** Every source row is read before the first destination write. The mapping checks are also complete before the first write only for batch copies. A single-table copy, a migration and a batch's created tables apply the mapping page by page while writing. A value that the mapping refuses on a later page, such as a NULL for a non-null destination field or a number outside the destination type's range, stops the transfer after the earlier pages were committed and verified.
+- **G2.** The manifest identifies exactly which source rows were transferred. Only batch copies and a batch's created tables resume. A resume continues only when the source still hashes to the saved manifest.
+- **G3.** Every written row is verified at the destination. A resume of a batch first re-verifies the rows the journal says were written.
 - **G4.** Duplicate match keys stop the transfer before it writes.
 
 The cost is local disk. The spool holds every source row, encoded as JSON, which is several times the size of the table on the server. A transfer fails only after it has read the source up to the 2 GiB budget, and a resume reads and spools the whole source again. Tables of a few million rows already reach the budget.
@@ -34,11 +34,11 @@ The cost is local disk. The spool holds every source row, encoded as JSON, which
      - DuckDB: its transaction.
    - An engine or account that cannot open such a snapshot keeps today's design for that transfer, and the review says so.
 2. **Two passes over the snapshot instead of a copy.**
-   - **Check pass.** Streams each table in key order. It applies the same checks as today: mapping, representability, match-key uniqueness through the key-hash index, and row and byte limits. It computes the manifest, and also a hash for every range of at most 256 consecutive keys. Only the range hashes, the last key of each range and the key-hash index are stored locally. Nothing is written to the destination during this pass, so G1 holds.
+   - **Check pass.** Streams each table in key order. It applies the same checks as today: mapping, representability, match-key uniqueness through the key-hash index, and row and byte limits. It applies the reviewed mapping to every row on every path: single-table copies, batch copies, migrations, created tables, and the spool of tables without a key (decision 4). It computes the manifest, and also a hash for every range of at most 256 consecutive keys. Only the range hashes, the last key of each range and the key-hash index are stored locally. Nothing is written to the destination during this pass, so G1 holds, and with the mapping checks included on every path, which is stronger than today.
    - **Write pass.** Streams the table again in the same snapshot, from the start of the first unfinished range. It hashes each range again before writing it, and writes the range only when the hash matches the check pass. The transfer stops at the first mismatch, so a range is written only when its rows are exactly the rows that were checked. Each written batch is verified as today (G3).
    - The journal records the last finished key and its range hash. It no longer needs a row-by-row copy of the source.
 3. **Resume from the last finished key range.** A resume opens a new snapshot and runs the check pass again. If the manifest differs, it stops as today (G2). Otherwise it re-verifies every finished range at the destination by key (G3), then continues the write pass after the last finished key. Pages are already bounded by `PAGE_ROWS`, so ranges map onto today's journal pages.
-4. **Tables without a key** have no order that both passes can reproduce on every engine. Such a table, a view, or a table whose engine cannot read in key order inside the snapshot keeps today's spool for that table only.
+4. **Tables without a key** have no order that both passes can reproduce on every engine. Such a table, a view, or a table whose engine cannot read in key order inside the snapshot keeps today's spool for that table only. Its rows still go through the check pass, mapping included, before the first write of the transfer.
 5. **A budget tied to free disk space.**
    - The local need is now the key-hash index, the range hashes and the spools of tables without a key. Review estimates it from the source's statistics and compares it with the free space of the application data volume, minus a fixed reserve.
    - The worker reserves space as it goes and stops cleanly when the reservation fails, as the spool does today.
@@ -46,7 +46,7 @@ The cost is local disk. The spool holds every source row, encoded as JSON, which
 
 ## Alternatives and consequences
 
-- **Single pass, writing as rows arrive.** This breaks G1. A source error part-way through would leave a partial destination without a checked manifest.
+- **Single pass, writing as rows arrive.** This gives up G1 on every path. A source or mapping error part-way through would leave a partial destination without a checked manifest.
 - **Keeping the spool and raising its budget.** This keeps every guarantee but still needs a full local copy, and a resume still reads the whole source twice over.
 - **Server-side checksums only**, such as `CHECKSUM TABLE` or `pg_checksums`. They differ by engine and do not cover the mapped values that are written.
 
