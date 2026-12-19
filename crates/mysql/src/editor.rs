@@ -172,7 +172,7 @@ async fn session_state(conn: &mut Conn, database: &str) -> Result<SessionState, 
 /// How a statement under a time limit ended.
 enum Ended {
     Answered(Result<(), EditorError>),
-    /// It reached the limit; the KILL QUERY was sent and the server answered.
+    /// It reached the limit and then answered, before or after the KILL QUERY.
     Limited(Result<(), EditorError>),
     /// No answer could be had, so the session is retired.
     Lost,
@@ -272,6 +272,14 @@ impl EditorCancel {
         }
         active.dispatched = true;
         Ok(())
+    }
+
+    /// A KILL QUERY for this operation was sent, or is being sent, and the
+    /// server has not yet answered it.
+    fn kill_in_flight(&self, operation: Uuid) -> bool {
+        self.slot()
+            .as_ref()
+            .is_some_and(|a| a.operation == operation && a.kill_unconfirmed)
     }
 
     pub async fn request(&self, operation: Uuid) -> Result<bool, EditorError> {
@@ -884,13 +892,34 @@ impl MysqlEditor {
                     // does, through the control connection, and wait for its
                     // answer. Dropped unanswered, the statement would run on
                     // until the server next wrote to the closed socket.
-                    Err(_) => match canceller.request(operation).await {
-                        Ok(_) => match timeout(IO_TIMEOUT, &mut run).await {
-                            Ok(result) => Ended::Limited(result),
-                            Err(_) => Ended::Lost,
-                        },
-                        Err(_) => Ended::Lost,
-                    },
+                    //
+                    // The statement keeps being read while the KILL is prepared:
+                    // one that ends at the limit keeps its own answer, and one
+                    // waiting for the control gate can take it. If it ends first,
+                    // the request is dropped, unless its KILL is already on the
+                    // way: the server can answer the statement before it
+                    // confirms the KILL, so that answer is waited for (it is
+                    // bounded by IO_TIMEOUT), or the session is retired.
+                    Err(_) => {
+                        let request = canceller.request(operation);
+                        tokio::pin!(request);
+                        tokio::select! {
+                            biased;
+                            result = &mut run => {
+                                if canceller.kill_in_flight(operation) {
+                                    let _ = request.await;
+                                }
+                                Ended::Limited(result)
+                            }
+                            sent = &mut request => match sent {
+                                Ok(_) => match timeout(IO_TIMEOUT, &mut run).await {
+                                    Ok(result) => Ended::Limited(result),
+                                    Err(_) => Ended::Lost,
+                                },
+                                Err(_) => Ended::Lost,
+                            },
+                        }
+                    }
                 },
             }
         };
