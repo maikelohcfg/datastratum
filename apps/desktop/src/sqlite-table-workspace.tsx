@@ -329,6 +329,17 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
     const limit=readTablePageSize(gridSource);
     if(limit!==s.query.limit)resizePage(limit);
   });
+  // A tab that was just opened, or whose table a save or resolution changed, holds no
+  // rows. Read them with a read token, so the slow-read prompt and Cancel cover this
+  // read too. After an error or Cancel, Refresh rows reads them again. A status check
+  // finishes first: it clears `checking` only when no other request holds the gate.
+  const pendingRead=useRef(-1);
+  useEffect(()=>{
+    if(!s.needsRead || !shown || locked || checking || unknown || conflict || pendingBatch || inline || s.readError || gate.current ||
+      pendingRead.current===s.version)return;
+    pendingRead.current=s.version;
+    turn("refresh");
+  });
   useLayoutEffect(() => {
     const source = document.activeElement;
     if (!shown || !readable || !source?.matches("#window-explorer [data-object-row]")) return;
@@ -394,7 +405,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
           return [{label:"Stage row deletion",run:()=>stageGrid([{kind:"delete",rowId:record.rowId}],selection.clear)}];
         } }}
       selection={useBatch && s.keyColumns.length ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>
-      : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":"Rows withdrawn."}</div>}
+      : <div className="mt-row-body mt-unavailable">{unknown?"Previous Data session ended.":s.needsRead && !s.readError?"Reading rows…":"Rows withdrawn."}</div>}
     {useBatch ? <TableDataPager page={s.page} positionUnknown={s.rowStart==null && !s.fromEnd} rowCount={s.rows.length} pageSize={s.query.limit}
       disabled={locked || !readable || !!inline || batchConflict || pendingBatch} pageSizeDisabled={!!stagedCount}
       rowStart={s.rowStart} total={s.rowCount} count={countRows} counting={!!counting}

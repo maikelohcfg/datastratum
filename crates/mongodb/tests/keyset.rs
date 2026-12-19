@@ -333,3 +333,88 @@ async fn keyset_pages_match_server_order_in_both_directions() {
     assert!(read.await.unwrap().is_err());
     db.drop().await.unwrap();
 }
+
+/// A read the window can cancel has no time limit. The view below matches nothing after a
+/// second per document, so every read scans all forty documents for about forty seconds:
+/// a cancellable read is still running past the old 8 s server and 10 s client limits,
+/// and Cancel stops it. A read nobody can cancel ends at those limits, as before.
+#[tokio::test]
+#[ignore = "requires the disposable loopback MongoDB fixture"]
+async fn cancellable_reads_run_past_the_old_limits_and_bounded_reads_keep_them() {
+    use datastratum_mongodb::keyset::Stop;
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::{Duration, Instant},
+    };
+    let uri = std::env::var("DS_KEYSET_MONGO_URI").unwrap();
+    let client = Client::with_uri_str(&uri).await.unwrap();
+    let db = client.database(&format!("datastratum_keyset_slow_{}", std::process::id()));
+    db.collection::<Document>("rows")
+        .insert_many((0..40_i64).map(|i| doc! { "_id": i }))
+        .await
+        .unwrap();
+    db.create_collection("slow")
+        .view_on("rows".to_owned())
+        .pipeline(vec![doc! { "$match": { "$expr": { "$function": {
+        "body": "function() { sleep(1000); return false; }", "args": [], "lang": "js" } } } }])
+        .await
+        .unwrap();
+    let grid = Arc::new(Grid::new("slow", None, None).unwrap());
+    let past = Duration::from_secs(11);
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let read = {
+        let (grid, db, cancelled) = (grid.clone(), db.clone(), cancelled.clone());
+        tokio::spawn(async move {
+            grid.read_until(
+                &db,
+                &Window::First,
+                1,
+                "keyset-slow",
+                Stop::Cancel(&cancelled),
+            )
+            .await
+            .map(|_| ())
+        })
+    };
+    tokio::time::sleep(past).await;
+    if read.is_finished() {
+        panic!("the read ended before Cancel: {:?}", read.await.unwrap());
+    }
+    cancelled.store(true, Ordering::Release);
+    let mut stopped = 0;
+    for _ in 0..50 {
+        stopped = cancel(&db, "keyset-slow").await.unwrap();
+        if stopped > 0 || read.is_finished() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(stopped > 0);
+    assert!(read.await.unwrap().is_err());
+    assert!(started.elapsed() >= past);
+
+    for counting in [false, true] {
+        let started = Instant::now();
+        let ended = if counting {
+            grid.count_until(&db, "keyset-bounded", Stop::Bounded)
+                .await
+                .map(|_| ())
+        } else {
+            grid.read_until(&db, &Window::First, 1, "keyset-bounded", Stop::Bounded)
+                .await
+                .map(|_| ())
+        };
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(ended, Err(Error::Server(50) | Error::TimedOut)),
+            "{ended:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(12),
+            "{elapsed:?}"
+        );
+    }
+    db.drop().await.unwrap();
+}

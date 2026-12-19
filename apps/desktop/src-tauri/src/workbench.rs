@@ -36,6 +36,7 @@ pub(crate) mod sqlserver;
 mod state_cell;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_lifecycle_tests;
+mod table_release;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_tests;
 mod tables;
@@ -78,6 +79,8 @@ pub struct Workbench {
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     tables: tables::TableHandles,
+    /// MySQL and SQLite Data tabs, reachable without the state lock.
+    releases: table_release::Releases,
     draft_handoffs: builder::Handoffs,
     /// PostgreSQL editor sessions draw from one desktop-wide pool shared by every
     /// open connection workspace.
@@ -211,6 +214,7 @@ impl Workbench {
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             tables: tables::TableHandles::default(),
+            releases: Default::default(),
             draft_handoffs: builder::Handoffs::default(),
             state: StateCell::new(state),
             unconfirmed: Default::default(),
@@ -634,7 +638,16 @@ impl Workbench {
         Some(message)
     }
 
-    /// Close this workspace's PostgreSQL Data tabs; see `Workspaces::release_window_tables`.
+    /// Stop this workspace's PostgreSQL Data tab requests at once, before an exit closes it.
+    pub(crate) fn stop_tables(&self) {
+        self.tables.stop_all();
+        // MySQL, MariaDB and SQLite Data tabs: their stops are recorded now, and the
+        // runtime sends MySQL's KILL QUERY and closes the tabs while the exit waits.
+        tauri::async_runtime::spawn(self.release_engine_tables());
+    }
+
+    /// Close this workspace's PostgreSQL Data tabs after its window's page was replaced:
+    /// a release for `workbench_windows::page_loaded`.
     pub(crate) fn release_tables(
         &self,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
@@ -642,6 +655,13 @@ impl Workbench {
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {
+        // A running DuckDB Table Data read holds the state lock: stop it rather than wait.
+        if let Ok(reads) = self.duckdb_count.lock() {
+            for read in reads.iter().filter(|read| read.waiting) {
+                read.cancel
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         let mut state = self.state.lock().await;
         if seal {
             self.sealed

@@ -390,6 +390,9 @@ async fn dump_inner(
 ) -> Result<Archive> {
     let transport = s.transport.clone();
     let c = readonly(s).await?;
+    // pg_dump reports this name; Stop finds its server session by it.
+    let tag = format!("ds_backup_{}", uuid::Uuid::new_v4().simple());
+    let utility = AtomicBool::new(false);
     let res = async {
         check_stop(stop)?;
         let mut actual = identify(c).await?;
@@ -414,8 +417,9 @@ async fn dump_inner(
         // time limit (ADR-016 revision 2).
         c.batch_execute("SET LOCAL statement_timeout = 0").await?;
         let baseline = capture(c).await?;
+        utility.store(true, Ordering::Release);
         let (bytes, sha256) = utility::create(
-            c, path, &snap, tools, access, stop, report, stall, transport,
+            c, path, &snap, tools, access, &tag, stop, report, stall, transport,
         )
         .await?;
         Ok(Archive {
@@ -428,12 +432,39 @@ async fn dump_inner(
     };
     let result = tokio::select! {
         biased;
-        // A read-only transaction: cancel what runs on the server, then close.
-        _=stopped(stop)=>{s.settle(true);return Err(Error::new("The backup was stopped."))},
+        // A read-only transaction: cancel what runs on the server, then close. Dropping
+        // the work ends the process.
+        _=stopped(stop)=>{
+            if utility.load(Ordering::Acquire) {
+                cancel_utility(c, &tag).await;
+            }
+            s.settle(true);
+            return Err(Error::new("The backup was stopped."))
+        },
         r=res=>r
     };
+    // The utility also ends itself when it sees the stop, or fails: its session may
+    // still wait on the server.
+    if result.is_err() && utility.load(Ordering::Acquire) {
+        cancel_utility(c, &tag).await;
+    }
     c.batch_execute("ROLLBACK").await?;
     result
+}
+/// pg_dump has its own server session. Waiting for a lock, it reads nothing from its
+/// connection, so it does not notice that its process ended until its lock wait times
+/// out. Cancel its statement by the application name it reports.
+async fn cancel_utility(c: &Client, tag: &str) {
+    let _ = tokio::time::timeout(
+        Duration::from_secs(1),
+        c.execute(
+            "SELECT pg_catalog.pg_cancel_backend(pid) FROM pg_catalog.pg_stat_activity \
+             WHERE application_name OPERATOR(pg_catalog.=) $1 \
+             AND usename OPERATOR(pg_catalog.=) current_user",
+            &[&tag],
+        ),
+    )
+    .await;
 }
 async fn admit(c: &Client, archive: &Archive, major: u32) -> Result<Database> {
     let db = identify(c).await?;

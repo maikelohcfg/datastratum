@@ -420,7 +420,7 @@ async fn snapshot_notes(
             .map(|(name, rows)| format!("about {} rows in {name}", group(*rows)))
             .collect::<Vec<_>>();
         notes.push(format!(
-            "Warning: the source's statistics estimate {}. These rows need at least {:.1} GiB, and a transfer first saves every source row to a private snapshot of at most {} GiB, so this transfer will probably stop at that limit before anything is written. Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it.",
+            "Warning: the source's statistics estimate {}. These rows need at least {:.1} GiB, and a transfer first saves every source row to a private snapshot of at most {} GiB, so this transfer will probably stop at that limit before it writes anything (on a resumed batch, anything more). Statistics can be out of date; ANALYZE TABLE refreshes them where the account may run it.",
             listing(&named),
             least as f64 / f64::from(1u32 << 30),
             limit >> 30,
@@ -428,7 +428,7 @@ async fn snapshot_notes(
     }
     if !missing.is_empty() && source.keeps_row_estimates() {
         notes.push(format!(
-            "No row estimate for {}: the source has no statistics for {}, or they did not arrive in time. The transfer still stops at the {} GiB snapshot limit before anything is written.",
+            "No row estimate for {}: the source has no statistics for {}, or they did not arrive in time. The transfer still stops at the {} GiB snapshot limit before it writes anything (on a resumed batch, anything more).",
             listing(&missing),
             if missing.len() == 1 { "it" } else { "them" },
             limit >> 30,

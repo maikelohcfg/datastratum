@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![recursion_limit = "256"]
 
 mod activity;
 mod ai_context;
@@ -935,8 +936,8 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
-                // Close every open connection workspace concurrently.
-                tauri::async_runtime::block_on(app.state::<Workspaces>().close_all());
+                // Stop running reads, backups and restores, then close every workspace.
+                workbench_windows::exiting(app);
             }
         });
 }

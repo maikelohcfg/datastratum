@@ -1143,6 +1143,12 @@ rowStart?: number,
  */
 fromEnd: boolean,
 /**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
+/**
  * Approximate total from the database's statistics. Shown as "about",
  * never used for page arithmetic.
  */
@@ -1259,6 +1265,11 @@ fromEnd: boolean,
  */
 stopped: boolean,
 /**
+ * A save or discard took effect, and the rows could not be read again within the
+ * 5-second bound of that refresh: the page is empty until the rows are read again.
+ */
+rowsUnread: boolean,
+/**
  * The order ends in a primary key or DuckDB row identifier: Last, Previous and
  * going to a key read by key at any depth, without a count.
  */
@@ -1266,11 +1277,11 @@ keyedPaging: boolean, sessionId: string, tableId: string | null, dataId: string,
 
 export type DuckdbDataDirection = "first" | "last" | "next" | "previous" | "refresh" | { "seek": number } | { "key": Array<Value> } | "count";
 
-export type DuckdbDataCommand = { "kind": "open", tableId: string | null, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
+export type DuckdbDataCommand = { "kind": "open", tableId: string | null, token?: string, } | { "kind": "page", version: number, direction: DuckdbDataDirection,
 /**
- * Identifies this read for `Cancel`.
+ * Identifies this read for `Cancel`. Without a token the read stops after 5 s.
  */
-token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
+token?: string, } | { "kind": "query", version: number, query: TableQuery, token?: string, } | { "kind": "cancel", token: string, } | { "kind": "columns", version: number, columns: Array<string>, query: TableQuery, token?: string, } | { "kind": "stage", version: number, changes: Array<TableEditRequest>, } | { "kind": "review", version: number, } | { "kind": "apply", reviewId: string, } | { "kind": "discard", version: number, changeId: string | null, } | { "kind": "verify", reviewId: string, } | { "kind": "close" };
 
 export type DuckdbSourceErrorKind = "missing" | "replaced" | "protected" | "invalid" | "permission" | "stale" | "busy" | "limit" | "unavailable";
 
@@ -1559,6 +1570,12 @@ rowStart?: number,
  * from the start is unknown until a count.
  */
 fromEnd: boolean,
+/**
+ * The tab holds no rows yet: it was opened, or a save, apply or
+ * resolution changed the table. The window reads them with a read token,
+ * so the read can run as long as it needs and be cancelled.
+ */
+needsRead: boolean,
 /**
  * Approximate total from the database's statistics. Shown as "about",
  * never used for page arithmetic.

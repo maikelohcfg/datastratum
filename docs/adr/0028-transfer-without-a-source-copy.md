@@ -58,9 +58,9 @@ Consequences:
 
 ## Until then
 
-The review estimates the snapshot from the source's own statistics, without reading the source. Every row of the spool takes at least `{"values":[` and `]}`, and every value at least `{"kind":"null"}` and a comma, which is 12 + 16 × values bytes. When the estimated rows need more than the 2 GiB budget even at that minimum, the review shows a warning that names each table and its estimate. The warning says that the transfer will probably stop at the budget before anything is written, and that statistics can be out of date.
+The review estimates the snapshot from the source's own statistics, without reading the source. Every row of the spool takes at least `{"values":[` and `]}`, and every value at least `{"kind":"null"}` and a comma, which is 12 + 16 × values bytes. When the estimated rows need more than the 2 GiB budget even at that minimum, the review shows a warning that names each table and its estimate. The warning says that the transfer will probably stop at the budget before it writes anything (on a resumed batch, before it writes anything more), and that statistics can be out of date.
 
-The estimate only warns, and the transfer can still be started. Statistics can be wrong in either direction. InnoDB's `TABLE_ROWS` was 15% high on a 50-million-row table, and after a large `DELETE` it can stay far too high until the table is analysed again, which an account with only `SELECT` cannot do. The exact refusal is the snapshot's own stop at the budget, before any write.
+The estimate only warns, and the transfer can still be started. Statistics can be wrong in either direction. InnoDB's `TABLE_ROWS` was 15% high on a 50-million-row table, and after a large `DELETE` it can stay far too high until the table is analysed again, which an account with only `SELECT` cannot do. The exact refusal is the snapshot's own stop at the budget, before any write in that run.
 
 - MySQL and MariaDB report `information_schema.TABLES.TABLE_ROWS` for base tables. The warning says that `ANALYZE TABLE` refreshes them where the account may run it.
 - A table without an estimate is named in the review. This covers a table without statistics, a read stopped by the server's own 3 second limit, and a read that does not finish in 5 seconds.

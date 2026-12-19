@@ -32,6 +32,8 @@ function tableHost() {
         query:{filters:[],order:[],limit:100},
         columns:f.docs[id].columns.map((field,i)=>({...field, editable:!f.sample && field.editable, comparable:i!==3, insertable:!f.sample && i!==3, hasDefault:i!==0, options:[]}))});
       if(f.pager) Object.assign(f.docs[id], {rowStart:0,rows:Array.from({length:100},(_,i)=>row(i+1))});
+      // The open reads no rows; the window reads them with a read token.
+      if(f.unread) Object.assign(f.docs[id], {rows:[],needsRead:true,hasNext:false});
       if(f.wideEditable){
         const s=f.docs[id];
         s.columnLimit=384;
@@ -56,6 +58,8 @@ function tableHost() {
     if(!command.startsWith("mysql_table_"))return upstream(command,args);
     const op=command.slice("mysql_table_".length);f.calls.push({op,args:structuredClone(args)});
     const s=f.docs[args.dataId];let result;
+    // As the native side: a save or resolution that changed the table drops its rows.
+    const unread=()=>{f.unreadRows=s.rows;s.rows=[];s.needsRead=true;};
     if(op==="open") result=open(args,args.objectName);
     else if(op==="close") {
       if(f.closeError){const cause=f.closeError;f.closeError=null;if(cause.kind==="released")delete f.docs[args.dataId];throw cause;}
@@ -65,6 +69,11 @@ function tableHost() {
       if(args.version!==undefined && args.version!==s.version)throw {message:"Version changed."};
       result=s;
       if(op==="page") {
+        // The rows a save or resolution left are read again with a read token.
+        if(s.needsRead && f.unreadRows && args.direction==="refresh" && typeof args.readToken==="string"){
+          s.rows=f.unreadRows;f.unreadRows=null;s.needsRead=false;s.readError=null;
+          s.version++;f.rereads=(f.rereads??0)+1;return structuredClone(s);
+        }
         if(f.pager) {
           const direction=args.direction;
           if(direction.count) {
@@ -86,6 +95,12 @@ function tableHost() {
             f.holdRead=false;
             await new Promise(resolve=>{f.stopRead=token=>{if(token===args.readToken)resolve();};});
             f.stopRead=null;
+            // A tab without rows keeps the cancelled read as its read error, as the native side does.
+            if(s.needsRead){
+              s.readError={kind:"read",message:"The read was cancelled."};
+              s.version++;
+              return structuredClone(s);
+            }
             throw {kind:"read",message:"The read was cancelled."};
           }
           if(args.query)s.query=args.query;
@@ -110,6 +125,7 @@ function tableHost() {
           const start=direction.seek??(direction==="next"?s.rowStart+s.rows.length:direction==="previous"?Math.max(0,s.rowStart-size):0);
           if(start>=205)throw {kind:"read",message:"That page is outside the current table rows."};
           if(direction==="refresh")delete s.rowCount;
+          s.needsRead=false;s.readError=null;
           s.rowStart=start;s.page=1+Math.floor(start/size);s.hasPrevious=start>0;s.hasNext=start+size<205;
           s.rows=Array.from({length:Math.min(size,205-start)},(_,i)=>row(start+i+1));
           s.version++;
@@ -160,7 +176,7 @@ function tableHost() {
           }
           const affectedRows=s.batch.changes.length;
           s.receipt={state:"committed",reviewId:args.reviewId,affectedRows,message:"Saved "+affectedRows+(affectedRows===1?" row.":" rows.")};
-          s.batch=null;
+          s.batch=null;unread();
         } else {
         if(args.reviewId!==s.draft.reviewId)throw "Stale review.";
         const state=f.mode==="ok"?"committed":f.mode;
@@ -168,15 +184,16 @@ function tableHost() {
         if(state==="conflict" && !f.missing) {current=structuredClone(s.draft.row);current[5]=val("text","");current[s.draft.column]=val("decimal","0.000000000000000000");}
         s.receipt={state,reviewId:args.reviewId,message:"Native "+state,code:state==="denied"?1143:null,sqlstate:state==="denied"?"42000":null,
           observed:state==="conflict",current,verification:null,verificationSession:null};
-        if(state==="committed"){s.rows[0][s.draft.column]=s.draft.proposed;s.draft=null;}
+        if(state==="committed"){s.rows[0][s.draft.column]=s.draft.proposed;s.draft=null;unread();}
         }
       } else if(op==="resolve" && s.batch && s.receipt?.state==="conflict"){
         if(args.action==="rebase") {s.batch.changes[0].original=s.receipt.current;s.batch.reviewId=null;s.receipt=null;}
         else {s.batch=null;s.receipt=null;}
+        unread();
       } else if(op==="resolve"){
         if(args.action==="rebase") {s.draft.row=s.receipt.current;s.draft.reviewId=null;s.draft.bindings=[];s.draft.sql=null;s.receipt=null;}
         else if(args.action==="archive") {s.draft=null;s.receipt.state="archived";}
-        else {s.draft=null;s.batch=null;s.receipt=null;}
+        else {if(s.receipt?.state==="conflict")unread();s.draft=null;s.batch=null;s.receipt=null;}
       } else if(op==="verify") {
         const r=s.receipt;r.verification=f.observation;r.verificationSession="independent-read-session";r.observed=f.observation!=="unavailable";
         r.current=["missing","unavailable"].includes(f.observation)?null:structuredClone(s.draft.row);
@@ -263,6 +280,40 @@ async function numberedPager(browser,origin,watch) {
     const cancel=held.findLast(c=>c.direction.cancel_count);
     assert.equal(cancel.direction.cancel_count,held.findLast(c=>c.direction==="next").readToken);
     await page.getByRole("gridcell",{name:/^id, row 1, 50$/}).waitFor();
+  } finally {await page.close();}
+}
+
+async function unreadOpen(browser,origin,watch) {
+  const page=await browser.newPage({viewport:{width:1100,height:700}});watch(page);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try {
+    await openMysqlCatalogSession(page,origin,"MySQL");await page.evaluate(tableHost);
+    await page.evaluate(()=>Object.assign(window.mysqlData,{rich:true,pager:true,unread:true,holdRead:true}));
+    await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    // The tab opens without rows and reads them through the pager, with a read token.
+    const pager=page.getByRole("group",{name:"Table pagination",exact:true});
+    const timer=pager.getByRole("timer");
+    await timer.waitFor({timeout:10_000});
+    assert.match(await timer.textContent(),/^Reading rows… \d+ s$/);
+    // The tab's × says why it does not close while the read runs.
+    await button("Close Table Data").click();
+    await page.getByText("Cancel the running read, or wait for the save to finish, before closing this tab.",{exact:true}).waitFor();
+    assert.ok(!(await page.evaluate(()=>window.mysqlData.calls.some(c=>c.op==="close"))), "a busy tab is not closed");
+    await pager.getByRole("button",{name:"Cancel",exact:true}).click();
+    await page.getByText("The read was cancelled.",{exact:true}).waitFor();
+    await timer.waitFor({state:"hidden"});
+    const reads=()=>page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="page").map(c=>c.args));
+    const first=await reads();
+    const read=first.find(c=>c.direction==="refresh");
+    assert.equal(typeof read.readToken,"string","the first read carries a read token");
+    assert.equal(first.find(c=>c.direction.cancel_count)?.direction.cancel_count,read.readToken);
+    // A cancelled first read is not repeated by itself; Refresh rows reads the rows.
+    await page.waitForTimeout(300);
+    assert.equal((await reads()).filter(c=>c.direction==="refresh").length,1);
+    await button("Refresh rows").click();
+    await page.getByRole("gridcell",{name:/^id, row 1, 1$/}).waitFor();
+    assert.equal(await page.getByText("The read was cancelled.",{exact:true}).count(),0);
+    assert.ok((await reads()).filter(c=>c.direction==="refresh").every(c=>typeof c.readToken==="string"));
   } finally {await page.close();}
 }
 
@@ -598,6 +649,7 @@ async function exercise(browser,origin,watch,family,capture) {
     const note=conflict.getByRole("row").filter({has:page.getByRole("rowheader",{name:"notes"})});assert.match(await note.innerText(),/NULL\s+Empty string/);
     await button("Use current value as base").click();await button("Save change").click();await button("Save 1 change").waitFor();await change({mode:"ok"});
     await button("Save 1 change").click();await page.getByText("Change committed",{exact:true}).waitFor();await cell("exact_value",1,proposed).waitFor();
+    assert.ok(await page.evaluate(()=>window.mysqlData.rereads>=1),"the rows after a save are read again with a read token");
     assert.equal(await count("apply"),2);
     if(family==="MariaDB") {
       await change({mode:"denied",concurrent:false});await button("Refresh rows").click();await stage();await review();
@@ -703,5 +755,6 @@ export async function verifyMysqlTable(browser,origin,watch,capture) {
   await wideEditableColumns(browser,origin,watch);
   await readScopes(browser,origin,watch);
   await numberedPager(browser,origin,watch);
+  await unreadOpen(browser,origin,watch);
   console.log("MySQL and MariaDB Table Data passed · catalog entry, exact cell saves, guarded review, 300-column production-labeled grid, paging preferences, conflict and independent verification");
 }
