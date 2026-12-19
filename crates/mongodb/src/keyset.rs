@@ -80,6 +80,8 @@ pub struct Grid {
     collection: String,
     predicate: BsonDocument,
     sort: Option<(String, bool)>,
+    /// The direction of `_id`, which breaks ties: the sort field's direction, so one
+    /// index on the field and `_id` serves the order both ways.
     id_descending: bool,
     /// The sort field was found to hold no array in the matching documents.
     no_arrays: AtomicBool,
@@ -147,6 +149,76 @@ fn running(cancelled: &AtomicBool) -> Result<(), Error> {
     }
 }
 
+/// Whether `index` is a plain ascending or descending index whose first key is `field`
+/// and that holds an entry for every document.
+fn covers_all(index: &BsonDocument, field: &str) -> bool {
+    let first = index
+        .get_document("key")
+        .ok()
+        .and_then(|key| key.iter().next());
+    let ordered = first.is_some_and(|(key, direction)| {
+        key == field
+            && match direction {
+                Bson::Int32(n) => *n != 0,
+                Bson::Int64(n) => *n != 0,
+                Bson::Double(n) => *n != 0.0,
+                _ => false,
+            }
+    });
+    let set = |option: &str| index.get_bool(option).unwrap_or(false);
+    ordered && !index.contains_key("partialFilterExpression") && !set("sparse") && !set("hidden")
+}
+
+/// Collects the multikey answer of every scan of `index` in an explained plan: one per
+/// shard on a sharded collection, where each shard keeps its own multikey marks. An answer
+/// is None when the scan reports neither `multiKeyPaths` for `field` nor `isMultiKey`.
+/// The scan may sit at any depth, as the plan's shape differs between the classic and the
+/// slot-based engine.
+fn multikey_scans(plan: &Bson, index: &str, field: &str, found: &mut Vec<Option<bool>>) {
+    match plan {
+        Bson::Document(stage) => {
+            if stage.get_str("stage") == Ok("IXSCAN") && stage.get_str("indexName") == Ok(index) {
+                found.push(match stage.get_document("multiKeyPaths") {
+                    Ok(paths) => paths.get_array(field).ok().map(|path| !path.is_empty()),
+                    Err(_) => stage.get_bool("isMultiKey").ok(),
+                });
+                return;
+            }
+            for value in stage.values() {
+                multikey_scans(value, index, field, found);
+            }
+        }
+        Bson::Array(values) => {
+            for value in values {
+                multikey_scans(value, index, field, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether any stage of an explained plan lists `shards`, as a plan through `mongos` does.
+fn sharded(plan: &Bson) -> bool {
+    match plan {
+        Bson::Document(stage) => stage.contains_key("shards") || stage.values().any(sharded),
+        Bson::Array(values) => values.iter().any(sharded),
+        _ => false,
+    }
+}
+
+/// Whether an explain of a query hinted to `index` proves that no document holds an array
+/// at `field`: it is not a sharded plan, it has at least one scan of the index, and every
+/// such scan reports the field as not multikey. Anything else keeps the probe.
+fn explain_rules_out_arrays(explained: &BsonDocument, index: &str, field: &str) -> bool {
+    let plan = Bson::Document(explained.clone());
+    if sharded(&plan) {
+        return false;
+    }
+    let mut found = Vec::new();
+    multikey_scans(&plan, index, field, &mut found);
+    !found.is_empty() && found.iter().all(|answer| *answer == Some(false))
+}
+
 impl Grid {
     pub fn new(
         collection: &str,
@@ -165,7 +237,7 @@ impl Grid {
         let (sort, id_descending) = match query.and_then(|query| query.sort.as_ref()) {
             Some(sort) if sort.field == "_id" => (None, sort.descending),
             Some(sort) if grid::editable_field(&sort.field) => {
-                (Some((sort.field.clone(), sort.descending)), false)
+                (Some((sort.field.clone(), sort.descending)), sort.descending)
             }
             Some(_) => return Err(Error::Sort),
             None => (None, false),
@@ -278,6 +350,14 @@ impl Grid {
             return Ok(());
         }
         running(cancelled)?;
+        if self
+            .index_rules_out_arrays(database, name, comment, stop)
+            .await
+        {
+            self.no_arrays.store(true, Ordering::Release);
+            return Ok(());
+        }
+        running(cancelled)?;
         let mut probe = BsonDocument::new();
         probe.insert(name.clone(), doc! { "$type": "array" });
         let collection = database.collection::<mongodb::bson::RawDocumentBuf>(&self.collection);
@@ -295,6 +375,76 @@ impl Grid {
         }
         self.no_arrays.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// Whether an index shows that no document holds an array at the sort field, so the
+    /// probe, which examines every matching document when none has one, can be skipped.
+    /// The server marks an index multikey, for each indexed path, before it stores the
+    /// first document with an array there, and does not clear the mark when the array
+    /// goes. An ascending or descending index whose first key is the field and that holds
+    /// every document (not partial, not sparse, not hidden) qualifies when the explain of
+    /// a query hinted to it reports no multikey path for the field. Anything else, an
+    /// error included, leaves the decision to the probe.
+    async fn index_rules_out_arrays(
+        &self,
+        database: &Database,
+        name: &str,
+        comment: &str,
+        stop: Stop<'_>,
+    ) -> bool {
+        // Each command has the server time limit and waits no longer than it here, goes
+        // where the page read goes (the database's read preference), and does not start
+        // once the read is cancelled; Cancel stops a running one by `comment`. Any
+        // failure, a timeout included, only means the probe runs.
+        let run = |mut command: BsonDocument| {
+            command.insert("comment", comment);
+            command.insert("maxTimeMS", SERVER_TIME.as_millis() as i64);
+            let mut run = database.run_command(command);
+            if let Some(criteria) = database.selection_criteria() {
+                run = run.selection_criteria(criteria.clone());
+            }
+            let cancelled = stop.flag().load(Ordering::Acquire);
+            async move {
+                if cancelled {
+                    return None;
+                }
+                tokio::time::timeout(SERVER_TIME, run).await.ok()?.ok()
+            }
+        };
+        let Some(listed) = run(doc! { "listIndexes": &self.collection }).await else {
+            return false;
+        };
+        let Ok(indexes) = listed
+            .get_document("cursor")
+            .and_then(|cursor| cursor.get_array("firstBatch"))
+        else {
+            return false;
+        };
+        for index in indexes.iter().filter_map(Bson::as_document) {
+            let Some(index_name) = index
+                .get_str("name")
+                .ok()
+                .filter(|_| covers_all(index, name))
+            else {
+                continue;
+            };
+            let explained = run(doc! {
+                "explain": {
+                    "find": &self.collection,
+                    "filter": {},
+                    "hint": index_name,
+                    "limit": 1,
+                },
+                "verbosity": "queryPlanner",
+            })
+            .await;
+            if let Some(explained) = explained
+                && explain_rules_out_arrays(&explained, index_name, name)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Reads one page. No time limit applies; `comment` tags the server operation so
@@ -537,4 +687,104 @@ pub fn key_value(text: &str) -> Result<Bson, Error> {
             .map_err(|_| Error::Filter);
     }
     Ok(Bson::String(text.to_owned()))
+}
+
+#[cfg(test)]
+mod multikey_tests {
+    use super::explain_rules_out_arrays as rules_out;
+    use mongodb::bson::{Document as BsonDocument, doc};
+
+    /// An index scan as the explain reports it, with the given multikey fields.
+    fn scan(fields: BsonDocument) -> BsonDocument {
+        let mut stage = doc! { "stage": "IXSCAN", "indexName": "label_1" };
+        stage.extend(fields);
+        stage
+    }
+
+    fn classic(scan: BsonDocument) -> BsonDocument {
+        doc! { "queryPlanner": { "winningPlan": {
+            "stage": "LIMIT",
+            "inputStage": { "stage": "FETCH", "inputStage": scan },
+        }, "rejectedPlans": [] } }
+    }
+
+    #[test]
+    fn the_classic_shape_is_read_at_any_depth() {
+        let plain = scan(doc! { "isMultiKey": false, "multiKeyPaths": { "label": [] } });
+        assert!(rules_out(&classic(plain), "label_1", "label"));
+        let multikey = scan(doc! { "isMultiKey": true, "multiKeyPaths": { "label": ["label"] } });
+        assert!(!rules_out(&classic(multikey), "label_1", "label"));
+    }
+
+    #[test]
+    fn the_slot_based_shape_is_read_under_query_plan() {
+        let plain = scan(doc! { "isMultiKey": false, "multiKeyPaths": { "label": [] } });
+        let explained = doc! { "queryPlanner": { "winningPlan": {
+            "queryPlan": { "stage": "LIMIT", "inputStage": { "stage": "FETCH", "inputStage": plain } },
+            "slotBasedPlan": { "slots": "$$RESULT=s5", "stages": "[2] limit 1" },
+        } } };
+        assert!(rules_out(&explained, "label_1", "label"));
+    }
+
+    /// Each shard keeps its own multikey marks: one multikey shard keeps the probe, and
+    /// so does any sharded plan, whatever its shards report.
+    #[test]
+    fn a_sharded_plan_keeps_the_probe() {
+        let shard = |paths: Vec<&str>| {
+            doc! { "shardName": "s", "winningPlan": {
+                "stage": "LIMIT",
+                "inputStage": scan(doc! { "isMultiKey": !paths.is_empty(), "multiKeyPaths": { "label": paths } }),
+            } }
+        };
+        let two = |a, b| {
+            doc! { "queryPlanner": { "winningPlan": {
+                "stage": "SHARD_MERGE", "shards": [shard(a), shard(b)],
+            } } }
+        };
+        assert!(!rules_out(&two(vec![], vec!["label"]), "label_1", "label"));
+        assert!(!rules_out(&two(vec!["label"], vec![]), "label_1", "label"));
+        assert!(!rules_out(&two(vec![], vec![]), "label_1", "label"));
+    }
+
+    /// Without per-path data the index-wide flag decides; it is stricter.
+    #[test]
+    fn a_scan_with_only_is_multikey_uses_it() {
+        assert!(rules_out(
+            &classic(scan(doc! { "isMultiKey": false })),
+            "label_1",
+            "label"
+        ));
+        assert!(!rules_out(
+            &classic(scan(doc! { "isMultiKey": true })),
+            "label_1",
+            "label"
+        ));
+    }
+
+    #[test]
+    fn a_scan_without_the_field_or_any_flag_keeps_the_probe() {
+        let other = scan(doc! { "isMultiKey": false, "multiKeyPaths": { "_id": [] } });
+        assert!(!rules_out(&classic(other), "label_1", "label"));
+        assert!(!rules_out(&classic(scan(doc! {})), "label_1", "label"));
+        // No scan of this index at all.
+        let elsewhere =
+            doc! { "stage": "IXSCAN", "indexName": "other", "multiKeyPaths": { "label": [] } };
+        assert!(!rules_out(&classic(elsewhere), "label_1", "label"));
+        assert!(!rules_out(&doc! { "queryPlanner": {} }, "label_1", "label"));
+    }
+
+    /// Every scan of the index must agree, as when a plan lists it more than once.
+    #[test]
+    fn every_scan_of_the_index_must_say_not_multikey() {
+        let plain = scan(doc! { "multiKeyPaths": { "label": [] } });
+        let marked = scan(doc! { "multiKeyPaths": { "label": ["label"] } });
+        let explained = doc! { "queryPlanner": { "winningPlan": {
+            "stage": "OR", "inputStages": [plain.clone(), marked],
+        } } };
+        assert!(!rules_out(&explained, "label_1", "label"));
+        let explained = doc! { "queryPlanner": { "winningPlan": {
+            "stage": "OR", "inputStages": [plain.clone(), plain],
+        } } };
+        assert!(rules_out(&explained, "label_1", "label"));
+    }
 }
