@@ -418,6 +418,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     // The reload leaves it to finish; its write is then rolled back with the
     // transaction when the editor closes. What does the export job record?
     in_transaction_export(admin, schema, &app, &main, &key, &session, private.path());
+    export_marks(admin, schema, &app, &main, &key, &session, private.path());
 
     // Review note N2: a statement that completed before the reload keeps its effect,
     // and only the activity journal records it.
@@ -618,8 +619,9 @@ fn in_transaction_export(
     ));
     let file = std::fs::read_to_string(&path).ok();
     println!(
-        "in-transaction export: job {phase}, statementCompleted {}, rows {}, message {:?}; \
+        "in-transaction export: job {phase}, transaction {}, statementCompleted {}, rows {}, message {:?}; \
          file {}; editor session closed {gone:?} after the export; rows left in the table: {written}",
+        record["transaction"],
         record["statementCompleted"],
         record["rows"],
         record["message"],
@@ -632,10 +634,159 @@ fn in_transaction_export(
         written, "0",
         "the transaction, export write included, was rolled back"
     );
-    // The job record does not say so: it is published, with the rows the write
-    // returned, and no message about the open transaction.
+    // The job is published with the rows the write returned, and it records that
+    // its statement ran inside an open transaction.
     assert_eq!(phase, "published");
     assert_eq!(record["rows"], json!("10"));
     assert_eq!(record["message"], Value::Null);
+    assert_eq!(record["transaction"], json!("open"));
     assert_eq!(file.map(|f| f.lines().count()), Some(11));
+}
+
+/// Run `source` in `editor` after run `previous`, wait for it to end, and return its id.
+fn run_sql(
+    main: &Window,
+    key: &str,
+    session: &str,
+    editor: &str,
+    previous: Option<&str>,
+    source: &str,
+) -> String {
+    let id = Uuid::new_v4().to_string();
+    call(
+        main,
+        Some(key),
+        "editor_start",
+        json!({"sessionId": session, "editorId": editor, "requestId": id,
+            "previousRunId": previous, "source": source, "start": 0, "end": source.len(),
+            "scope": "all", "timeLimitSeconds": 0}),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let peek = call(
+            main,
+            Some(key),
+            "editor_peek",
+            json!({"sessionId": session, "editorId": editor}),
+        )
+        .unwrap();
+        if peek["batch"]["active"] == json!(false) {
+            return id;
+        }
+        assert!(Instant::now() < deadline, "{source} did not finish: {peek}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Export `sql_text` from `editor` after run `previous`, wait for the job to settle,
+/// and return its id and record. The job's id is also its run's id in the editor.
+#[allow(clippy::too_many_arguments)]
+fn export_and_settle(
+    app: &tauri::App<MockRuntime>,
+    main: &Window,
+    key: &str,
+    session: &str,
+    editor: &str,
+    previous: &str,
+    sql_text: String,
+    path: &std::path::Path,
+) -> (String, Value) {
+    let request = QueryExportRequest::Run {
+        source: QueryRunSource {
+            engine: QueryExportEngine::Postgres,
+            session_id: session.to_owned(),
+            editor_id: editor.to_owned(),
+            previous_run_id: Some(previous.to_owned()),
+            end: sql_text.len() as u32,
+            sql: sql_text,
+            start: 0,
+            bindings: Vec::new(),
+            sequence: None,
+        },
+    };
+    let token = crate::query_export::grant_for_test(
+        &app.state::<Exports>(),
+        Uuid::parse_str(key).unwrap(),
+        MAIN_WINDOW,
+        &request,
+        QueryExportScope::Entire,
+        ExportFormat::Csv,
+        path,
+    );
+    let job = Uuid::new_v4().to_string();
+    call(
+        main,
+        Some(key),
+        "query_export_start",
+        json!({"request": request, "scope": "entire", "format": "csv", "jobId": job,
+            "destinationToken": token.to_string()}),
+    )
+    .unwrap();
+    assert_eq!(settled(main, key, &job), "published");
+    let record = find_job(main, key, &job);
+    (job, record)
+}
+
+/// The export record's transaction mark without a reload: an export inside an open
+/// transaction that the person then rolls back, and one in autocommit.
+fn export_marks(
+    admin: &mut Session,
+    schema: &str,
+    app: &tauri::App<MockRuntime>,
+    main: &Window,
+    key: &str,
+    session: &str,
+    private: &std::path::Path,
+) {
+    let editor = open_editor(main, key, session);
+    let begin = run_sql(main, key, session, &editor, None, "BEGIN");
+    let (job, record) = export_and_settle(
+        app,
+        main,
+        key,
+        session,
+        &editor,
+        &begin,
+        format!(
+            "INSERT INTO {schema}.source SELECT id + 2000 FROM {schema}.source WHERE id <= 10 RETURNING id"
+        ),
+        &private.join("rolled-back.csv"),
+    );
+    let inside = text(&sql(
+        admin,
+        &format!("SELECT count(*)::text FROM {schema}.source WHERE id > 2000"),
+    ));
+    let rollback = run_sql(main, key, session, &editor, Some(&job), "ROLLBACK");
+    let after = text(&sql(
+        admin,
+        &format!("SELECT count(*)::text FROM {schema}.source WHERE id > 2000"),
+    ));
+    println!(
+        "export then ROLLBACK by the person: job published, transaction {}, rows {}; \
+         rows another session saw before the rollback: {inside}, after it: {after}",
+        record["transaction"], record["rows"]
+    );
+    assert_eq!(record["transaction"], json!("open"));
+    assert_eq!(record["rows"], json!("10"));
+    assert_eq!((inside.as_str(), after.as_str()), ("0", "0"));
+    // After the rollback the record is unchanged: its sentence is conditional.
+    assert_eq!(find_job(main, key, &job)["transaction"], json!("open"));
+
+    let idle = run_sql(main, key, session, &editor, Some(&rollback), "SELECT 1");
+    let (_, plain) = export_and_settle(
+        app,
+        main,
+        key,
+        session,
+        &editor,
+        &idle,
+        format!("SELECT id FROM {schema}.source ORDER BY id"),
+        &private.join("autocommit.csv"),
+    );
+    println!(
+        "autocommit export: job published, transaction {}",
+        plain["transaction"]
+    );
+    assert_eq!(plain["transaction"], json!("idle"));
 }

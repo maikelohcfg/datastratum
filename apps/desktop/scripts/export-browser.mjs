@@ -71,7 +71,13 @@ export async function verifyExports(browser, origin, watch) {
     const cancelled = (id, destination, statementCompleted, message) => ({
       ...previous, id, destination, scope: "Run and export", phase: "cancelled", statementCompleted, message, startedAtMs: 900,
     });
+    const published = (id, destination, transaction) => ({
+      ...previous, id, destination, scope: "Run and export first result set", phase: "published",
+      statementCompleted: false, transaction, message: null, startedAtMs: 800,
+    });
     const recorded = [
+      published("recorded-preview", "Exports/preview.csv", "open"),
+      published("recorded-plain", "Exports/plain.csv", "idle"),
       cancelled("recorded-run", "Exports/run.csv", true,
         "The database acknowledged the statement. Cancellation arrived after it completed, so its changes were not undone. No output was published."),
       cancelled("recorded-stop", "Exports/stopped.csv", false, "Cancellation confirmed. No output was published."),
@@ -250,6 +256,17 @@ export async function verifyExports(browser, origin, watch) {
     await record.getByText("Cancelled after the statement completed").first().waitFor();
     assert.equal(await record.getByText("Cancellation confirmed.", { exact: true }).count(), 0);
     await record.getByRole("button", { name: "Done" }).click();
+    // A Run and export sent inside an open transaction says that its changes stand
+    // only if that transaction is committed; one sent outside a transaction does not.
+    const note = "Ran inside an open transaction: any change it made is kept only if that transaction is committed.";
+    await page.getByRole("button", { name: /preview\.csv.*File published/ }).click();
+    await dock().getByText(note, { exact: true }).waitFor();
+    await dock().getByRole("button", { name: "Job details" }).click();
+    await record.getByText(note, { exact: true }).waitFor();
+    await record.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /plain\.csv.*File published/ }).click();
+    await dock().getByText("The destination contains the completed export.", { exact: true }).waitFor();
+    assert.equal(await dock().getByText(note, { exact: true }).count(), 0);
     await page.getByRole("button", { name: /stopped\.csv.*Cancelled/ }).click();
     await dock().getByText("Cancellation confirmed.", { exact: true }).waitFor();
     await page.getByRole("button", { name: /old\.csv.*Interrupted/ }).click();

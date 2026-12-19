@@ -70,7 +70,9 @@ use datastratum_core::{
     MAX_EDITOR_BINDING_BYTES, MAX_EDITOR_BINDINGS, MAX_EDITOR_BINDINGS_BYTES,
 };
 use datastratum_core::{ErDetail, ErKey, ErKeyState, ErPage, ErPair, ErTable};
-use datastratum_core::{ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase};
+use datastratum_core::{
+    ExportCapability, ExportDestination, ExportFormat, ExportJob, ExportPhase, ExportTransaction,
+};
 use datastratum_core::{
     FilterOperator, TableApplyReceipt, TableApplyState, TableChangeReview, TableColumnInfo,
     TableDataInfo, TableDataPage, TableDataRow, TableDraft, TableEditAction, TableEditRequest,
@@ -760,6 +762,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         ExportCapability::decl(&config),
         ExportDestination::decl(&config),
         ExportPhase::decl(&config),
+        ExportTransaction::decl(&config),
         ExportJob::decl(&config),
         QueryExportEngine::decl(&config),
         QueryResultPage::decl(&config),

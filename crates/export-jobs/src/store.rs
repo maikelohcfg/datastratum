@@ -1,4 +1,5 @@
 use super::{Destination, ExportJob, ExportPhase as Phase, Record, active, files, now_ms, space};
+use datastratum_core::ExportTransaction;
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -44,6 +45,7 @@ pub struct Run {
     id: Uuid,
     written: Mutex<Option<(u64, u64)>>,
     acknowledged: AtomicBool,
+    transaction: std::sync::Mutex<Option<ExportTransaction>>,
     /// The destination's folder, once the temporary file exists.
     folder: OnceLock<PathBuf>,
     /// Written bytes at the last free-space check.
@@ -346,6 +348,7 @@ impl Store {
                 id,
                 written: Mutex::new(None),
                 acknowledged: AtomicBool::new(false),
+                transaction: Default::default(),
                 folder: OnceLock::new(),
                 space_checked: AtomicU64::new(0),
                 _lease: lease,
@@ -504,6 +507,19 @@ impl Run {
         self.acknowledged.store(true, Ordering::Release);
     }
 
+    /// The transaction state the engine reported as it sent the job's statement.
+    /// It is written into the record with the next progress and with the job's
+    /// outcome, so a published, failed or cancelled job keeps it.
+    pub fn record_transaction(&self, state: ExportTransaction) {
+        *self.transaction.lock().unwrap_or_else(|e| e.into_inner()) = Some(state);
+    }
+
+    fn keep_transaction(&self, job: &mut ExportJob) {
+        if let Some(state) = *self.transaction.lock().unwrap_or_else(|e| e.into_inner()) {
+            job.transaction = Some(state);
+        }
+    }
+
     fn record(&self) -> Result<Record, String> {
         let db = self.store.db.lock().map_err(|_| STORE)?;
         Store::record(&db, self.id)?.ok_or_else(|| MISSING.into())
@@ -542,6 +558,7 @@ impl Run {
             r.job.rows = rows.to_string();
             r.job.bytes = Some(bytes.to_string());
             r.job.elapsed_ms = now_ms().saturating_sub(r.job.started_at_ms);
+            self.keep_transaction(&mut r.job);
             Ok(())
         })
     }
@@ -579,6 +596,7 @@ impl Run {
         };
         self.store.edit(self.id, |r| {
             r.job.statement_completed |= acknowledged;
+            self.keep_transaction(&mut r.job);
             if r.job.phase == Phase::Publishing {
                 r.phase(
                     Phase::PublicationUnconfirmed,
@@ -655,6 +673,7 @@ impl Run {
             r.destination.check()?;
             r.job.rows = rows.to_string();
             r.job.bytes = Some(bytes.to_string());
+            self.keep_transaction(&mut r.job);
             r.proof = Some(proof.clone());
             r.phase(Phase::Publishing, None);
             Ok(r.destination.clone())

@@ -280,7 +280,9 @@ pub(super) async fn write(
     let (signal, cancelled) = watch::channel(false);
     let (finish, finished) = tokio::sync::oneshot::channel();
     let check = tokio::spawn(monitor(Arc::clone(run), signal, finished));
-    let sink = sink(id, send, cancelled);
+    let reporting = Arc::clone(run);
+    let sink =
+        sink(id, send, cancelled).on_transaction(move |state| reporting.record_transaction(state));
     let dispatch = matches!(&capture, Capture::Run(_));
     // Wait for the original database command even if the file writer fails or
     // cancellation is requested. Only the owning engine settles its receipt.

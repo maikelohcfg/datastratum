@@ -52,6 +52,8 @@ fn query_export_scopes_typed_duckdb_rows_to_the_selected_relation() {
     let rows = Arc::new(Mutex::new(Vec::new()));
     let collected = rows.clone();
     let run_id = uid();
+    let marks = Arc::new(Mutex::new(Vec::new()));
+    let marked = marks.clone();
     let sink = QueryExportSink::new(
         run_id.clone(),
         |_| Box::pin(async { panic!("expected blocking stream") }),
@@ -67,8 +69,14 @@ fn query_export_scopes_typed_duckdb_rows_to_the_selected_relation() {
         || false,
         || false,
         || Box::pin(std::future::pending()),
-    );
+    )
+    .on_transaction(move |state| marked.lock().unwrap().push(state));
     tauri::async_runtime::block_on((export.execute)(sink)).unwrap();
+    // A DuckDB tab runs one read-only SELECT and cannot hold a transaction.
+    assert_eq!(
+        *marks.lock().unwrap(),
+        [datastratum_core::ExportTransaction::Idle]
+    );
     let expected = vec![
         vec![
             Cell::Int64("-9007199254740993".into()),
@@ -549,6 +557,10 @@ fn a_replaced_page_closes_its_tabs() {
         w.run(&tab, "SELECT COUNT(*) FROM main.samples")["batch"]["statements"][0]["state"],
         "completed"
     );
+    // A tab cannot open a transaction, which is why its exports record none.
+    let begin = w.run(&tab, "BEGIN TRANSACTION");
+    println!("DuckDB BEGIN in a tab: {}", begin["batch"]["statements"][0]);
+    assert_ne!(begin["batch"]["statements"][0]["state"], "completed");
     let context = invoke(&desktop.main, "workbench_context", json!({})).unwrap();
     assert!(!context.to_string().contains(tab.as_str().unwrap()));
 
