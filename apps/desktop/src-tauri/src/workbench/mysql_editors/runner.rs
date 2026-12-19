@@ -434,6 +434,10 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
     journal.map_err(|_| "Could not release the local editor lease.".into())
 }
 
+/// The message on a statement stopped at the display limit. It is reported as
+/// cancelled and the batch stops.
+pub(crate) const STOPPED_AT_CAP: &str = "DataStratum stopped this statement on the server when its result reached the display limit, and did not run the statements after it. The rows shown are the start of the result. Changes the statement made through stored functions were rolled back where the storage engine can roll them back; changes to non-transactional tables such as MyISAM, and AUTO_INCREMENT or sequence values, remain.";
+
 fn terminal(out: &StatementOutcome) -> EditorState {
     match out.error.as_ref().map(|e| e.kind) {
         None | Some(EditorFailure::StateUnavailable) => EditorState::Completed,
@@ -494,6 +498,7 @@ fn apply_outcome(
     statement.state = state;
     statement.affected_rows = out.affected_rows.map(|n| n.to_string());
     statement.message = Some(match &out.error {
+        _ if out.stopped_at_cap => STOPPED_AT_CAP.into(),
         Some(error) if error.kind == EditorFailure::StateUnavailable => {
             "The server acknowledged the statement. Its subsequent session state could not be verified.".into()
         }
@@ -523,13 +528,7 @@ fn apply_outcome(
                 index,
                 "Temporary result storage was unavailable. Earlier retained rows are still available.",
             );
-        } else if stopped_at_cap {
-            append_message(
-                view,
-                index,
-                "The result reached the display limit, so DataStratum stopped the statement on the server.",
-            );
-        } else if limited {
+        } else if limited && !stopped_at_cap {
             append_message(
                 view,
                 index,
