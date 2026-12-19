@@ -295,9 +295,11 @@ async function unreadOpen(browser,origin,watch) {
     const timer=pager.getByRole("timer");
     await timer.waitFor({timeout:10_000});
     assert.match(await timer.textContent(),/^Reading rows… \d+ s$/);
+    assert.ok(await button("Close Table Data").isDisabled(),"a tab with a read running cannot be closed");
     await pager.getByRole("button",{name:"Cancel",exact:true}).click();
     await page.getByText("The read was cancelled.",{exact:true}).waitFor();
     await timer.waitFor({state:"hidden"});
+    assert.ok(await button("Close Table Data").isEnabled(),"the tab can be closed once the read ended");
     const reads=()=>page.evaluate(()=>window.mysqlData.calls.filter(c=>c.op==="page").map(c=>c.args));
     const first=await reads();
     const read=first.find(c=>c.direction==="refresh");

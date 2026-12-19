@@ -454,6 +454,13 @@ impl LocalSource {
                         Err(stale())
                     };
                 }
+                // A reload's release can reach the source after the new page's first
+                // open, so an open retires the earlier pages' tabs itself, as the release
+                // would; they no longer count, and no ninth tab is ever open. A close
+                // error is dropped here as the release drops it; the tab is gone either way.
+                if self.data.values().any(|tab| tab.page < page) {
+                    let _ = self.release_tabs(page).await;
+                }
                 if self.data.len() >= 8 {
                     return Err(error(
                         Kind::Limit,

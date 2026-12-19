@@ -80,6 +80,9 @@ pub struct Workbench {
     /// The page of this workspace's window that DuckDB Table Data commands belong to,
     /// advanced when the window's page is replaced. Each tab keeps the page it opened in.
     duckdb_page: std::sync::atomic::AtomicU64,
+    /// Tests: set while `hold_duckdb_release`'s guard lives.
+    #[cfg(test)]
+    hold_duckdb_release: Arc<std::sync::atomic::AtomicBool>,
     analytics_opens: Mutex<HashSet<Uuid>>,
     handles: EditorHandles,
     page_editors: page_editors::PageEditors,
@@ -200,6 +203,17 @@ struct Origin {
     source: EditorSource,
 }
 
+/// Tests: holds one workbench's DuckDB release until dropped.
+#[cfg(test)]
+pub(crate) struct DuckdbReleaseHold(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(test)]
+impl Drop for DuckdbReleaseHold {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 impl Workbench {
     /// A standalone workbench with its own limits, for native tests.
     #[cfg(test)]
@@ -227,6 +241,8 @@ impl Workbench {
             duck_choices: Default::default(),
             duckdb_count: Default::default(),
             duckdb_page: Default::default(),
+            #[cfg(test)]
+            hold_duckdb_release: Default::default(),
             analytics_opens: Default::default(),
             handles: EditorHandles::default(),
             page_editors: Default::default(),
@@ -671,11 +687,21 @@ impl Workbench {
         self.tables.close_all(None)
     }
 
+    /// Tests: until the guard is dropped, this workbench's DuckDB release does not ask
+    /// for the state lock, so that a command of the new page reaches the lock first.
+    #[cfg(test)]
+    pub(crate) fn hold_duckdb_release(&self) -> DuckdbReleaseHold {
+        self.hold_duckdb_release
+            .store(true, std::sync::atomic::Ordering::Release);
+        DuckdbReleaseHold(self.hold_duckdb_release.clone())
+    }
+
     /// Close the DuckDB Table Data tabs that this workspace's window opened before its page
     /// was replaced, for `workbench_windows::page_loaded`. Their running reads are told to
     /// stop before this returns, without waiting for any lock; the future closes the tabs
     /// once it has the source, so a save in flight ends first, as on a tab close. Tabs the
-    /// new page opens are kept.
+    /// new page opens are kept. A new page's Table Data open that reaches the source before
+    /// this future also closes the old page's tabs, before it counts the open tabs.
     pub(crate) fn release_duckdb_tables(
         &self,
     ) -> impl std::future::Future<Output = Result<(), String>> + Send + use<> {
@@ -689,7 +715,13 @@ impl Workbench {
             }
         }
         let state = self.state.clone();
+        #[cfg(test)]
+        let hold = self.hold_duckdb_release.clone();
         async move {
+            #[cfg(test)]
+            while hold.load(Ordering::Acquire) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
             let mut state = state.lock().await;
             match &mut *state {
                 State::Duckdb(source) => source.release_tabs(replaced).await,
