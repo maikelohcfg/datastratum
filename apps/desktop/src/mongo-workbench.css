@@ -172,3 +172,11 @@
   .mg-browse-foot { min-height: 30px; padding: 3px 7px; gap: 4px; font-size: 10px; }
   .mg-notice { padding: 6px 8px; font-size: 10.7px; }
 }
+/* The document pager spans the browser. Short windows keep it to as few lines as it needs. */
+#collection-view > .table-data-pager { border-block-end: 0; }
+#collection-view .mg-read-status { display: inline-flex; align-items: center; gap: 5px; }
+#collection-view .mg-read-status .icon { width: 13px; height: 13px; }
+@media (max-height: 560px) {
+  #collection-view > .table-data-pager { padding: 2px 8px; gap: 2px 6px; }
+  #collection-view > .table-data-pager :is(select, input, .mc-button) { height: 24px; min-height: 24px; padding-block: 0; }
+}

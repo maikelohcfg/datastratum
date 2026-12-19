@@ -65,28 +65,14 @@ impl Drop for Counting {
     }
 }
 
+/// How the current page was read, so Refresh reads it again.
 #[derive(Clone)]
 enum PageStart {
     First,
     Cursor(GridCursor),
     Seek(usize),
-}
-
-impl PageStart {
-    fn row_start(&self) -> usize {
-        match self {
-            Self::First => 0,
-            Self::Cursor(cursor) => cursor.row_start(),
-            Self::Seek(start) => *start,
-        }
-    }
-
-    fn byte_len(&self) -> usize {
-        match self {
-            Self::Cursor(cursor) => cursor.byte_len(),
-            Self::First | Self::Seek(_) => 0,
-        }
-    }
+    Last,
+    Key(Row),
 }
 
 struct GridTab {
@@ -99,9 +85,12 @@ struct GridTab {
     query: TableQuery,
     version: u32,
     rows: HashMap<String, Row>,
-    starts: Vec<PageStart>,
-    cursor_bytes: usize,
+    current: PageStart,
+    previous: Option<GridCursor>,
     next: Option<GridCursor>,
+    /// The page last returned, shown again when a read is cancelled.
+    shown: Option<GridPage>,
+    estimate: Option<u64>,
     review: Option<(Uuid, GridPlan)>,
     receipt: Option<GridReceipt>,
     verification: Option<VerificationPlan>,
@@ -167,6 +156,8 @@ impl GridTab {
         changed: Option<TableQuery>,
         columns: Option<Vec<String>>,
         offset: Option<usize>,
+        key: Option<Row>,
+        cancel: watch::Receiver<bool>,
     ) -> Result<GridPage> {
         if !self.session.is_open() || self.verification.is_some() {
             return Err(Failure::Local(GONE));
@@ -174,30 +165,29 @@ impl GridTab {
         if (changed.is_some() || columns.is_some()) && !matches!(direction, GridDirection::First) {
             return Err(STALE);
         }
-        if offset.is_some() != matches!(direction, GridDirection::Seek) {
+        if offset.is_some() != matches!(direction, GridDirection::Seek)
+            || key.is_some() != matches!(direction, GridDirection::Key)
+        {
             return Err(STALE);
         }
-        let start = self.starts.last().ok_or(STALE)?.row_start();
+        let cursor = |cursor: &Option<GridCursor>| {
+            let cursor = cursor.as_ref().ok_or(STALE)?;
+            if cursor.byte_len() > CURSOR_LIMIT {
+                return Err(Failure::Local(
+                    "This row position is too large to continue from. Return to the first page.",
+                ));
+            }
+            Ok(PageStart::Cursor(cursor.clone()))
+        };
         let pending = match direction {
             GridDirection::First => PageStart::First,
-            GridDirection::Refresh => self.starts.last().cloned().ok_or(STALE)?,
+            GridDirection::Refresh => self.current.clone(),
             GridDirection::Seek if !self.needs_refresh => PageStart::Seek(offset.ok_or(STALE)?),
-            GridDirection::Previous if !self.needs_refresh && self.starts.len() > 1 => {
-                self.starts[self.starts.len() - 2].clone()
-            }
-            GridDirection::Previous if !self.needs_refresh && start > 0 => {
-                let size = usize::from(self.query.limit);
-                PageStart::Seek((start - 1) / size * size)
-            }
-            GridDirection::Next if !self.needs_refresh => {
-                let cursor = self.next.as_ref().ok_or(STALE)?;
-                let bytes = cursor.byte_len();
-                if self.starts.len() >= 4096 || bytes > CURSOR_LIMIT - self.cursor_bytes {
-                    return Err(Failure::Local(
-                        "This tab reached its page navigation limit. Return to the first page to continue.",
-                    ));
-                }
-                PageStart::Cursor(cursor.clone())
+            GridDirection::Previous if !self.needs_refresh => cursor(&self.previous)?,
+            GridDirection::Next if !self.needs_refresh => cursor(&self.next)?,
+            GridDirection::Last if !self.needs_refresh && self.table.keyed() => PageStart::Last,
+            GridDirection::Key if !self.needs_refresh && self.table.keyed() => {
+                PageStart::Key(key.ok_or(STALE)?)
             }
             _ => return Err(STALE),
         };
@@ -221,13 +211,37 @@ impl GridTab {
                 None
             };
             let table = projected.as_ref().unwrap_or(&self.table);
-            let rows = match &pending {
-                PageStart::First => self.session.grid_page(table, query, None).await?,
-                PageStart::Cursor(cursor) => {
-                    self.session.grid_page(table, query, Some(cursor)).await?
+            let session = &mut self.session;
+            let mut rows = match &pending {
+                PageStart::First => {
+                    session
+                        .grid_page(table, query, None, cancel.clone())
+                        .await?
                 }
-                PageStart::Seek(offset) => self.session.grid_seek(table, query, *offset).await?,
+                PageStart::Cursor(cursor) => {
+                    session
+                        .grid_page(table, query, Some(cursor), cancel.clone())
+                        .await?
+                }
+                PageStart::Seek(offset) => {
+                    session
+                        .grid_seek(table, query, *offset, cancel.clone())
+                        .await?
+                }
+                PageStart::Last => session.grid_last(table, query, cancel.clone()).await?,
+                PageStart::Key(key) => session
+                    .grid_key(table, query, key, cancel.clone())
+                    .await?
+                    .ok_or(Failure::Local(
+                    "No row with that key matches the current filters.",
+                ))?,
             };
+            // Previous past the first row shows the first page instead of an empty one.
+            if matches!(direction, GridDirection::Previous) && rows.rows.is_empty() {
+                rows = session
+                    .grid_page(table, query, None, cancel.clone())
+                    .await?;
+            }
             if !matches!(direction, GridDirection::Refresh)
                 && matches!(&pending, PageStart::Seek(offset) if *offset > 0)
                 && rows.rows.is_empty()
@@ -236,17 +250,32 @@ impl GridTab {
                     "No rows remain at that position. Select First to return to the beginning.",
                 ));
             }
+            if matches!(direction, GridDirection::First | GridDirection::Refresh) {
+                self.estimate = session.grid_estimate(table).await;
+            }
             Ok::<_, Failure>((rows, projected))
         }
         .await;
+        let cancelled = matches!(&result, Err(Failure::Native(error))
+            if error.kind == Kind::Cancelled && !error.connection_retired);
         self.audit
             .finish(if result.is_ok() {
                 OperationState::Completed
+            } else if cancelled {
+                OperationState::Cancelled
             } else {
                 OperationState::Failed
             })
             .await
             .map_err(|_| JOURNAL)?;
+        if cancelled && let Some(shown) = &self.shown {
+            // The read stopped on the server; the page already shown stays current.
+            return Ok(GridPage {
+                table: None,
+                value_types: None,
+                ..shown.clone()
+            });
+        }
         let (result, projected) = result?;
         let (projected_info, value_types) = if let Some(table) = projected {
             let mut info = table.info(
@@ -261,35 +290,13 @@ impl GridTab {
         } else {
             (None, None)
         };
-        let row_start = pending.row_start();
-        match direction {
-            GridDirection::First | GridDirection::Seek => {
-                self.starts.clear();
-                self.starts.push(pending);
-                self.cursor_bytes = 0;
-            }
-            GridDirection::Refresh => {}
-            GridDirection::Next => {
-                self.cursor_bytes += pending.byte_len();
-                self.starts.push(pending);
-            }
-            GridDirection::Previous if self.starts.len() > 1 => {
-                self.cursor_bytes -= self
-                    .starts
-                    .pop()
-                    .expect("a previous page exists")
-                    .byte_len();
-            }
-            GridDirection::Previous => {
-                self.starts[0] = pending;
-                self.cursor_bytes = 0;
-            }
-        }
         if let Some(query) = changed {
             self.query = query;
         }
+        self.current = pending;
         self.version = version;
         self.next = result.next;
+        self.previous = result.previous;
         self.rows.clear();
         self.review = None;
         self.needs_refresh = false;
@@ -307,17 +314,28 @@ impl GridTab {
                 }
             })
             .collect();
-        Ok(GridPage {
+        let page = GridPage {
             version,
             rows,
             has_next: self.next.is_some(),
-            has_previous: row_start > 0,
+            has_previous: result.has_previous,
             limited: result.limited,
-            row_start,
+            row_start: result.row_start.unwrap_or(0),
+            from_end: result.row_start.is_none(),
+            estimate: self
+                .estimate
+                .filter(|_| self.query.filters.is_empty())
+                .map(|estimate| estimate.to_string()),
             seek_limit: self.table.seek_limit(),
             table: projected_info,
             value_types,
-        })
+        };
+        self.shown = Some(GridPage {
+            table: None,
+            value_types: None,
+            ..page.clone()
+        });
+        Ok(page)
     }
 
     async fn count(&mut self, cancel: watch::Receiver<bool>) -> Result<Option<String>> {
@@ -502,16 +520,27 @@ pub(crate) async fn sqlserver_grid_open(
         query: TableQuery::default(),
         version: 0,
         rows: HashMap::new(),
-        starts: vec![PageStart::First],
-        cursor_bytes: 0,
+        current: PageStart::First,
+        previous: None,
         next: None,
+        shown: None,
+        estimate: None,
         review: None,
         receipt: None,
         verification: None,
         needs_refresh: false,
         _permit: permit,
     };
-    let page = data.page(GridDirection::First, None, None, None).await?;
+    let page = data
+        .page(
+            GridDirection::First,
+            None,
+            None,
+            None,
+            None,
+            watch::channel(false).1,
+        )
+        .await?;
     let editors = saved.is_none().then(|| state.editors()).transpose()?;
     let mut grids = state.grids()?;
     if let Some(source) = &saved {
@@ -556,12 +585,44 @@ pub(crate) async fn sqlserver_grid_page(
     query: Option<TableQuery>,
     columns: Option<Vec<String>>,
     offset: Option<usize>,
+    key: Option<Row>,
+    request_id: Option<Uuid>,
 ) -> Result<GridPage> {
-    let mut grid = state.grid_tab(session_id, window.label())?;
-    if grid.version != version {
-        return Err(STALE);
-    }
-    grid.page(direction, query, columns, offset).await
+    // A page read registers like a count, so Cancel reaches it without the tab lock.
+    let (mut grid, cancel, registered) = {
+        let grids = state.grids()?;
+        let entry = grids
+            .get(&session_id)
+            .filter(|entry| entry.owner == window.label())
+            .ok_or(Failure::Local(GONE))?;
+        if let Some(saved) = &entry.saved {
+            saved.check().map_err(Failure::Source)?;
+        }
+        let grid = entry
+            .data
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| Failure::Local(BUSY))?;
+        if grid.version != version {
+            return Err(STALE);
+        }
+        let request_id = request_id.unwrap_or_else(Uuid::new_v4);
+        let mut slot = entry.count.lock().map_err(|_| Failure::Local(GONE))?;
+        let already_cancelled =
+            matches!(*slot, CountState::Cancelled(token) if token == request_id);
+        let (signal, cancel) = watch::channel(already_cancelled);
+        *slot = CountState::Running(request_id, signal);
+        (grid, cancel, Counting(entry.count.clone(), request_id))
+    };
+    tokio::spawn(async move {
+        let result = grid
+            .page(direction, query, columns, offset, key, cancel)
+            .await;
+        drop(registered);
+        result
+    })
+    .await
+    .map_err(|_| Failure::Local("The page read could not be completed."))?
 }
 
 #[tauri::command]

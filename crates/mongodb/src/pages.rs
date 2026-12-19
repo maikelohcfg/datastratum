@@ -58,6 +58,24 @@ impl<T> Pages<T> {
     }
 }
 
+impl<T> Pages<T> {
+    /// One page with no client time limit. The caller cancels on the server.
+    pub(super) async fn read_unbounded(
+        self,
+        limit: u16,
+        project: fn(&RawDocument) -> Result<Record<T>, Error>,
+    ) -> Result<(Vec<T>, MongoPageEnd), Error> {
+        if !(1..=MONGO_MAX_PAGE_ROWS).contains(&limit) {
+            return Err(Error::PageLimit);
+        }
+        match self.0 {
+            Position::Active(mut native) => native.read(usize::from(limit), project).await,
+            Position::End(end) => Ok((Vec::new(), end)),
+            Position::Failed(error) => Err(error),
+        }
+    }
+}
+
 impl<T> Native<T> {
     async fn read(
         &mut self,

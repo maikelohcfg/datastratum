@@ -196,6 +196,8 @@ fn live_cursor_ownership() {
             super::workbench_context,
             mongo_browser::mongo_open,
             mongo_browser::mongo_next,
+            mongo_browser::mongo_turn,
+            mongo_browser::mongo_cancel,
             mongo_browser::mongo_close,
             mongo_browser::mongo_inspect
         ])
@@ -256,6 +258,55 @@ fn live_cursor_ownership() {
         invoke(&main, "mongo_next", next(1, &first)).unwrap()
     );
     stale(invoke(&main, "mongo_inspect", inspect(1, &first)));
+
+    // Keyed turns: back to the start, the end without a count, an exact count and a key.
+    let turn = |page: &Value, turn: Value| {
+        invoke(
+            &main,
+            "mongo_turn",
+            json!({"sessionId":owner,"generation":1,"pageId":page["pageId"],"turn":turn,
+                "token":uuid::Uuid::new_v4().to_string()}),
+        )
+    };
+    let id = |page: &Value| page["data"]["documents"][0]["id"].clone();
+    let back = turn(&second, json!("previous")).unwrap();
+    assert_eq!(id(&back), "000000000000000000000001");
+    assert_eq!(back["data"]["hasPrevious"], false);
+    assert_eq!(back["data"]["rowStart"], 0);
+    stale(turn(&second, json!("next")));
+    // A small collection is counted on opening, so Last is placed at once.
+    let total: u64 = back["data"]["rowCount"].as_str().unwrap().parse().unwrap();
+    assert!(total >= 2);
+    let last = turn(&back, json!("last")).unwrap();
+    assert_eq!(last["data"]["fromEnd"], false);
+    assert_eq!(last["data"]["end"], "exhausted");
+    assert_eq!(last["data"]["hasPrevious"], true);
+    assert_eq!(last["data"]["rowStart"], total - 1);
+    let counted = turn(&last, json!("count")).unwrap();
+    assert_eq!(counted["pageId"], last["pageId"]);
+    assert_eq!(counted["data"]["rowCount"], back["data"]["rowCount"]);
+    let key = turn(
+        &counted,
+        json!({"key": "{\"$oid\":\"000000000000000000000002\"}"}),
+    )
+    .unwrap();
+    assert_eq!(id(&key), "000000000000000000000002");
+    assert_eq!(key["data"]["hasPrevious"], true);
+    assert!(invoke(&main, "mongo_inspect", inspect(1, &key)).is_ok());
+    let missing = turn(
+        &key,
+        json!({"key": "{\"$oid\":\"ffffffffffffffffffffffff\"}"}),
+    )
+    .unwrap_err();
+    assert_eq!(missing["kind"], "read");
+    // A failed key keeps the page and the read.
+    assert!(invoke(&main, "mongo_inspect", inspect(1, &key)).is_ok());
+    invoke(
+        &main,
+        "mongo_cancel",
+        json!({"sessionId":owner,"token":uuid::Uuid::new_v4().to_string()}),
+    )
+    .unwrap();
 
     let fresh = invoke(&main, "mongo_open", open(2, "activity")).unwrap();
     assert_ne!(first["pageId"], fresh["pageId"]);

@@ -8,10 +8,12 @@ import { nativeError, problem } from "./sqlserver-native";
 export const sqlServerGrid = {
   open: (sessionId: string, objectId: number, workspaceKey?: string) =>
     invoke<SqlServerGridOpened>("sqlserver_grid_open", { sessionId, objectId, ...(workspaceKey && { workspaceKey }) }, { workspace: workspaceKey }),
-  page: (sessionId: string, version: number, direction: SqlServerGridDirection, query: TableQuery | null, columns?: string[], offset?: number) =>
-    invoke<SqlServerGridPage>("sqlserver_grid_page", { sessionId, version, direction, query, columns, offset }),
+  page: (sessionId: string, version: number, direction: SqlServerGridDirection, query: TableQuery | null, columns?: string[], offset?: number,
+    key?: Value[], requestId?: string) =>
+    invoke<SqlServerGridPage>("sqlserver_grid_page", { sessionId, version, direction, query, columns, offset, key, requestId }),
   count: (sessionId: string, version: number, requestId: string) =>
     invoke<string | null>("sqlserver_grid_count", { sessionId, version, requestId }),
+  /** Stops the running count or page read with this request id on the server. */
   cancelCount: (sessionId: string, requestId: string) =>
     invoke<void>("sqlserver_grid_cancel_count", { sessionId, requestId }),
   review: (sessionId: string, version: number, changes: TableEditRequest[]) =>

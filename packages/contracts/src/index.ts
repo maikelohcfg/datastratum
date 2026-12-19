@@ -1358,9 +1358,32 @@ export type MongoSlot = "catalog" | "collection";
 
 export type MongoDocumentSummary = { id: string, preview: string, identity: string | null, cells: Array<MongoGridCell>, };
 
-export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd, };
+export type MongoDesktopData = { "kind": "catalog", collections: Array<string>, hasMore: boolean, } | { "kind": "documents", documents: Array<MongoDocumentSummary>, end: MongoPageEnd,
+/**
+ * Documents exist before this page in the current order.
+ */
+hasPrevious: boolean,
+/**
+ * The page was read backwards from the end and its position is unknown.
+ */
+fromEnd: boolean,
+/**
+ * Zero-based position of the first document, when known.
+ */
+rowStart?: number,
+/**
+ * Exact matching documents, after a count.
+ */
+rowCount?: string,
+/**
+ * The collection's document count from its metadata, shown as "about".
+ * Absent while a filter applies.
+ */
+estimate?: string, };
 
 export type MongoDesktopPage = { sessionId: string, generation: number, pageId: string, data: MongoDesktopData, };
+
+export type MongoTurn = "first" | "next" | "previous" | "last" | "refresh" | { "key": string } | "count";
 
 export type MongoField = { name: string, nativeType: string, };
 

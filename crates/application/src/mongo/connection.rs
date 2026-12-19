@@ -566,6 +566,30 @@ impl MongoConnection {
         .await
     }
 
+    /// A Table Data reader of one collection by key in both directions.
+    pub async fn grid(
+        &self,
+        collection: &str,
+        filter: Option<&datastratum_core::MongoEqualityFilter>,
+        query: Option<&datastratum_core::MongoGridQuery>,
+        activity: Activity,
+    ) -> Result<super::GridReader, Error> {
+        super::GridReader::new(
+            self.database.clone(),
+            collection,
+            filter,
+            query,
+            self.owner,
+            activity,
+        )
+        .await
+    }
+
+    /// Stops this user's server operations tagged with `comment`.
+    pub async fn cancel(&self, comment: &str) -> Result<usize, datastratum_mongodb::Error> {
+        datastratum_mongodb::keyset::cancel(&self.database, comment).await
+    }
+
     pub async fn discover_databases(
         &self,
         after: Option<&str>,

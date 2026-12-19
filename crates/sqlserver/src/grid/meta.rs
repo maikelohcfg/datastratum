@@ -43,6 +43,11 @@ pub(super) struct GridColumn {
 }
 
 impl GridTable {
+    /// Whether rows have a unique key, so pages can be read by key in both directions.
+    pub fn keyed(&self) -> bool {
+        !self.key.is_empty()
+    }
+
     pub fn seek_limit(&self) -> Option<usize> {
         (!self.key.is_empty()).then_some(super::MAX_OFFSET)
     }
@@ -84,17 +89,50 @@ impl GridTable {
     pub(super) fn projection(&self) -> String {
         self.columns
             .iter()
-            .map(|column| {
-                let name = quote(&column.name);
-                match column.ty.as_str() {
-                    "money" => format!("CONVERT(decimal(19,4),{name})"),
-                    "smallmoney" => format!("CONVERT(decimal(10,4),{name})"),
-                    "timestamp" => format!("CONVERT(binary(8),{name})"),
-                    _ => name,
-                }
-            })
+            .map(GridColumn::selected)
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// A table for statement tests: `columns` are (name, type, nullable); `key` indexes them.
+    #[cfg(test)]
+    pub(super) fn sample(columns: &[(&str, &str, bool)], key: &[usize]) -> Self {
+        Self {
+            object_id: 7,
+            schema: "dbo".into(),
+            name: "sample".into(),
+            kind: "U".into(),
+            created: String::new(),
+            modified: String::new(),
+            memory_optimized: false,
+            column_options: Vec::new(),
+            selection: None,
+            columns: columns
+                .iter()
+                .enumerate()
+                .map(|(index, (name, ty, nullable))| GridColumn {
+                    number: index as i16 + 1,
+                    name: (*name).into(),
+                    ty: (*ty).into(),
+                    type_schema: "sys".into(),
+                    native_type: (*ty).into(),
+                    length: if ty.contains("char") { 100 } else { 8 },
+                    precision: 0,
+                    scale: 0,
+                    collation: None,
+                    nullable: *nullable,
+                    has_default: false,
+                    generated: false,
+                    identity: false,
+                })
+                .collect(),
+            key: key.to_vec(),
+            has_primary: !key.is_empty(),
+            rowversion: None,
+            can_insert: false,
+            can_update: false,
+            can_delete: false,
+        }
     }
 
     pub fn info(&self, tab_id: String, connection_id: String, role: String) -> TableDataInfo {
@@ -178,6 +216,17 @@ impl GridColumn {
             | "uniqueidentifier" | "date" | "datetime" | "smalldatetime" | "xml" => ty.to_owned(),
             _ => return None,
         })
+    }
+
+    /// The column as the grid reads it, with exact types for money and rowversion.
+    pub(super) fn selected(&self) -> String {
+        let name = quote(&self.name);
+        match self.ty.as_str() {
+            "money" => format!("CONVERT(decimal(19,4),{name})"),
+            "smallmoney" => format!("CONVERT(decimal(10,4),{name})"),
+            "timestamp" => format!("CONVERT(binary(8),{name})"),
+            _ => name,
+        }
     }
 
     pub(super) fn comparable(&self) -> bool {

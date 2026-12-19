@@ -157,8 +157,12 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
     commands.push({ label: "Refresh collection names", run: refreshCatalog });
     names.forEach(collection => commands.push({ label: "Open " + collection + " collection", run: () => showCollection(collection) }));
     if (view === "catalog" && hasNext(catalog.page) && !catalog.busy) commands.push({ label: "Next collection names", run: catalog.next });
-    if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"], ["next", "Next page"]]) {
+    if (view === "collection") for (const [id, label] of [["filter", "Filter documents"], ["refresh", "Refresh collection"]]) {
       const button = workspaceElement(id);
+      if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
+    }
+    if (view === "collection") for (const [step, label] of [["Previous", "Previous page"], ["Next", "Next page"], ["Last", "Last page"]]) {
+      const button = workspaceElement("collection-view")?.querySelector(`.table-data-pager button[aria-label="${step} row page"]`);
       if (button instanceof HTMLButtonElement && !button.disabled) commands.push({ label, run: () => button.click() });
     }
     if (view === "collection") commands.push({ label: "Aggregation…", run: showAggregation });

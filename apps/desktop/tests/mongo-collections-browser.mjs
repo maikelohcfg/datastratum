@@ -79,3 +79,97 @@ export async function verifyMongoCollections(browser, origin, watch) {
   assert.ok((await generations())[0] > before.at(-1));
   await page.close();
 }
+
+// Keyed paging in both directions, the estimate, go to _id, and Keep waiting / Cancel for a slow read.
+export async function verifyMongoPaging(browser, origin, watch) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  watch(page);
+  await page.addInitScript(() => {
+    const target = { connectionId: "mongo-profile", connectionRevision: 1, environmentLaunched: true,
+      sessionId: "mongo-session", connectionName: "Commerce", environment: "Development",
+      database: "store", schema: "", host: "localhost", port: 27017, engine: "MongoDB", transaction: "Idle" };
+    window.isTauri = true;
+    window.mongoCalls = [];
+    let serial = 0, generation = 0;
+    const documents = (from, count) => Array.from({ length: count }, (_, i) =>
+      ({ id: String(from + i), preview: "{ n: " + (from + i) + " }" }));
+    const view = (start, extra = {}) => ({ sessionId: target.sessionId, generation, pageId: "page-" + ++serial,
+      data: { kind: "documents", end: start + 25 < 1000 ? "more" : "exhausted", documents: documents(start, 25),
+        hasPrevious: start > 0, fromEnd: false, rowStart: start, estimate: "1000", ...extra } });
+    let current = null;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args = {}) {
+        window.mongoCalls.push({ command, args });
+        if (command === "workbench_context") return { state: "connected", target };
+        if (command === "profiles_list" || command === "export_list") return [];
+        if (command === "shell_ready" || command === "mongo_close") return;
+        if (command === "mongo_inspect") return { pageId: args.pageId, index: args.index, fieldOffset: 0, fieldCount: 1,
+          canonicalExtendedJson: JSON.stringify({ _id: { $numberLong: "1" } }), fields: [{ name: "_id", nativeType: "Int64" }] };
+        if (command === "mongo_edit_field") return { captureId: null, collectionSessionId: "read", field: args.field, original: null,
+          documentId: "1", databaseUser: "reader", readOnly: true, reason: "Read only." };
+        if (command === "mongo_open") {
+          generation = args.generation;
+          if (args.slot === "catalog") return { sessionId: target.sessionId, generation, pageId: "catalog-" + generation,
+            data: { kind: "catalog", collections: ["orders"], hasMore: false } };
+          current = view(0);
+          return current;
+        }
+        if (command === "mongo_cancel") {
+          window.cancelled = args.token;
+          window.releaseHeld?.();
+          return;
+        }
+        if (command === "mongo_turn") {
+          const start = current.data.rowStart ?? 975;
+          if (args.turn === "next") current = view(start + 25);
+          else if (args.turn === "previous") current = view(Math.max(0, start - 25));
+          else if (args.turn === "first") current = view(0);
+          else if (args.turn === "last") current = view(975, { rowStart: undefined, fromEnd: true, end: "exhausted" });
+          else if (args.turn?.key === "500") current = view(500);
+          else if (args.turn?.key) throw { kind: "read", code: null, message: "No document with that _id matches the current filter." };
+          else if (args.turn === "count") {
+            await new Promise(resolve => { window.releaseHeld = resolve; });
+            return { ...current, data: { ...current.data } };
+          }
+          return current;
+        }
+        throw Error("Unexpected native call " + command);
+      },
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("button", { name: "Open orders collection", exact: true }).first().click();
+  const pager = page.locator("#collection-view .table-data-pager");
+  await pager.getByText("1–25").waitFor();
+  await pager.getByText("about 1,000 rows").waitFor();
+  const step = name => pager.getByRole("button", { name: name + " row page" });
+  assert.ok(await step("Previous").isDisabled());
+  await step("Next").click();
+  await pager.getByText("26–50").waitFor();
+  await step("Last").click();
+  await pager.getByText("Last 25 rows").waitFor();
+  const turns = () => page.evaluate(() => window.mongoCalls.filter(call => call.command === "mongo_turn").map(call => call.args.turn));
+  assert.deepEqual(await turns(), ["next", "last"]);
+  await step("Previous").click();
+  await step("First").click();
+  await pager.getByText("1–25").waitFor();
+
+  const key = pager.getByRole("textbox", { name: "Go to _id" });
+  await key.fill("500");
+  await pager.getByRole("button", { name: "Go to key value" }).click();
+  await pager.getByText("501–525").waitFor();
+  await key.fill("missing");
+  await pager.getByRole("button", { name: "Go to key value" }).click();
+  await pager.getByText("No document with that _id matches the current filter.").waitFor();
+  await pager.getByText("501–525").waitFor();
+
+  await pager.getByRole("button", { name: "Count matching rows" }).click();
+  await pager.getByRole("button", { name: "Keep waiting" }).waitFor({ timeout: 9000 });
+  await pager.getByRole("button", { name: "Keep waiting" }).click();
+  await pager.getByRole("button", { name: "Cancel", exact: true }).waitFor({ timeout: 9000 });
+  await pager.getByRole("button", { name: "Cancel", exact: true }).click();
+  await pager.getByText("The count was cancelled.").waitFor();
+  const token = await page.evaluate(() => window.mongoCalls.filter(call => call.command === "mongo_turn").at(-1).args.token);
+  assert.equal(await page.evaluate(() => window.cancelled), token);
+  await page.close();
+}

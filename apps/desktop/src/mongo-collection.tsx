@@ -9,7 +9,8 @@ import { GridQueryChip } from "./grid-query-form";
 import { MongoInspector } from "./mongo-inspector";
 import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
-import { hasNext, useMongoRead } from "./mongo-read";
+import { hasNext, rowStart, useMongoRead } from "./mongo-read";
+import { TableDataPager, type SlowRead } from "./table-data-controls";
 import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid } from "./mongo-grid";
 import type { GridDraftGuard } from "./nosql-grid-controls";
 import type { Target } from "./native";
@@ -48,8 +49,8 @@ export function ErrorState({ fault, catalog, retry, back }: {
   </MongoState>;
 }
 
-function Documents({ page, docs, number, before, busy, next, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField, draftGuard, appliedUpdate }: {
-  page: MongoDesktopPage; docs: MongoDocumentSummary[]; number: number; before: number; busy: boolean; next: () => void; onStale: () => void;
+function Documents({ page, docs, before, busy, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField, draftGuard, appliedUpdate }: {
+  page: MongoDesktopPage; docs: MongoDocumentSummary[]; before: number; busy: boolean; onStale: () => void;
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
   stage: (change: MongoGridChange) => Promise<boolean>; sort: MongoGridSort | null;
   findIdentity: (identity: string) => void; visible: boolean; writable: boolean;
@@ -60,7 +61,7 @@ function Documents({ page, docs, number, before, busy, next, onStale, edit, targ
   const list = useRef<HTMLDivElement>(null);
   const restoreList = useRef(false);
   const listFocus = (i: number) => list.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[i]?.focus();
-  useLayoutEffect(() => { if (number > 1) listFocus(0); }, [number]);
+  useLayoutEffect(() => { if (before > 0) listFocus(0); }, [page.pageId, before]);
   useLayoutEffect(() => {
     if (restoreList.current && !detail) {
       listFocus(selected);
@@ -112,16 +113,16 @@ function Documents({ page, docs, number, before, busy, next, onStale, edit, targ
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}
           filterField={filterField} sort={sort} setSort={setSort} appliedField={appliedField}/> : docs.map(rowButton)}
       </div></div>
-      <footer className="mg-list-pager"><div aria-live="polite"><strong>Page {number}</strong>
-        <span>{docs.length} {docs.length === 1 ? "document" : "documents"}</span></div>
-        <button id="next" className="mg-button" onClick={next} disabled={!hasNext(page) || busy}>Next page<Icon name="chevron" /></button>
-      </footer>
     </section>
     <MongoInspector key={selected} page={page} index={selected} onBack={back} enterDetails={detail} onStale={() => { if (!busy) onStale(); }}
       edit={edit} target={target} collection={collection} fresh={fresh} permission={permission}/>
     <span id="mg-doc-keys" className="mg-sr">Use Up, Down, Home and End to select a document on this page. Enter opens its fields. Escape returns to the list.</span>
   </div>;
 }
+
+/** A collection read or count that runs longer than this offers Keep waiting and Cancel. */
+export const MONGO_READ_BUDGET_MS = 5000;
+const MONGO_PAGE_SIZES = [10, 25, 50, 100];
 
 const terminalNotice = {
   document_too_large: "Browsing stopped before an oversized document. This page is available to inspect. The cursor has ended.",
@@ -134,7 +135,17 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   draftGuard: GridDraftGuard;
 }) {
   const documentTabId = useDocumentTabId();
-  const { page, number, before, busy, error, next, open, reset } = useMongoRead(target.sessionId, "collection");
+  const { page, number, before, busy, error, open, reset, turn, cancel, reading, problem } = useMongoRead(target.sessionId, "collection");
+  const [slowAfter, setSlowAfter] = useState(MONGO_READ_BUDGET_MS), [clock, setClock] = useState(() => Date.now());
+  const [sizeProblem, setSizeProblem] = useState("");
+  useEffect(() => {
+    if (!reading) return;
+    setSlowAfter(MONGO_READ_BUDGET_MS); setClock(Date.now());
+    const timer = setInterval(() => setClock(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [reading]);
+  const slow: SlowRead | null = reading && clock - reading.startedAt >= slowAfter ? { startedAt: reading.startedAt, label: reading.label,
+    keepWaiting: () => setSlowAfter(Date.now() - reading.startedAt + MONGO_READ_BUDGET_MS), cancel } : null;
   const [applied, setApplied] = useState<MongoEqualityFilter | null>(null), [limit, setLimit] = useState(25);
   const [filtering, setFiltering] = useState<{ kind: "filter" | "identity"; field?: string; valueEjson?: string } | null>(null);
   const sortField = useRef<HTMLSelectElement>(null);
@@ -163,7 +174,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const end = data?.end;
   const stopped = end === "document_too_large" || end === "unrepresentable";
   const notice = stopped && docs.length ? terminalNotice[end] : end === "more" && docs.length < limit
-    ? "This page reached its byte budget. Next page continues with the next unread document." : "";
+    ? "This page reached its byte budget. Next continues with the next unread document." : "";
   const summary = applied ? applied.field + (comparison?.kind === "contains" ? " contains " : comparison?.kind === "between" ? " between " : " = ")
     + applied.valueEjson + (comparison?.kind === "between" ? " and " + comparison.upperEjson : "") : "All documents";
   const ready = !!data && !busy && !hold && !edit.busy && !grid.busy && !grid.review;
@@ -200,9 +211,23 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     setApplied(filter); setComparison(next); void open(limit, name, filter, { sort, comparison: next });
   });
   const restricted = readOnly || edit.denied.has(name);
-  const status = hold || error ? "Cursor unavailable" : busy ? (data ? "Reading next page…" : "Reading first page…")
-    : end === "document_too_large" ? "Cursor ended · document limit"
-    : end === "unrepresentable" ? "Cursor ended · BSON representation" : end === "more" ? "Forward cursor available" : "End of this read";
+  const status = hold || error ? "Read unavailable" : busy ? (data ? "Reading documents…" : "Reading first page…")
+    : end === "document_too_large" ? "Read stopped · document limit"
+    : end === "unrepresentable" ? "Read stopped · BSON representation" : "Paged by key in both directions";
+  const statusLine = <span className="mg-read-status" role="status" title="Up to 1 MiB of encoded document data per page and 256 KiB per raw BSON document.">
+    <MongoIcon name="cursor" />{edit.state.receipt?.status === "unknown" ? "Original write outcome unknown" : status}</span>;
+  const paged = !!data && docs.length > 0 && !hold && !error;
+  const step = (next: Parameters<typeof turn>[0]) => beforeRead(() => { setSizeProblem(""); void turn(next); });
+  const pager = data && <TableDataPager page={number} rowCount={docs.length} pageSize={limit} pageSizeLabel="Documents per page"
+    onPageSize={size => {
+      if (!MONGO_PAGE_SIZES.includes(size)) { setSizeProblem("MongoDB pages hold at most 100 documents. Choose 25, 50 or 100."); return; }
+      beforeRead(() => { setSizeProblem(""); setLimit(size); void open(size, name, applied, { sort, comparison }); });
+    }}
+    first={() => step("first")} previous={() => step("previous")} next={() => step("next")} last={() => step("last")}
+    canPrevious={!!data.hasPrevious} canNext={hasNext(page)} fromEnd={!!data.fromEnd} rowStart={rowStart(page)}
+    total={data.rowCount ?? null} estimate={data.estimate ?? null} count={() => step("count")}
+    counting={reading?.label === "Counting documents"} slow={slow} disabled={!ready}
+    goToKey={{ label: "_id", go: text => step({ key: text }) }} navigationProblem={sizeProblem || problem}>{statusLine}</TableDataPager>;
   return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby={documentTabId("tab-collection")}>
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
       <div><h1 title={name}>{name}</h1><p>Collection</p></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
@@ -239,7 +264,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       <button id="mg-reopen" className="mg-button mg-primary" onClick={reopen}><MongoIcon name="collection" />Reopen collection</button></MongoState>
       : error ? <ErrorState fault={error} retry={refresh} back={back} />
       : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file" />
-      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} number={number} before={before} busy={busy || edit.busy || grid.busy || !!grid.review} next={() => beforeRead(() => void next())}
+      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} before={before} busy={busy || edit.busy || grid.busy || !!grid.review}
           onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort}
           findIdentity={findIdentity} visible={!hidden} writable={!restricted} filterField={filterField} setSort={changeSort} appliedField={applied?.field}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}/>
@@ -249,12 +274,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       : applied ? <MongoState title="No matching documents" icon="search" body="No document matched this field, BSON type and value on this read.">
           <button className="mg-button" onClick={clear}><Icon name="close" />Clear filter</button></MongoState>
       : <MongoState title="No documents on this read" icon="file" body="The collection returned an empty page." />}
-    <footer className="mg-browse-foot"><span role="status" title="Up to 1 MiB of encoded document data per page and 256 KiB per raw BSON document.">
-      <MongoIcon name="cursor" />{edit.state.receipt?.status === "unknown" ? "Original write outcome unknown" : status}</span><label htmlFor="page-size">Documents per page</label>
-      <select id="page-size" value={limit} disabled={!ready} onChange={event => {
-        const size = Number(event.target.value); beforeRead(() => { setLimit(size); void open(size, name, applied, { sort, comparison }); });
-      }}>{[10, 25, 50, 100].map(n => <option key={n}>{n}</option>)}</select>
-    </footer>
+    {paged ? pager : <footer className="mg-browse-foot">{statusLine}</footer>}
     {filtering && <MongoFilter database={target.database} collection={name} applied={applied} identity={filtering.kind === "identity"}
       preferredField={filtering.field} preferredValue={filtering.valueEjson} comparison={comparison} dismiss={() => setFiltering(null)} submit={async (value, nextComparison) => {
         const guard = draftGuard.current;

@@ -8,6 +8,7 @@ pub mod edit;
 mod filter;
 pub mod grid;
 pub mod inspector;
+pub mod keyset;
 pub mod movement;
 mod pages;
 #[cfg(test)]
@@ -69,6 +70,8 @@ pub enum Error {
     TimedOut,
     #[error("The MongoDB cursor was interrupted. Open the collection or catalog again.")]
     Interrupted,
+    #[error("No document with that _id matches the current filter.")]
+    KeyNotFound,
     #[error("MongoDB returned an invalid collection or document response.")]
     InvalidResponse,
     #[error("The native MongoDB read failed.")]
@@ -122,7 +125,7 @@ async fn bounded<T>(read: impl Future<Output = Result<T, Error>>) -> Result<T, E
         .map_err(|_| Error::TimedOut)?
 }
 
-fn valid_collection(name: &str) -> bool {
+pub(crate) fn valid_collection(name: &str) -> bool {
     !name.is_empty() && name.len() <= 255 && !name.contains('\0')
 }
 

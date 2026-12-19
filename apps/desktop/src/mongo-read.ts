@@ -1,6 +1,6 @@
 import { invoke } from "./native";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MongoDesktopError, MongoDesktopPage, MongoEqualityFilter, MongoGridQuery, MongoSlot } from "../../../packages/contracts/src/index";
+import type { MongoDesktopError, MongoDesktopPage, MongoEqualityFilter, MongoGridQuery, MongoSlot, MongoTurn } from "../../../packages/contracts/src/index";
 
 export function readError(value: unknown): MongoDesktopError {
   if (value && typeof value === "object" && "kind" in value && "message" in value
@@ -30,18 +30,29 @@ function nextGeneration(sessionId: string, slot: MongoSlot) {
   return next;
 }
 
-type Owner = { sessionId: string; slot: MongoSlot; generation: number; limit: number; advancing: boolean; page: MongoDesktopPage | null };
-type Read = { page: MongoDesktopPage | null; number: number; before: number; busy: boolean; error: MongoDesktopError | null };
-const initial: Read = { page: null, number: 0, before: 0, busy: false, error: null };
+type Owner = { sessionId: string; slot: MongoSlot; generation: number; limit: number; advancing: boolean; page: MongoDesktopPage | null;
+  reading?: string; cancelled?: string };
+/** A collection read or count that is running, so the screen can offer Keep waiting and Cancel. */
+export type MongoReading = { token: string; startedAt: number; label: string };
+type Read = { page: MongoDesktopPage | null; number: number; before: number; busy: boolean; error: MongoDesktopError | null;
+  reading: MongoReading | null; problem: string };
+const initial: Read = { page: null, number: 0, before: 0, busy: false, error: null, reading: null, problem: "" };
 const count = (page: MongoDesktopPage) => page.data.kind === "catalog" ? page.data.collections.length : page.data.documents.length;
 
 export function hasNext(page: MongoDesktopPage | null) {
   return !!page && (page.data.kind === "catalog" ? page.data.hasMore : page.data.end === "more");
 }
 
-function matches(page: MongoDesktopPage, owner: Owner) {
+const optional = (value: unknown, type: "boolean" | "string" | "number") => value === undefined || value === null || typeof value === type;
+
+/** Where a keyed page sits: its row number from the server when known, else none. */
+export function rowStart(page: MongoDesktopPage | null) {
+  return page?.data.kind === "documents" && typeof page.data.rowStart === "number" ? page.data.rowStart : null;
+}
+
+function matches(page: MongoDesktopPage, owner: Owner, same = false) {
   if (!page || page.sessionId !== owner.sessionId || page.generation !== owner.generation
-    || typeof page.pageId !== "string" || !page.pageId || page.pageId === owner.page?.pageId) return false;
+    || typeof page.pageId !== "string" || !page.pageId || page.pageId === owner.page?.pageId && !same) return false;
   const data = page.data;
   if (owner.slot === "catalog") {
     return data?.kind === "catalog" && Array.isArray(data.collections) && data.collections.length <= owner.limit
@@ -51,12 +62,16 @@ function matches(page: MongoDesktopPage, owner: Owner) {
   return data?.kind === "documents" && Array.isArray(data.documents) && data.documents.length <= owner.limit
     && data.documents.every(doc => typeof doc?.id === "string" && typeof doc.preview === "string")
     && ["more", "exhausted", "document_too_large", "unrepresentable"].includes(data.end)
-    && (data.end !== "more" || data.documents.length > 0);
+    && (data.end !== "more" || data.documents.length > 0)
+    && optional(data.hasPrevious, "boolean") && optional(data.fromEnd, "boolean") && optional(data.rowStart, "number")
+    && [data.rowCount, data.estimate].every(value => optional(value, "string") && (typeof value !== "string" || /^\d+$/.test(value)));
 }
 
 function close(owner: Owner) {
   // The native slot compares this exact generation. A late cleanup cannot retire a newer read.
   const { sessionId, slot, generation } = owner;
+  // A read still running is stopped on the server before the slot is retired.
+  if (owner.reading) void invoke("mongo_cancel", { sessionId, token: owner.reading }).catch(() => {});
   void invoke("mongo_close", { sessionId, slot, generation }).catch(() => {});
 }
 
@@ -101,7 +116,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       if (active.current !== owner) { close(owner); return; }
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not match this collection read." };
       owner.page = page;
-      setRead({ page, number: 1, before: 0, busy: false, error: null });
+      setRead({ ...initial, page, number: 1 });
       return { page };
     } catch (reason) {
       if (active.current !== owner) return;
@@ -126,7 +141,7 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       if (active.current !== owner || owner.page !== previous) return;
       if (!matches(page, owner)) throw { kind: "read", message: "The native page does not continue this collection read." };
       owner.page = page;
-      setRead(current => ({ page, number: current.number + 1, before: current.before + count(previous), busy: false, error: null }));
+      setRead(current => ({ ...current, page, number: current.number + 1, before: current.before + count(previous), busy: false, error: null }));
     } catch (reason) {
       if (active.current !== owner) return;
       active.current = null;
@@ -134,5 +149,54 @@ export function useMongoRead(sessionId: string, slot: MongoSlot) {
       setRead({ ...initial, error: readError(reason) });
     } finally { owner.advancing = false; }
   }, []);
-  return { ...read, open, next, reset };
+
+  /** One keyed step through the collection. A failure keeps the current page and reports a problem. */
+  const turn = useCallback(async (turn: MongoTurn) => {
+    const owner = active.current;
+    const previous = owner?.page;
+    if (!owner || !previous || owner.advancing || owner.slot !== "collection") return;
+    owner.advancing = true;
+    const token = crypto.randomUUID();
+    owner.reading = token;
+    const label = turn === "count" ? "Counting documents" : "Reading documents";
+    setRead(current => ({ ...current, busy: true, problem: "", reading: { token, startedAt: Date.now(), label } }));
+    try {
+      const page = await invoke<MongoDesktopPage>("mongo_turn", {
+        sessionId: owner.sessionId, generation: owner.generation, pageId: previous.pageId, turn, token,
+      });
+      if (active.current !== owner || owner.page !== previous) return;
+      if (!matches(page, owner, true)) throw { kind: "read", message: "The native page does not continue this collection read." };
+      owner.page = page;
+      const cancelled = owner.cancelled === token;
+      const start = rowStart(page);
+      setRead(current => ({ ...current, page, busy: false, error: null, reading: null,
+        number: start === null ? current.number : Math.floor(start / owner.limit) + 1, before: start ?? 0,
+        problem: !cancelled ? "" : turn === "count" ? "The count was cancelled." : "The read was cancelled. The previous page is still shown." }));
+    } catch (reason) {
+      if (active.current !== owner) return;
+      const error = readError(reason);
+      if (error.kind === "stale") {
+        active.current = null;
+        close(owner);
+        setRead({ ...initial, error });
+      } else {
+        setRead(current => ({ ...current, busy: false, reading: null,
+          problem: error.message + (error.code === null ? "" : " · Server code " + error.code) }));
+      }
+    } finally {
+      owner.advancing = false;
+      if (owner.reading === token) owner.reading = undefined;
+    }
+  }, []);
+
+  /** Stops the running collection read or count on the server. */
+  const cancel = useCallback(() => {
+    const owner = active.current;
+    if (!owner?.reading) return;
+    owner.cancelled = owner.reading;
+    void invoke("mongo_cancel", { sessionId: owner.sessionId, token: owner.reading })
+      .catch(reason => setRead(current => ({ ...current, problem: readError(reason).message })));
+  }, []);
+
+  return { ...read, open, next, reset, turn, cancel };
 }

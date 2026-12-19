@@ -398,6 +398,8 @@ fn main() {
         "key_live_diagram",
         "mongo_open",
         "mongo_next",
+        "mongo_turn",
+        "mongo_cancel",
         "mongo_close",
         "mongo_inspect",
         "mongo_aggregate_preview",

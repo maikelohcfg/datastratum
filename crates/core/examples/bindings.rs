@@ -106,7 +106,7 @@ use datastratum_core::{
     MongoErrorKind, MongoField, MongoGridCell, MongoGridChange, MongoGridChangeKind,
     MongoGridComparison, MongoGridDifference, MongoGridItem, MongoGridQuery, MongoGridReceipt,
     MongoGridResult, MongoGridReview, MongoGridSort, MongoGridValue, MongoInspection,
-    MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoValidatorCapture,
+    MongoObservedKind, MongoPageEnd, MongoReadPage, MongoSlot, MongoTurn, MongoValidatorCapture,
     MongoValidatorReceipt, MongoValidatorReview,
 };
 use datastratum_core::{
@@ -610,6 +610,7 @@ fn bindings(args: &[String]) -> io::Result<()> {
         MongoDocumentSummary::decl(&config),
         MongoDesktopData::decl(&config),
         MongoDesktopPage::decl(&config),
+        MongoTurn::decl(&config),
         MongoField::decl(&config),
         MongoInspection::decl(&config),
         MongoErrorKind::decl(&config),
