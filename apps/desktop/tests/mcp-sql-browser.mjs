@@ -22,7 +22,7 @@ function sqlBridge() {
   const digest = n => "sha256:" + String(n).padStart(64,"0");
   const durations = [15, 60, 480, "session"];
   const expiry = minutes => typeof minutes === "number" ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
-  const f = window.sqlFixture = {calls:[],state,n:0,reviews:{}, holdState:false, heldReads:[], heldStateReadsCompleted:0,
+  const f = window.sqlFixture = {calls:[],order:[],state,n:0,reviews:{}, holdState:false, heldReads:[], heldStateReadsCompleted:0, afterRevoke:false, failReads:false,
     result(status,extra={}) {
       const g = state.grants.find(g=>g.status==="active" || g.status==="suspended");
       const id = "result-" + ++f.n;
@@ -40,10 +40,14 @@ function sqlBridge() {
       catalog: null, access: [], sets: [], sql: state.grants, pendingSql: 0, requests: [] }] };
     if (!cmd.startsWith("mcp_sql_")) throw new Error(cmd);
     if (cmd !== "mcp_sql_state") f.calls.push({cmd,...a});
+    if (cmd === "mcp_sql_state" || cmd === "mcp_sql_revoke") f.order.push(cmd);
     const reviewed = id => state.connections.find(c=>c.id===id);
     switch (cmd) {
       case "mcp_sql_state": {
-        if (!f.holdState) break;
+        if (f.failReads) throw "The connection was lost.";
+        // Only polling reads are held; the read the revoke itself makes after it is not.
+        const own = f.afterRevoke; f.afterRevoke = false;
+        if (!f.holdState || own) break;
         const snapshot = structuredClone(state);
         await new Promise(resolve => f.heldReads.push({ startedAt:performance.now(), resume:resolve }));
         f.heldStateReadsCompleted++;
@@ -104,7 +108,9 @@ function sqlBridge() {
         if (!g) throw "Grant ended";
         g.status = "revoked";
         for (const r of state.results) if (r.grantId === g.id && r.status === "pendingReview") {r.status = "withdrawn"; r.payloadJson = ""; r.result = null;}
-        break;
+        // The revoke answers nothing; the page reads the state after it.
+        f.afterRevoke = true;
+        return null;
       }
       case "mcp_sql_production": {
         const c = reviewed(a.connectionId);
@@ -319,6 +325,9 @@ export async function verifyMcpSql(browser, origin, watch) {
     assert.equal(await b("Release to client").count(),0);
     assert(await recent.getByText("Withdrawn").isVisible());
     assert.equal((await calls("mcp_sql_revoke")).length, 1);
+    // The revoke answered nothing, and the page read the state after it.
+    const order = await p.evaluate(() => window.sqlFixture.order);
+    assert.equal(order[order.indexOf("mcp_sql_revoke") + 1], "mcp_sql_state");
     await p.getByText("SQL activity · 4 events").click();
     await p.getByText("SQL text and values are not recorded.",{exact:false}).waitFor();
     await b("Inspect role on Staging owner").click();
@@ -328,6 +337,23 @@ export async function verifyMcpSql(browser, origin, watch) {
     assert.equal(elevated.minutes, 480);
     assert.equal(elevated.acknowledgeWrite, true);
     await grants.getByText("postgres", { exact: true }).waitFor();
+    // The revoke is carried out but the state read after it fails: the panel says the
+    // revoke was carried out, never that it failed, and shows no grant until a refresh.
+    await p.evaluate(() => { window.sqlFixture.failReads = true; });
+    await b("Revoke SQL grant on Staging owner").click();
+    await p.getByRole("dialog",{name:"Revoke SQL grant?"}).getByRole("button",{name:"Revoke SQL access"}).click();
+    await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
+    await h("SQL grant state unavailable").waitFor();
+    assert.equal(await p.getByText("SQL grant revoked.").count(), 0);
+    assert.equal(await p.getByText("The action was not confirmed",{exact:false}).count(), 0);
+    assert.equal(await b("Revoke SQL grant on Staging owner").count(), 0);
+    const owner = await p.evaluate(() => window.sqlFixture.state.grants.find(g=>g.login==="postgres"));
+    assert.equal((await calls("mcp_sql_revoke")).at(-1).grantId, owner.id);
+    assert.equal(owner.status, "revoked");
+    await p.evaluate(() => { window.sqlFixture.failReads = false; });
+    await b("Refresh SQL grants").click();
+    await grants.getByText("postgres", { exact: true }).waitFor();
+    assert.equal(await b("Revoke SQL grant on Staging owner").count(), 0);
     await p.locator(".mcp-crumb").getByRole("button",{name:"AI integrations"}).click(); await h("AI integrations").waitFor();
     await b("Review SQL query grants").waitFor();
     console.log("MCP SQL renderer passed privileged-login consent, duration, production opt-in, caps, result review and release, held failure codes, suspension and resume, revocation and four viewports.");

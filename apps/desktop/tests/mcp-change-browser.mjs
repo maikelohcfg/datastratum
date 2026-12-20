@@ -14,7 +14,7 @@ function changeBridge(sql) {
     name,nativeType,nullable,number:i+1,comparable:true,hasDefault:false,generated:false,identity:false,insertable:false,updatable:false}));
   const scope={id:"scope",connectionId:"pg",connectionName:"Staging",connectionRevision:3,database:"postgres",schema:"public",table:"orders",keyColumn:"id",keyValue:key,
     column:"status",expected:old,writer:"ds_mcp_row_writer",relationOid:"16388",xmin:"740",wrapBoundary:"4294968036",sql};
-  const f=window.changeTest={view,user,scope,calls:[],result:"committed",nextObservation:"intended",scopeReads:0,
+  const f=window.changeTest={view,user,scope,calls:[],order:[],result:"committed",nextObservation:"intended",scopeReads:0,
     phase(phase,value=replacement){const g=user.change;Object.assign(g,{phase,canRevoke:true,replacement:value,proposalId:"p",approvalId:"a",digest:"d".repeat(64),decisionExpiresAt:g.expiresAt});
       window.dispatchEvent(new Event("focus"));},
     finish(status){const g=user.change;g.phase=status;g.jobId="j";Object.assign(g,status==="conflict"?{observation:"different",observed:"shipped"}:{});
@@ -25,7 +25,7 @@ function changeBridge(sql) {
     if(cmd==="table_open")return {tabId:"table-1",connectionId:"pg",connectionRevision:3,schema:"public",name:"orders",kind:"table",role:"operator",columns,
       foreignKeys:[],keyColumns:[1],canInsert:false,canUpdate:false,canDelete:false,readOnlyReason:null};
     if(cmd==="table_page")return {rows:[{rowId:"opaque-row",hasEditIdentity:true,values:[{kind:"int64",value:key},{kind:"text",value:old},{kind:"text",value:"nullable"}]}],hasMore:false,nextCursor:null};
-    if(cmd==="mcp_clients_state")return structuredClone(view);
+    if(cmd==="mcp_clients_state"){f.order.push(cmd);return structuredClone(view);}
     if(!cmd.startsWith("mcp_change_"))return original(cmd,a);
     f.calls.push({cmd,...a});
     if(cmd==="mcp_change_scope"){
@@ -39,7 +39,9 @@ function changeBridge(sql) {
     }else if(cmd==="mcp_change_decide"){
       if(user.change.phase!=="review" || a.approvalId!==user.change.approvalId || a.digest!==user.change.digest || a.clientId!==user.id)throw "Request changed";
       if(a.approve)f.finish(f.result);else f.phase("declined");
-    }else if(cmd==="mcp_change_revoke"){user.change.canRevoke=false;if(["proposed","review","granted"].includes(user.change.phase))user.change.phase="revoked";}
+    }else if(cmd==="mcp_change_revoke"){user.change.canRevoke=false;if(["proposed","review","granted"].includes(user.change.phase))user.change.phase="revoked";
+      // The revoke answers nothing; the page reads the state after it.
+      f.order.push(cmd);return null;}
     else if(cmd==="mcp_change_verify"){
       const receipt=view.changeReceipts.find(r=>r.jobId===a.jobId && r.canVerify); if(!receipt)throw "Missing receipt";
       receipt.observation=f.nextObservation;
@@ -95,7 +97,8 @@ export async function verifyMcpChange(browser,origin,watch){
     await p.getByText("The proposed text matches the current value. Decline this request.").waitFor();
     assert(await b("Review approval…").isDisabled());
     await b("Decline").click();await h("Request declined").waitFor();assert.equal((await calls("mcp_change_decide")).at(-1).approve,false);
-    await phase("granted");await b("Revoke scope…").click();await b("Revoke scope").click();await h("Proposal scope revoked").waitFor();assert.equal(await b("Review selected cell").count(),0);
+    await phase("granted");await b("Revoke scope…").click();await b("Revoke scope").click();await h("Proposal scope revoked").waitFor();
+    {const order=await p.evaluate(()=>window.changeTest.order);assert.equal(order[order.lastIndexOf("mcp_change_revoke")+1],"mcp_clients_state");}assert.equal(await b("Review selected cell").count(),0);
     await p.setViewportSize({width:1440,height:900});await phase("review");await p.evaluate(()=>window.emitMcpFixture("mcp-change-request",{clientId:"c1"}));
     await b("Review staging row change").click();await h("Review staging row change").waitFor();
     await p.evaluate(()=>window.changeTest.result="committed");await b("Review approval…").click();await b("Approve and apply once").click();await h("Staging change committed").waitFor();

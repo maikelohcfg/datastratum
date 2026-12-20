@@ -5,13 +5,14 @@ import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 function catalogFixture(){
   const dispatcher=window.__TAURI_INTERNALS__,base=dispatcher.invoke.bind(dispatcher);
   const client={id:"catalog-peer",label:"Codex CLI",keyFingerprint:"a".repeat(64),clientKeyFingerprint:null,status:"paired",connected:true,grant:null};
-  const local={client,grant:null,scope:null,review:null,mode:"",granted:[],handle:null,resume:null};
+  const local={client,grant:null,scope:null,review:null,mode:"",granted:[],handle:null,resume:null,order:[],failReads:false};
   window.catalogFixture=local;
   dispatcher.invoke=async(cmd,a={})=>{
     if(cmd==="mcp_clients_state")return structuredClone({pending:[],clients:[client],activity:[],message:"",configuration:null});
     if(!cmd.startsWith("mcp_catalog_"))return base(cmd,a);
     if(a.clientId!==client.id)throw Error("Wrong client");
-    if(cmd==="mcp_catalog_status")return structuredClone(local.grant);
+    if(cmd==="mcp_catalog_status"||cmd==="mcp_catalog_revoke")local.order.push(cmd);
+    if(cmd==="mcp_catalog_status"){if(local.failReads)throw "The connection was lost.";return structuredClone(local.grant);}
     if(cmd==="mcp_catalog_scope"){
       if(a.sessionId!=="catalog-sql")throw Error("Wrong session");
       const from={schema:a.fromSchema,table:a.fromTable},to={schema:a.toSchema,table:a.toTable};
@@ -39,7 +40,8 @@ function catalogFixture(){
     }
     if(cmd==="mcp_catalog_revoke"){
       if(a.grantId!==local.grant?.id)throw Error("Wrong grant");
-      local.grant.status="revoked";return structuredClone(local.grant);
+      // The revoke answers nothing; the page reads the status after it.
+      local.grant.status="revoked";return null;
     }
     throw Error(cmd);
   };
@@ -80,9 +82,23 @@ export async function verifyMcpCatalog(browser,origin,watch){
     assert.equal(await p.evaluate(()=>window.catalogFixture.granted.length),1);
     await b("Revoke grant…").click();assert.equal(await p.evaluate(()=>document.activeElement.textContent),"Cancel");await p.keyboard.press("Escape");
     await b("Revoke grant…").click();await b("Revoke catalog access").click();await h("Catalog grant revoked").waitFor();
+    const order=await p.evaluate(()=>window.catalogFixture.order);assert.equal(order[order.indexOf("mcp_catalog_revoke")+1],"mcp_catalog_status");
     await b("Review another relationship").click();await mode("lost");await select("invoices");await check.check();await b("Grant catalog access").click();
     await h("Catalog grant active").waitFor();assert.equal(await p.evaluate(()=>window.catalogFixture.granted.length),2);
     assert.equal(await p.evaluate(()=>JSON.parse(window.catalogFixture.review.disclosureJson).list_objects.objects.length),1);
+    // The revoke is carried out but the status read after it fails: the panel says the revoke
+    // was carried out, never that it failed, and shows no active grant until a read succeeds.
+    await p.evaluate(()=>{window.catalogFixture.failReads=true;});
+    await b("Revoke grant…").click();await b("Revoke catalog access").click();
+    await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
+    await h("Checking catalog grant").waitFor();
+    assert.equal(await p.getByText("The receipt could not be confirmed",{exact:false}).count(),0);
+    assert.equal(await b("Revoke grant…").count(),0);
+    assert.equal(await p.evaluate(()=>window.catalogFixture.grant.status),"revoked");
+    await b("Refresh catalog status").waitFor();
+    // The panel also reads the status every second, so the next read shows the receipt.
+    await p.evaluate(()=>{window.catalogFixture.failReads=false;});await h("Catalog grant revoked").waitFor();
+    await p.evaluate(()=>{window.catalogFixture.grant.status="active";window.dispatchEvent(new Event("focus"));});await h("Catalog grant active").waitFor();
     for(const status of ["changed","expired"]){
       await p.evaluate(s=>{window.catalogFixture.grant.status=s;window.dispatchEvent(new Event("focus"));},status);
       await h(status==="changed"?"Catalog access changed":"Catalog grant expired").waitFor();
