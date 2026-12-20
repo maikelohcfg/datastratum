@@ -465,8 +465,8 @@ async fn big_database_round_trip() {
 }
 
 /// A restore whose commit step refuses it, as a stop at the exit does, on a connection
-/// that went silent at that moment. The restore ends within the bound of its ROLLBACK
-/// and says what is known: no COMMIT was sent and the rollback was not confirmed. A
+/// that went silent at that moment. The restore ends at the 10-second bound of its
+/// ROLLBACK and says what is known: no COMMIT was sent and the rollback was not confirmed. A
 /// second connection then sees the writer's session end and nothing committed.
 #[tokio::test]
 #[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
@@ -559,7 +559,7 @@ async fn refused_at_commit(silent: bool) {
             if silent { "silent" } else { "answering" },
             error.message
         );
-        assert!(took < Duration::from_millis(2500), "{took:?}");
+        assert!(took < Duration::from_millis(10_500), "{took:?}");
         assert!(!error.dispatched, "no COMMIT was sent");
         assert_eq!(
             error.message,
@@ -594,6 +594,128 @@ async fn refused_at_commit(silent: bool) {
             gone.elapsed()
         );
         assert_eq!(tables, "0", "the refused restore committed");
+        fresh.close().await.unwrap();
+    })
+    .await;
+}
+
+/// Measures how long PostgreSQL takes to roll back a restore at the per-backup limit of
+/// 256 tables, each with a primary key and enough rows that its files are real, when its
+/// commit step refuses it. The time runs from the refusal until the writer's transaction
+/// has ended on the server, read through a second connection, so it holds also when the
+/// restore's own ROLLBACK wait ran out first. `DS_ROLLBACK_TABLES` and `DS_ROLLBACK_ROWS`
+/// size it. Its value column has a domain type, which keeps the tables out of the
+/// backup's row sample: 256 sampled tables of 128 rows or more exceed the verification
+/// manifest's 16,000 entries.
+#[tokio::test]
+#[ignore = "a measurement on a PostgreSQL fixture"]
+async fn measure_the_rollback_of_a_restore_at_the_table_limit() {
+    let tables: u32 = env::var("DS_ROLLBACK_TABLES").map_or(256, |v| v.parse().unwrap());
+    let rows: u32 = env::var("DS_ROLLBACK_ROWS").map_or(10_000, |v| v.parse().unwrap());
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("ds_stream_src_{id}");
+    let target = format!("ds_stream_dst_{id}");
+    let (s, t) = (source.clone(), target.clone());
+    with_databases(&[&source, &target], async move {
+        let port = env::var("PGPORT").unwrap().parse().unwrap();
+        let mut db = session(&s).await;
+        let created = Instant::now();
+        sql(&mut db, "CREATE DOMAIN payload AS text").await;
+        sql(
+            &mut db,
+            &format!(
+                "DO $$ BEGIN FOR i IN 1..{tables} LOOP \
+                 EXECUTE format('CREATE TABLE t%s(id int PRIMARY KEY, v payload)', i); \
+                 EXECUTE format('INSERT INTO t%s SELECT n, md5(n::text) FROM generate_series(1, {rows}) n', i); \
+                 END LOOP; END $$"
+            ),
+        )
+        .await;
+        sql(&mut db, "ANALYZE").await;
+        let size = text(
+            &mut db,
+            "SELECT pg_size_pretty(pg_database_size(current_database()))",
+        )
+        .await;
+        let buffers = text(&mut db, "SHOW shared_buffers").await;
+        let version = text(&mut db, "SHOW server_version").await;
+        let origin = probe(&mut db).await.unwrap();
+        assert_eq!(origin.scale.beyond_design(), None);
+        let tools = discover(origin.major).unwrap();
+        let password = env::var("PGPASSWORD").unwrap();
+        let access = Access {
+            host: "localhost",
+            hostaddr: Some("127.0.0.1"),
+            port,
+            database: &s,
+            user: &origin.role,
+            password: password.as_bytes(),
+            ca_pem: None,
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let never = AtomicBool::new(false);
+        let path = folder.path().join("whole.dump");
+        let archive = dump_with(&mut db, &origin, &access, &tools, &path, &never, &|_| {})
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        println!(
+            "source created and dumped in {:?}: {} bytes",
+            created.elapsed(),
+            archive.bytes
+        );
+
+        let mut target = session(&t).await;
+        let checked = prepare(&mut target, &archive, &tools).await.unwrap();
+        let mut fresh = session(&t).await;
+        let stop = AtomicBool::new(false);
+        let refused = Mutex::new(None);
+        let on_commit = || {
+            *refused.lock().unwrap() = Some(Instant::now());
+            false
+        };
+        let writer = format!("ds_rollback_{}", &id[..12]);
+        let started = Instant::now();
+        let error = restore_with(
+            &mut target,
+            &checked,
+            &tools,
+            &archive,
+            &writer,
+            &stop,
+            &on_commit,
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        let refused = refused.lock().unwrap().expect("the commit step was reached");
+        let returned = refused.elapsed();
+        drop(target);
+        let ended = format!(
+            "SELECT count(*)::text FROM pg_stat_activity \
+             WHERE application_name = '{writer}' AND xact_start IS NOT NULL"
+        );
+        while text(&mut fresh, &ended).await != "0" {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let rolled_back = refused.elapsed();
+        let left = text(
+            &mut fresh,
+            "SELECT count(*)::text FROM pg_class WHERE relname LIKE 't%' AND relkind = 'r'",
+        )
+        .await;
+        println!(
+            "PostgreSQL {version}, shared_buffers {buffers}: {tables} tables of {rows} rows, \
+             {size}; applied in {:?}; the restore returned {returned:?} after the refusal and \
+             its transaction had ended on the server after {rolled_back:?} ({left} tables left): {}",
+            refused - started,
+            error.message
+        );
+        assert_eq!(left, "0");
+        assert!(
+            !error.message.contains("not confirmed"),
+            "the rollback outlasted the restore's bound"
+        );
         fresh.close().await.unwrap();
     })
     .await;
