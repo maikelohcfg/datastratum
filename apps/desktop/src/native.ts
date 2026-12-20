@@ -86,7 +86,12 @@ export function invoke<T>(command: string, args?: InvokeArgs, options?: Partial<
     const headers = new Headers(given);
     if (key) headers.set(workspaceHeader, key);
     headers.set(pageHeader, page);
-    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) }).catch(reason => {
+      // The host refused this page's own number: it no longer takes this page for the
+      // window's. Say so, rather than let every later command fail on its own.
+      if (gateRefusal(command, reason)) failPage();
+      throw reason;
+    });
   });
 }
 
@@ -101,18 +106,37 @@ let pageFailure: string | null = null;
 const pageListeners = new Set<() => void>();
 const pageNotConfirmed = "DataStratum could not confirm this window’s page, so it sends nothing to your connections from it.";
 
+function failPage() {
+  if (pageFailure) return;
+  pageFailure = pageNotConfirmed;
+  for (const listener of pageListeners) listener();
+}
+
+/** The host's page gate refusal of `command`, as `page.rs` words it. */
+function gateRefusal(command: string, reason: unknown) {
+  return typeof reason === "string" && reason.startsWith(`${command} was refused for window `)
+    && reason.endsWith(": it did not come from the page the window shows now.");
+}
+
 /** Ask the host for this page's number, once. Every command waits for it. */
 export function startPage(): Promise<string> {
   page ??= new Promise<string>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error("no answer")), pageWait);
+    let late = false;
+    const timer = window.setTimeout(() => { late = true; reject(new Error("no answer")); }, pageWait);
     nativeInvoke<unknown>("workbench_page").then(number => {
       window.clearTimeout(timer);
-      if (typeof number === "number" && Number.isSafeInteger(number) && number > 0) resolve(String(number));
-      else reject(new Error("invalid page number"));
+      if (!(typeof number === "number" && Number.isSafeInteger(number) && number > 0)) reject(new Error("invalid page number"));
+      else if (!late) resolve(String(number));
+      else {
+        // A slow start: the host gave this page its number after all. Commands from now
+        // on carry it, and the window leaves the failure screen.
+        page = Promise.resolve(String(number));
+        pageFailure = null;
+        for (const listener of pageListeners) listener();
+      }
     }, reason => { window.clearTimeout(timer); reject(reason); });
   }).catch(() => {
-    pageFailure = pageNotConfirmed;
-    for (const listener of pageListeners) listener();
+    failPage();
     throw pageNotConfirmed;
   });
   return page;

@@ -120,7 +120,7 @@ const errors = [];
 // every command. Every page the suites open gets a stand-in for that host: it answers
 // `workbench_page` before the suite's own mock sees it, and reports any other command that
 // reaches the mock without the number. `window.__pageHost.fault` makes the answer a
-// refusal ("refuse") or never come ("silent").
+// refusal ("refuse"), never come ("silent"), or come after the page's 10 s wait ("late").
 function pageHost() {
   if ("__pageHost" in window) return;
   const host = window.__pageHost = { number: 1, fault: null };
@@ -135,6 +135,7 @@ function pageHost() {
         if (command === "workbench_page") {
           if (host.fault === "refuse") return Promise.reject("This window's page could not be confirmed. Reload the window to continue.");
           if (host.fault === "silent") return new Promise(() => {});
+          if (host.fault === "late") return new Promise(resolve => window.setTimeout(() => resolve(host.number), 10_500));
           return Promise.resolve(host.number);
         }
         const headers = options?.headers;

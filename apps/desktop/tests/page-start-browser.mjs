@@ -9,6 +9,9 @@ function host() {
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args, options) {
       window.calls.push({ command, page: options?.headers?.["datastratum-page"] ?? null });
+      // The host's page gate, refusing this page's own number.
+      if (sessionStorage.getItem("gate-refuses") === command) throw `${command} was refused for window main: it did not come from the page the window shows now.`;
+      if (sessionStorage.getItem("fails") === command) throw "The connection was lost.";
       if (command === "workbench_context") return { state: "disconnected" };
       if (command === "sqlserver_launcher") return false;
       if (command.endsWith("_list")) return [];
@@ -62,6 +65,46 @@ export async function verifyPageStart(browser, origin, watch) {
   await failed(silent).getByRole("heading", { name: "This window could not start" }).waitFor();
   assert.deepEqual(await appCalls(silent), [], "no command reached the host");
   await silent.close();
+
+  // A slow start: the number comes after the 10 s wait. The failure shows, then the
+  // window recovers by itself, and commands carry the number.
+  const late = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  watch(late);
+  await late.clock.install();
+  await late.addInitScript(() => sessionStorage.setItem("page-fault", "late"));
+  await late.addInitScript(host);
+  await late.goto(origin);
+  await late.clock.fastForward(10_100);
+  await failed(late).getByRole("heading", { name: "This window could not start" }).waitFor();
+  assert.deepEqual(await appCalls(late), [], "no command before the number");
+  await late.clock.fastForward(500);
+  await late.getByText("No active session").waitFor();
+  assert.equal(await failed(late).count(), 0, "the late number cleared the failure");
+  const after = await appCalls(late);
+  assert.ok(after.length > 0 && after.every(call => call.page === "1"), JSON.stringify(after));
+  await late.close();
+
+  // The host refuses a command for this page's own number: it no longer takes this page
+  // for the window's. The page shows the failure and its Reload, not a silent workbench.
+  const gated = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  watch(gated);
+  await gated.addInitScript(() => sessionStorage.setItem("gate-refuses", "workbench_context"));
+  await gated.addInitScript(host);
+  await gated.goto(origin);
+  await failed(gated).getByRole("heading", { name: "This window could not start" }).waitFor();
+  await failed(gated).getByRole("button", { name: "Reload window" }).waitFor();
+  assert.ok((await appCalls(gated)).some(call => call.command === "workbench_context" && call.page === "1"));
+  await gated.close();
+  // Negative control: the same command failing for another reason leaves the page running.
+  const other = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  watch(other);
+  await other.addInitScript(() => sessionStorage.setItem("fails", "workbench_context"));
+  await other.addInitScript(host);
+  await other.goto(origin);
+  await other.waitForFunction(() => window.calls.some(call => call.command === "workbench_context"));
+  await other.waitForTimeout(500);
+  assert.equal(await failed(other).count(), 0, "an ordinary error is not the gate's refusal");
+  await other.close();
 
   // Browser preview: no native host, so no number is asked for and nothing fails.
   const preview = await browser.newPage({ viewport: { width: 1280, height: 800 } });
