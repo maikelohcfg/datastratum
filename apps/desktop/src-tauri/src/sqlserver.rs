@@ -921,6 +921,9 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
     workspace_key: Option<Uuid>,
     catalog_session: Option<Uuid>,
 ) -> Result<SqlServerOpened> {
+    // The page this open belongs to, read before any wait: a reload while the saved
+    // source waits for its workspace lock must count against this open.
+    let page = state.page(window.label());
     let saved = match (workspace_key, catalog_session) {
         (Some(key), Some(catalog)) => {
             let workspace = saved_workspace(&window, key)?;
@@ -936,7 +939,6 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
         (None, None) => return Err(Failure::Local("Open a saved SQL Server connection first.")),
         _ => return Err(Failure::Local(GONE)),
     };
-    let page = state.page(window.label());
     let permit = state
         .opens
         .clone()
