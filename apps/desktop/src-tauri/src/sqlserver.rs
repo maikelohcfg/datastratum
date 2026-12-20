@@ -90,6 +90,9 @@ struct Editor {
     connection: Arc<AsyncMutex<Session>>,
     executing: Option<(Uuid, watch::Sender<bool>)>,
     last_sequence: u32,
+    /// Set when a page release keeps this editor for its running export: it then
+    /// refuses new runs and exports, and is removed once the export ends.
+    kept_for_export: bool,
     _permit: OwnedSemaphorePermit,
 }
 #[derive(Clone)]
@@ -99,8 +102,16 @@ pub(crate) struct SqlServer {
     opens: Arc<Semaphore>,
     movement_connections: Arc<Semaphore>,
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
+    /// How many times each window's page was replaced. An open reads its window's
+    /// count when it starts and keeps its editor only while it is unchanged; locked
+    /// before `editors` wherever both are held.
+    pages: Arc<Mutex<HashMap<String, u64>>>,
     grids: grid::Grids,
 }
+
+/// The error of an open whose page was replaced before its editor was kept.
+const PAGE_REPLACED: &str =
+    "The window was reloaded while this SQL Server tab was opening, so its session was closed.";
 /// Close the SQL Server editors and Data tabs of a replaced page; see
 /// `workbench_windows::page_loaded` and `SqlServer::release_page`.
 pub(crate) fn release_page_editors<R: tauri::Runtime>(
@@ -127,10 +138,17 @@ impl SqlServer {
             opens: Arc::new(Semaphore::new(8)),
             movement_connections: Arc::new(Semaphore::new(8)),
             editors: Arc::new(Mutex::new(HashMap::new())),
+            pages: Arc::default(),
             grids: Arc::default(),
         }
     }
     pub(crate) fn release_window(&self, owner: &str) {
+        // The window is gone: forget how often its page was replaced. An open it
+        // started after a reload no longer matches its page, and is refused.
+        self.pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner);
         if let Ok(mut editors) = self.editors() {
             editors.retain(|_, tab| {
                 if tab.owner != owner {
@@ -156,8 +174,9 @@ impl SqlServer {
     /// the window's editors as their Close does: the running statement is cancelled now
     /// and the session ends, which rolls back an open transaction. An editor running
     /// a query export stays until that export ends, since the export list can still
-    /// cancel it. The window's Data tabs are retired too: a running read or count is
-    /// told to stop now, and each tab's session ends once its request has.
+    /// cancel it; meanwhile it refuses new runs, which only the replaced page could
+    /// send. The window's Data tabs are retired too: a running read or count is told
+    /// to stop now, and each tab's session ends once its request has.
     pub(crate) fn release_page(
         &self,
         owner: &str,
@@ -165,12 +184,15 @@ impl SqlServer {
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
         let grids = self.release_page_grids(owner);
         let mut kept = Vec::new();
+        let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        *pages.entry(owner.to_owned()).or_default() += 1;
         if let Ok(mut editors) = self.editors() {
             editors.retain(|id, tab| {
                 if tab.owner != owner {
                     return true;
                 }
                 if exporting.contains(*id) {
+                    tab.kept_for_export = exporting.stops_new_runs(*id);
                     kept.push(*id);
                     return true;
                 }
@@ -193,6 +215,23 @@ impl SqlServer {
         async move {
             tokio::join!(grids, exports);
         }
+    }
+
+    /// The page of window `owner` that is current now.
+    fn page(&self, owner: &str) -> u64 {
+        let pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        pages.get(owner).copied().unwrap_or_default()
+    }
+
+    /// Hold the page counts while an open keeps its editor, if `page` of window `owner`
+    /// is still current; `None` when the page was replaced since the open started.
+    fn current_page(
+        &self,
+        owner: &str,
+        page: u64,
+    ) -> Option<std::sync::MutexGuard<'_, HashMap<String, u64>>> {
+        let pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
+        (pages.get(owner).copied().unwrap_or_default() == page).then_some(pages)
     }
 
     fn editors(&self) -> Result<std::sync::MutexGuard<'_, HashMap<Uuid, Editor>>> {
@@ -239,9 +278,15 @@ impl SqlServer {
             None => Ok(Session::connect(Connect::from_environment()?).await?),
         }
     }
+    /// The editor's session, for the catalog and diagram commands. An editor a
+    /// release kept for its export refuses them, the diagram's schema change included:
+    /// only the replaced page knew its id.
     fn session(&self, id: Uuid, owner: &str) -> Result<OwnedMutexGuard<Session>> {
         let editors = self.editors()?;
         let tab = tab(&editors, id, owner)?;
+        if tab.kept_for_export {
+            return Err(Failure::Local(crate::query_export::KEPT_FOR_EXPORT));
+        }
         tab.connection
             .clone()
             .try_lock_owned()
@@ -337,6 +382,7 @@ impl SqlServer {
                 connection: Arc::new(AsyncMutex::new(session)),
                 executing: None,
                 last_sequence: 0,
+                kept_for_export: false,
                 _permit: self.opens.clone().try_acquire_owned().unwrap(),
             },
         );
@@ -374,7 +420,11 @@ impl SqlServer {
             .ok_or(RESULT_GONE)?;
         let origin = {
             let editors = self.editors().map_err(Failure::message)?;
-            origin(tab(&editors, id, window).map_err(Failure::message)?, id)
+            let tab = tab(&editors, id, window).map_err(Failure::message)?;
+            if tab.kept_for_export {
+                return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+            }
+            origin(tab, id)
         };
         let state = self.clone();
         let owner = window.to_owned();
@@ -573,15 +623,40 @@ fn tab_mut<'a>(
 }
 
 fn check_run(tab: &Editor, sequence: u32, previous: Option<Uuid>) -> Result<()> {
-    if sequence <= tab.last_sequence {
+    let latest = match &tab.latest {
+        Some(Latest::Complete(id, _)) => Some(*id),
+        _ => None,
+    };
+    admit_run(
+        tab.kept_for_export,
+        tab.executing.is_some(),
+        tab.last_sequence,
+        latest,
+        sequence,
+        previous,
+    )
+}
+
+/// Whether an editor admits run `sequence` after run `previous`: `latest` is the
+/// editor's last completed run.
+fn admit_run(
+    kept_for_export: bool,
+    executing: bool,
+    last_sequence: u32,
+    latest: Option<Uuid>,
+    sequence: u32,
+    previous: Option<Uuid>,
+) -> Result<()> {
+    if kept_for_export {
+        return Err(Failure::Local(crate::query_export::KEPT_FOR_EXPORT));
+    }
+    if sequence <= last_sequence {
         return Err(Failure::Local(DUPLICATE));
     }
-    if tab.executing.is_some() {
+    if executing {
         return Err(Error::busy().into());
     }
-    if previous.is_some()
-        && !matches!(tab.latest, Some(Latest::Complete(id, _)) if Some(id) == previous)
-    {
+    if previous.is_some() && latest != previous {
         return Err(Failure::Local(RESULT_GONE));
     }
     Ok(())
@@ -858,6 +933,9 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
     workspace_key: Option<Uuid>,
     catalog_session: Option<Uuid>,
 ) -> Result<SqlServerOpened> {
+    // The page this open belongs to, read before any wait: a reload while the saved
+    // source waits for its workspace lock must count against this open.
+    let page = state.page(window.label());
     let saved = match (workspace_key, catalog_session) {
         (Some(key), Some(catalog)) => {
             let workspace = saved_workspace(&window, key)?;
@@ -884,6 +962,10 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
     };
     let id = Uuid::new_v4();
     let identity = session.identity().clone();
+    let Some(_pages) = state.current_page(window.label(), page) else {
+        let _ = session.close().await;
+        return Err(Failure::Local(PAGE_REPLACED));
+    };
     let mut editors = state.editors()?;
     if window
         .app_handle()
@@ -905,6 +987,7 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
             connection: Arc::new(AsyncMutex::new(session)),
             executing: None,
             last_sequence: 0,
+            kept_for_export: false,
             _permit: permit,
         },
     );
@@ -1124,6 +1207,57 @@ pub(crate) fn sqlserver_close<R: tauri::Runtime>(
     }
     editors.remove(&session_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::SqlServer;
+
+    /// An open started before its window's page was replaced keeps no editor; one
+    /// started after, or in another window, does.
+    #[test]
+    fn an_open_keeps_its_editor_only_while_its_page_is_current() {
+        let server = SqlServer::new(true);
+        let started = server.page("main");
+        drop(server.release_page("main", &Default::default()));
+        assert!(server.current_page("main", started).is_none());
+        let next = server.page("main");
+        assert_eq!(next, started + 1);
+        assert!(server.current_page("main", next).is_some());
+        assert!(server.current_page("other", server.page("other")).is_some());
+    }
+
+    /// A destroyed window's page count is forgotten; another window's stays.
+    #[test]
+    fn a_destroyed_windows_page_count_is_forgotten() {
+        let server = SqlServer::new(true);
+        drop(server.release_page("closed", &Default::default()));
+        drop(server.release_page("open", &Default::default()));
+        let started = server.page("closed");
+        assert_eq!(started, 1);
+        server.release_window("closed");
+        assert!(!server.pages.lock().unwrap().contains_key("closed"));
+        assert!(server.current_page("closed", started).is_none());
+        assert_eq!(server.page("open"), 1);
+    }
+
+    /// An editor a release kept for its running export refuses the next run that
+    /// it would otherwise admit; the others keep their own reasons.
+    #[test]
+    fn an_editor_kept_for_its_export_admits_no_run() {
+        use super::{Failure, admit_run};
+        let previous = Some(uuid::Uuid::new_v4());
+        assert!(admit_run(false, false, 3, previous, 4, previous).is_ok());
+        let kept = admit_run(true, false, 3, previous, 4, previous);
+        assert!(matches!(
+            kept,
+            Err(Failure::Local(message)) if message == crate::query_export::KEPT_FOR_EXPORT
+        ));
+        assert!(admit_run(false, false, 3, previous, 3, previous).is_err());
+        assert!(admit_run(false, true, 3, previous, 4, previous).is_err());
+        assert!(admit_run(false, false, 3, None, 4, previous).is_err());
+        assert!(admit_run(false, false, 3, previous, 4, None).is_ok());
+    }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use datastratum_core::{
 };
 use datastratum_mysql::{EDITOR_BATCH_BYTES, EditorFailure, SessionState, StatementOutcome};
 use datastratum_sql_text::Statement;
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, MutexGuard, PoisonError, atomic::Ordering};
 use uuid::Uuid;
 
 pub(super) struct View {
@@ -84,6 +84,9 @@ impl View {
 
 impl Tab {
     fn check_batch(&self, view: &View, mode: &str, previous: Option<&str>) -> Result<(), String> {
+        if self.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         if !view.snapshot.available
             || self.retiring.load(Ordering::Acquire)
             || view.snapshot.sql_mode.as_deref() != Some(mode)
@@ -194,9 +197,15 @@ impl Tab {
             })?
     }
 
+    /// The view for closing: a run that panicked while holding it must not stop
+    /// its own close.
+    fn closing_view(&self) -> MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn retire(&self) {
         self.retiring.store(true, Ordering::Release);
-        let mut view = self.view();
+        let mut view = self.closing_view();
         if let Some(b) = &mut view.snapshot.batch
             && b.active
         {
@@ -210,7 +219,7 @@ impl Tab {
         if let Some(done) = receipt.as_ref() {
             return done.clone();
         }
-        let active = self.view().in_flight;
+        let active = self.closing_view().in_flight;
         if let Some((_, op)) = active {
             let _ = self.cancel.request(op).await;
         }
@@ -218,7 +227,11 @@ impl Tab {
         // reach, for example because its connection could not be opened, runs on
         // and holds it: the tab closes without it, and the run, which finds the tab
         // retired, closes the session when its statement ends.
+        // Until then the statement keeps its tab's place among the eight.
         let Ok(mut runtime) = tokio::time::timeout(CLOSE_WAIT, self.runtime.lock()).await else {
+            if !self.orphaned.swap(true, Ordering::AcqRel) {
+                self.orphans.fetch_add(1, Ordering::AcqRel);
+            }
             return Err(UNCONFIRMED_CLOSE.into());
         };
         let runtime = runtime.take();
@@ -227,6 +240,9 @@ impl Tab {
         } else {
             Ok(())
         };
+        if self.orphaned.swap(false, Ordering::AcqRel) {
+            self.orphans.fetch_sub(1, Ordering::AcqRel);
+        }
         *receipt = Some(result.clone());
         result
     }
@@ -271,20 +287,34 @@ impl Tab {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         statements: Vec<Statement>,
         mode: String,
         export: Option<QueryExportSink>,
         time_limit: Option<std::time::Duration>,
     ) -> Result<(), String> {
+        // A close that gave up waiting leaves the session to this run. If the run
+        // unwinds, or its task is dropped, the guard still ends the session and its
+        // lease. It is declared first, so the runtime lock below is dropped before it.
+        let tab = Arc::clone(self);
+        let late_close = LateClose(Some(move || {
+            tauri::async_runtime::spawn(async move {
+                let _ = tab.close().await;
+            });
+        }));
         let mut handle = self.runtime.lock().await;
         let Some(runtime) = handle.as_mut() else {
+            late_close.disarm();
             self.view().end();
             return Err("This SQL editor session is no longer available.".into());
         };
         let mut exported = Err("The SQL statement was not dispatched.".into());
+        // A batch the replaced page started before a reload kept this editor for its
+        // export sends no further statement; the export's own batch carries its sink.
+        let kept = || export.is_none() && self.kept_for_export.load(Ordering::Acquire);
         for (index, statement) in statements.into_iter().enumerate() {
             if self.retiring.load(Ordering::Acquire)
+                || kept()
                 || self.view().stopped()
                 || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
             {
@@ -317,6 +347,7 @@ impl Tab {
                     view.unavailable();
                 }
                 if self.retiring.load(Ordering::Acquire)
+                    || kept()
                     || view.stopped()
                     || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
                 {
@@ -382,6 +413,10 @@ impl Tab {
             let current =
                 self.current_revision().await.is_ok() && !self.retiring.load(Ordering::Acquire);
             let mut view = self.view();
+            #[cfg(test)]
+            if UNWIND_AFTER_RECORD.swap(false, Ordering::AcqRel) {
+                panic!("test: the run unwinds after recording its outcome, holding its view");
+            }
             view.in_flight = None;
             if export.is_some() {
                 if let Some(error) = &outcome.error {
@@ -428,6 +463,7 @@ impl Tab {
                 break;
             }
         }
+        late_close.disarm();
         let retired = {
             let mut view = self.view();
             view.end();
@@ -441,6 +477,29 @@ impl Tab {
     }
 }
 
+/// Calls its function when dropped unless disarmed: a run that does not reach its
+/// end, because it unwinds or its task is dropped, still closes its tab.
+struct LateClose<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> LateClose<F> {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for LateClose<F> {
+    fn drop(&mut self) {
+        if let Some(close) = self.0.take() {
+            close();
+        }
+    }
+}
+
+/// Tests: the next run that records an outcome then panics while holding its view.
+#[cfg(test)]
+pub(super) static UNWIND_AFTER_RECORD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 async fn release(mut runtime: Runtime) -> Result<(), String> {
     let (closed, journal) = tokio::join!(runtime.editor.close(), runtime.audit.close());
     closed.map_err(|_| "The database did not confirm closing the editor session.")?;
@@ -452,7 +511,7 @@ async fn release(mut runtime: Runtime) -> Result<(), String> {
 pub(super) const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A close that ended its wait while the statement still held the session.
-pub(super) const UNCONFIRMED_CLOSE: &str = "The SQL tab closed, but the server did not confirm that its running statement stopped. The statement may still be running, and its outcome is unknown until it ends: it is then recorded in the activity journal, and the session closes. Check the data before you run it again.";
+pub(super) const UNCONFIRMED_CLOSE: &str = "The SQL tab closed, but the server did not confirm that its running statement stopped. The statement may still be running, and its outcome is unknown until it ends. If DataStratum is still running when it ends, its outcome is then recorded in the activity journal and the session closes. Check the data before you run it again.";
 
 /// The message on a statement stopped at the display limit. It is reported as
 /// cancelled and the batch stops.
@@ -579,6 +638,11 @@ impl crate::workbench::page_editors::PageEditor for Tab {
             let _ = self.close().await;
         })
     }
+
+    /// Refuse new runs; the running export goes on.
+    fn stop_new_runs(&self) {
+        self.kept_for_export.store(true, Ordering::Release);
+    }
 }
 
 /// The session's transaction state for a statement about to be sent, from the
@@ -608,5 +672,32 @@ fn after_transaction(state: Option<&SessionState>) -> datastratum_core::ExportTr
         None => Export::Unknown,
         Some(state) if state.in_transaction || !state.autocommit => Export::Open,
         Some(_) => Export::Idle,
+    }
+}
+
+#[cfg(test)]
+mod late_close_tests {
+    use super::LateClose;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_run_that_does_not_reach_its_end_closes_its_tab() {
+        let closes = AtomicUsize::new(0);
+        let close = || {
+            closes.fetch_add(1, Ordering::SeqCst);
+        };
+        // The run's end disarms it.
+        LateClose(Some(close)).disarm();
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        // A dropped run, as when its task is dropped.
+        drop(LateClose(Some(close)));
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        // A run that unwinds.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = LateClose(Some(close));
+            panic!("unwind");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(closes.load(Ordering::SeqCst), 2);
     }
 }

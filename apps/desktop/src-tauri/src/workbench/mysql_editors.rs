@@ -18,7 +18,10 @@ use datastratum_mysql::{EditorCancel, MysqlEditor};
 use datastratum_sql_text::{MAX_SQL_BYTES, Statement, mysql};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, MutexGuard, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -50,10 +53,26 @@ struct Tab {
     owner: (Uuid, u32),
     profiles: Profiles,
     retiring: AtomicBool,
+    /// Set when a page release keeps this tab for its running export: it then
+    /// refuses new runs and exports, and closes once the export ends.
+    kept_for_export: AtomicBool,
+    /// Counted in `orphans` from a close that gave up waiting until the session is
+    /// released, or the tab dropped.
+    orphaned: AtomicBool,
+    orphans: Arc<AtomicUsize>,
     cancel: EditorCancel,
     runtime: AsyncMutex<Option<Runtime>>,
     view: Mutex<runner::View>,
     closed: AsyncMutex<Option<Result<(), String>>>,
+}
+
+impl Drop for Tab {
+    /// The last owner of an orphaned tab is gone, whatever ended it: its place is free.
+    fn drop(&mut self) {
+        if self.orphaned.swap(false, Ordering::AcqRel) {
+            self.orphans.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
 }
 
 impl Tab {
@@ -75,6 +94,12 @@ impl Tab {
             .run(move |registry| registry.check_revision(owner))
             .await
     }
+}
+
+/// Tests: make the next MySQL or MariaDB SQL tab run that records an outcome panic.
+#[cfg(test)]
+pub(crate) fn unwind_next_run_after_record() {
+    runner::UNWIND_AFTER_RECORD.store(true, Ordering::Release);
 }
 
 impl MysqlEditors {
@@ -134,6 +159,7 @@ impl Workbench {
         source: MysqlCatalogSource,
         request: Uuid,
     ) -> Result<MysqlEditorSnapshot, String> {
+        let page = self.page_editors.page();
         let mut state = self.state.lock().await;
         let session = self.mysql_source(&mut state, &source).await?;
         if let Some(tab) = session.editors.open.values().find(|t| t.request == request) {
@@ -147,8 +173,16 @@ impl Workbench {
         {
             return Err("This open request belongs to a closed SQL tab.".into());
         }
-        if session.editors.open.len() >= MAX_EDITORS {
-            return Err("A database workspace supports eight concurrent SQL tabs. Close a tab to open another.".into());
+        // A statement still running after its tab closed keeps the tab's place, in
+        // this session and in a later one of the same profile.
+        let orphans = self.page_editors.mysql_orphans(session.owner.0);
+        let running = orphans.load(Ordering::Acquire);
+        if session.editors.open.len() + running >= MAX_EDITORS {
+            return Err(if running == 0 {
+                "A database workspace supports eight concurrent SQL tabs. Close a tab to open another.".into()
+            } else {
+                "A database workspace supports eight concurrent SQL tabs, including closed tabs whose statement is still running on the server. Close a tab, or wait for those statements to end, to open another.".into()
+            });
         }
         let owner = session.owner;
         let profiles = session.profiles.clone();
@@ -211,16 +245,23 @@ impl Workbench {
             owner,
             profiles,
             retiring: AtomicBool::new(false),
+            kept_for_export: AtomicBool::new(false),
+            orphaned: AtomicBool::new(false),
+            orphans,
             cancel: editor.cancel_handle(),
             runtime: AsyncMutex::new(Some(Runtime { editor, audit })),
             view: Mutex::new(runner::View::new(snapshot.clone())),
             closed: Default::default(),
         });
+        self.page_editors.opened(editor_id).await;
         match self.mysql_source(&mut state, &source).await {
             Ok(session) => {
-                let page = Arc::downgrade(&tab);
-                let page: std::sync::Weak<dyn super::page_editors::PageEditor> = page;
-                self.page_editors.register(editor_id, page);
+                let listed = Arc::downgrade(&tab);
+                let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
+                if !self.page_editors.register(page, editor_id, listed) {
+                    let _ = tab.close().await;
+                    return Err(super::page_editors::PAGE_REPLACED.into());
+                }
                 session.editors.open.insert(editor_id, tab);
                 Ok(snapshot)
             }

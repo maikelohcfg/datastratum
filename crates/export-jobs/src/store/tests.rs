@@ -209,3 +209,42 @@ fn the_reading_after_the_statement_is_the_one_published() {
         assert_eq!(job.transaction, Some(after), "{name}");
     }
 }
+
+/// A process that stopped while its exported statement ran leaves the reading
+/// taken before the statement, which a procedure could have changed since. The
+/// restart records such a job as interrupted with an idle reading turned unknown;
+/// open stays open. A job stopped while publishing was read after its statement,
+/// and keeps its reading.
+#[test]
+fn an_interrupted_jobs_idle_reading_is_recovered_as_unknown() {
+    use ExportTransaction::{Idle, Open, Unknown};
+    for (before, publishing, recovered, phase) in [
+        (Idle, false, Unknown, Phase::Interrupted),
+        (Open, false, Open, Phase::Interrupted),
+        (Unknown, false, Unknown, Phase::Interrupted),
+        (Idle, true, Idle, Phase::PublicationUnconfirmed),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let id = {
+            let store = Store::open(&state).unwrap();
+            let (id, run) = run_export_job(&store, root.path(), "stopped.csv");
+            let _file = run.start_file(Uuid::new_v4()).unwrap();
+            run.record_transaction(before);
+            run.progress(0, 0).unwrap();
+            if publishing {
+                store
+                    .edit(id, |r| {
+                        r.phase(Phase::Publishing, None);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            assert_eq!(store.get(id).unwrap().unwrap().transaction, Some(before));
+            id
+        };
+        let job = Store::open(&state).unwrap().get(id).unwrap().unwrap();
+        assert_eq!(job.phase, phase, "{before:?}");
+        assert_eq!(job.transaction, Some(recovered), "{before:?}, {phase:?}");
+    }
+}

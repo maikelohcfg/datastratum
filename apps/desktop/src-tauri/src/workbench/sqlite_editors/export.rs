@@ -69,6 +69,9 @@ impl Workbench {
             return Err(NO_RESULT.into());
         }
         let (tab, origin) = target(&self.state, &request.session_id, &request.editor_id).await?;
+        if tab.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         let set = retained(&tab.view(), request)?;
         let columns = set.columns().to_vec();
         let rows = set.rows();
@@ -131,6 +134,9 @@ impl Workbench {
         }
         let previous = request.previous_run_id.as_deref().map(id).transpose()?;
         let (tab, origin) = target(&self.state, &request.session_id, &request.editor_id).await?;
+        if tab.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         {
             let view = tab.view();
             let batch = view.snapshot.batch.as_ref();
