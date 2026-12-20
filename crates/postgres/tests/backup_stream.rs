@@ -1,13 +1,15 @@
 //! A backup and restore through the streamed archive path of ADR-016 revision 2, on
 //! the project fixture. Each run creates and drops its own databases.
 #![cfg(feature = "fixtures")]
+#[path = "support/silent.rs"]
+mod silent;
 
 use std::{
     env,
     future::ready,
     path::Path,
     sync::{Mutex, atomic::AtomicBool},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use datastratum_core::{Row, Value};
@@ -17,10 +19,14 @@ use datastratum_postgres::backup::{
 use datastratum_postgres::{Config, Event, PageLimits, Session};
 
 async fn session(database: &str) -> Session {
+    session_at(database, env::var("PGPORT").unwrap().parse().unwrap()).await
+}
+
+async fn session_at(database: &str, port: u16) -> Session {
     let mut config = Config::new();
     config
         .host(env::var("PGHOST").expect("fixture PGHOST"))
-        .port(env::var("PGPORT").unwrap().parse().unwrap())
+        .port(port)
         .dbname(database)
         .user(env::var("PGUSER").unwrap())
         .password(env::var("PGPASSWORD").unwrap());
@@ -454,6 +460,141 @@ async fn big_database_round_trip() {
         let counts = "SELECT string_agg(format('| big.%s rows | %s |', c.relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM big.%I', c.relname), false, true, '')))[1]), E'\\n' ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'big' AND c.relkind = 'r'";
         println!("{}", text(&mut restored, counts).await);
         restored.close().await.unwrap();
+    })
+    .await;
+}
+
+/// A restore whose commit step refuses it, as a stop at the exit does, on a connection
+/// that went silent at that moment. The restore ends within the bound of its ROLLBACK
+/// and says what is known: no COMMIT was sent and the rollback was not confirmed. A
+/// second connection then sees the writer's session end and nothing committed.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn a_restore_refused_at_its_commit_step_ends_on_a_silent_connection() {
+    refused_at_commit(true).await;
+}
+
+/// The control of `a_restore_refused_at_its_commit_step_ends_on_a_silent_connection`: with
+/// the connection answering, the rollback is confirmed and the error is unchanged.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL loopback fixture"]
+async fn a_restore_refused_at_its_commit_step_confirms_its_rollback() {
+    refused_at_commit(false).await;
+}
+
+async fn refused_at_commit(silent: bool) {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("ds_stream_src_{id}");
+    let target = format!("ds_stream_dst_{id}");
+    let (s, t) = (source.clone(), target.clone());
+    with_databases(&[&source, &target], async move {
+        let port = env::var("PGPORT").unwrap().parse().unwrap();
+        let mut db = session(&s).await;
+        for statement in [
+            "CREATE TABLE pairs(a int PRIMARY KEY, b int)",
+            "INSERT INTO pairs SELECT n, n FROM generate_series(1, 1000) n",
+        ] {
+            sql(&mut db, statement).await;
+        }
+        let origin = probe(&mut db).await.unwrap();
+        let tools = discover(origin.major).unwrap();
+        let password = env::var("PGPASSWORD").unwrap();
+        let access = Access {
+            host: "localhost",
+            hostaddr: Some("127.0.0.1"),
+            port,
+            database: &s,
+            user: &origin.role,
+            password: password.as_bytes(),
+            ca_pem: None,
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let never = AtomicBool::new(false);
+        let path = folder.path().join("whole.dump");
+        let archive = dump_with(&mut db, &origin, &access, &tools, &path, &never, &|_| {})
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        // The writer reaches PostgreSQL through the proxy.
+        let proxy = silent::Silent::start(port).await;
+        let mut target = session_at(&t, proxy.port).await;
+        let checked = prepare(&mut target, &archive, &tools).await.unwrap();
+        let stop = AtomicBool::new(false);
+        let refused = Mutex::new(None);
+        // The exit arrives as the restore reaches its commit step, and the connection goes
+        // silent at that moment: the commit step refuses the stopped restore.
+        let on_commit = || {
+            if silent {
+                proxy.silence();
+            }
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            *refused.lock().unwrap() = Some(Instant::now());
+            false
+        };
+        let writer = format!("ds_refused_{}", &id[..12]);
+        let ended = tokio::time::timeout(
+            Duration::from_secs(20),
+            restore_with(
+                &mut target,
+                &checked,
+                &tools,
+                &archive,
+                &writer,
+                &stop,
+                &on_commit,
+                &|_| {},
+            ),
+        )
+        .await
+        .expect("the refused restore did not end");
+        let took = refused
+            .lock()
+            .unwrap()
+            .expect("the commit step was reached")
+            .elapsed();
+        let error = ended.unwrap_err();
+        println!(
+            "{}: the restore ended {took:?} after its commit step refused it: {}",
+            if silent { "silent" } else { "answering" },
+            error.message
+        );
+        assert!(took < Duration::from_millis(2500), "{took:?}");
+        assert!(!error.dispatched, "no COMMIT was sent");
+        assert_eq!(
+            error.message,
+            if silent {
+                "The restore was stopped before COMMIT. No COMMIT was sent. The connection did not answer, so the rollback was not confirmed."
+            } else {
+                "The restore was stopped before COMMIT."
+            }
+        );
+        drop(target);
+
+        // On the server, through a second connection.
+        let mut fresh = session(&t).await;
+        let writing = format!(
+            "SELECT count(*)::text FROM pg_stat_activity WHERE application_name = '{writer}'"
+        );
+        let gone = Instant::now();
+        while text(&mut fresh, &writing).await != "0" {
+            assert!(
+                gone.elapsed() < Duration::from_secs(10),
+                "the writer's session stayed on the server"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let tables = text(
+            &mut fresh,
+            "SELECT count(*)::text FROM pg_class WHERE relname = 'pairs'",
+        )
+        .await;
+        println!(
+            "the writer's session left the server {:?} after the restore ended; tables restored: {tables}",
+            gone.elapsed()
+        );
+        assert_eq!(tables, "0", "the refused restore committed");
+        fresh.close().await.unwrap();
     })
     .await;
 }
