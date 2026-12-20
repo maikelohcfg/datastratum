@@ -571,7 +571,8 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
         ))
         .invoke_handler(authorize(tauri::generate_handler![
             crate::workbench_windows::page::workbench_page,
-            // The eleven revokes on the stop list.
+            // The twelve revokes on the stop list.
+            crate::mcp_clients::mcp_access_forget,
             crate::mcp_clients::mcp_access_revoke,
             crate::mcp_clients::mcp_access_set_revoke,
             crate::assistant_trust::mcp_assistants_revoke_trust,
@@ -702,6 +703,11 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
     let unknown = "00000000-0000-4000-8000-000000000000";
     let fixed = [
         (
+            "mcp_access_forget",
+            json!({"clientId":holder,"id":unknown}),
+            Err(crate::mcp_clients::durable::REVIEW),
+        ),
+        (
             "mcp_access_revoke",
             json!({"clientId":holder,"grantId":unknown}),
             Err("The client or selected database changed. Review database access again."),
@@ -822,4 +828,168 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
     let review = from_new("mcp_clients_review", json!({"requestId":unknown}));
     assert!(review.is_err());
     assert_ne!(review, Err(refused("mcp_clients_review", MAIN_WINDOW)));
+
+    // (e) Revoke remembered access, on real remembered approvals of a client with a saved
+    // key. A reconnect restores what `restore_session` selects: the client's remembered
+    // approvals that are not paused and not live.
+    use crate::mcp_clients::durable::{Member, Registration, Target, restore_session};
+    let keyed = |index: u8| Peer {
+        session: format!("{index:032x}"),
+        label: "Remembering assistant".into(),
+        bridge_key: format!("{index:064x}"),
+        client_key: Some(format!("{:064x}", 77)),
+    };
+    let (first_session, second_session) = (keyed(23).session, keyed(24).session);
+    let (remembering, approvals) = clients
+        .access(|r, now| {
+            assert!(matches!(
+                r.opened(&clients.clock, now, &keyed(23))?,
+                Pairing::Unpaired
+            ));
+            let (client, code) = r.test_code(&clients.clock, now, &first_session);
+            r.confirm(&client, &code)?;
+            let key = r.verified_client_key(&client, &first_session)?;
+            let mut approvals = Vec::new();
+            for database in ["orders", "billing"] {
+                let target = Target {
+                    owner: MAIN_WINDOW.into(),
+                    profile: Uuid::new_v4().to_string(),
+                    revision: 1,
+                    name: "local".into(),
+                    database: database.into(),
+                    engine: "postgresql".into(),
+                    environment: "development".into(),
+                    role: "reader".into(),
+                    origin: [7; 32],
+                };
+                let id = crate::mcp_clients::new_id();
+                let item = Registration {
+                    members: vec![Member {
+                        id: id.clone(),
+                        target: target.clone(),
+                        options: McpAccessOptions {
+                            capabilities: vec!["metadata".into()],
+                            minutes: datastratum_core::McpGrantDuration::Bound(
+                                McpGrantBound::Persistent,
+                            ),
+                            permissions: None,
+                            caps: RestrictedReadCaps::default(),
+                            automatic_release: false,
+                            objects: None,
+                        },
+                        operations: vec!["list_objects".into()],
+                        sql: None,
+                    }],
+                    target,
+                    id,
+                    key: key.clone(),
+                    client: client.clone(),
+                    paused: false,
+                    policy: None,
+                };
+                r.commit_remembered(None, Some(item.clone()), &[])?;
+                approvals.push(r.remembered[&item.id].clone());
+            }
+            Ok((client, approvals))
+        })
+        .unwrap();
+    let returning = |session: &str| {
+        clients
+            .access(|r, _| {
+                let client = r.access_client(session).ok_or(UNPAIRED)?.to_owned();
+                Ok(r.remembered
+                    .values()
+                    .filter(|item| {
+                        item.client == client && !item.paused && !r.live_registration(item)
+                    })
+                    .map(|item| item.id.clone())
+                    .collect::<HashSet<_>>())
+            })
+            .unwrap()
+    };
+    let stored = || {
+        clients
+            .access(|r, _| {
+                Ok(r.store
+                    .registrations()?
+                    .into_iter()
+                    .map(|item| item.id)
+                    .collect::<HashSet<_>>())
+            })
+            .unwrap()
+    };
+    let ids: HashSet<_> = approvals.iter().map(|item| item.id.clone()).collect();
+    // Control: before the forget, both would return at a reconnect.
+    assert_eq!(returning(&first_session), ids);
+    assert_eq!(stored(), ids);
+    let (forgotten, failing) = (&approvals[0], &approvals[1]);
+    clients
+        .access(|r, _| r.check_restore(forgotten, &first_session))
+        .unwrap();
+
+    // Forgotten from the old page: it answers nothing and is gone from the registry and its
+    // store, and its snapshot can no longer be restored.
+    let forget = |item: &Registration| json!({"clientId":remembering,"id":item.id});
+    assert_eq!(
+        from_old("mcp_access_forget", forget(forgotten)),
+        Ok(Value::Null)
+    );
+    let left: HashSet<_> = [failing.id.clone()].into();
+    assert_eq!(returning(&first_session), left);
+    assert_eq!(stored(), left);
+    assert!(
+        clients
+            .access(|r, _| r.check_restore(forgotten, &first_session))
+            .is_err()
+    );
+
+    // Control: while one approval is still remembered, a reconnect with the saved key
+    // resumes without pairing and selects that one, and only that one, to return.
+    let reconnect = |peer: Peer| {
+        clients.access(|r, _| r.close(&first_session)).ok();
+        clients
+            .access(|r, now| r.opened(&clients.clock, now, &peer))
+            .unwrap()
+    };
+    assert!(matches!(reconnect(keyed(24)), Pairing::Resumed));
+    assert_eq!(returning(&second_session), left);
+
+    // A forget whose store write fails answers the store's fixed text, and the approval
+    // cannot be restored meanwhile. Once the store works again, the forget is completed.
+    let db = rusqlite::Connection::open(private.path().join("external-mcp/grants.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_receipt BEFORE INSERT ON events
+         BEGIN SELECT RAISE(ABORT, 'fixture audit unavailable'); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        from_old("mcp_access_forget", forget(failing)),
+        Err(Value::String(crate::mcp_clients::store::PRIVATE.into()))
+    );
+    assert!(
+        clients
+            .access(|r, _| r.check_restore(failing, &second_session))
+            .is_err()
+    );
+    db.execute_batch("DROP TRIGGER block_receipt").unwrap();
+    assert!(stored().is_empty());
+
+    // The assistant disconnects and reconnects with its saved key. With nothing remembered
+    // it is not resumed: it has to pair again, with a code the person confirms, and the
+    // reconnect's restore selects nothing and grants nothing.
+    clients.access(|r, _| r.close(&second_session)).unwrap();
+    let third = keyed(25);
+    let third_session = third.session.clone();
+    assert!(matches!(reconnect(third), Pairing::Unpaired));
+    assert!(
+        clients
+            .access(|r, _| Ok(r.access_client(&third_session).is_none()))
+            .unwrap()
+    );
+    tauri::async_runtime::block_on(restore_session(app.handle(), &third_session));
+    assert!(
+        clients
+            .access(|r, _| Ok(r.remembered.is_empty() && r.access.shares.is_empty()))
+            .unwrap()
+    );
 }

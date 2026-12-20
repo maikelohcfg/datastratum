@@ -42,9 +42,13 @@ const START: &str = "workbench_page";
 /// save, grant, pairing or confirmation, and it answers with nothing a page could use
 /// (`()` or whether a session was still open). Closes are left out because a close can end
 /// what the new page still shows (a workspace, a connection, a file or a source), and some
-/// closes discard staged edits or results. The assistant revokes answer `()`, so a page reads
-/// what changed afterwards through its own state command, which the gate checks; and every
-/// error they return is a fixed text, with no id, name or count in it.
+/// closes discard staged edits or results. The assistant revokes, **Revoke remembered
+/// access** (`mcp_access_forget`) among them, answer `()` or whether a session was still
+/// open, so a page reads what changed afterwards through its own state command, which the
+/// gate checks. A test pins what each answers for ids that name nothing: nothing, or a fixed
+/// text with no id, name or count in it; and for `mcp_access_forget` also the store's fixed
+/// text when its write fails. Their other errors come from the assistant registries,
+/// their stores and the clock; that those are named constants too was read from the code.
 pub(crate) const STOPS: &[&str] = &[
     "ai_context_stop",
     "analytics_cancel",
@@ -57,6 +61,7 @@ pub(crate) const STOPS: &[&str] = &[
     "export_cancel",
     "import_cancel",
     "import_stop",
+    "mcp_access_forget",
     "mcp_access_revoke",
     "mcp_access_set_revoke",
     "mcp_assistants_end_session",
