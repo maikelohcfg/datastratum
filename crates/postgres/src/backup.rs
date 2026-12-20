@@ -448,24 +448,20 @@ async fn dump_inner(
     if result.is_err() && utility.load(Ordering::Acquire) {
         cancel_utility(c, &tag).await;
     }
-    end(s, result.is_err() && stop.load(Ordering::Acquire)).await?;
+    end(s).await?;
     result
 }
 /// How long ending a backup's or a restore's transaction waits for `ROLLBACK` to be
-/// answered, after a failure, before the session is retired instead.
+/// answered before the session is retired instead.
 const END_WAIT: Duration = crate::ROLLBACK_WAIT;
-/// End the transaction of a backup or of a restore before its COMMIT, after it failed or
-/// was stopped. Stopped, the session is settled as a stop that wins its own race does: the
-/// running statement is cancelled and the session closed, with no wait here. Otherwise
-/// `ROLLBACK` is sent and its error returned as before, but its answer is awaited for
-/// `END_WAIT` only. A session whose `ROLLBACK` went unanswered cannot run another
-/// statement: its transaction state is unknown, and the answer may still arrive and
-/// would be read as the answer to the next one. It is retired, so the worker always ends.
-async fn end(s: &mut Session, stopped: bool) -> Result<()> {
-    if stopped {
-        s.settle(true);
-        return Ok(());
-    }
+/// End the transaction of a backup, or of a restore before its commit step, whether it
+/// completed, failed or was stopped. `ROLLBACK` is sent and its error returned as before,
+/// so a session that answers is still idle and usable afterwards and a restore's rollback
+/// is confirmed before this returns. Its answer is awaited for `END_WAIT` only. A session
+/// whose `ROLLBACK` went unanswered cannot run another statement: its transaction state
+/// is unknown, and the answer may still arrive and would be read as the answer to the
+/// next one. It is retired, so the worker always ends.
+async fn end(s: &mut Session) -> Result<()> {
     let c = client(s)?;
     match tokio::time::timeout(END_WAIT, c.batch_execute("ROLLBACK")).await {
         Ok(answer) => Ok(answer?),
@@ -679,7 +675,7 @@ async fn apply(
     // build, so it does not keep its locks and the restore lock, then close.
     let result = tokio::select! { biased; _=stopped(stop)=>{ s.settle(true); return Err(Error::new("The native writer was closed before COMMIT.")); }, r=work=>r };
     if let Err(e) = result {
-        let _ = end(s, stop.load(Ordering::Acquire)).await;
+        let _ = end(s).await;
         return Err(e);
     }
     if s.transaction_status() != TransactionStatus::Active || !on_commit() {
