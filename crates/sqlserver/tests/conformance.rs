@@ -35,6 +35,28 @@ fn fixture() -> Connect {
         ca_pem: Some(file_from_env("DS_SQLSERVER_FIXTURE_CA_FILE", 256 * 1024)),
     }
 }
+/// The runner's disposable login that owns the fixture database, and so is its `dbo`:
+/// only for cases whose setup creates schemas, functions, security policies or users,
+/// which the limited login cannot. Their checks of limited rights use users they create.
+fn owner_fixture() -> Connect {
+    let mut input = fixture();
+    input.user = env::var("DS_SQLSERVER_FIXTURE_OWNER_USER")
+        .expect("DS_SQLSERVER_FIXTURE_OWNER_USER names the runner's owner login");
+    input
+}
+/// One of the runner's two guard logins, named by `user` with its own password file named
+/// by `password`. They have no server role and no database user until a case maps them,
+/// so its checks of limited rights run on real connections, not under `EXECUTE AS`,
+/// which the driver refuses by retiring a connection whose identity changes.
+fn guard_fixture(user: &str, password: &str) -> Connect {
+    let mut input = fixture();
+    input.user = env::var(user).unwrap_or_else(|_| panic!("{user} names a runner guard login"));
+    input.password = String::from_utf8(file_from_env(password, 4096))
+        .unwrap()
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    input
+}
 fn read_fixture() -> Option<Connect> {
     let user = env::var("DS_SQLSERVER_FIXTURE_READONLY_USER").ok()?;
     let mut input = fixture();
@@ -44,6 +66,34 @@ fn read_fixture() -> Option<Connect> {
 async fn run(session: &mut Session, sql: &str) -> Batch {
     let (_sender, rx) = watch::channel(false);
     session.execute(sql, Limits::default(), rx).await.unwrap()
+}
+
+/// For a failing case's message only: `sql` from a fresh connection of the runner's
+/// login, with a lock wait of at most 3 seconds, so a blocked catalog read reports error
+/// 1222 instead of hanging. Returns the rows or the error, and the time it took.
+async fn probe(sql: &str) -> String {
+    let started = std::time::Instant::now();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut session = Session::connect(fixture()).await?;
+        let (_sender, rx) = watch::channel(false);
+        let batch = session
+            .execute(
+                &format!("SET LOCK_TIMEOUT 3000; {sql}"),
+                Limits::default(),
+                rx,
+            )
+            .await;
+        let _ = session.close().await;
+        batch.map(|batch| {
+            batch
+                .sets
+                .into_iter()
+                .map(|set| set.rows)
+                .collect::<Vec<_>>()
+        })
+    })
+    .await;
+    format!("{answer:?} after {:?}", started.elapsed())
 }
 
 #[path = "conformance/diagram_fixture.rs"]

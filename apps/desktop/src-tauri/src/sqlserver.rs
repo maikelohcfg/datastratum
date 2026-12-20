@@ -1,5 +1,7 @@
 //! SQL Server editor sessions opened from a saved catalog or the environment launcher.
 pub(crate) mod grid;
+#[cfg(test)]
+mod live_fixture;
 pub(crate) mod movement;
 #[cfg(test)]
 mod profile_fixture;
@@ -7,7 +9,8 @@ mod profile_fixture;
 use crate::query_export::{QueryOrigin, ResultCapture, RunCapture, UNCONFIRMED_OUTCOME};
 use crate::workbench::sqlserver::SavedSqlServer;
 use datastratum_core::{
-    EditorPage, QueryExportChunk, QueryExportSink, QueryResultSource, QueryRunSource,
+    EditorPage, ExportTransaction, QueryExportChunk, QueryExportSink, QueryResultSource,
+    QueryRunSource,
 };
 use datastratum_sqlserver::{
     CatalogColumn, Connect, DEFAULT_PAGE_SIZE, Error, Execution, ExportItem, Identity, Kind,
@@ -98,7 +101,7 @@ pub(crate) struct SqlServer {
     editors: Arc<Mutex<HashMap<Uuid, Editor>>>,
     grids: grid::Grids,
 }
-/// Close the SQL Server editors of a replaced page; see
+/// Close the SQL Server editors and Data tabs of a replaced page; see
 /// `workbench_windows::page_loaded` and `SqlServer::release_page`.
 pub(crate) fn release_page_editors<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -149,16 +152,18 @@ impl SqlServer {
             });
         }
     }
-    /// A window's page was replaced and its editor ids went with it. Close the
-    /// window's editors as their Close does: the running statement is cancelled now
+    /// A window's page was replaced and its editor and Data tab ids went with it. Close
+    /// the window's editors as their Close does: the running statement is cancelled now
     /// and the session ends, which rolls back an open transaction. An editor running
     /// a query export stays until that export ends, since the export list can still
-    /// cancel it. Grid tabs are not touched here.
+    /// cancel it. The window's Data tabs are retired too: a running read or count is
+    /// told to stop now, and each tab's session ends once its request has.
     pub(crate) fn release_page(
         &self,
         owner: &str,
         exporting: &crate::query_export::ExportingEditors,
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let grids = self.release_page_grids(owner);
         let mut kept = Vec::new();
         if let Ok(mut editors) = self.editors() {
             editors.retain(|id, tab| {
@@ -177,13 +182,16 @@ impl SqlServer {
         }
         let editors = self.editors.clone();
         let exporting = exporting.clone();
-        async move {
+        let exports = async move {
             for id in kept {
                 exporting.ended(id).await;
                 if let Ok(mut editors) = editors.lock() {
                     editors.remove(&id);
                 }
             }
+        };
+        async move {
+            tokio::join!(grids, exports);
         }
     }
 
@@ -489,6 +497,7 @@ impl SqlServer {
     ) -> Result<()> {
         let (signal, cancel) = watch::channel(sink.is_cancelled());
         let mut session = self.claim(id, owner, run, sequence, previous_run, signal.clone())?;
+        sink.dispatching(before_batch(session.transaction()));
         let result = {
             let output = sink.clone();
             let execute = session.execute_export_in(sql, cancel, &self.directory, move |item| {
@@ -512,8 +521,28 @@ impl SqlServer {
                 }
             }
         };
+        sink.after_statement(export_transaction(session.transaction()));
         self.finish(id, owner, sequence, run, result)?;
         Ok(())
+    }
+}
+
+/// The export's transaction from the session's last observed `@@TRANCOUNT`: open
+/// while it is above zero, unknown when the session has no observed state.
+/// The batch is sent whole, so a transaction it begins itself is not visible before
+/// it: only one already open is. The state after the batch settles the rest.
+fn before_batch(observed: Option<datastratum_sqlserver::Transaction>) -> ExportTransaction {
+    match export_transaction(observed) {
+        ExportTransaction::Open => ExportTransaction::Open,
+        _ => ExportTransaction::Unknown,
+    }
+}
+
+fn export_transaction(observed: Option<datastratum_sqlserver::Transaction>) -> ExportTransaction {
+    match observed {
+        Some(transaction) if transaction.depth > 0 => ExportTransaction::Open,
+        Some(_) => ExportTransaction::Idle,
+        None => ExportTransaction::Unknown,
     }
 }
 
@@ -1001,8 +1030,8 @@ pub(crate) async fn sqlserver_execute<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_page(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_page<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     run_id: Uuid,
@@ -1057,8 +1086,8 @@ pub(crate) fn sqlserver_execution<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_cancel(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_cancel<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     request_id: Uuid,
@@ -1074,8 +1103,8 @@ pub(crate) fn sqlserver_cancel(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_close(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_close<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     discard: Option<bool>,
@@ -1095,4 +1124,48 @@ pub(crate) fn sqlserver_close(
     }
     editors.remove(&session_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod export_transaction_tests {
+    use super::{ExportTransaction, before_batch, export_transaction};
+    use datastratum_core::{QueryExportChunk, QueryExportSink};
+    use datastratum_sqlserver::Transaction;
+    use std::sync::{Arc, Mutex};
+
+    fn sink(seen: Arc<Mutex<Vec<ExportTransaction>>>) -> QueryExportSink {
+        QueryExportSink::new(
+            "run".into(),
+            |_| Box::pin(async { Ok(()) }),
+            |_| Ok(()),
+            || false,
+            || false,
+            || Box::pin(std::future::pending()),
+        )
+        .on_transaction(move |state| seen.lock().unwrap().push(state))
+    }
+
+    /// The state reported around one SQL Server batch, as `run_export` reports it.
+    fn reported(before: Option<Transaction>, after: Option<Transaction>) -> ExportTransaction {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = sink(Arc::clone(&seen));
+        sink.dispatching(before_batch(before));
+        tauri::async_runtime::block_on(sink.send(QueryExportChunk::Columns(Vec::new()))).unwrap();
+        sink.after_statement(export_transaction(after));
+        *seen.lock().unwrap().last().unwrap()
+    }
+
+    #[test]
+    fn an_export_batch_records_the_trancount_around_it() {
+        let depth = |depth| Some(Transaction { depth, state: 1 });
+        // Open before the batch: open, whatever the batch did.
+        assert_eq!(reported(depth(1), depth(0)), ExportTransaction::Open);
+        // A transaction the batch began and left open.
+        assert_eq!(reported(depth(0), depth(1)), ExportTransaction::Open);
+        // None open before or after.
+        assert_eq!(reported(depth(0), depth(0)), ExportTransaction::Idle);
+        // The session lost its observed state.
+        assert_eq!(reported(depth(0), None), ExportTransaction::Unknown);
+        assert_eq!(reported(None, None), ExportTransaction::Unknown);
+    }
 }

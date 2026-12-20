@@ -2,7 +2,7 @@ import { useDocumentTabId } from "./workspace-documents";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   SqlServerGridDirection, SqlServerGridOpened, SqlServerGridPage, SqlServerGridReceipt, SqlServerGridVerification,
-  TableChangeReview, TableDataRow, TableEditRequest, TableQuery, TableStagedChange,
+  TableChangeReview, TableDataRow, TableEditRequest, TableQuery, TableStagedChange, Value,
 } from "../../../packages/contracts/src/index";
 import { SQL_SERVER_GRID_EDIT_LIMIT } from "../../../packages/contracts/src/sqlserver";
 import { catalogText } from "./catalog-identifier";
@@ -18,16 +18,22 @@ import { RowForm, TableDialog, type EditFormState } from "./table-forms";
 import { TableColumnChooser } from "./table-column-chooser";
 import { TableRowGrid, type Position } from "./table-row-grid";
 import { actionNames, changeSummary, identityLabel, initialTableQuery, textLabel, valueLabel } from "./table-values";
-import { TableCellEditor, TableDataPager } from "./table-data-controls";
+import { TableCellEditor, TableDataPager, type SlowRead } from "./table-data-controls";
 import "./mysql-table.css";
 import "./sqlserver-grid.css";
 
 type Panel = "insert" | "edit" | "delete" | "inspect" | "review" | "columns";
 const text = (value: string) => catalogText(value).text;
 
+/** A page read or count that runs longer than this offers Keep waiting and Cancel. */
+export const SQLSERVER_READ_BUDGET_MS = 5000;
+
 function countMatchesPage(count: string, page: SqlServerGridPage) {
-  const end = BigInt(page.rowStart + page.rows.length);
   const total = BigInt(count);
+  // A page read from the end has no position until the count places it.
+  if (page.fromEnd) return page.hasNext ? total > BigInt(page.rows.length) : total >= BigInt(page.rows.length);
+  if (page.rowStart === null) return total >= BigInt(page.rows.length);
+  const end = BigInt(page.rowStart + page.rows.length);
   return page.hasNext ? total > end : page.limited ? total >= end : total === end;
 }
 
@@ -42,7 +48,21 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
   const [page, setPage] = useState(opened.page), [query, setQuery] = useState(initialTableQuery);
   const [total, setTotal] = useState<string | null>(null), [counting, setCounting] = useState<string | null>(null);
   const [navigationIssue, setNavigationIssue] = useState("");
-  const pageNumber = Math.floor(page.rowStart / query.limit) + 1;
+  const [reading, setReading] = useState<{ token: string; startedAt: number; label: string } | null>(null);
+  const [slowAfter, setSlowAfter] = useState(SQLSERVER_READ_BUDGET_MS), [clock, setClock] = useState(() => Date.now());
+  const cancelledRead = useRef<string | null>(null), readingToken = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reading) return;
+    setSlowAfter(SQLSERVER_READ_BUDGET_MS); setClock(Date.now());
+    const timer = setInterval(() => setClock(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [reading]);
+  // A read still running when the tab closes is stopped on the server.
+  useEffect(() => () => { if (readingToken.current) void sqlServerGrid.cancelCount(sessionId, readingToken.current).catch(() => {}); }, [sessionId]);
+  // The final page read from the end is placed once a count is known.
+  const placed = page.fromEnd && !page.hasNext && total !== null ? Number(BigInt(total) - BigInt(page.rows.length)) : null;
+  const rowStart = placed ?? page.rowStart;
+  const pageNumber = rowStart === null ? null : Math.floor(rowStart / query.limit) + 1;
   const [cell, select] = useState<Position>({ row: 0, column: 0 });
   const [panel, setPanel] = useState<Panel | null>(null), [form, setForm] = useState<EditFormState | null>(null);
   const [changes, setChanges] = useState<TableStagedChange[]>([]), [review, setReview] = useState<TableChangeReview | null>(null);
@@ -99,15 +119,24 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
     setPanel(null); setForm(null); setReview(null);
   }
 
-  async function turn(direction: SqlServerGridDirection, changed: TableQuery | null = null, columns?: string[], preserveSelection=false, offset?: number) {
+  async function turn(direction: SqlServerGridDirection, changed: TableQuery | null = null, columns?: string[], preserveSelection=false, offset?: number,
+    keyValues?: Value[]) {
     if (gate.current || locked || changes.length || inline || direction === "next" && !page.hasNext || direction === "previous" && !page.hasPrevious) return;
     setNavigationIssue("");
+    const requestId = crypto.randomUUID();
+    readingToken.current = requestId; cancelledRead.current = null;
+    setReading({ token: requestId, startedAt: Date.now(), label: "Reading rows" });
     const keyOf=(data:TableDataRow)=>JSON.stringify(table.keyColumns.map(number=>
       data.values[table.columns.findIndex(field=>field.number===number)]));
     const key=preserveSelection && row && table.keyColumns.length ? keyOf(row) : null;
-    await request(() => sqlServerGrid.page(sessionId, page.version, direction, changed, columns, offset), result => {
+    await request(() => sqlServerGrid.page(sessionId, page.version, direction, changed, columns, offset, keyValues, requestId), result => {
+      if (cancelledRead.current === requestId && result.version === page.version) {
+        setNavigationIssue("The read was cancelled. The previous page is still shown.");
+        return;
+      }
       if (!Number.isSafeInteger(result.version) || result.version<=page.version || !Array.isArray(result.rows) ||
-          !Number.isSafeInteger(result.rowStart) || result.rowStart < 0 ||
+          typeof result.fromEnd !== "boolean" || result.estimate != null && !/^\d+$/.test(result.estimate) ||
+          result.rowStart !== null && (!Number.isSafeInteger(result.rowStart) || result.rowStart < 0) ||
           result.seekLimit !== null && (!Number.isSafeInteger(result.seekLimit) || result.seekLimit < 0) ||
           result.rows.length>1000 || result.rows.some(row=>row.values.length!==(result.table?.columns.length??table.columns.length))) {
         throw new Error("The returned SQL Server page was incomplete or outdated.");
@@ -133,7 +162,34 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
         setNavigationIssue(gridProblem(error, "Could not open that page."));
       }
     });
+    if (readingToken.current === requestId) {
+      readingToken.current = null;
+      if (live.current) setReading(null);
+    }
   }
+
+  function cancelRead(token: string) {
+    cancelledRead.current = token;
+    void sqlServerGrid.cancelCount(sessionId, token)
+      .catch(error => { if (live.current) setNavigationIssue(gridProblem(error, "Could not cancel the read.")); });
+  }
+
+  const keyTypes = table.keyColumns.map(number => valueTypes[table.columns.findIndex(field => field.number === number)]);
+  function goToKey(source: string) {
+    // One key column takes the whole text; a composite key is entered comma-separated.
+    // Parts keep their spaces, which matter in text keys; a part that only parses
+    // without its surrounding spaces, such as " 5" for a number, is read trimmed.
+    const parts = keyTypes.length === 1 ? [source] : source.split(",");
+    const values = parts.length === keyTypes.length
+      ? parts.map((part, index) => parseGridValue(keyTypes[index], part) ?? parseGridValue(keyTypes[index], part.trim())) : [];
+    if (!values.length || values.some(value => value === null)) {
+      setNavigationIssue(keyTypes.length > 1 ? "Enter one value per key column, separated by commas." : "Enter a value of the key column's type.");
+      return;
+    }
+    void turn("key", null, undefined, false, undefined, values as Value[]);
+  }
+  const slow: SlowRead | null = reading && clock - reading.startedAt >= slowAfter ? { startedAt: reading.startedAt, label: reading.label,
+    keepWaiting: () => setSlowAfter(Date.now() - reading.startedAt + SQLSERVER_READ_BUDGET_MS), cancel: () => cancelRead(reading.token) } : null;
 
   async function countRows() {
     if (gate.current || locked || refreshNeeded || !!changes.length || !!inline) return;
@@ -399,7 +455,7 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
       <TableRowGrid columns={table.columns.map(field => ({ name: text(field.name), number: field.number, key: table.keyColumns.includes(field.number),
         declaration: field.nativeType + (field.identity ? " · identity" : field.generated && field.nativeType !== "rowversion" ? " · generated" : "") }))}
         rowKeys={page.rows.map(item => item.rowId)} position={position} select={select} editing={inline?.point}
-        rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String(page.rowStart + r + 1)}
+        rowName={r => table.keyColumns.length ? identityLabel(table, page.rows[r].values) : String((page.rowStart ?? 0) + r + 1)}
         label={(r, c) => {
           const item = page.rows[r], change = staged.get(item.rowId), field = change?.fields.find(f => f.column === table.columns[c].number);
           return `${table.columns[c].name} · ${valueLabel(item.values[c])}` +
@@ -427,7 +483,10 @@ export default function SqlServerGridWorkspace({ opened, visible, side, closeReq
         />
       <TableDataPager page={pageNumber} rowCount={page.rows.length} pageSize={query.limit}
         disabled={locked || refreshNeeded || !!changes.length || !!inline} canPrevious={page.hasPrevious} canNext={page.hasNext}
-        rowStart={page.rowStart} total={total} count={countRows} counting={counting !== null}
+        rowStart={rowStart} total={total} count={countRows} counting={counting !== null}
+        last={table.keyColumns.length ? () => void turn("last") : undefined} fromEnd={page.fromEnd && placed === null}
+        estimate={page.estimate ?? null} slow={slow}
+        goToKey={table.keyColumns.length ? { label: table.columns.filter(field => table.keyColumns.includes(field.number)).map(field => text(field.name)).join(", "), go: goToKey } : undefined}
         cancelCount={counting ? () => void cancelCount(counting) : undefined} navigationProblem={navigationIssue}
         first={() => void turn("first")} seek={page.seekLimit !== null ? offset => void turn("seek", null, undefined, false, offset) : undefined}
         seekLimit={page.seekLimit ?? undefined}

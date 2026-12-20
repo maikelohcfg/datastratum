@@ -419,13 +419,7 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                workbench_windows::destroyed(window.app_handle(), window.label());
-                if let Some(server) = window.app_handle().try_state::<sqlserver::SqlServer>() {
-                    server.release_window(window.label());
-                }
-                if let Some(exports) = window.app_handle().try_state::<export_commands::Exports>() {
-                    query_export::release_window(&exports, window.label());
-                }
+                workbench_windows::window_destroyed(window.app_handle(), window.label());
             }
         })
         .invoke_handler(workbench_windows::authorize(tauri::generate_handler![
