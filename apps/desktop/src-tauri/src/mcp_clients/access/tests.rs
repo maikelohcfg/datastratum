@@ -378,3 +378,163 @@ fn exact_sqlite_scope_requires_review_holds_rows_and_retires_linked_sql() {
         );
     });
 }
+
+/// A Revoke pressed just before a reload is carried out from the replaced page; a grant from
+/// that page is still refused. Through `authorize`, as the WebView sends them.
+#[test]
+fn a_revoke_from_a_replaced_page_is_carried_out_and_a_grant_is_refused() {
+    use crate::workbench_windows::{
+        WorkbenchWindows, authorize,
+        page::tests::{current, invoke_as, refused},
+        page_loaded,
+    };
+    use crate::workspaces::MAIN_WINDOW;
+    use serde_json::json;
+    use tauri::{WebviewWindowBuilder, test::mock_builder};
+
+    let private = tempfile::tempdir().unwrap();
+    let app = mock_builder()
+        .manage(crate::profiles::Profiles::new(private.path().to_owned()))
+        .manage(crate::sqlserver::SqlServer::new(false))
+        .manage(Workspaces::single_with_mongo(
+            Workbench::new(None),
+            crate::MongoBrowser::new(None),
+        ))
+        .manage(WorkbenchWindows::default())
+        .manage(McpClients::new(private.path().to_owned()))
+        .manage(crate::assistant_trust::AssistantTrust::new(
+            private.path().join("assistant"),
+        ))
+        .invoke_handler(authorize(tauri::generate_handler![
+            crate::workbench_windows::page::workbench_page,
+            crate::workbench::sqlite_files::sqlite_file_admit,
+            crate::mcp_clients::mcp_access_grant,
+            crate::mcp_clients::mcp_access_revoke,
+            crate::mcp_clients::mcp_access_set_revoke,
+            crate::assistant_trust::mcp_assistants_revoke_trust,
+            crate::assistant_trust::mcp_assistants_end_session,
+        ]))
+        .build(crate::desktop_context())
+        .unwrap();
+    let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    page_loaded(app.handle(), MAIN_WINDOW);
+    let old = current(&main);
+
+    // The old page opens a disposable SQLite file, and an assistant is given access to it.
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("revoke.sqlite");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let workspaces = app.state::<Workspaces>();
+    let selection = tauri::async_runtime::block_on(workspaces.sole().capture_sqlite_file(
+        path,
+        private.path().to_owned(),
+        SqliteFileIntent::Open,
+    ))
+    .unwrap()
+    .selection_id;
+    let opened = invoke_as(
+        &main,
+        Some(&old),
+        "sqlite_file_admit",
+        request(&selection, "read_only"),
+    )
+    .unwrap();
+    let session = opened["receipt"]["sessionId"].as_str().unwrap().to_owned();
+    let clients = app.state::<McpClients>();
+    let workspace = workspaces.sole().key();
+    let workbench = || Scoped::<Workbench>::sole(&app);
+    let handle = || app.handle().clone();
+    let (client, bridge) = pair(&clients, 7);
+    let review = || {
+        tauri::async_runtime::block_on(async {
+            let scope = mcp_access_inspect(
+                handle(),
+                workbench(),
+                client.clone(),
+                workspace.to_string(),
+                session.clone(),
+            )
+            .await
+            .unwrap();
+            mcp_access_review(
+                handle(),
+                workbench(),
+                client.clone(),
+                scope.id,
+                options(&["schema"], None),
+                None,
+            )
+            .await
+            .unwrap()
+        })
+    };
+    let first = review();
+    let grant = tauri::async_runtime::block_on(mcp_access_grant(
+        handle(),
+        workbench(),
+        client.clone(),
+        first.id,
+        true,
+        false,
+    ))
+    .unwrap();
+    // Before the revoke, the grant is found.
+    assert!(clients.access(|r, _| r.share(&bridge, &grant.id)).is_ok());
+
+    // The window loads a new page; the old page's revokes and a grant arrive after that.
+    page_loaded(app.handle(), MAIN_WINDOW);
+    let new = current(&main);
+    invoke_as(
+        &main,
+        Some(&old),
+        "mcp_access_revoke",
+        json!({"clientId":client,"grantId":grant.id}),
+    )
+    .unwrap();
+    assert!(clients.access(|r, _| r.share(&bridge, &grant.id)).is_err());
+    // The other three reach their bodies: an unknown set is the command's own answer, and
+    // with the assistant endpoint off there is no trust or session to end.
+    let set = invoke_as(
+        &main,
+        Some(&old),
+        "mcp_access_set_revoke",
+        json!({"clientId":client,"setId":"no-such-set"}),
+    );
+    assert_ne!(set, Err(refused("mcp_access_set_revoke", MAIN_WINDOW)));
+    assert!(set.is_err());
+    assert_eq!(
+        invoke_as(
+            &main,
+            Some(&old),
+            "mcp_assistants_revoke_trust",
+            json!({"id":"no-such-family"})
+        ),
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        invoke_as(
+            &main,
+            Some(&old),
+            "mcp_assistants_end_session",
+            json!({"id":"no-such-session"})
+        ),
+        Ok(Value::Bool(false))
+    );
+    // A grant from the old page is refused, though its review is valid; the same grant
+    // from the current page is carried out (the negative control).
+    let second = review();
+    let args =
+        json!({"clientId":client,"reviewId":second.id,"consent":true,"acknowledgeWrite":false});
+    assert_eq!(
+        invoke_as(&main, Some(&old), "mcp_access_grant", args.clone()),
+        Err(refused("mcp_access_grant", MAIN_WINDOW))
+    );
+    let granted = invoke_as(&main, Some(&new), "mcp_access_grant", args).unwrap();
+    let id = granted["id"].as_str().unwrap().to_owned();
+    assert!(clients.access(|r, _| r.share(&bridge, &id)).is_ok());
+}

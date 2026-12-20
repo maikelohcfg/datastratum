@@ -185,6 +185,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
         .build()
         .unwrap();
+    crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
     let key = app.state::<Workspaces>().keys()[0].to_string();
     let context = call(&main, Some(&key), "workbench_context", json!({})).unwrap();
     let session = context["target"]["sessionId"].as_str().unwrap().to_owned();
@@ -210,6 +211,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     let other = WebviewWindowBuilder::new(&app, OTHER_WINDOW, Default::default())
         .build()
         .unwrap();
+    crate::workbench_windows::page_loaded(app.handle(), OTHER_WINDOW);
     let other_key = workspace.key().to_string();
     let context = call(&other, Some(&other_key), "workbench_context", json!({})).unwrap();
     let other_session = context["target"]["sessionId"].as_str().unwrap().to_owned();

@@ -26,6 +26,7 @@ pub(crate) fn call(
     if let Some(key) = workspace {
         headers.insert(HEADER, key.parse().unwrap());
     }
+    crate::workbench_windows::page::test_header(window, &mut headers);
     let url = if cfg!(windows) {
         "http://tauri.localhost"
     } else {
@@ -85,6 +86,8 @@ impl Desktop {
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
+        // The page the tests speak for has started, as Tauri reports before its scripts run.
+        crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
         Self { private, app, main }
     }
 
@@ -179,6 +182,7 @@ fn native_window_sees_only_its_own_workspaces_and_setup_drafts() {
         WebviewWindowBuilder::new(&desktop.app, independent.owner(), Default::default())
             .build()
             .unwrap();
+    crate::workbench_windows::page_loaded(desktop.app.handle(), independent.owner());
     let foreign =
         WebviewWindowBuilder::new(&desktop.app, "workbench-unregistered", Default::default())
             .build()
@@ -285,6 +289,9 @@ fn window_attempts_passwordless_connections_and_preserves_connection_diagnostics
         )
         .unwrap();
         let windows = desktop.app.webview_windows();
+        for label in windows.keys().filter(|label| *label != MAIN_WINDOW) {
+            crate::workbench_windows::page_loaded(desktop.app.handle(), label);
+        }
         let opened = windows.values().find(|w| {
             w.label() != MAIN_WINDOW && {
                 call(w, None, "workbench_window_start", json!({})).is_ok_and(|startup| {

@@ -216,6 +216,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     let main = WebviewWindowBuilder::new(&app, MAIN_WINDOW, Default::default())
         .build()
         .unwrap();
+    crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
     let key = app.state::<Workspaces>().keys()[0].to_string();
     let context = call(&main, Some(&key), "workbench_context", json!({})).unwrap();
     let session = context["target"]["sessionId"].as_str().unwrap().to_owned();
@@ -388,6 +389,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     )
     .unwrap();
     let pid = blocked(admin, lock);
+    let replaced = crate::workbench_windows::page::tests::current(&main);
     crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
     thread::sleep(Duration::from_secs(3));
     assert_eq!(
@@ -401,7 +403,21 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         "after page_loaded: table export {} still waits at 3 s and is listed",
         shown["phase"]
     );
-    call(&main, Some(&key), "export_cancel", json!({"jobId": job})).unwrap();
+    // The person pressed Cancel export just before the reload: it arrives from the
+    // replaced page and is carried out. Negative control: a command that is not a stop is
+    // refused from that page.
+    use crate::workbench_windows::page::tests::{invoke_as, refused};
+    assert_eq!(
+        invoke_as(&main, Some(&replaced), "export_list", json!({})),
+        Err(refused("export_list", MAIN_WINDOW))
+    );
+    invoke_as(
+        &main,
+        Some(&replaced),
+        "export_cancel",
+        json!({"jobId": job}),
+    )
+    .unwrap();
     let gone = disconnects(admin, &pid, Duration::from_secs(10));
     assert_eq!(waiting(admin, lock), "", "the statement left the server");
     let phase = settled(&main, &key, &job);

@@ -824,6 +824,7 @@ fn sqlite_copy_and_dependency_migration_use_window_scoped_native_commands() {
     let window = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
         .unwrap();
+    crate::workbench_windows::page_loaded(app.handle(), "main");
     let invoke = |command, args| call(&window, None, command, args).unwrap();
     let list = invoke("workspaces_list", json!({}));
     let origin_scope = list["keys"][0].as_str().unwrap();
