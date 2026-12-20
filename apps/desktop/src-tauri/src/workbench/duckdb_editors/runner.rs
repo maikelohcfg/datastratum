@@ -217,6 +217,9 @@ impl Tab {
         if let Some(snapshot) = view.admit(request, previous, digest)? {
             return Ok((snapshot, None));
         }
+        if self.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         if self.retiring.load(Ordering::Acquire) {
             return Err(TAB_GONE.into());
         }
@@ -292,8 +295,11 @@ impl Tab {
     ) -> Result<(), String> {
         let mut audit = self.audit.lock().await;
         let mut export_receipt = Err("DuckDB did not send the export statement.".into());
+        // A batch the replaced page started before a reload kept this editor for its
+        // export sends no further statement; the export's own batch carries its sink.
+        let kept = || sink.is_none() && self.kept_for_export.load(Ordering::Acquire);
         for (index, unit) in units.into_iter().enumerate() {
-            if cancel.requested() || self.retiring.load(Ordering::Acquire) {
+            if cancel.requested() || self.retiring.load(Ordering::Acquire) || kept() {
                 break;
             }
             self.view().entries()[index].state = State::Checking;
@@ -302,7 +308,7 @@ impl Tab {
                     Some("The local activity journal could not admit the statement.".into());
                 break;
             }
-            if cancel.requested() || self.retiring.load(Ordering::Acquire) {
+            if cancel.requested() || self.retiring.load(Ordering::Acquire) || kept() {
                 let _ = audit.finish(OperationState::Cancelled).await;
                 break;
             }
@@ -420,5 +426,10 @@ impl crate::workbench::page_editors::PageEditor for Tab {
         Box::pin(async move {
             let _ = self.close().await;
         })
+    }
+
+    /// Refuse new runs; the running export goes on.
+    fn stop_new_runs(&self) {
+        self.kept_for_export.store(true, Ordering::Release);
     }
 }

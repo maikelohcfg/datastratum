@@ -64,6 +64,7 @@ impl Workbench {
         catalog: Uuid,
         key: Uuid,
     ) -> Result<EditorSnapshot, String> {
+        let page = self.page_editors.page();
         let request = self.lazy_request(catalog, key).await?;
         let mut result = request.result.lock().await;
         if request.state.load(Ordering::Acquire) == RELEASED {
@@ -71,7 +72,7 @@ impl Workbench {
         }
         if result.is_none() {
             let opened = async {
-                let opening = self.reserve_tab(catalog).await?;
+                let opening = self.reserve_tab_at(catalog, page).await?;
                 let live = opening.source.open().await?;
                 let snapshot = self
                     .register_editor_with_request(
