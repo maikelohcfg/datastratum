@@ -43,7 +43,17 @@ impl SilentProxy {
 
     /// Silence every connection open now. Later connections are forwarded.
     pub(crate) fn silence(&self) {
-        for silent in self.open.lock().unwrap().iter() {
+        self.silence_from(0);
+    }
+
+    /// How many connections were opened so far.
+    pub(crate) fn opened(&self) -> usize {
+        self.open.lock().unwrap().len()
+    }
+
+    /// Silence the connections opened after the first `first`.
+    pub(crate) fn silence_from(&self, first: usize) {
+        for silent in self.open.lock().unwrap().iter().skip(first) {
             silent.store(true, Ordering::SeqCst);
         }
     }

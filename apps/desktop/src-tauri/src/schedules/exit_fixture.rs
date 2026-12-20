@@ -6,12 +6,16 @@
 //! lock from its first statement until pg_dump has finished. Once it does, the test asks
 //! for the table in ACCESS EXCLUSIVE mode. The request queues behind that session, and
 //! pg_dump's own lock request queues behind it. The profile connects through a proxy in
-//! the test. While pg_dump waits there, the test silences its connections, so pg_dump never
-//! hears the end of its 5-second lock wait.
+//! the test. While pg_dump waits there, the test silences pg_dump's connection, so pg_dump
+//! never hears the end of its 5-second lock wait.
 //!
 //! The desktop runs in a child process: the schedule store excludes a second live desktop,
 //! so the next start can open it only once that process has ended. The parent watches the
 //! server and opens the store as the next start does.
+//!
+//! The dump step's own session keeps answering. Silencing it as well reproduces a worker
+//! that never ends; see
+//! `a_stopped_backup_ends_after_its_own_session_went_silent`.
 use super::*;
 use crate::{
     editor_commands::test_invoke, mongo_browser::MongoBrowser, profile_fixture,
@@ -32,7 +36,11 @@ use std::{
 use tauri::{WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
 
 const CHILD: &str = "DS_SCHEDULE_EXIT_CHILD";
-const TEST: &str = "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup";
+/// Which flow the child runs: [`QUIT`] or [`SILENT_SESSION`].
+const CASE: &str = "DS_SCHEDULE_EXIT_CASE";
+const QUIT: &str = "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup";
+const SILENT_SESSION: &str =
+    "schedules::exit_fixture::a_stopped_backup_ends_after_its_own_session_went_silent";
 /// As long as the exit waits for imports: a run whose worker is not stopped is still
 /// running after it.
 const BOUND: Duration = crate::import_commands::EXIT_WAIT;
@@ -131,8 +139,8 @@ fn hold(mut session: Session) -> (mpsc::Sender<()>, thread::JoinHandle<()>) {
     (release, thread)
 }
 
-/// The child: the desktop with an active schedule, a control run, then the quit.
-fn child(dir: &Path) {
+/// The child: the desktop with an active schedule, then the flow of `case`.
+fn child(dir: &Path, case: &str) {
     let workspace = dir.join("workspace");
     let state = dir.join("state");
     let output = dir.join("output");
@@ -232,8 +240,9 @@ fn child(dir: &Path) {
                       JOIN pg_catalog.pg_stat_activity a USING (pid) \
                       WHERE l.relation = 'ds_hold.waiting'::regclass AND NOT l.granted \
                       AND a.application_name LIKE 'ds\\_backup\\_%'";
-    // Fire the next occurrence and hold its pg_dump, as the module explains.
-    let start = |probe: &mut Session| {
+    // Fire the next occurrence and hold its pg_dump, as the module explains. Only pg_dump's
+    // connection is silenced, or with `everything` also the dump step's own session.
+    let start = |probe: &mut Session, everything: bool| {
         let session = holder();
         let at = show()["nextAt"]
             .as_str()
@@ -262,6 +271,8 @@ fn child(dir: &Path) {
             );
             thread::sleep(Duration::from_millis(1));
         }
+        // The dump step's session was opened before; pg_dump connects after this.
+        let dump = proxy.opened();
         let lock = hold(session);
         let before = Instant::now();
         while count(probe, dump_waits) == 0 {
@@ -272,13 +283,42 @@ fn child(dir: &Path) {
             );
             thread::sleep(Duration::from_millis(5));
         }
-        proxy.silence();
+        proxy.silence_from(if everything { 0 } else { dump });
         (run, lock)
     };
 
+    if case == SILENT_SESSION {
+        let (run, _lock) = start(&mut probe, true);
+        // pg_dump ends on its own, as a network failure can end it, while the dump step's
+        // session gets no answers. Then the person stops the run.
+        let killed = Command::new("pkill")
+            .args(["-KILL", "-P", &std::process::id().to_string(), "pg_dump"])
+            .status()
+            .unwrap();
+        assert!(killed.success(), "no pg_dump to end");
+        thread::sleep(Duration::from_secs(2));
+        let stopped = sched
+            .access(|s| {
+                Ok(s.workers
+                    .get(&run)
+                    .map(|stop| stop.store(true, Ordering::Release)))
+            })
+            .unwrap();
+        let took = ended(&run);
+        println!(
+            "child: the worker {} after {took:?}",
+            if stopped.is_some() {
+                "was stopped and ended"
+            } else {
+                "had already ended"
+            }
+        );
+        std::process::exit(0);
+    }
+
     // Control: record the run as uncertain, as Exit now does, but leave its stop flag. The
     // worker is still running after the bound.
-    let (control, lock) = start(&mut probe);
+    let (control, lock) = start(&mut probe, false);
     write_file(&dir.join("control"), &control);
     wait_file(&dir.join("control-waits"), Duration::from_secs(30));
     sched
@@ -315,7 +355,7 @@ fn child(dir: &Path) {
     assert_eq!(verified["runs"][0]["phase"], "uncertain");
 
     // The quit: every window closes, and Tauri asks to exit.
-    let (run, _lock) = start(&mut probe);
+    let (run, _lock) = start(&mut probe, false);
     write_file(&dir.join("run"), &run);
     wait_file(&dir.join("run-waits"), Duration::from_secs(30));
     let labels: Vec<String> = app.webview_windows().into_keys().collect();
@@ -367,7 +407,7 @@ fn wait_for_no_dumps(watch: &mut Session) -> Vec<Vec<String>> {
 #[ignore = "Run schedules/exit_acceptance.py against the disposable PostgreSQL fixture."]
 fn quitting_with_no_window_stops_a_real_scheduled_backup() {
     if let Some(dir) = env::var_os(CHILD) {
-        return child(Path::new(&dir));
+        return child(Path::new(&dir), &env::var(CASE).unwrap());
     }
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -376,12 +416,13 @@ fn quitting_with_no_window_stops_a_real_scheduled_backup() {
     let mut process = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            TEST,
+            QUIT,
             "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
         .env(CHILD, dir)
+        .env(CASE, QUIT)
         .stdout(fs::File::create(&log).unwrap())
         .stderr(Stdio::inherit())
         .spawn()
@@ -446,4 +487,33 @@ fn quitting_with_no_window_stops_a_real_scheduled_backup() {
     if let Err(panic) = result {
         resume_unwind(panic);
     }
+}
+
+/// Reproduces a stopped backup worker that never ends. pg_dump ends while the dump step's
+/// own session gets no answers, and the person then stops the run. The dump step's error
+/// path sends `ROLLBACK` on that session with no time limit, so the worker stays
+/// registered and its stop flag has no effect. The stop path that wins the race in
+/// `dump_inner` settles the session instead; this one does not. Fails today.
+#[test]
+#[ignore = "Run schedules/exit_acceptance.py silent-session against the disposable PostgreSQL fixture."]
+fn a_stopped_backup_ends_after_its_own_session_went_silent() {
+    if let Some(dir) = env::var_os(CHILD) {
+        return child(Path::new(&dir), &env::var(CASE).unwrap());
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            SILENT_SESSION,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, temp.path())
+        .env(CASE, SILENT_SESSION)
+        .output()
+        .unwrap();
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{}", output.status);
 }

@@ -1,4 +1,7 @@
-"""Quit with no window open while a real scheduled backup waits on a table lock, against disposable PostgreSQL."""
+"""Quit with no window open while a real scheduled backup's pg_dump is held, against disposable PostgreSQL.
+
+With the argument `silent-session`, run instead the reproduction of a stopped backup worker that
+never ends once its own session stops answering."""
 
 from pathlib import Path
 import secrets
@@ -8,10 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from acceptance import run_case  # noqa: E402
 
 
-def main():
+CASES = {
+    None: "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup",
+    "silent-session": "schedules::exit_fixture::a_stopped_backup_ends_after_its_own_session_went_silent",
+}
+
+
+def main(case=None):
     password = secrets.token_hex(32)
     run_case(
-        "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup",
+        CASES[case],
         setup=[
             # The test's own session holds the lock and reads every session's activity.
             f"CREATE ROLE ds_exit_holder LOGIN PASSWORD '{password}'",
@@ -30,4 +39,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(*sys.argv[1:])
