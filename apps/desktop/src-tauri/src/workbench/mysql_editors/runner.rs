@@ -640,33 +640,6 @@ impl crate::workbench::page_editors::PageEditor for Tab {
     }
 }
 
-#[cfg(test)]
-mod late_close_tests {
-    use super::LateClose;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn a_run_that_does_not_reach_its_end_closes_its_tab() {
-        let closes = AtomicUsize::new(0);
-        let close = || {
-            closes.fetch_add(1, Ordering::SeqCst);
-        };
-        // The run's end disarms it.
-        LateClose(Some(close)).disarm();
-        assert_eq!(closes.load(Ordering::SeqCst), 0);
-        // A dropped run, as when its task is dropped.
-        drop(LateClose(Some(close)));
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
-        // A run that unwinds.
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = LateClose(Some(close));
-            panic!("unwind");
-        }));
-        assert!(unwound.is_err());
-        assert_eq!(closes.load(Ordering::SeqCst), 2);
-    }
-}
-
 /// The session's transaction state for a statement about to be sent, from the
 /// server status the editor read after its last reply. A statement that commits
 /// implicitly (DDL, for example) ends the transaction, and the state read after it
@@ -694,5 +667,32 @@ fn after_transaction(state: Option<&SessionState>) -> datastratum_core::ExportTr
         None => Export::Unknown,
         Some(state) if state.in_transaction || !state.autocommit => Export::Open,
         Some(_) => Export::Idle,
+    }
+}
+
+#[cfg(test)]
+mod late_close_tests {
+    use super::LateClose;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_run_that_does_not_reach_its_end_closes_its_tab() {
+        let closes = AtomicUsize::new(0);
+        let close = || {
+            closes.fetch_add(1, Ordering::SeqCst);
+        };
+        // The run's end disarms it.
+        LateClose(Some(close)).disarm();
+        assert_eq!(closes.load(Ordering::SeqCst), 0);
+        // A dropped run, as when its task is dropped.
+        drop(LateClose(Some(close)));
+        assert_eq!(closes.load(Ordering::SeqCst), 1);
+        // A run that unwinds.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = LateClose(Some(close));
+            panic!("unwind");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(closes.load(Ordering::SeqCst), 2);
     }
 }
