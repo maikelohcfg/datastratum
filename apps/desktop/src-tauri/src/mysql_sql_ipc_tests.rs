@@ -756,6 +756,111 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         "the open reports the reload"
     );
     assert!(status.is_err(), "the overtaken editor was closed");
+    // An overtaken open closes its tab with the workspace state lock released, so the
+    // new page's open proceeds meanwhile. Until the server has disconnected it, the
+    // closing tab is counted as a tab whose session is still ending, so the profile
+    // still has eight connections at most. Each negative control applies to one open:
+    // closed under the lock, the new open waits; left uncounted, one more tab opens.
+    let overtake = |source: &Value, control: u8| {
+        match control {
+            1 => host.close_overtaken_under_lock_for_test(),
+            2 => host.leave_overtaken_uncounted_for_test(),
+            _ => {}
+        }
+        let (seen, resume) = host.pause_next_editor_open();
+        let (closing, finish) = host.pause_next_overtaken_close();
+        let opening = {
+            let main = main.clone();
+            let args = json!({"source":source,"requestId":Uuid::new_v4().to_string()});
+            std::thread::spawn(move || invoke(&main, "mysql_editor_open", args))
+        };
+        block_on(seen).unwrap();
+        crate::workbench_windows::page_loaded(app.handle(), "main");
+        resume.send(()).unwrap();
+        let (_, closed) = block_on(closing).unwrap();
+        (closed, finish, opening)
+    };
+    let open_soon = |source: &Value| {
+        let main = main.clone();
+        let args = json!({"source":source,"requestId":Uuid::new_v4().to_string()});
+        let (sent, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(invoke(&main, "mysql_editor_open", args));
+        });
+        answer
+    };
+    let prompt = Duration::from_secs(2);
+    let open_all = |source: &Value| {
+        let mut opened = Vec::new();
+        let refusal = loop {
+            match open_soon(source).recv_timeout(prompt).unwrap() {
+                Ok(tab) => opened.push(tab["editorId"].clone()),
+                Err(error) => break error.to_string(),
+            }
+            assert!(opened.len() <= 9, "no tab limit");
+        };
+        (opened, refusal)
+    };
+    let close_all = |source: &Value, opened: Vec<Value>| {
+        for id in opened {
+            Editor {
+                view: &main,
+                source: source.clone(),
+                id,
+                last: Value::Null,
+            }
+            .call("mysql_editor_close", json!({}))
+            .unwrap();
+        }
+    };
+    let (closed, finish, overtaken) = overtake(&source, 0);
+    let first = open_soon(&source)
+        .recv_timeout(prompt)
+        .expect("an open proceeds while the overtaken tab closes")
+        .unwrap();
+    let (mut during, refusal) = open_all(&source);
+    during.push(first["editorId"].clone());
+    println!(
+        "while an overtaken tab closes: {family} opened {} tabs, then: {refusal}",
+        during.len()
+    );
+    assert!(
+        refusal.contains("closed tabs whose statement or session is still ending"),
+        "{refusal}"
+    );
+    assert!(!closed(), "the overtaken session is still open");
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    assert!(closed(), "the overtaken session closed");
+    let (after, _) = open_all(&source);
+    assert_eq!(after.len(), 1, "its place is free once its session closed");
+    let counted = during.len();
+    close_all(&source, during);
+    close_all(&source, after);
+    let (_, finish, overtaken) = overtake(&source, 1);
+    let held = open_soon(&source);
+    let answer = held.recv_timeout(prompt);
+    println!("control, closed under the lock: {family} open meanwhile {answer:?}");
+    assert!(answer.is_err(), "the open waits for the close");
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    let first = held.recv_timeout(prompt).unwrap().unwrap();
+    close_all(&source, vec![first["editorId"].clone()]);
+    let (closed, finish, overtaken) = overtake(&source, 2);
+    let (uncounted, refusal) = open_all(&source);
+    println!(
+        "control, left uncounted: {family} opened {} tabs beside the closing one, then: {refusal}",
+        uncounted.len()
+    );
+    assert!(!closed());
+    assert_eq!(
+        uncounted.len(),
+        counted + 1,
+        "one connection more than the eight: {refusal}"
+    );
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    close_all(&source, uncounted);
     // A reload while a query export holds its tab leaves the tab to the export. The
     // replaced page could still send a Run with the tab's id and the run id it knew:
     // the tab refuses it before anything reaches the server, and a new export too,
@@ -998,7 +1103,7 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         held.len()
     );
     assert!(
-        refusal.contains("closed tabs whose statement is still running"),
+        refusal.contains("closed tabs whose statement or session is still ending"),
         "{refusal}"
     );
     checkpoint(&dir, "call-closed");
@@ -1134,11 +1239,44 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
         "the running CALL holds one of the eight tabs"
     );
     assert!(
-        refusal.contains("closed tabs whose statement is still running"),
+        refusal.contains("closed tabs whose statement or session is still ending"),
         "{refusal}"
     );
     close_tabs(tabs);
     disconnect(&after).1.unwrap();
+    // A Disconnect while an overtaken tab is still closing does not wait for the server
+    // to disconnect it: as with a closed tab's statement, the tab keeps its place for
+    // the profile's next session until its close has ended.
+    let again = connect();
+    let (closed, finish, overtaken) = overtake(&again, 0);
+    let (took, done) = disconnect(&again);
+    println!(
+        "Disconnect while an overtaken tab closes: {family} answered after {took:?}: {done:?}; the tab closed: {}",
+        closed()
+    );
+    done.unwrap();
+    assert!(took < prompt, "the disconnect waited {took:?}");
+    assert!(!closed(), "the overtaken tab is still closing");
+    let next = connect();
+    let (during, refusal) = open_all(&next);
+    println!(
+        "reconnected while it closes: {family} opened {} tabs, then: {refusal}",
+        during.len()
+    );
+    assert!(
+        refusal.contains("closed tabs whose statement or session is still ending"),
+        "{refusal}"
+    );
+    let counted = during.len();
+    close_all(&next, during);
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    assert!(closed(), "the overtaken session closed");
+    let (freed, _) = open_all(&next);
+    assert_eq!(freed.len(), counted + 1, "its place is free once it closed");
+    close_all(&next, freed);
+    disconnect(&next).1.unwrap();
+    let after = next;
     let removed = invoke(
         &main,
         "profile_remove",

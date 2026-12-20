@@ -2,6 +2,7 @@
 mod export;
 mod runner;
 
+use super::page_editors::OvertakenClose;
 use super::{
     State, Workbench,
     duckdb_sources::{self, LocalSource},
@@ -35,6 +36,10 @@ const BUSY: &str = "The query tab has an active operation. Check its current sta
 #[derive(Default)]
 pub(super) struct Editors {
     open: HashMap<Uuid, Arc<Tab>>,
+    /// Tabs whose open a reload overtook, while they close outside the workspace
+    /// state lock: they keep their place among the eight, and `close_all` waits for
+    /// them.
+    closing: HashMap<Uuid, Arc<Tab>>,
     closed: VecDeque<(Uuid, Uuid, Result<(), String>)>,
 }
 
@@ -72,6 +77,13 @@ fn checked<T>(result: Result<T, QueryError>, revoked: &AtomicBool) -> Result<T, 
 }
 
 impl Tab {
+    /// Whether this tab's close has ended.
+    fn is_closed(&self) -> bool {
+        self.closed
+            .try_lock()
+            .is_ok_and(|receipt| receipt.is_some())
+    }
+
     fn view(&self) -> MutexGuard<'_, runner::View> {
         self.view
             .lock()
@@ -161,7 +173,8 @@ impl Editors {
             tab.retire();
         }
         let mut closed = Ok(());
-        for tab in self.open.into_values() {
+        // A closing tab's close is already running: this waits for it to end.
+        for tab in self.open.into_values().chain(self.closing.into_values()) {
             if let Err(e) = tab.close().await {
                 closed = Err(e);
             }
@@ -266,7 +279,7 @@ async fn open_tab(
     {
         return Err(TAB_GONE.into());
     }
-    if session.editors.open.len() >= 8 {
+    if session.editors.open.len() + session.editors.closing.len() >= 8 {
         return Err("Close an existing query tab before opening another.".into());
     }
     let editor = session
@@ -310,22 +323,43 @@ async fn open_tab(
         pause_receipt: Default::default(),
     });
     pages.opened(key).await;
+    let how;
     match source(&mut state, &session_id).await {
         Ok(source) => {
             let listed = Arc::downgrade(&tab);
             let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
-            if !pages.register(page, key, listed) {
-                let _ = tab.close().await;
-                return Err(super::page_editors::PAGE_REPLACED.into());
+            if pages.register(page, key, listed) {
+                source.editors.open.insert(key, tab);
+                return Ok(snapshot);
             }
-            source.editors.open.insert(key, tab);
-            Ok(snapshot)
+            // Listed nowhere, the tab keeps its place among the eight while it
+            // closes, and the workspace is not held for its close.
+            how = pages.overtaken_close();
+            if how == OvertakenClose::Released {
+                source.editors.closing.insert(key, Arc::clone(&tab));
+            }
         }
         Err(e) => {
+            // The workspace no longer has this source: close the tab as before.
             let _ = tab.close().await;
-            Err(e)
+            return Err(e);
         }
     }
+    if how != OvertakenClose::UnderLock {
+        drop(state);
+    }
+    let probe = Arc::clone(&tab);
+    pages.closing(key, move || probe.is_closed()).await;
+    let _ = tab.close().await;
+    if how == OvertakenClose::Released {
+        let mut state = owner.lock().await;
+        if let State::Duckdb(source) = &mut *state
+            && source.receipt.session_id == session_id
+        {
+            source.editors.closing.remove(&key);
+        }
+    }
+    Err(super::page_editors::PAGE_REPLACED.into())
 }
 
 #[tauri::command]
