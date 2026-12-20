@@ -12,6 +12,8 @@ from fixtures.mysql_table import WRITER, seed
 from fixtures.tls_relay import relay
 
 TEST = "mysql_table_ipc_tests::guarded_apply_and_fresh_observation_through_the_saved_profile"
+PAGE_GATE = "mysql_table_ipc_tests::a_replaced_pages_open_read_and_write_are_refused"
+PAGE_GATE_VALUE = "12345678901234567890.123456789012345677"
 RELOAD = "mysql_table_ipc_tests::a_replaced_page_stops_its_data_tab_reads"
 CLOSE = "mysql_table_ipc_tests::closing_stops_a_data_tab_read"
 GATE = "ds_table_reload"
@@ -313,6 +315,54 @@ def closing(fixture, binary, search):
     )
 
 
+def page_gate(fixture, binary, search):
+    """A replaced page's Apply writes nothing; the current page's Apply writes once."""
+    root = fixture.root
+    actor = f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}'"
+
+    def updates():
+        [number] = fixture._admin(
+            f"SELECT COUNT(*) FROM mysql.general_log WHERE {actor} AND command_type='Execute' "
+            "AND argument LIKE 'UPDATE /* datastratum_table_apply */ %'"
+        )
+        return int(number)
+
+    def staged():
+        [number] = fixture._admin(
+            f"SELECT COUNT(*) FROM {TABLE} WHERE exact_value={PAGE_GATE_VALUE}"
+        )
+        return int(number)
+
+    assert staged() == 0
+    before = updates()
+    with subprocess.Popen(
+        [binary, PAGE_GATE, "--ignored", "--exact", "--nocapture"],
+        env={
+            **os.environ,
+            "DS_MYSQL_TABLE_IPC": str(root),
+            "DYLD_FALLBACK_LIBRARY_PATH": search,
+            "LD_LIBRARY_PATH": search,
+        },
+    ) as child:
+        try:
+            for phase in ("gate_refused", "gate_applied"):
+                wait_for(child, (root / phase).is_file, phase)
+                if phase == "gate_refused":
+                    assert updates() == before and staged() == 0, (updates(), before)
+                else:
+                    assert updates() == before + 1 and staged() == 1, (updates(), before)
+                (root / (phase + ".ok")).touch()
+            assert child.wait(timeout=15) == 0
+        finally:
+            if child.poll() is None:
+                child.terminate()
+    print(
+        f"{fixture.engine} {fixture.version}: a replaced page's open, reads and Apply were "
+        "refused with no update sent; the current page's Apply sent one.",
+        flush=True,
+    )
+
+
 def exercise(fixture, binary, libraries, forwarding):
     seed(fixture)
     root = fixture.root
@@ -418,6 +468,7 @@ def exercise(fixture, binary, libraries, forwarding):
     )
     reload(fixture, binary, search)
     closing(fixture, binary, search)
+    page_gate(fixture, binary, search)
 
 
 if __name__ == "__main__":

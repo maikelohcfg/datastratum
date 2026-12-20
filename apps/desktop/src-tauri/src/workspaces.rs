@@ -989,6 +989,7 @@ pub(crate) fn test_headers<R: Runtime>(window: &tauri::WebviewWindow<R>) -> taur
     {
         headers.insert(HEADER, key.to_string().parse().expect("workspace header"));
     }
+    crate::workbench_windows::page::test_header(window, &mut headers);
     headers
 }
 
@@ -1007,6 +1008,8 @@ mod editor_reload_proof;
 pub(crate) mod held;
 #[cfg(all(test, feature = "fixtures"))]
 mod live_proof;
+#[cfg(all(test, feature = "fixtures"))]
+mod page_gate_proof;
 #[cfg(all(test, feature = "fixtures"))]
 mod table_reload_proof;
 #[cfg(test)]
