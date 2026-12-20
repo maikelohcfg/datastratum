@@ -429,22 +429,26 @@ fn a_replaced_page_stops_its_data_tab_reads() {
             MongoBrowser::new(None),
         ))
         .manage(crate::workbench_windows::WorkbenchWindows::default())
-        .invoke_handler(tauri::generate_handler![
-            profile_commands::profile_save,
-            profile_commands::profile_connect,
-            catalog::mysql_catalog_objects,
-            t::mysql_table_open,
-            t::mysql_table_status,
-            t::mysql_table_page,
-            edit::mysql_table_stage,
-            edit::mysql_table_review,
-            edit::mysql_table_apply,
-        ])
+        .invoke_handler(crate::workbench_windows::authorize(
+            tauri::generate_handler![
+                profile_commands::profile_save,
+                profile_commands::profile_connect,
+                catalog::mysql_catalog_objects,
+                t::mysql_table_open,
+                t::mysql_table_status,
+                t::mysql_table_page,
+                edit::mysql_table_stage,
+                edit::mysql_table_review,
+                edit::mysql_table_apply,
+            ],
+        ))
         .build(desktop_context())
         .unwrap();
     let main = WebviewWindowBuilder::new(&app, crate::workspaces::MAIN_WINDOW, Default::default())
         .build()
         .unwrap();
+    // The window's first page; `invoke` sends its current number.
+    crate::workbench_windows::page_loaded(app.handle(), crate::workspaces::MAIN_WINDOW);
     let d = block_on(draft_as(&app, &dir, engine, false, "ds_table_writer"));
     let args = json!({"draftId":d.draft_id,"fields":d.fields});
     invoke(&main, "profile_save", args.clone()).unwrap();
@@ -533,14 +537,28 @@ fn a_replaced_page_stops_its_data_tab_reads() {
 
     // The first read of a tab the new page opened, behind the lock.
     let gated = open("fixture_gated");
-    let read = page(
-        &gated,
-        json!({"direction":"refresh","readToken":Uuid::new_v4().to_string()}),
-    );
+    let token = Uuid::new_v4().to_string();
+    let read = page(&gated, json!({"direction":"refresh","readToken":token}));
     checkpoint(&dir, "read_waiting");
     std::thread::sleep(Duration::from_secs(15));
     assert!(read.try_recv().is_err(), "the read is still waiting");
+    let old = crate::workbench_windows::page::tests::current(&main);
     let stopped = replaced();
+    // The old page's Cancel of that read arrives after the reload. It travels in
+    // `mysql_table_page`, not a stop command, so the gate refuses it; the reload's release
+    // ends the read instead (below).
+    assert_eq!(
+        crate::workbench_windows::page::tests::invoke_as(
+            &main,
+            Some(&old),
+            "mysql_table_page",
+            json!({"source":source,"dataId":gated["dataId"],"version":gated["version"],"direction":{"cancel_count":token}}),
+        ),
+        Err(crate::workbench_windows::page::tests::refused(
+            "mysql_table_page",
+            crate::workspaces::MAIN_WINDOW
+        ))
+    );
     let result = read.recv_timeout(Duration::from_secs(15)).unwrap();
     let took = stopped.elapsed();
     println!(
