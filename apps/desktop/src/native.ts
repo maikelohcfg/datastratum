@@ -75,10 +75,76 @@ export function invoke<T>(command: string, args?: InvokeArgs, options?: Partial<
   const { workspace, headers: given } = options ?? {};
   const id = boundId(args);
   const key = workspace ?? (id === undefined ? undefined : (owners.get(id) ?? retiredOwners.get(id))) ?? foreground;
-  if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
-  const headers = new Headers(given);
-  headers.set(workspaceHeader, key);
-  return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+  // Browser previews have no native host and no page number.
+  if (!isTauri()) {
+    if (!key) return nativeInvoke<T>(command, args, given ? { headers: given } : undefined);
+    const headers = new Headers(given);
+    headers.set(workspaceHeader, key);
+    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) });
+  }
+  return startPage().then(page => {
+    const headers = new Headers(given);
+    if (key) headers.set(workspaceHeader, key);
+    headers.set(pageHeader, page);
+    return nativeInvoke<T>(command, args, { headers: Object.fromEntries(headers) }).catch(reason => {
+      // The host refused this page's own number: it no longer takes this page for the
+      // window's. Say so, rather than let every later command fail on its own.
+      if (gateRefusal(command, reason)) failPage();
+      throw reason;
+    });
+  });
+}
+
+// A reload keeps the window and its connections, so the host tells this page from the
+// one it replaced by a number it gives each page once. Every command carries it; the host
+// refuses one from a replaced page. This is not a security boundary: it only keeps a late
+// request of an old page from acting on the connections this page shows.
+export const pageHeader = "datastratum-page";
+const pageWait = 10_000;
+let page: Promise<string> | null = null;
+let pageFailure: string | null = null;
+const pageListeners = new Set<() => void>();
+const pageNotConfirmed = "DataStratum could not confirm this window’s page, so it sends nothing to your connections from it.";
+
+function failPage() {
+  if (pageFailure) return;
+  pageFailure = pageNotConfirmed;
+  for (const listener of pageListeners) listener();
+}
+
+/** The host's page gate refusal of `command`, as `page.rs` words it. */
+function gateRefusal(command: string, reason: unknown) {
+  return typeof reason === "string" && reason.startsWith(`${command} was refused for window `)
+    && reason.endsWith(": it did not come from the page the window shows now.");
+}
+
+/** Ask the host for this page's number, once. Every command waits for it. */
+export function startPage(): Promise<string> {
+  page ??= new Promise<string>((resolve, reject) => {
+    let late = false;
+    const timer = window.setTimeout(() => { late = true; reject(new Error("no answer")); }, pageWait);
+    nativeInvoke<unknown>("workbench_page").then(number => {
+      window.clearTimeout(timer);
+      if (!(typeof number === "number" && Number.isSafeInteger(number) && number > 0)) reject(new Error("invalid page number"));
+      else if (!late) resolve(String(number));
+      else {
+        // A slow start: the host gave this page its number after all. Commands from now
+        // on carry it, and the window leaves the failure screen.
+        page = Promise.resolve(String(number));
+        pageFailure = null;
+        for (const listener of pageListeners) listener();
+      }
+    }, reason => { window.clearTimeout(timer); reject(reason); });
+  }).catch(() => {
+    failPage();
+    throw pageNotConfirmed;
+  });
+  return page;
+}
+
+/** Why this page could not start, or null while it is starting or has started. */
+export function usePageFailure() {
+  return useSyncExternalStore(listener => { pageListeners.add(listener); return () => { pageListeners.delete(listener); }; }, () => pageFailure);
 }
 
 /** Session and analytics ids a confirmed context owns. */

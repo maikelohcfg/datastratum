@@ -327,6 +327,9 @@ fn main() {
             smoke_test,
             connected_smoke: smoke_test && connection.is_some(),
         })
+        // Before the main window is built in `setup`, so that its first page load always
+        // finds the page numbers (`page_loaded`); it depends on nothing.
+        .manage(workbench_windows::WorkbenchWindows::default())
         .setup(move |app| {
             // The main window is built here rather than from the configuration, so it gets the
             // same navigation and new-window guards as workbench windows.
@@ -397,7 +400,6 @@ fn main() {
             // A launcher connection opens in the first workspace. Saved profiles and local
             // files can open further workspaces in the same window.
             app.manage(Workspaces::new(shared, first));
-            app.manage(workbench_windows::WorkbenchWindows::default());
             schedules::start(app.handle().clone());
             mcp_clients::start_mcp_host(app.handle().clone());
             {
@@ -434,6 +436,7 @@ fn main() {
             database_discovery::connection_schemas,
             workbench_windows::workbench_window_open,
             workbench_windows::workbench_window_start,
+            workbench_windows::page::workbench_page,
             workbench_windows::workbench_window_close,
             workbench_windows::changes::workbench_window_changes,
             workbench_windows::changes::workbench_window_decide,

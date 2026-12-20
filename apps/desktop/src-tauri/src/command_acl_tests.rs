@@ -94,3 +94,20 @@ fn every_registered_command_is_in_the_manifest_and_the_capability() {
         found.join("\n")
     );
 }
+
+/// Every command the page gate carries out from a replaced page must exist, so that a
+/// renamed command cannot leave its old name on the list while the new one is refused.
+#[test]
+fn every_command_on_the_page_gate_stop_list_is_registered() {
+    let registered = registered();
+    let stops = crate::workbench_windows::page::STOPS;
+    let mut seen = BTreeSet::new();
+    for name in stops {
+        assert!(
+            registered.contains(*name),
+            "{name} is not a registered command"
+        );
+        assert!(seen.insert(*name), "{name} is listed twice");
+    }
+    assert!(!stops.contains(&"workbench_page"));
+}

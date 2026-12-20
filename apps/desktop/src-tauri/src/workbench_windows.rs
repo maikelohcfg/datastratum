@@ -19,6 +19,7 @@ pub(crate) use exit_question::{
 };
 #[cfg(test)]
 mod exit_tests;
+pub(crate) mod page;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
 
@@ -28,6 +29,7 @@ pub(crate) struct WorkbenchWindows {
     setup: Mutex<HashMap<String, (Uuid, serde_json::Value)>>,
     exit_host: Mutex<Option<String>>,
     changes: Mutex<changes::Unfinished>,
+    pages: page::Pages,
     /// The exit's own question is open.
     exit_asking: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -89,6 +91,12 @@ pub(crate) fn authorize<R: Runtime>(
     move |invoke| {
         if !is_workbench(invoke.message.webview_ref()) {
             invoke.resolver.reject(REFUSED);
+            return true;
+        }
+        // After the window check, never instead of it: the page number is not a security
+        // boundary (see `page`).
+        if let Err(refusal) = page::admit(&invoke) {
+            invoke.resolver.reject(refusal);
             return true;
         }
         handler(invoke)
@@ -356,6 +364,8 @@ pub(crate) fn release<T>(work: impl std::future::Future<Output = T> + Send + 'st
 /// MariaDB and SQLite today) first needs a registry of its running reads outside that
 /// lock, so that no release takes the state lock.
 pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    // First, so that a request the old page sent is refused from now on.
+    page::advance(app, label);
     let Some(workspaces) = app.try_state::<Workspaces>() else {
         return;
     };
@@ -448,6 +458,7 @@ pub(crate) fn window_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 }
 
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    page::forget(app, label);
     if !app.state::<Workspaces>().revoke_window(label) {
         return;
     }
