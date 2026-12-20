@@ -13,9 +13,10 @@
 //! so the next start can open it only once that process has ended. The parent watches the
 //! server and opens the store as the next start does.
 //!
-//! The dump step's own session keeps answering. Silencing it as well reproduces a worker
-//! that never ends; see
-//! `a_stopped_backup_ends_after_its_own_session_went_silent`.
+//! The dump step's own session keeps answering here. With it silenced as well, a stopped
+//! worker used to wait without limit on that session's `ROLLBACK`;
+//! `a_stopped_backup_ends_after_its_own_session_went_silent` holds that case, and
+//! `a_failed_dump_ends_by_itself_while_its_session_answers` is its control.
 use super::*;
 use crate::{
     editor_commands::test_invoke, mongo_browser::MongoBrowser, profile_fixture,
@@ -36,11 +37,13 @@ use std::{
 use tauri::{WebviewWindowBuilder, async_runtime::block_on, test::mock_builder};
 
 const CHILD: &str = "DS_SCHEDULE_EXIT_CHILD";
-/// Which flow the child runs: [`QUIT`] or [`SILENT_SESSION`].
+/// Which flow the child runs: [`QUIT`], [`SILENT_SESSION`] or [`ANSWERING`].
 const CASE: &str = "DS_SCHEDULE_EXIT_CASE";
 const QUIT: &str = "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup";
 const SILENT_SESSION: &str =
     "schedules::exit_fixture::a_stopped_backup_ends_after_its_own_session_went_silent";
+const ANSWERING: &str =
+    "schedules::exit_fixture::a_failed_dump_ends_by_itself_while_its_session_answers";
 /// As long as the exit waits for imports: a run whose worker is not stopped is still
 /// running after it.
 const BOUND: Duration = crate::import_commands::EXIT_WAIT;
@@ -181,6 +184,7 @@ fn child(dir: &Path, case: &str) {
             commands::schedule_view,
             commands::schedule_enable,
             commands::schedule_verify,
+            commands::schedule_cancel,
         ])
         .build(crate::desktop_context())
         .unwrap();
@@ -240,10 +244,8 @@ fn child(dir: &Path, case: &str) {
                       JOIN pg_catalog.pg_stat_activity a USING (pid) \
                       WHERE l.relation = 'ds_hold.waiting'::regclass AND NOT l.granted \
                       AND a.application_name LIKE 'ds\\_backup\\_%'";
-    // Fire the next occurrence and hold its pg_dump, as the module explains. Only pg_dump's
-    // connection is silenced, or with `everything` also the dump step's own session.
-    let start = |probe: &mut Session, everything: bool| {
-        let session = holder();
+    // Fire the next occurrence.
+    let fire = || {
         let at = show()["nextAt"]
             .as_str()
             .unwrap()
@@ -258,10 +260,16 @@ fn child(dir: &Path, case: &str) {
             .unwrap();
         tick(handle, at).unwrap();
         tick(handle, at).unwrap();
-        let run = sched
+        sched
             .access(|s| Ok(s.workers.keys().next().cloned()))
             .unwrap()
-            .expect("a run was claimed");
+            .expect("a run was claimed")
+    };
+    // Fire the next occurrence and hold its pg_dump, as the module explains. Only pg_dump's
+    // connection is silenced, or with `everything` also the dump step's own session.
+    let start = |probe: &mut Session, everything: bool| {
+        let session = holder();
+        let run = fire();
         let before = Instant::now();
         while !(receipt(&run)["steps"][1]["phase"] == "running" && count(probe, held) > 0) {
             assert!(
@@ -287,32 +295,123 @@ fn child(dir: &Path, case: &str) {
         (run, lock)
     };
 
-    if case == SILENT_SESSION {
-        let (run, _lock) = start(&mut probe, true);
-        // pg_dump ends on its own, as a network failure can end it, while the dump step's
-        // session gets no answers. Then the person stops the run.
+    if case == SILENT_SESSION || case == ANSWERING {
+        let silent = case == SILENT_SESSION;
+        let cancel = |run: &str| {
+            call(
+                "schedule_cancel",
+                json!({"workspaceId":ws.id,"jobId":job,"runId":run}),
+            )
+            .unwrap()
+        };
+        let release = |(go, held): (mpsc::Sender<()>, thread::JoinHandle<()>)| {
+            go.send(()).unwrap();
+            held.join().unwrap();
+        };
+        // 1. pg_dump ends on its own, as a network failure can end it. The dump step's
+        // session then waits on its ROLLBACK, which gets no answer if it went silent.
+        let (run, lock) = start(&mut probe, silent);
         let killed = Command::new("pkill")
             .args(["-KILL", "-P", &std::process::id().to_string(), "pg_dump"])
             .status()
             .unwrap();
         assert!(killed.success(), "no pg_dump to end");
-        thread::sleep(Duration::from_secs(2));
-        let stopped = sched
+        let since = Instant::now();
+        if !silent {
+            // Control: the session answers, so the worker ends with no stop.
+            ended(&run);
+            let recorded = receipt(&run);
+            println!(
+                "child: answering: the worker ended by itself {:?} after pg_dump; the run is {}: {}",
+                since.elapsed(),
+                recorded["phase"],
+                recorded["reason"]
+            );
+            assert_eq!(recorded["phase"], "failed");
+            release(lock);
+            std::process::exit(0);
+        }
+        // Within the dump step's bounds: 1 second to cancel pg_dump's statement, then the
+        // ROLLBACK. The person cancels the run meanwhile.
+        thread::sleep(Duration::from_millis(1500));
+        assert!(registered(&run), "the worker ended before its ROLLBACK");
+        assert_eq!(cancel(&run)["runs"][0]["phase"], "cancelling");
+        let took = ended(&run);
+        let recorded = receipt(&run);
+        println!(
+            "child: 1. pg_dump ended, then Cancel: the worker ended {:?} after pg_dump, {took:?} after Cancel; the run is {}: {}",
+            since.elapsed(),
+            recorded["phase"],
+            recorded["reason"]
+        );
+        assert_eq!(recorded["phase"], "cancelled");
+        assert_eq!(
+            recorded["reason"],
+            "The worker stopped after cancellation was requested."
+        );
+        release(lock);
+        // 2. The person cancels while pg_dump waits. Either of the dump step's two stop
+        // watchers may see it first.
+        let (run, lock) = start(&mut probe, true);
+        let before = Instant::now();
+        assert_eq!(cancel(&run)["runs"][0]["phase"], "cancelling");
+        ended(&run);
+        let recorded = receipt(&run);
+        println!(
+            "child: 2. Cancel while pg_dump waits: the worker ended after {:?}; the run is {}: {}",
+            before.elapsed(),
+            recorded["phase"],
+            recorded["reason"]
+        );
+        assert_eq!(recorded["phase"], "cancelled");
+        release(lock);
+        // 3. Exit now, as when the app is then kept open by a later answer: the run is
+        // recorded uncertain and its worker stopped. Once it ended, Verify is allowed.
+        let (run, lock) = start(&mut probe, true);
+        let before = Instant::now();
+        sched
             .access(|s| {
-                Ok(s.workers
-                    .get(&run)
-                    .map(|stop| stop.store(true, Ordering::Release)))
+                s.db()?.interrupt(std::slice::from_ref(&run))?;
+                s.workers[&run].store(true, Ordering::Release);
+                Ok(())
             })
             .unwrap();
-        let took = ended(&run);
+        ended(&run);
         println!(
-            "child: the worker {} after {took:?}",
-            if stopped.is_some() {
-                "was stopped and ended"
-            } else {
-                "had already ended"
-            }
+            "child: 3. Exit now: the worker ended after {:?}; the run is {}",
+            before.elapsed(),
+            receipt(&run)["phase"]
         );
+        release(lock);
+        let verified = call(
+            "schedule_verify",
+            json!({"workspaceId":ws.id,"jobId":job,"runId":run}),
+        )
+        .unwrap();
+        println!(
+            "child: 3. Verify: {}: {}",
+            verified["runs"][0]["phase"], verified["runs"][0]["reason"]
+        );
+        assert_eq!(verified["runs"][0]["id"], run);
+        assert_eq!(verified["runs"][0]["phase"], "uncertain");
+        // 4. The next occurrence is not blocked, and completes.
+        let run = fire();
+        let before = Instant::now();
+        while registered(&run) {
+            assert!(
+                before.elapsed() < Duration::from_secs(120),
+                "the next run did not end"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let recorded = receipt(&run);
+        println!(
+            "child: 4. the next occurrence ran after {:?}: {}: {}",
+            before.elapsed(),
+            recorded["phase"],
+            recorded["reason"]
+        );
+        assert_eq!(recorded["phase"], "completed");
         std::process::exit(0);
     }
 
@@ -489,14 +588,26 @@ fn quitting_with_no_window_stops_a_real_scheduled_backup() {
     }
 }
 
-/// Reproduces a stopped backup worker that never ends. pg_dump ends while the dump step's
-/// own session gets no answers, and the person then stops the run. The dump step's error
-/// path sends `ROLLBACK` on that session with no time limit, so the worker stays
-/// registered and its stop flag has no effect. The stop path that wins the race in
-/// `dump_inner` settles the session instead; this one does not. Fails today.
+/// A stopped backup ends after the dump step's own session went silent. pg_dump ends
+/// while that session gets no answers, and the person cancels the run: its `ROLLBACK`
+/// used to wait without limit, so the worker stayed registered. The run is then
+/// cancelled, a second one cancelled while pg_dump waits, and a third stopped as Exit now
+/// does, which Verify then confirms. The next occurrence runs and completes.
 #[test]
 #[ignore = "Run schedules/exit_acceptance.py silent-session against the disposable PostgreSQL fixture."]
 fn a_stopped_backup_ends_after_its_own_session_went_silent() {
+    in_child(SILENT_SESSION);
+}
+
+/// The control of `a_stopped_backup_ends_after_its_own_session_went_silent`: with the dump
+/// step's session answering, a backup whose pg_dump ended fails by itself, with no stop.
+#[test]
+#[ignore = "Run schedules/exit_acceptance.py answering-session against the disposable PostgreSQL fixture."]
+fn a_failed_dump_ends_by_itself_while_its_session_answers() {
+    in_child(ANSWERING);
+}
+
+fn in_child(case: &str) {
     if let Some(dir) = env::var_os(CHILD) {
         return child(Path::new(&dir), &env::var(CASE).unwrap());
     }
@@ -504,13 +615,13 @@ fn a_stopped_backup_ends_after_its_own_session_went_silent() {
     let output = Command::new(env::current_exe().unwrap())
         .args([
             "--exact",
-            SILENT_SESSION,
+            case,
             "--ignored",
             "--nocapture",
             "--test-threads=1",
         ])
         .env(CHILD, temp.path())
-        .env(CASE, SILENT_SESSION)
+        .env(CASE, case)
         .output()
         .unwrap();
     print!("{}", String::from_utf8_lossy(&output.stdout));

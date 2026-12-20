@@ -14,6 +14,7 @@ from acceptance import run_case  # noqa: E402
 CASES = {
     None: "schedules::exit_fixture::quitting_with_no_window_stops_a_real_scheduled_backup",
     "silent-session": "schedules::exit_fixture::a_stopped_backup_ends_after_its_own_session_went_silent",
+    "answering-session": "schedules::exit_fixture::a_failed_dump_ends_by_itself_while_its_session_answers",
 }
 
 
