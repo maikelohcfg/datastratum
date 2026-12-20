@@ -143,6 +143,12 @@ impl SqlServer {
         }
     }
     pub(crate) fn release_window(&self, owner: &str) {
+        // The window is gone: forget how often its page was replaced. An open it
+        // started after a reload no longer matches its page, and is refused.
+        self.pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(owner);
         if let Ok(mut editors) = self.editors() {
             editors.retain(|_, tab| {
                 if tab.owner != owner {
@@ -1219,6 +1225,20 @@ mod page_tests {
         assert_eq!(next, started + 1);
         assert!(server.current_page("main", next).is_some());
         assert!(server.current_page("other", server.page("other")).is_some());
+    }
+
+    /// A destroyed window's page count is forgotten; another window's stays.
+    #[test]
+    fn a_destroyed_windows_page_count_is_forgotten() {
+        let server = SqlServer::new(true);
+        drop(server.release_page("closed", &Default::default()));
+        drop(server.release_page("open", &Default::default()));
+        let started = server.page("closed");
+        assert_eq!(started, 1);
+        server.release_window("closed");
+        assert!(!server.pages.lock().unwrap().contains_key("closed"));
+        assert!(server.current_page("closed", started).is_none());
+        assert_eq!(server.page("open"), 1);
     }
 
     /// An editor a release kept for its running export refuses the next run that
