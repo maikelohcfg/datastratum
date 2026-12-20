@@ -295,8 +295,11 @@ impl Tab {
     ) -> Result<(), String> {
         let mut audit = self.audit.lock().await;
         let mut export_receipt = Err("DuckDB did not send the export statement.".into());
+        // A batch the replaced page started before a reload kept this editor for its
+        // export sends no further statement; the export's own batch carries its sink.
+        let kept = || sink.is_none() && self.kept_for_export.load(Ordering::Acquire);
         for (index, unit) in units.into_iter().enumerate() {
-            if cancel.requested() || self.retiring.load(Ordering::Acquire) {
+            if cancel.requested() || self.retiring.load(Ordering::Acquire) || kept() {
                 break;
             }
             self.view().entries()[index].state = State::Checking;
@@ -305,7 +308,7 @@ impl Tab {
                     Some("The local activity journal could not admit the statement.".into());
                 break;
             }
-            if cancel.requested() || self.retiring.load(Ordering::Acquire) {
+            if cancel.requested() || self.retiring.load(Ordering::Acquire) || kept() {
                 let _ = audit.finish(OperationState::Cancelled).await;
                 break;
             }

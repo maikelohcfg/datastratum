@@ -58,6 +58,15 @@ struct Tab {
     closed: AsyncMutex<Option<Result<(), String>>>,
     #[cfg(test)]
     lose_next_reply: AtomicBool,
+    #[cfg(test)]
+    pause_receipt: Mutex<Option<ReceiptGate>>,
+}
+
+/// Holds a run after a statement has returned, before the runner moves on.
+#[cfg(test)]
+struct ReceiptGate {
+    observed: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
 }
 
 impl Tab {
@@ -168,6 +177,8 @@ impl Workbench {
             closed: Default::default(),
             #[cfg(test)]
             lose_next_reply: Default::default(),
+            #[cfg(test)]
+            pause_receipt: Default::default(),
         });
         self.page_editors.opened(editor_id).await;
         match source(&mut state, &session_id).await {
@@ -417,5 +428,22 @@ impl Workbench {
             .unwrap()
             .lose_next_reply
             .store(true, Ordering::Release);
+    }
+
+    /// Hold the tab's next statement after it returns: `observed` fires then, and
+    /// the run goes on once the returned sender is used or dropped.
+    pub(crate) async fn pause_sqlite_receipt(
+        &self,
+        session: &str,
+        editor: &str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let tab = self.sqlite_tab(session, editor).await.unwrap();
+        let (observed, ready) = tokio::sync::oneshot::channel();
+        let (resume, release) = tokio::sync::oneshot::channel();
+        *tab.pause_receipt.lock().unwrap() = Some(ReceiptGate { observed, release });
+        (ready, resume)
     }
 }

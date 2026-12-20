@@ -817,3 +817,86 @@ fn a_tab_kept_for_its_export_refuses_the_replaced_pages_run() {
         w.desktop.close(&w.session).unwrap();
     }
 }
+
+/// A batch the page started before the reload, on a tab a retained-result export
+/// then keeps, sends no statement after the reload: its first UPDATE keeps its
+/// effect in autocommit and its second is not sent. With the refusal off, the second
+/// is sent too.
+#[test]
+fn a_batch_on_a_tab_kept_for_its_export_stops_at_its_next_statement() {
+    use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+    use tauri::Manager;
+    for keep_runs in [false, true] {
+        let w = Workspace::on(export_desktop(), "read_write");
+        let tab = w.open();
+        let shown = w.run(&tab, "SELECT n FROM edits");
+        let editor = Uuid::parse_str(tab.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = retained(
+            QueryExportEngine::Sqlite,
+            &w.session,
+            &tab,
+            &shown["batch"]["id"],
+        );
+        let job = start_for_test(
+            &w.desktop.main,
+            &request,
+            &w.desktop.private.path().join("kept.csv"),
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(held).unwrap();
+        // The page's batch runs its first statement and waits at its receipt.
+        let host = w
+            .desktop
+            .app
+            .state::<crate::workspaces::Workspaces>()
+            .sole();
+        let (observed, release) = tauri::async_runtime::block_on(
+            host.pause_sqlite_receipt(w.session.as_str().unwrap(), tab.as_str().unwrap()),
+        );
+        w.call(
+            "sqlite_editor_run",
+            &tab,
+            w.run_args(&tab, "UPDATE edits SET n=n+10; UPDATE edits SET n=n+100;"),
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), observed)
+                .await
+                .unwrap()
+                .unwrap();
+        });
+        crate::workbench_windows::page_loaded(w.desktop.app.handle(), w.desktop.main.label());
+        release.send(()).unwrap();
+        let settled = w.observe(&tab, |s| s["batch"]["active"] == false);
+        let next = &settled["batch"]["statements"][1]["state"];
+        let value = w.fresh_value();
+        println!(
+            "SQLite batch on a kept tab (refusal {}): first {}, next {next}; n is {value}",
+            if keep_runs { "off" } else { "on" },
+            settled["batch"]["statements"][0]["state"]
+        );
+        assert_eq!(settled["batch"]["statements"][0]["state"], "completed");
+        if keep_runs {
+            assert_eq!(next, "completed");
+            assert_eq!(value, 111, "both statements wrote");
+        } else {
+            assert_eq!(next, "not_run");
+            assert_eq!(value, 11, "only the first statement wrote");
+        }
+        resume.send(()).unwrap();
+        settled_for_test(&w.desktop.main, &job);
+        let closed = Instant::now();
+        while w.call("sqlite_editor_status", &tab, json!({})).is_ok() {
+            assert!(
+                closed.elapsed() < Duration::from_secs(5),
+                "the tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        w.desktop.close(&w.session).unwrap();
+    }
+}

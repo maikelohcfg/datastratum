@@ -82,6 +82,16 @@ def exercise(binary, search, fixture, forwarding):
         f"INSERT INTO {DATABASE}.editor_kept VALUES (1,0);\n"
         f"GRANT UPDATE ON {DATABASE}.editor_kept TO {account}"
     )
+    # A table only the batch on a kept tab writes to, in its second statement.
+    fixture._admin(
+        f"CREATE TABLE {DATABASE}.editor_batch (id INT PRIMARY KEY, n INT NOT NULL) ENGINE=InnoDB;\n"
+        f"INSERT INTO {DATABASE}.editor_batch VALUES (1,0);\n"
+        f"GRANT UPDATE ON {DATABASE}.editor_batch TO {account}"
+    )
+    batch_sent = (
+        "SELECT COUNT(*) FROM mysql.general_log WHERE "
+        f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('editor_batch SET n=n+1',argument)>0"
+    )
     kept_sent = (
         "SELECT COUNT(*) FROM mysql.general_log WHERE "
         f"SUBSTRING_INDEX(user_host,'[',1)='{WRITER}' AND LOCATE('editor_kept SET n=n+1',argument)>0"
@@ -106,6 +116,8 @@ def exercise(binary, search, fixture, forwarding):
                 "reloaded",
                 "kept-refused",
                 "kept-ran",
+                "batch-stopped",
+                "batch-ran",
                 "close-locked",
                 "close-unlocked",
                 "call-running",
@@ -173,6 +185,19 @@ def exercise(binary, search, fixture, forwarding):
                     print(f"kept-ran: statements received {sent}, n {value}", flush=True)
                     assert sent != ["0"], "the control Run did not reach the server"
                     assert value == ["1"], "the control Run did not commit"
+                elif checkpoint in ("batch-stopped", "batch-ran"):
+                    # A batch the page started before the reload, on a tab then kept for
+                    # its export: its second statement is not sent; with the refusal
+                    # off (the negative control) it is sent and commits.
+                    sent = fixture._admin(batch_sent)
+                    value = fixture._admin(f"SELECT n FROM {DATABASE}.editor_batch WHERE id=1")
+                    print(f"{checkpoint}: statements received {sent}, n {value}", flush=True)
+                    if checkpoint == "batch-stopped":
+                        assert sent == ["0"], "the kept tab's batch sent its next statement"
+                        assert value == ["0"], "the kept tab's batch wrote"
+                    else:
+                        assert sent != ["0"], "the control batch did not send its next statement"
+                        assert value == ["1"], "the control batch did not commit"
                 elif checkpoint == "close-locked":
                     wait_for(
                         child,

@@ -819,6 +819,71 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
             assert_eq!(fs::read_to_string(&path).unwrap().trim(), "n\r\n0");
         }
     }
+    // A batch the page started before the reload, on a tab a retained-result export
+    // then keeps: the reload comes while its first statement sleeps, and its second
+    // statement is not sent. With the refusal off, the second is sent and commits.
+    for keep_runs in [false, true] {
+        use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+        let mut kept = start_fresh();
+        kept.all("SELECT 1");
+        let editor = Uuid::parse_str(kept.id.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = QueryExportRequest::Retained {
+            source: kept.export_source(QueryResultPage {
+                index: 0,
+                size: Some(1000),
+            }),
+        };
+        let job = start_for_test(&main, &request, &private.path().join("batch.csv")).unwrap();
+        block_on(held).unwrap();
+        kept.call(
+            "mysql_editor_run",
+            json!({"sql":"DO SLEEP(2); UPDATE editor_batch SET n=n+1 WHERE id=1","scope":"all",
+                "start":0,"end":0,"previousRunId":kept.last}),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while kept.call("mysql_editor_status", json!({})).unwrap()["batch"]["statements"][0]["state"]
+            != "running"
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the first statement did not start"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::workbench_windows::page_loaded(app.handle(), "main");
+        let ended = kept.wait();
+        let next = &ended["batch"]["statements"][1]["state"];
+        println!(
+            "{family} batch on a kept tab (refusal {}): first {}, next {next}",
+            if keep_runs { "off" } else { "on" },
+            ended["batch"]["statements"][0]["state"]
+        );
+        assert_eq!(ended["batch"]["statements"][0]["state"], "completed");
+        assert_eq!(next, if keep_runs { "completed" } else { "not_run" });
+        checkpoint(
+            &dir,
+            if keep_runs {
+                "batch-ran"
+            } else {
+                "batch-stopped"
+            },
+        );
+        resume.send(()).unwrap();
+        settled_for_test(&main, &job);
+        let settled = Instant::now();
+        while kept.call("mysql_editor_status", json!({})).is_ok() {
+            assert!(
+                settled.elapsed() < Duration::from_secs(10),
+                "the kept tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
     // Closing a tab whose KILL QUERY cannot be sent: the script locks the editor's
     // account, so the control connection is refused while the statement runs on.
     // The close returns within its bound and says the outcome is unknown; the write
@@ -1007,9 +1072,10 @@ fn independent_editors_resolve_scopes_and_reconcile_native_outcomes() {
     );
     let db = rusqlite::Connection::open(private.path().join("activity.sqlite")).unwrap();
     let counts:(i64,i64)=db.query_row("SELECT COUNT(DISTINCT session_id), SUM(state IN ('queued','running','cancelling')) FROM operation WHERE action='sql'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    // Two of these sessions are the tabs kept for their export after the reload, and
-    // two the invoker-rights CALL and the tab holding its row lock.
-    assert_eq!(counts, (12, 0));
+    // Four of these sessions are tabs kept for their export after the reload (two
+    // with a late Run, two with a batch running), and two the invoker-rights CALL and
+    // the tab holding its row lock.
+    assert_eq!(counts, (14, 0));
     let unknown:i64=db.query_row("SELECT COUNT(*) FROM operation WHERE action='sql' AND state='outcome_unknown' AND session_id=?1",[writer.id.as_str().unwrap()],|r|r.get(0)).unwrap();
     assert_eq!(unknown, 1);
     // Review N1, as decided: Disconnect returns while a closed tab's statement runs

@@ -708,3 +708,75 @@ fn a_tab_kept_for_its_export_refuses_the_replaced_pages_run() {
         w.disconnect();
     }
 }
+
+/// A batch the page started before the reload, on a tab a retained-result export
+/// then keeps, sends no statement after the reload: it stops at the next one, as a
+/// closing tab's batch does. With the refusal off, its next statement is sent.
+#[test]
+fn a_batch_on_a_tab_kept_for_its_export_stops_at_its_next_statement() {
+    use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+    use crate::sqlite_editor_ipc_tests::{export_desktop, retained};
+    use datastratum_core::QueryExportEngine;
+    use tauri::Manager;
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    for keep_runs in [false, true] {
+        let desktop = export_desktop();
+        let w = Workspace::open(&desktop, &db, Kind::Database);
+        let tab = w.tab(&w.table("samples"));
+        let shown = w.run(&tab, "SELECT id FROM main.samples ORDER BY id");
+        let editor = Uuid::parse_str(tab.as_str().unwrap()).unwrap();
+        if keep_runs {
+            ExportingEditors::keep_runs_for_test(editor);
+        }
+        let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+        let request = retained(
+            QueryExportEngine::Duckdb,
+            &w.session,
+            &tab,
+            &shown["batch"]["id"],
+        );
+        let job = start_for_test(
+            &desktop.main,
+            &request,
+            &desktop.private.path().join("kept.csv"),
+        )
+        .unwrap();
+        tauri::async_runtime::block_on(held).unwrap();
+        // The page's batch runs its first statement and waits at its receipt.
+        let host = desktop.app.state::<crate::workspaces::Workspaces>().sole();
+        let (observed, release) = tauri::async_runtime::block_on(
+            host.pause_duckdb_receipt(w.session.as_str().unwrap(), tab.as_str().unwrap()),
+        );
+        w.call("run", &tab, w.run_args(&tab, "SELECT 1; SELECT 2;"))
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), observed)
+                .await
+                .unwrap()
+                .unwrap();
+        });
+        crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
+        release.send(()).unwrap();
+        let settled = w.end(&tab);
+        let next = &settled["batch"]["statements"][1]["state"];
+        println!(
+            "DuckDB batch on a kept tab (refusal {}): first {}, next {next}",
+            if keep_runs { "off" } else { "on" },
+            settled["batch"]["statements"][0]["state"]
+        );
+        assert_eq!(settled["batch"]["statements"][0]["state"], "completed");
+        assert_eq!(next, if keep_runs { "completed" } else { "not_sent" });
+        resume.send(()).unwrap();
+        settled_for_test(&desktop.main, &job);
+        let closed = Instant::now();
+        while w.call("status", &tab, json!({})).is_ok() {
+            assert!(
+                closed.elapsed() < Duration::from_secs(5),
+                "the tab was not closed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        w.disconnect();
+    }
+}

@@ -309,8 +309,12 @@ impl Tab {
             return Err("This SQL editor session is no longer available.".into());
         };
         let mut exported = Err("The SQL statement was not dispatched.".into());
+        // A batch the replaced page started before a reload kept this editor for its
+        // export sends no further statement; the export's own batch carries its sink.
+        let kept = || export.is_none() && self.kept_for_export.load(Ordering::Acquire);
         for (index, statement) in statements.into_iter().enumerate() {
             if self.retiring.load(Ordering::Acquire)
+                || kept()
                 || self.view().stopped()
                 || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
             {
@@ -343,6 +347,7 @@ impl Tab {
                     view.unavailable();
                 }
                 if self.retiring.load(Ordering::Acquire)
+                    || kept()
                     || view.stopped()
                     || export.as_ref().is_some_and(QueryExportSink::is_cancelled)
                 {

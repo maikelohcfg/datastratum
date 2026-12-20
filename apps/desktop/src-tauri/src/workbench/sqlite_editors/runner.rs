@@ -261,8 +261,12 @@ impl Tab {
         };
         let mut export_receipt = Err("SQLite did not send the export statement.".into());
         let cancelled = self.view().cancelled.clone();
+        // A batch the replaced page started before a reload kept this editor for its
+        // export sends no further statement; the export's own batch carries its sink.
+        let kept = || sink.is_none() && self.kept_for_export.load(Ordering::Acquire);
         for (index, unit) in units.into_iter().enumerate() {
-            if cancelled.load(Ordering::Acquire) || self.retiring.load(Ordering::Acquire) {
+            if cancelled.load(Ordering::Acquire) || self.retiring.load(Ordering::Acquire) || kept()
+            {
                 break;
             }
             if runtime.audit.begin_sql(Uuid::new_v4()).await.is_err() {
@@ -272,7 +276,10 @@ impl Tab {
             }
             let armed = {
                 let mut view = self.view();
-                if self.retiring.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                if self.retiring.load(Ordering::Acquire)
+                    || kept()
+                    || cancelled.load(Ordering::Acquire)
+                {
                     false
                 } else {
                     view.entries()[index].state = EditorState::Running;
@@ -345,6 +352,14 @@ impl Tab {
             .await
             .ok()
             .flatten();
+            #[cfg(test)]
+            {
+                let gate = self.pause_receipt.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    let _ = gate.observed.send(());
+                    let _ = gate.release.await;
+                }
+            }
             let receipt = outcome.as_ref().map(|(out, _)| out);
             let (state, operation) = match receipt {
                 None => (EditorState::OutcomeUnknown, OperationState::OutcomeUnknown),
