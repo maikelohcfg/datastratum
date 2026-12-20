@@ -574,3 +574,39 @@ fn duckdb_open_read_and_write_from_a_replaced_page_are_refused() {
         "{opened:?}"
     );
 }
+
+/// `main.rs` manages `WorkbenchWindows` on the builder, before `setup` builds the main
+/// window and before the workspaces exist, so the main window's first page load gives it a
+/// number whenever it comes.
+#[test]
+fn the_main_windows_first_page_gets_its_number_before_the_workspaces_exist() {
+    let early = mock_builder()
+        .manage(WorkbenchWindows::default())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let _main = WebviewWindowBuilder::new(&early, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    page_loaded(early.handle(), MAIN_WINDOW);
+    assert!(
+        early
+            .state::<WorkbenchWindows>()
+            .pages
+            .current(MAIN_WINDOW)
+            .is_some()
+    );
+    // Negative control: managed only after the first page load, as before, the window
+    // has no number, and its page could not start.
+    let late = mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let _main = WebviewWindowBuilder::new(&late, MAIN_WINDOW, Default::default())
+        .build()
+        .unwrap();
+    page_loaded(late.handle(), MAIN_WINDOW);
+    late.manage(WorkbenchWindows::default());
+    assert_eq!(
+        late.state::<WorkbenchWindows>().pages.current(MAIN_WINDOW),
+        None
+    );
+}
