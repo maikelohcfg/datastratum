@@ -7,12 +7,16 @@
 //! before it does anything else, the page asks for that number once with
 //! [`workbench_page`], and `native.ts` sends it with every command in the [`HEADER`]
 //! header. `authorize` refuses a command whose number is not the window's current one,
-//! after its own checks, unless the command only stops what an id names ([`STOPS`]).
+//! after its own checks, unless the command only stops what an id names or only takes
+//! access away ([`STOPS`]).
 //!
 //! This is not a security boundary. The number comes from the page, any script of the
 //! current page can read it, and a page could send any number. It only keeps a request
-//! that a replaced page sent, and that arrives after the reload began, from acting on the
-//! connections the new page shows. The window and capability checks stay what they were.
+//! that a replaced page sent, and that arrives after the window began showing the new page
+//! (`PageLoadEvent::Started`), from acting on the connections the new page shows. A command
+//! that arrived before then was admitted and still runs, and can still open a tab or
+//! session the new page cannot reach; the per-engine checks with [`Page::current`] are
+//! for that. The window and capability checks stay what they were.
 
 use super::{REFUSED, WindowOwner, WorkbenchWindows, is_workbench, registered};
 use std::{
@@ -31,12 +35,15 @@ pub(crate) const HEADER: &str = "datastratum-page";
 /// The command a page sends, without a number, to learn its own.
 const START: &str = "workbench_page";
 
-/// Commands carried out whatever page number they carry, so that a Stop or Cancel the
-/// person pressed just before a reload is not lost. Each one only signals a stop to, or
-/// cancels, the run, job or read that its ids name, and does nothing else: no close,
-/// release, discard, commit or save. Closes are left out because a close can end what the
-/// new page still shows (a workspace, a connection, a file or a source), and some closes
-/// discard staged edits or results.
+/// Commands carried out whatever page number they carry, so that a Stop, Cancel or Revoke
+/// the person pressed just before a reload is not lost. Each one either only signals a stop
+/// to, or cancels, the run, job or read that its ids name, or only takes away an assistant's
+/// access that its ids name, and does nothing else: no close, release, discard, commit,
+/// save, grant, pairing or confirmation, and it answers with nothing a page could use
+/// (`()` or whether a session was still open). Closes are left out because a close can end
+/// what the new page still shows (a workspace, a connection, a file or a source), and some
+/// closes discard staged edits or results. Revokes that answer with the clients' or a
+/// grant's whole state are left out too.
 pub(crate) const STOPS: &[&str] = &[
     "ai_context_stop",
     "analytics_cancel",
@@ -49,6 +56,10 @@ pub(crate) const STOPS: &[&str] = &[
     "export_cancel",
     "import_cancel",
     "import_stop",
+    "mcp_access_revoke",
+    "mcp_access_set_revoke",
+    "mcp_assistants_end_session",
+    "mcp_assistants_revoke_trust",
     "migration_apply_cancel",
     "mongo_aggregate_cancel",
     "mongo_cancel",

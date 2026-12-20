@@ -360,11 +360,16 @@ fn the_page_extractor_says_when_a_reload_came_after_the_gate() {
 }
 
 #[test]
-fn every_stop_list_name_is_a_stop_or_cancel() {
+fn every_stop_list_name_is_a_stop_cancel_or_revoke() {
     // Closes, releases, discards and window or workspace closes stay off the list.
     for name in STOPS {
         assert!(
-            name.ends_with("_cancel") || name.ends_with("_stop") || name.contains("_cancel_"),
+            name.ends_with("_cancel")
+                || name.ends_with("_stop")
+                || name.contains("_cancel_")
+                || name.ends_with("_revoke")
+                || name.ends_with("_revoke_trust")
+                || name.ends_with("_end_session"),
             "{name}"
         );
     }
