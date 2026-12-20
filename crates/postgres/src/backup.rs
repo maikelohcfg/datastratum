@@ -448,6 +448,9 @@ async fn dump_inner(
     if result.is_err() && utility.load(Ordering::Acquire) {
         cancel_utility(c, &tag).await;
     }
+    // A completed backup whose final ROLLBACK goes unanswered is still complete: its
+    // transaction was read-only and its archive is already written and checked. The
+    // session is retired.
     end(s).await?;
     result
 }
@@ -460,17 +463,37 @@ const END_WAIT: Duration = crate::ROLLBACK_WAIT;
 /// is confirmed before this returns. Its answer is awaited for `END_WAIT` only. A session
 /// whose `ROLLBACK` went unanswered cannot run another statement: its transaction state
 /// is unknown, and the answer may still arrive and would be read as the answer to the
-/// next one. It is retired, so the worker always ends.
-async fn end(s: &mut Session) -> Result<()> {
+/// next one. It is retired, so the worker always ends. Returns whether PostgreSQL
+/// confirmed the rollback.
+async fn end(s: &mut Session) -> Result<bool> {
     let c = client(s)?;
     match tokio::time::timeout(END_WAIT, c.batch_execute("ROLLBACK")).await {
-        Ok(answer) => Ok(answer?),
+        Ok(answer) => answer.map(|()| true).map_err(Error::from),
         Err(_) => {
             s.retire();
-            Ok(())
+            Ok(false)
         }
     }
 }
+/// Ends a restore that sent no COMMIT, and makes its error say what is known: a rollback
+/// it states as done is stated only once PostgreSQL confirmed it. Otherwise the
+/// transaction may still be open on the server, holding its locks, until the server
+/// notices that the connection is gone.
+async fn end_restore(s: &mut Session, mut error: Error) -> Error {
+    let note = match end(s).await {
+        Ok(true) => return error,
+        Ok(false) => "The connection did not answer, so the rollback was not confirmed.",
+        Err(_) => "PostgreSQL did not confirm the rollback.",
+    };
+    let known = error
+        .message
+        .strip_suffix(ROLLED_BACK)
+        .unwrap_or(&error.message);
+    error.message = format!("{known} No COMMIT was sent. {note}");
+    error
+}
+/// How a restore error states a rollback as done.
+const ROLLED_BACK: &str = " The transaction was rolled back.";
 /// pg_dump has its own server session. Waiting for a lock, it reads nothing from its
 /// connection, so it does not notice that its process ended until its lock wait times
 /// out. Cancel its statement by the application name it reports.
@@ -589,7 +612,8 @@ pub async fn restore(
 /// A restore that reports its progress. The archive is checked completely before
 /// anything is applied, then decoded again and applied statement by statement in
 /// one transaction. It has no time limit: it runs until it completes, fails or
-/// `stop` is set, and a stop before COMMIT rolls back.
+/// `stop` is set, and a stop before COMMIT rolls back: its error says when the rollback
+/// was not confirmed.
 #[allow(clippy::too_many_arguments)]
 pub async fn restore_with(
     s: &mut Session,
@@ -665,9 +689,9 @@ async fn apply(
         // would roll everything back. Stop ends it instead.
         c.batch_execute("SET LOCAL statement_timeout = 0").await?;
         if capture(c).await?.digest != archive.baseline.digest {
-            return Err(Error::new(
-                "The staged definitions or sampled rows differ from the archive. The transaction was rolled back.",
-            ));
+            return Err(Error::new(&format!(
+                "The staged definitions or sampled rows differ from the archive.{ROLLED_BACK}"
+            )));
         }
         check_stop(stop)
     };
@@ -675,17 +699,16 @@ async fn apply(
     // build, so it does not keep its locks and the restore lock, then close.
     let result = tokio::select! { biased; _=stopped(stop)=>{ s.settle(true); return Err(Error::new("The native writer was closed before COMMIT.")); }, r=work=>r };
     if let Err(e) = result {
-        let _ = end(s).await;
-        return Err(e);
+        return Err(end_restore(s, e).await);
     }
     if s.transaction_status() != TransactionStatus::Active || !on_commit() {
-        let _ = c.batch_execute("ROLLBACK").await;
         // The commit step refuses a restore that was stopped, for example at exit.
-        return Err(Error::new(if stop.load(Ordering::Acquire) {
+        let refused = Error::new(if stop.load(Ordering::Acquire) {
             "The restore was stopped before COMMIT."
         } else {
             "The durable restore decision or target authority changed before COMMIT."
-        }));
+        });
+        return Err(end_restore(s, refused).await);
     }
     s.wire.command.lock().expect("command tag").take();
     let commit = tokio::select! {
