@@ -2,6 +2,8 @@
 #[cfg(all(test, feature = "fixtures"))]
 mod capacity_tests;
 pub(crate) mod commands;
+#[cfg(all(test, feature = "fixtures"))]
+mod exit_fixture;
 mod ledger;
 mod output;
 mod scratch;

@@ -13,6 +13,10 @@ use uuid::Uuid;
 pub(crate) mod changes;
 mod close_alert;
 mod exit_question;
+#[cfg(all(test, feature = "fixtures"))]
+pub(crate) use exit_question::{
+    answer_shown as answer_exit_question, exit_requests, shown as exit_questions,
+};
 #[cfg(test)]
 mod exit_tests;
 
