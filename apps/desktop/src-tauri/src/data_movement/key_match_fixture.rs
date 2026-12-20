@@ -221,9 +221,13 @@ impl Desktop {
         json!({"workspaceId":workspace,"sessionId":target.session_id})
     }
 
+    /// Connects the workspace and a separate session as the runner's login named by
+    /// `user`: `DS_SQLSERVER_FIXTURE_USER` (limited) or `DS_SQLSERVER_FIXTURE_OWNER_USER`
+    /// (the fixture database's owner).
     async fn connect_sqlserver(
         &self,
         workspace: &Value,
+        user: &str,
     ) -> (Value, datastratum_sqlserver::Session) {
         let scope = Uuid::parse_str(workspace.as_str().unwrap()).unwrap();
         let entry = self
@@ -232,6 +236,7 @@ impl Desktop {
             .get_for("main", scope)
             .unwrap();
         let profiles = self.app.state::<Profiles>();
+        let username = env::var(user).unwrap();
         let owner = profiles
             .run(|registry| {
                 let draft =
@@ -245,7 +250,7 @@ impl Desktop {
                     .parse()
                     .unwrap();
                 fields.database = "datastratum_driver_fixture".into();
-                fields.username = env::var("DS_SQLSERVER_FIXTURE_USER").unwrap();
+                fields.username = username;
                 fields.storage = ProfileStorage::Session;
                 let ca = PathBuf::from(env::var_os("DS_SQLSERVER_FIXTURE_CA_FILE").unwrap());
                 let fields = registry
@@ -696,7 +701,7 @@ fn postgres_temporal_values_copy_into_duckdb_and_verify() {
 }
 
 #[test]
-#[ignore = "requires a disposable SQL Server TLS fixture; not yet run on a real server"]
+#[ignore = "requires a disposable SQL Server TLS fixture; does not pass yet: TEXT into NVARCHAR(20) is refused first"]
 fn sqlserver_reviews_block_rewriting_foreign_keys_triggers_and_row_filters() {
     assert_eq!(env::var("DS_SQLSERVER_FIXTURE").as_deref(), Ok("1"));
     let files = tempfile::tempdir().unwrap();
@@ -712,7 +717,10 @@ fn sqlserver_reviews_block_rewriting_foreign_keys_triggers_and_row_filters() {
     let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
     let second = desktop.invoke("workspace_open", json!({}));
     let sqlite = desktop.admit(&first, &sqlite_path, "read_write");
-    let (sqlserver, mut observer) = block_on(desktop.connect_sqlserver(&second));
+    // Its setup creates a schema, a trigger, a function and a security policy, which
+    // needs the database's owner; the reviews read that schema as the same login.
+    let (sqlserver, mut observer) =
+        block_on(desktop.connect_sqlserver(&second, "DS_SQLSERVER_FIXTURE_OWNER_USER"));
     let suffix = Uuid::new_v4().simple().to_string();
     let schema = format!("guards_{suffix}");
     for statement in [
@@ -853,7 +861,8 @@ fn sqlserver_and_sqlite_move_large_values_and_preserve_destination_edits() {
     let first = desktop.invoke("workspaces_list", json!({}))["keys"][0].clone();
     let second = desktop.invoke("workspace_open", json!({}));
     let sqlite = desktop.admit(&first, &sqlite_path, "read_write");
-    let (sqlserver, mut observer) = block_on(desktop.connect_sqlserver(&second));
+    let (sqlserver, mut observer) =
+        block_on(desktop.connect_sqlserver(&second, "DS_SQLSERVER_FIXTURE_USER"));
     let suffix = Uuid::new_v4().simple().to_string();
     let incoming = format!("large_input_{suffix}");
     let returned = format!("large_return_{suffix}");

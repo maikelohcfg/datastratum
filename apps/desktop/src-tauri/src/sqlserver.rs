@@ -1,5 +1,7 @@
 //! SQL Server editor sessions opened from a saved catalog or the environment launcher.
 pub(crate) mod grid;
+#[cfg(test)]
+mod live_fixture;
 pub(crate) mod movement;
 #[cfg(test)]
 mod profile_fixture;
@@ -110,7 +112,7 @@ pub(crate) struct SqlServer {
 /// The error of an open whose page was replaced before its editor was kept.
 const PAGE_REPLACED: &str =
     "The window was reloaded while this SQL Server tab was opening, so its session was closed.";
-/// Close the SQL Server editors of a replaced page; see
+/// Close the SQL Server editors and Data tabs of a replaced page; see
 /// `workbench_windows::page_loaded` and `SqlServer::release_page`.
 pub(crate) fn release_page_editors<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -162,17 +164,19 @@ impl SqlServer {
             });
         }
     }
-    /// A window's page was replaced and its editor ids went with it. Close the
-    /// window's editors as their Close does: the running statement is cancelled now
+    /// A window's page was replaced and its editor and Data tab ids went with it. Close
+    /// the window's editors as their Close does: the running statement is cancelled now
     /// and the session ends, which rolls back an open transaction. An editor running
     /// a query export stays until that export ends, since the export list can still
     /// cancel it; meanwhile it refuses new runs, which only the replaced page could
-    /// send. Grid tabs are not touched here.
+    /// send. The window's Data tabs are retired too: a running read or count is told
+    /// to stop now, and each tab's session ends once its request has.
     pub(crate) fn release_page(
         &self,
         owner: &str,
         exporting: &crate::query_export::ExportingEditors,
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let grids = self.release_page_grids(owner);
         let mut kept = Vec::new();
         let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
         *pages.entry(owner.to_owned()).or_default() += 1;
@@ -194,13 +198,16 @@ impl SqlServer {
         }
         let editors = self.editors.clone();
         let exporting = exporting.clone();
-        async move {
+        let exports = async move {
             for id in kept {
                 exporting.ended(id).await;
                 if let Ok(mut editors) = editors.lock() {
                     editors.remove(&id);
                 }
             }
+        };
+        async move {
+            tokio::join!(grids, exports);
         }
     }
 
@@ -1092,8 +1099,8 @@ pub(crate) async fn sqlserver_execute<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub(crate) async fn sqlserver_page(
-    window: WebviewWindow,
+pub(crate) async fn sqlserver_page<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     run_id: Uuid,
@@ -1148,8 +1155,8 @@ pub(crate) fn sqlserver_execution<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_cancel(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_cancel<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     request_id: Uuid,
@@ -1165,8 +1172,8 @@ pub(crate) fn sqlserver_cancel(
 }
 
 #[tauri::command]
-pub(crate) fn sqlserver_close(
-    window: WebviewWindow,
+pub(crate) fn sqlserver_close<R: tauri::Runtime>(
+    window: WebviewWindow<R>,
     state: State<'_, SqlServer>,
     session_id: Uuid,
     discard: Option<bool>,
