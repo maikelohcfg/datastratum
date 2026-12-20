@@ -272,9 +272,15 @@ impl SqlServer {
             None => Ok(Session::connect(Connect::from_environment()?).await?),
         }
     }
+    /// The editor's session, for the catalog and diagram commands. An editor a
+    /// release kept for its export refuses them, the diagram's schema change included:
+    /// only the replaced page knew its id.
     fn session(&self, id: Uuid, owner: &str) -> Result<OwnedMutexGuard<Session>> {
         let editors = self.editors()?;
         let tab = tab(&editors, id, owner)?;
+        if tab.kept_for_export {
+            return Err(Failure::Local(crate::query_export::KEPT_FOR_EXPORT));
+        }
         tab.connection
             .clone()
             .try_lock_owned()

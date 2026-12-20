@@ -700,6 +700,8 @@ pub(super) fn export_desktop() -> Desktop {
             crate::workbench::duckdb_editors::duckdb_editor_open,
             crate::workbench::duckdb_editors::duckdb_editor_status,
             crate::workbench::duckdb_editors::duckdb_editor_run,
+            crate::workbench::duckdb_editors::duckdb_editor_preview,
+            crate::workbench::duckdb_editors::duckdb_editor_format,
             crate::workbench::duckdb_editors::duckdb_editor_page,
             crate::workbench::duckdb_editors::duckdb_editor_close,
             crate::workbench::duckdb_sources::duckdb_source_open,

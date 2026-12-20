@@ -664,6 +664,20 @@ fn a_tab_kept_for_its_export_refuses_the_replaced_pages_run() {
         tauri::async_runtime::block_on(held).unwrap();
         crate::workbench_windows::page_loaded(desktop.app.handle(), desktop.main.label());
 
+        // A preview and a format use the tab's DuckDB connection to parse.
+        let preview = w.call(
+            "preview",
+            &tab,
+            json!({"sql":"SELECT id FROM main.samples ORDER BY id","start":0,"end":0,"scope":"all"}),
+        );
+        let format = w.call("format", &tab, json!({"sql":"select 1","start":0,"end":0}));
+        if keep_runs {
+            assert!(preview.is_ok() && format.is_ok(), "{preview:?} {format:?}");
+        } else {
+            let preview = preview.unwrap_err().to_string();
+            assert!(preview.contains("reloaded"), "{preview}");
+            assert!(format.unwrap_err().to_string().contains("reloaded"));
+        }
         let late = w.call("run", &tab, w.run_args(&tab, "SELECT 42"));
         let again = start_for_test(
             &desktop.main,

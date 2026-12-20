@@ -86,6 +86,11 @@ impl Tab {
         if self.retiring.load(Ordering::Acquire) {
             return Err(TAB_GONE.into());
         }
+        // Parsing uses the tab's DuckDB connection: a tab a release kept for its
+        // export lends it to no preview or format, which only the replaced page sends.
+        if self.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         if self
             .view()
             .snapshot
