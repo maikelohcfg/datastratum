@@ -1,4 +1,4 @@
-use super::{fixture, read_fixture, run};
+use super::{fixture, probe, read_fixture, run};
 use datastratum_core::{
     DiagramChange, DiagramColumnType, DiagramEngine, DiagramForeignKeyDefinition,
     DiagramForeignKeyEnforcement, DiagramObjectRef, DiagramReferentialAction,
@@ -6,6 +6,7 @@ use datastratum_core::{
     diagram_foreign_key_effect,
 };
 use datastratum_sqlserver::Session;
+use std::time::{Duration, Instant};
 
 async fn review(session: &mut Session, change: DiagramChange) -> DiagramSchemaPlan {
     let state = session.read_diagram_schema(&change).await.unwrap();
@@ -15,6 +16,34 @@ async fn review(session: &mut Session, change: DiagramChange) -> DiagramSchemaPl
         sql,
         baseline: state.fingerprint,
     }
+}
+
+/// Applies a reviewed change that must commit. If it does not, the failure says what
+/// the case can see without changing the product: the outcome, how long it took, the
+/// designer's session afterwards, and whether the case's foreign key exists, read from a
+/// fresh connection at once and 3 seconds later.
+async fn applied(designer: &mut Session, plan: &DiagramSchemaPlan, foreign_key: &str) {
+    let started = Instant::now();
+    let outcome = designer.apply_diagram_schema(plan).await;
+    let took = started.elapsed();
+    if outcome.state == DiagramSchemaOutcomeKind::Applied {
+        return;
+    }
+    let check = format!(
+        "SELECT name, is_disabled, is_not_trusted FROM sys.foreign_keys WHERE name = N'{foreign_key}';"
+    );
+    let at_once = probe(&check).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let later = probe(&check).await;
+    panic!(
+        "{:?} after {took:?}: {}\nstatements: {:?}\ndesigner open {}, transaction {:?}\n\
+         {foreign_key} from a fresh connection at once: {at_once}\n3 s later: {later}",
+        outcome.state,
+        outcome.message,
+        plan.sql,
+        designer.is_open(),
+        designer.transaction(),
+    );
 }
 
 #[tokio::test]
@@ -65,13 +94,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         designer.apply_diagram_schema(&supplied).await.state,
         DiagramSchemaOutcomeKind::Drifted
     );
-    let applied = designer.apply_diagram_schema(&reviewed).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &reviewed, &foreign_key).await;
     let rename_column = review(
         &mut designer,
         DiagramChange::RenameColumn {
@@ -81,13 +104,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         },
     )
     .await;
-    let applied = designer.apply_diagram_schema(&rename_column).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &rename_column, &foreign_key).await;
 
     let foreign = review(
         &mut designer,
@@ -111,13 +128,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
     )
     .await;
     assert!(foreign.sql[0].contains("FOREIGN KEY ([to_b], [to_a])"));
-    let applied = designer.apply_diagram_schema(&foreign).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &foreign, &foreign_key).await;
     let state = designer.read_diagram_schema(&foreign.change).await.unwrap();
     let child_observed = state
         .objects
@@ -156,13 +167,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         },
     )
     .await;
-    let applied = designer.apply_diagram_schema(&rename_table).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &rename_table, &foreign_key).await;
     let state = designer
         .read_diagram_schema(&DiagramChange::AddColumn {
             table: DiagramObjectRef::new("dbo", renamed.clone()),
@@ -181,7 +186,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         table: table.clone(),
         existing: original.clone(),
         replacement: DiagramForeignKeyDefinition {
-            name: foreign_key,
+            name: foreign_key.clone(),
             target: parent.clone(),
             pairs: original
                 .pairs
@@ -228,13 +233,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
     *existing = state.relationships[0].clone();
     let reviewed = review(&mut designer, replace.clone()).await;
     assert_eq!(reviewed.sql.len(), 2);
-    let applied = designer.apply_diagram_schema(&reviewed).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &reviewed, &foreign_key).await;
     let state = editor.read_diagram_schema(&replace).await.unwrap();
     assert!(diagram_foreign_key_effect(
         DiagramEngine::Sqlserver,
@@ -246,13 +245,7 @@ async fn diagram_schema_reviews_exact_ddl_and_observes_composite_foreign_keys() 
         existing: state.relationships[0].clone(),
     };
     let reviewed = review(&mut designer, drop.clone()).await;
-    let applied = designer.apply_diagram_schema(&reviewed).await;
-    assert_eq!(
-        applied.state,
-        DiagramSchemaOutcomeKind::Applied,
-        "{}",
-        applied.message
-    );
+    applied(&mut designer, &reviewed, &foreign_key).await;
     let state = editor.read_diagram_schema(&drop).await.unwrap();
     assert!(diagram_foreign_key_effect(
         DiagramEngine::Sqlserver,

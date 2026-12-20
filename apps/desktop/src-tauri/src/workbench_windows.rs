@@ -381,7 +381,7 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
         releases.push(crate::import_commands::release_page(app, &workspace));
         // Add each engine's release for one of the window's workspaces here.
     }
-    // SQL Server editors, kept per window outside the workspaces.
+    // SQL Server editors and Data tabs, kept per window outside the workspaces.
     releases.push(crate::sqlserver::release_page_editors(app, label));
     // Add the release of work kept per window outside the workspaces here.
     tauri::async_runtime::spawn(async move {
@@ -439,6 +439,18 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
         let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
         let _ = tokio::join!(workspaces.close_all(), utilities, reads, imports);
     });
+}
+
+/// A window was destroyed: forget it, then stop and close the work it kept outside its
+/// workspaces, its SQL Server editors and Data tabs and its query exports.
+pub(crate) fn window_destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    destroyed(app, label);
+    if let Some(server) = app.try_state::<crate::sqlserver::SqlServer>() {
+        server.release_window(label);
+    }
+    if let Some(exports) = app.try_state::<crate::export_commands::Exports>() {
+        crate::query_export::release_window(&exports, label);
+    }
 }
 
 pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {

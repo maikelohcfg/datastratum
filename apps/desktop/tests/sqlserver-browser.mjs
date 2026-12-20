@@ -152,7 +152,7 @@ export async function verifySavedSqlserver(browser,origin,watch){
 
 function host(){
   const previous=window.__TAURI_INTERNALS__.invoke,sessions=new Map(),results=new Map(),jobs=new Map();
-  let gridVersion=0, gridReview=null, pendingCount=null;
+  let gridVersion=0, gridReview=null, pendingCount=null, gridShown=null;
   const fixture=window.sqlserverFixture={calls:[],mode:"",error:{kind:"server",number:2627,state:1,severity:14,line:3,transaction:{depth:1,state:-1},connectionRetired:false,mayHaveEffects:true,completedBatches:1}};
   const outcome=(args,tx,sets=[],n=1)=>{
     const receipt={runId:args.runId ?? "retained-"+args.requestId,sets:sets.map(set=>({batchIndex:set.batchIndex,rows:String(set.rows.length),
@@ -207,7 +207,7 @@ function host(){
     }
     if(cmd==="sqlserver_format"){if(fixture.mode==="format-refusal")throw "T-SQL tokens changed.";return a.sql==="SELECT 2;"?"SELECT\n2;":"select\n  1;";}
     if(cmd.startsWith("sqlserver_grid_")){
-      const sample=(rowStart=0)=>({version:++gridVersion,hasNext:rowStart<200,hasPrevious:rowStart>0,limited:false,rowStart,seekLimit:500000,
+      const sample=(rowStart=0)=>({version:++gridVersion,hasNext:rowStart<200,hasPrevious:rowStart>0,limited:false,rowStart,fromEnd:false,estimate:"200",seekLimit:4294967295,
         rows:(rowStart===3?[3]:Array.from({length:rowStart===200?4:3},(_,i)=>rowStart+i)).map(n=>({rowId:`grid-row-${gridVersion}-${n}`,hasEditIdentity:true,values:[
           {kind:"int64",value:String(9007199254740993n+BigInt(n))},{kind:"decimal",value:`${n+1}.0100`},{kind:"bytes",value:[0,0,0,0,0,0,0,n]},
           {kind:"temporal",value:"2024-11-03T01:30:00.1234567-04:00"},
@@ -220,13 +220,21 @@ function host(){
           columns:[column(1,"id","bigint",false,true),column(2,"amount","decimal(38,4)"),column(3,"rv","rowversion",true),column(4,"recorded_at","datetimeoffset(7)")],
           keyColumns:[1],foreignKeys:[],canInsert:true,canUpdate:true,canDelete:true,readOnlyReason:null},
           identity:{spid:82,database:"ds_fixture",login:"ds_login",databaseUser:"reader",version:"16",edition:"Developer Edition"},
-          valueTypes:["bigint","decimal","timestamp","datetimeoffset"],page:sample()};
+          valueTypes:["bigint","decimal","timestamp","datetimeoffset"],page:gridShown=sample()};
       }
       assertObject(a.sessionId==="tds-grid");
       if(cmd==="sqlserver_grid_page"){
         assertObject(a.version===gridVersion);
         if(a.direction==="seek" && a.offset>200)throw "No rows remain at that position. Select First to return to the beginning.";
-        return sample(a.direction==="seek"?a.offset:a.direction==="next"?3:0);
+        if(fixture.mode==="slow-page"){
+          const shown=gridShown;
+          return new Promise(resolve=>{pendingCount={resolve:()=>resolve(shown),requestId:a.requestId};});
+        }
+        // Last reads backwards from the end and has no position until a count places it.
+        if(a.direction==="last")return gridShown={...sample(200),rowStart:0,fromEnd:true};
+        // A page reached by key has no known position.
+        if(a.direction==="key")return gridShown={...sample(a.key?.[0]?.value==="9007199254740996"?3:0),rowStart:null};
+        return gridShown=sample(a.direction==="seek"?a.offset:a.direction==="next"?3:0);
       }
       if(cmd==="sqlserver_grid_count"){
         assertObject(a.version===gridVersion && a.requestId);
@@ -340,7 +348,9 @@ export async function verifySqlserver(browser,origin,watch){
     await b("Next row page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
     await b("Previous row page").click();await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
     assert.equal((await calls("sqlserver_grid_count")).length,0);
-    assert.equal(await b("Last row page").isEnabled(),false);
+    // A keyed table reads Last backwards without a count.
+    assert.equal(await b("Last row page").isEnabled(),true);
+    await p.getByText("about 200 rows",{exact:true}).waitFor();
     const pageNumber=p.getByRole("textbox",{name:"Page number",exact:true});
     await pageNumber.fill("6");
     await pageNumber.press("Enter");
@@ -355,7 +365,27 @@ export async function verifySqlserver(browser,origin,watch){
     await p.getByText("1–3 of 204",{exact:true}).waitFor();
     await b("Last row page").click();
     await p.getByText("201–204 of 204",{exact:true}).waitFor();
+    assert.equal((await calls("sqlserver_grid_page")).at(-1).direction,"last");
     await b("First row page").click();
+    await p.getByText("1–3 of 204",{exact:true}).waitFor();
+    await p.getByRole("textbox",{name:"Go to id",exact:true}).fill("9007199254740996");
+    await b("Go to key value").click();
+    await doc().getByRole("gridcell",{name:"id · 9007199254740996",exact:true}).waitFor();
+    assert.deepEqual((await calls("sqlserver_grid_page")).at(-1).key,[{kind:"int64",value:"9007199254740996"}]);
+    assert.equal(await pageNumber.inputValue(),"","a page reached by key shows no page number");
+    assert.equal(await b("Last row page").isEnabled(),true,"Last stays available after going to a key");
+    await b("First row page").click();
+    await p.getByText("1–3 of 204",{exact:true}).waitFor();
+    // A slow page read offers Keep waiting, then Cancel stops it and keeps the page.
+    await p.evaluate(()=>{window.sqlserverFixture.mode="slow-page";});
+    await b("Next row page").click();
+    await b("Keep waiting").waitFor({timeout:9000});
+    await b("Keep waiting").click();
+    await p.getByRole("button",{name:"Cancel",exact:true}).waitFor({timeout:9000});
+    await p.getByRole("button",{name:"Cancel",exact:true}).click();
+    await p.getByRole("alert").filter({hasText:"The read was cancelled. The previous page is still shown."}).waitFor();
+    assert.equal((await calls("sqlserver_grid_cancel_count")).at(-1).requestId,(await calls("sqlserver_grid_page")).at(-1).requestId);
+    await p.evaluate(()=>{window.sqlserverFixture.mode="";});
     await p.getByText("1–3 of 204",{exact:true}).waitFor();
     await pageNumber.fill("2");
     await pageNumber.press("Enter");

@@ -1082,6 +1082,40 @@ mod guard_tests {
         assert_eq!(write_blocker(&plain(), true), None);
     }
 
+    /// A login that a DENY keeps from the table's definition sees no index, so
+    /// `unlisted_reference_columns` comes back empty: it is incomplete, not
+    /// "no foreign key". Such a login also cannot see the triggers, and that
+    /// alone must refuse every write mode, Update only without insert rights
+    /// included, and keep the guards from counting as plain.
+    #[test]
+    fn a_login_denied_the_table_definition_cannot_write_whatever_its_unique_keys_show() {
+        use MovementWriteMode::*;
+        let denied = MovementGuards {
+            update_references: Vec::new(),
+            unlisted_reference_columns: Vec::new(),
+            triggers: false,
+            triggers_visible: false,
+            row_filter: None,
+            policies_visible: false,
+        };
+        // A new write mode fails to compile here until it is added to the list.
+        let every = |mode: MovementWriteMode| match mode {
+            Append | InsertMissing | Upsert | UpdateOnly => mode,
+        };
+        for can_insert in [true, false] {
+            let blocker = write_blocker(&denied, can_insert);
+            assert_eq!(blocker.as_deref(), Some(HIDDEN_TRIGGERS));
+            for mode in [Append, InsertMissing, Upsert, UpdateOnly].map(every) {
+                assert_eq!(
+                    mode_blocker(blocker.as_deref(), mode).as_deref(),
+                    Some(HIDDEN_TRIGGERS),
+                    "{mode:?}, can insert {can_insert}"
+                );
+            }
+        }
+        assert!(!denied.is_plain());
+    }
+
     #[test]
     fn hidden_security_policies_are_stated_and_filters_refused() {
         let target = DiagramObjectRef::new("sales", "orders");
