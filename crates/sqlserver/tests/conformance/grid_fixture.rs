@@ -1,4 +1,4 @@
-use super::{fixture, read_fixture, run};
+use super::{fixture, probe, read_fixture, run};
 use datastratum_core::{
     FilterOperator, MovementRowDisposition as Disposition, MovementWriteMode as Mode,
     TableApplyState, TableEditRequest, TableFieldEdit, TableFilter, TableQuery, TableSort, Value,
@@ -6,6 +6,11 @@ use datastratum_core::{
 use datastratum_sqlserver::{Kind, Session, grid::GridPlan};
 use std::{collections::HashMap, time::Duration};
 use tokio::sync::{mpsc, watch};
+
+/// A cancel signal that is never sent.
+fn live() -> watch::Receiver<bool> {
+    watch::channel(false).1
+}
 
 #[tokio::test]
 #[ignore = "requires the project-owned TLS SQL Server fixture"]
@@ -59,6 +64,7 @@ async fn sqlserver_transfer_counts_binary_pages_by_decoded_bytes() {
                 ..TableQuery::default()
             },
             None,
+            live(),
         )
         .await
         .unwrap();
@@ -292,7 +298,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         limit: 1,
         ..Default::default()
     };
-    let first = grid.grid_page(&table, &query, None).await.unwrap();
+    let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
     assert_eq!(first.rows[0][299], Value::Int64("9007199254740993".into()));
     assert!(first.next.is_some());
     let plan = GridPlan::new(
@@ -320,7 +326,10 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         .await
         .unwrap();
     assert!(selected.same_catalog(&table));
-    let first = grid.grid_page(&selected, &query, None).await.unwrap();
+    let first = grid
+        .grid_page(&selected, &query, None, live())
+        .await
+        .unwrap();
     assert_eq!(
         first.rows[0],
         [
@@ -329,7 +338,7 @@ async fn sqlserver_wide_grid_selects_late_columns_and_keeps_row_keys() {
         ]
     );
     let second = grid
-        .grid_page(&selected, &query, first.next.as_ref())
+        .grid_page(&selected, &query, first.next.as_ref(), live())
         .await
         .unwrap();
     assert_eq!(
@@ -370,10 +379,10 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
             limit,
             ..Default::default()
         };
-        let first = grid.grid_page(&table, &query, None).await.unwrap();
+        let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
         assert_eq!(first.rows.len(), usize::from(limit));
         let next = grid
-            .grid_page(&table, &query, first.next.as_ref())
+            .grid_page(&table, &query, first.next.as_ref(), live())
             .await
             .unwrap();
         assert_eq!(next.rows[0][0], Value::Int64((limit + 1).to_string()));
@@ -393,7 +402,7 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
         limit: 1000,
         ..Default::default()
     };
-    let mut page = grid.grid_page(&table, &query, None).await.unwrap();
+    let mut page = grid.grid_page(&table, &query, None, live()).await.unwrap();
     assert!(page.rows.len() > 1 && page.rows.len() < 1000);
     let mut seen = 0;
     loop {
@@ -403,11 +412,14 @@ async fn sqlserver_grid_accepts_1000_and_keeps_wire_limited_continuations() {
             assert_eq!(row[0], Value::Int64(seen.to_string()));
         }
         let Some(cursor) = page.next else { break };
-        assert_eq!(cursor.row_start(), seen);
-        page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
+        assert_eq!(cursor.row_start(), Some(seen));
+        page = grid
+            .grid_page(&table, &query, Some(&cursor), live())
+            .await
+            .unwrap();
     }
     assert_eq!(seen, 1105);
-    let last = grid.grid_seek(&table, &query, 1000).await.unwrap();
+    let last = grid.grid_seek(&table, &query, 1000, live()).await.unwrap();
     assert_eq!(last.rows[0][0], Value::Int64("1001".into()));
     run(&mut setup, &format!("DROP TABLE dbo.{name}")).await;
 }
@@ -456,16 +468,22 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
     );
     for (descending, expected) in [(false, [11, 22, 33, 44, 55]), (true, [33, 44, 11, 22, 55])] {
         query.order[0].descending = descending;
-        let mut page = grid.grid_page(&table, &query, None).await.unwrap();
+        let mut page = grid.grid_page(&table, &query, None, live()).await.unwrap();
         for offset in [0, 2, 4] {
-            let seek = grid.grid_seek(&table, &query, offset).await.unwrap();
+            let seek = grid
+                .grid_seek(&table, &query, offset, live())
+                .await
+                .unwrap();
             assert_eq!(page.rows, seek.rows);
             for (row, id) in page.rows.iter().zip(&expected[offset..]) {
                 assert_eq!(row[0], Value::Int64(id.to_string()));
             }
             if let Some(cursor) = page.next {
-                assert_eq!(cursor.row_start(), offset + 2);
-                page = grid.grid_page(&table, &query, Some(&cursor)).await.unwrap();
+                assert_eq!(cursor.row_start(), Some(offset + 2));
+                page = grid
+                    .grid_page(&table, &query, Some(&cursor), live())
+                    .await
+                    .unwrap();
             } else {
                 assert_eq!(offset, 4);
                 assert_eq!(page.rows.len(), 1);
@@ -474,11 +492,16 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
         }
     }
     assert_eq!(
-        grid.grid_seek(&table, &query, 1).await.err().unwrap().kind,
+        grid.grid_seek(&table, &query, 1, live())
+            .await
+            .err()
+            .unwrap()
+            .kind,
         Kind::Invalid
     );
     assert_eq!(
-        grid.grid_seek(&table, &query, 500_002)
+        // Keyed tables seek up to u32::MAX rows; Next, Previous and Last need no offset.
+        grid.grid_seek(&table, &query, 4_294_967_296, live())
             .await
             .err()
             .unwrap()
@@ -536,7 +559,7 @@ async fn sqlserver_grid_counts_and_seeks_by_filtered_order() {
         "4"
     );
     assert!(
-        grid.grid_seek(&table, &query, 4)
+        grid.grid_seek(&table, &query, 4, live())
             .await
             .unwrap()
             .rows
@@ -593,13 +616,13 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         }],
         limit: 2,
     };
-    let first = grid.grid_page(&table, &query, None).await.unwrap();
+    let first = grid.grid_page(&table, &query, None, live()).await.unwrap();
     assert_eq!(first.rows[0][0], Value::Int64("9007199254740993".into()));
     assert_eq!(first.rows[1][0], Value::Int64("9007199254740994".into()));
     assert_eq!(first.rows[0][7], Value::Decimal("0.0001".into()));
     assert!(matches!(&first.rows[0][5], Value::Bytes(bytes) if bytes.len() == 8));
     let second = grid
-        .grid_page(&table, &query, first.next.as_ref())
+        .grid_page(&table, &query, first.next.as_ref(), live())
         .await
         .unwrap();
     assert_eq!(second.rows[0][2], Value::Decimal("20.0000".into()));
@@ -679,6 +702,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
                 ..TableQuery::default()
             },
             None,
+            live(),
         )
         .await
         .unwrap();
@@ -727,7 +751,7 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
     assert_eq!(receipt.state, TableApplyState::RolledBack);
     assert_eq!(receipt.error.unwrap().number, Some(547));
     let after = grid
-        .grid_page(&table, &TableQuery::default(), None)
+        .grid_page(&table, &TableQuery::default(), None, live())
         .await
         .unwrap();
     assert_eq!(after.rows.len(), 4);
@@ -762,7 +786,10 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
         }],
         limit: 2,
     };
-    let first = grid.grid_page(&keyless_table, &query, None).await.unwrap();
+    let first = grid
+        .grid_page(&keyless_table, &query, None, live())
+        .await
+        .unwrap();
     assert_eq!(
         first.rows,
         [
@@ -772,15 +799,20 @@ async fn sqlserver_grid_reads_typed_keys_and_applies_one_reviewed_transaction() 
     );
     assert!(!first.limited && first.next.is_some());
     let second = grid
-        .grid_page(&keyless_table, &query, first.next.as_ref())
+        .grid_page(&keyless_table, &query, first.next.as_ref(), live())
         .await
         .unwrap();
     assert_eq!(second.rows, [first.rows[1].clone()]);
     assert!(second.next.is_none());
     assert!(
-        grid.grid_page(&keyless_table, &TableQuery::default(), first.next.as_ref())
-            .await
-            .is_err()
+        grid.grid_page(
+            &keyless_table,
+            &TableQuery::default(),
+            first.next.as_ref(),
+            live()
+        )
+        .await
+        .is_err()
     );
     assert!(!info.can_insert && !info.can_update && !info.can_delete);
     assert!(
@@ -1014,4 +1046,206 @@ async fn sqlserver_movement_copies_typed_batches_and_verifies_schema() {
         &format!("DROP TABLE dbo.{to}, dbo.{from}, dbo.{wide};"),
     )
     .await;
+}
+
+/// The ids of every row from First to the end by Next, and from Last to the start by
+/// Previous. Both must list the same rows in the same order.
+async fn walk_both_ways(
+    grid: &mut Session,
+    table: &datastratum_sqlserver::grid::GridTable,
+    query: &TableQuery,
+) -> (Vec<String>, Vec<String>) {
+    let id = |row: &Vec<Value>| match &row[0] {
+        Value::Int64(id) => id.clone(),
+        other => panic!("unexpected id {other:?}"),
+    };
+    let mut forward = vec![];
+    let mut page = grid.grid_page(table, query, None, live()).await.unwrap();
+    loop {
+        forward.extend(page.rows.iter().map(id));
+        let Some(next) = page.next else { break };
+        page = grid
+            .grid_page(table, query, Some(&next), live())
+            .await
+            .unwrap();
+    }
+    let mut backward = vec![];
+    let mut page = grid.grid_last(table, query, live()).await.unwrap();
+    assert!(
+        page.row_start.is_none(),
+        "a page read from the end has no row number"
+    );
+    loop {
+        backward.splice(0..0, page.rows.iter().map(id));
+        let Some(previous) = page.previous else { break };
+        page = grid
+            .grid_page(table, query, Some(&previous), live())
+            .await
+            .unwrap();
+    }
+    (forward, backward)
+}
+
+#[tokio::test]
+#[ignore = "requires the project-owned TLS SQL Server fixture"]
+async fn sqlserver_grid_reads_backwards_by_key_goes_to_keys_and_cancels_blocked_reads() {
+    let mut setup = Session::connect(fixture()).await.unwrap();
+    let mut grid = Session::connect(fixture()).await.unwrap();
+    let name = format!("grid_keyset_{}", setup.identity().spid);
+    run(
+        &mut setup,
+        &format!(
+            "CREATE TABLE dbo.{name}(id INT PRIMARY KEY, score INT NULL, note NVARCHAR(20) NOT NULL);
+             INSERT INTO dbo.{name} VALUES (1,5,N'a'),(2,NULL,N'b'),(3,3,N'c'),(4,5,N'd'),
+               (5,NULL,N'e'),(6,1,N'f'),(7,3,N'g'),(8,9,N'h'),(9,1,N'i');"
+        ),
+    )
+    .await;
+    let object = grid
+        .objects_matching(0, 10, &name, Some("dbo"), true)
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let table = grid.grid_table(object.id).await.unwrap();
+    let ids = |list: &[u8]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let sorted = |descending, nulls_first| TableQuery {
+        order: vec![TableSort {
+            column: 2,
+            descending,
+            nulls_first,
+        }],
+        limit: 2,
+        ..Default::default()
+    };
+
+    // Key order, and a nullable sort column in both directions and both NULL placements.
+    // Ties on score fall back to the key, so every order is total.
+    let cases: [(TableQuery, &[u8]); 5] = [
+        (
+            TableQuery {
+                limit: 2,
+                ..Default::default()
+            },
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+        ),
+        (sorted(false, false), &[6, 9, 3, 7, 1, 4, 8, 2, 5]),
+        (sorted(false, true), &[2, 5, 6, 9, 3, 7, 1, 4, 8]),
+        (sorted(true, false), &[8, 1, 4, 3, 7, 6, 9, 2, 5]),
+        (sorted(true, true), &[2, 5, 8, 1, 4, 3, 7, 6, 9]),
+    ];
+    for (query, expected) in &cases {
+        let (forward, backward) = walk_both_ways(&mut grid, &table, query).await;
+        assert_eq!(forward, ids(expected), "{query:?}");
+        assert_eq!(backward, forward, "{query:?}");
+
+        // Go to key: the page starts at that row in the current order.
+        let key = vec![Value::Int64("4".into())];
+        let page = grid
+            .grid_key(&table, query, &key, live())
+            .await
+            .unwrap()
+            .expect("row 4 exists");
+        let at = expected.iter().position(|id| *id == 4).unwrap();
+        let shown: Vec<_> = page.rows.iter().map(|row| row[0].clone()).collect();
+        let wanted: Vec<_> = expected[at..(at + 2).min(expected.len())]
+            .iter()
+            .map(|id| Value::Int64(id.to_string()))
+            .collect();
+        assert_eq!(shown, wanted, "{query:?}");
+        assert!(
+            page.row_start.is_none(),
+            "a page reached by key has no row number"
+        );
+        let missing = vec![Value::Int64("100".into())];
+        assert!(
+            grid.grid_key(&table, query, &missing, live())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // The estimate comes from partition statistics, and from sys.partitions for a login
+    // without VIEW DATABASE STATE. Neither path costs the session.
+    let started = std::time::Instant::now();
+    let estimate = grid.grid_estimate(&table).await;
+    let took = started.elapsed();
+    if estimate != Some(9) {
+        // The estimate gives up after 5 seconds or on any error, and says neither, so
+        // the failure reports the time it took and both of its reads from a fresh
+        // connection, each with its error if it has one.
+        let id = table.object_id;
+        let stats = probe(&format!("SELECT CAST(SUM(row_count) AS bigint) FROM sys.dm_db_partition_stats WHERE object_id = {id} AND index_id IN (0, 1);")).await;
+        let partitions = probe(&format!("SELECT CAST(SUM(rows) AS bigint) FROM sys.partitions WHERE object_id = {id} AND index_id IN (0, 1);")).await;
+        panic!(
+            "grid_estimate returned {estimate:?} after {took:?} (its limit is 5 s); session open {}, \
+             transaction {:?}\nsys.dm_db_partition_stats from a fresh connection: {stats}\n\
+             sys.partitions from a fresh connection: {partitions}",
+            grid.is_open(),
+            grid.transaction(),
+        );
+    }
+    assert!(grid.is_open());
+    if let Some(reader) = read_fixture() {
+        let mut reader = Session::connect(reader).await.unwrap();
+        let visible = reader.grid_table(object.id).await;
+        if let Ok(reader_table) = visible {
+            assert_eq!(reader.grid_estimate(&reader_table).await, Some(9));
+            assert!(reader.is_open());
+        }
+    }
+
+    // Cancel a page read and a Last read blocked by a second session's lock.
+    let identity = grid.identity().clone();
+    run(
+        &mut setup,
+        &format!("BEGIN TRANSACTION; UPDATE dbo.{name} WITH (TABLOCKX) SET note=N'x' WHERE id=1;"),
+    )
+    .await;
+    for last in [false, true] {
+        let (signal, cancel) = watch::channel(false);
+        let result = {
+            let query = sorted(true, false);
+            let read = async {
+                if last {
+                    grid.grid_last(&table, &query, cancel).await
+                } else {
+                    grid.grid_page(&table, &query, None, cancel).await
+                }
+            };
+            tokio::pin!(read);
+            tokio::select! {
+                result = &mut read => panic!("the blocked read finished before cancellation: {:?}", result.map(|r| r.rows.len())),
+                () = tokio::time::sleep(Duration::from_millis(350)) => {}
+            }
+            signal.send(true).unwrap();
+            read.await
+        };
+        let Err(error) = result else {
+            panic!("the cancelled read returned rows (last: {last})")
+        };
+        assert_eq!(error.kind, Kind::Cancelled, "last: {last}");
+        assert!(!error.connection_retired && !error.may_have_effects);
+        assert_eq!(grid.identity(), &identity);
+        assert!(grid.is_open());
+    }
+    run(&mut setup, "ROLLBACK TRANSACTION;").await;
+    assert_eq!(
+        grid.grid_page(
+            &table,
+            &TableQuery {
+                limit: 2,
+                ..Default::default()
+            },
+            None,
+            live()
+        )
+        .await
+        .unwrap()
+        .rows
+        .len(),
+        2
+    );
+    run(&mut setup, &format!("DROP TABLE dbo.{name};")).await;
 }

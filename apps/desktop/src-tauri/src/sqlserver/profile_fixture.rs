@@ -20,7 +20,7 @@ use tauri::{
 };
 use uuid::Uuid;
 
-fn invoke(
+pub(super) fn invoke(
     window: &WebviewWindow<MockRuntime>,
     workspace: Uuid,
     command: &str,
@@ -52,7 +52,7 @@ fn invoke(
     .map(|response| response.deserialize().unwrap())
 }
 
-fn enter_credential(
+pub(super) fn enter_credential(
     profiles: &Profiles,
     opened: Value,
     transport: ProfileTransport,
