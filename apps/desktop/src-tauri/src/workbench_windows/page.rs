@@ -42,8 +42,9 @@ const START: &str = "workbench_page";
 /// save, grant, pairing or confirmation, and it answers with nothing a page could use
 /// (`()` or whether a session was still open). Closes are left out because a close can end
 /// what the new page still shows (a workspace, a connection, a file or a source), and some
-/// closes discard staged edits or results. Revokes that answer with the clients' or a
-/// grant's whole state are left out too.
+/// closes discard staged edits or results. The assistant revokes answer `()`, so a page reads
+/// what changed afterwards through its own state command, which the gate checks; and every
+/// error they return is a fixed text, with no id, name or count in it.
 pub(crate) const STOPS: &[&str] = &[
     "ai_context_stop",
     "analytics_cancel",
@@ -60,6 +61,13 @@ pub(crate) const STOPS: &[&str] = &[
     "mcp_access_set_revoke",
     "mcp_assistants_end_session",
     "mcp_assistants_revoke_trust",
+    "mcp_catalog_revoke",
+    "mcp_change_revoke",
+    "mcp_clients_revoke",
+    "mcp_comparison_revoke",
+    "mcp_query_revoke",
+    "mcp_row_revoke",
+    "mcp_sql_revoke",
     "migration_apply_cancel",
     "mongo_aggregate_cancel",
     "mongo_cancel",

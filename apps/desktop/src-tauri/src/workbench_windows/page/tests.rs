@@ -373,6 +373,31 @@ fn every_stop_list_name_is_a_stop_cancel_or_revoke() {
             "{name}"
         );
     }
+    // The assistant revokes on the list are exactly the eleven whose bodies were read and
+    // whose answers are `()` or a `bool` (shown through IPC by
+    // `mcp_clients::access::tests::the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing`).
+    let mut assistant: Vec<_> = STOPS
+        .iter()
+        .filter(|n| n.starts_with("mcp_"))
+        .copied()
+        .collect();
+    assistant.sort_unstable();
+    assert_eq!(
+        assistant,
+        [
+            "mcp_access_revoke",
+            "mcp_access_set_revoke",
+            "mcp_assistants_end_session",
+            "mcp_assistants_revoke_trust",
+            "mcp_catalog_revoke",
+            "mcp_change_revoke",
+            "mcp_clients_revoke",
+            "mcp_comparison_revoke",
+            "mcp_query_revoke",
+            "mcp_row_revoke",
+            "mcp_sql_revoke",
+        ]
+    );
 }
 
 /// A disposable DuckDB database with one table, written by the packaged runtime in a
