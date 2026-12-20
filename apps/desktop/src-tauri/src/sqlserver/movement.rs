@@ -73,6 +73,13 @@ pub(crate) fn row_filter_refusal(target: &DiagramObjectRef, policy: &str) -> Str
     )
 }
 
+/// Whether a window's SQL Server editor is offered as a launcher endpoint: one of the
+/// window's own, without a saved connection, and not kept for an export after a
+/// reload, which only the replaced page knew and which refuses its session.
+fn launcher_endpoint(own: bool, saved: bool, kept_for_export: bool) -> bool {
+    own && !saved && !kept_for_export
+}
+
 struct Adapter {
     state: SqlServer,
     owner: String,
@@ -95,12 +102,14 @@ impl SqlServer {
         let mut endpoints = editors
             .iter()
             .filter(|(_, editor)| {
-                editor.owner == owner
-                    && editor.saved.is_none()
-                    && editor
-                        .connection
-                        .try_lock()
-                        .map_or(true, |session| session.is_open())
+                launcher_endpoint(
+                    editor.owner == owner,
+                    editor.saved.is_some(),
+                    editor.kept_for_export,
+                ) && editor
+                    .connection
+                    .try_lock()
+                    .map_or(true, |session| session.is_open())
             })
             .map(|(id, editor)| MovementEndpoint {
                 id: MovementEndpointId {
@@ -1035,6 +1044,21 @@ impl Relational for Adapter {
 
     fn can_apply_schema(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::launcher_endpoint;
+
+    /// A launcher editor kept for its export after a reload is not offered to the new
+    /// page; the same editor otherwise is, and another window's or a saved one is not.
+    #[test]
+    fn a_kept_launcher_editor_is_not_an_endpoint() {
+        assert!(launcher_endpoint(true, false, false));
+        assert!(!launcher_endpoint(true, false, true));
+        assert!(!launcher_endpoint(false, false, false));
+        assert!(!launcher_endpoint(true, true, false));
     }
 }
 
