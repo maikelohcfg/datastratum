@@ -109,7 +109,8 @@ fn settled(main: &Window, key: &str, job: &str) -> Value {
             .find(|j| j["id"] == json!(job))
             .unwrap()["phase"]
             .clone();
-        if phase != "cancelling" && phase != "streaming" && phase != "queued" {
+        // Publishing passes on its own to published or to an unconfirmed publication.
+        if !["queued", "streaming", "cancelling", "publishing"].contains(&phase.as_str().unwrap()) {
             return phase;
         }
         assert!(
@@ -323,6 +324,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     )
     .unwrap();
     let pid = blocked(admin, lock);
+    let exporting_page = crate::workbench_windows::page::tests::current(&main);
     crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
     thread::sleep(Duration::from_secs(3));
     assert_eq!(
@@ -335,6 +337,24 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     println!(
         "after page_loaded: export {} still waits at 3 s and is listed",
         shown["phase"]
+    );
+    // The replaced page's Run on the editor its export holds. Sent with that page's
+    // number, the page gate refuses it first. Sent with the current number, as a request
+    // the gate admitted would be, it finds no editor: the release took it out of the
+    // handle registry every editor command looks up.
+    let start = json!({"sessionId": session, "editorId": editor,
+        "requestId": Uuid::new_v4().to_string(), "source": "SELECT 1", "start": 0, "end": 0,
+        "scope": "all", "timeLimitSeconds": 0});
+    assert_eq!(
+        invoke_as(&main, Some(&exporting_page), "editor_start", start.clone()),
+        Err(refused("editor_start", MAIN_WINDOW))
+    );
+    let late = call(&main, Some(&key), "editor_start", start);
+    println!("the replaced page's Run on the exporting editor, past the gate: {late:?}");
+    let late = late.expect_err("a Run reached the editor its export holds");
+    assert!(
+        late.to_string().contains("The SQL editor is closed."),
+        "refused by the editor registry, not the gate: {late}"
     );
     let answer = call(&main, Some(&key), "export_cancel", json!({"jobId": job})).unwrap();
     let gone = disconnects(admin, &pid, Duration::from_secs(10));
@@ -432,6 +452,98 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         &session,
         private.path(),
     );
+
+    // An open the reload overtakes, by both open commands: the legacy one and the
+    // keyed (lazy) one the page uses.
+    overtaken_open(admin, &app, &main, &key, &session, None);
+    overtaken_open(
+        admin,
+        &app,
+        &main,
+        &key,
+        &session,
+        Some(Uuid::new_v4().to_string()),
+    );
+}
+
+/// The backends of this database other than the asking one.
+fn backends(admin: &mut Session) -> Vec<String> {
+    let listed = text(&sql(
+        admin,
+        "SELECT coalesce(string_agg(pid::text, ',' ORDER BY pid), '') FROM pg_catalog.pg_stat_activity \
+         WHERE datname = current_database() AND pid <> pg_backend_pid()",
+    ));
+    listed
+        .split(',')
+        .filter(|pid| !pid.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The page that sent an open is replaced while the open's session connects, after
+/// the release took the window's editors. The open closes its session and says so.
+fn overtaken_open(
+    admin: &mut Session,
+    app: &tauri::App<MockRuntime>,
+    main: &Window,
+    key: &str,
+    session: &str,
+    request: Option<String>,
+) {
+    let before = backends(admin);
+    let host = app.state::<Workspaces>().sole();
+    let (seen, resume) = host.pause_next_editor_open();
+    let mut args = json!({"sessionId": session});
+    if let Some(request) = &request {
+        args["requestId"] = json!(request);
+    }
+    let opening = {
+        let (main, key) = (main.clone(), key.to_owned());
+        thread::spawn(move || call(&main, Some(&key), "editor_open", args))
+    };
+    let editor = tauri::async_runtime::block_on(seen).unwrap().to_string();
+    let opened: Vec<String> = backends(admin)
+        .into_iter()
+        .filter(|pid| !before.contains(pid))
+        .collect();
+    assert_eq!(opened.len(), 1, "the open made one session: {opened:?}");
+    let reloaded = Instant::now();
+    crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
+    resume.send(()).unwrap();
+    let answer = opening.join().unwrap();
+    let answered = Instant::now();
+    while connected(admin, &opened[0]) && answered.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let gone = (!connected(admin, &opened[0])).then(|| answered.elapsed());
+    let peek = call(
+        main,
+        Some(key),
+        "editor_peek",
+        json!({"sessionId": session, "editorId": editor}),
+    );
+    println!(
+        "open overtaken by a reload ({}): PostgreSQL open {}; {:?} after page_loaded, its backend closed after {gone:?} more (None: still connected); editor_peek {}",
+        if request.is_some() { "keyed" } else { "legacy" },
+        match &answer {
+            Ok(_) => "succeeded".to_owned(),
+            Err(error) => format!("failed: {error}"),
+        },
+        reloaded.elapsed(),
+        if peek.is_ok() {
+            "still answers"
+        } else {
+            "refused"
+        }
+    );
+    assert!(
+        answer.unwrap_err().to_string().contains("reloaded"),
+        "the open reports the reload"
+    );
+    assert!(peek.is_err(), "the overtaken editor was closed");
+    assert!(gone.is_some(), "the overtaken session's backend was closed");
+    // The connection stays for the new page.
+    open_editor(main, key, session);
 }
 
 #[allow(clippy::too_many_arguments)]

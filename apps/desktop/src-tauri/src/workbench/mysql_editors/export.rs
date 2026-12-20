@@ -47,6 +47,9 @@ impl Workbench {
         let (tab, origin) = self
             .mysql_export_tab(&source.session_id, &source.editor_id)
             .await?;
+        if tab.kept_for_export.load(Ordering::Acquire) {
+            return Err(crate::query_export::KEPT_FOR_EXPORT.into());
+        }
         let set = {
             let view = tab.view();
             let statement = view

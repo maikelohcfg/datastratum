@@ -233,6 +233,12 @@ impl Store {
             } else {
                 (Phase::Interrupted, RECOVER)
             };
+            // An interrupted job's reading may be the one taken before its statement,
+            // which a procedure could have changed: idle is then no longer known.
+            // A publication's reading was taken after its statement, and stays.
+            if phase == Phase::Interrupted && r.job.transaction == Some(ExportTransaction::Idle) {
+                r.job.transaction = Some(ExportTransaction::Unknown);
+            }
             r.job.phase = phase;
             r.job.message = Some(message.into());
             Self::save(tx, &r)?;

@@ -163,6 +163,8 @@ pub(super) struct OpeningTab {
     pub activity: Activity,
     pub results: EditorResults,
     pub slot: OwnedSemaphorePermit,
+    /// The page that started the open; see `page_editors`.
+    pub page: u64,
 }
 
 pub(super) enum DraftSource<'a> {
@@ -324,6 +326,15 @@ impl Workbench {
     }
 
     pub(super) async fn reserve_tab(&self, catalog: Uuid) -> Result<OpeningTab, String> {
+        self.reserve_tab_at(catalog, self.page_editors.page()).await
+    }
+
+    /// Reserve a tab for an open that `page` started.
+    pub(super) async fn reserve_tab_at(
+        &self,
+        catalog: Uuid,
+        page: u64,
+    ) -> Result<OpeningTab, String> {
         let mut state = self.state.lock().await;
         let registry = self.current_editors(&mut state, catalog).await?;
         let slot = registry
@@ -343,6 +354,7 @@ impl Workbench {
             activity: registry.activity.clone(),
             results: registry.results.clone(),
             slot,
+            page,
         })
     }
 
@@ -397,6 +409,7 @@ impl Workbench {
             activity,
             results,
             slot,
+            page,
         } = opening;
         let editor = match source.revision_guard() {
             Some(guard) => {
@@ -427,19 +440,39 @@ impl Workbench {
             return Err(error);
         }
         let snapshot = editor.peek();
-        self.handles.0.lock().expect("editor handles").insert(
-            (catalog, editor.editor_id()),
-            Arc::new(OpenEditor {
-                lazy,
-                service: editor,
-                adopted: AtomicBool::new(draft.is_none()),
-                builder_catalog: match draft {
-                    Some(DraftSource::Builder(_, captured)) => Some(captured),
-                    _ => None,
-                },
-                _slot: slot,
-            }),
-        );
+        let id = editor.editor_id();
+        self.page_editors.opened(id).await;
+        // A page's own editor is listed for that page's release; a hand-off waits for
+        // the page that adopts it.
+        let adopted = draft.is_none();
+        let entry = Arc::new(OpenEditor {
+            lazy,
+            service: editor,
+            adopted: AtomicBool::new(adopted),
+            builder_catalog: match draft {
+                Some(DraftSource::Builder(_, captured)) => Some(captured),
+                _ => None,
+            },
+            _slot: slot,
+        });
+        let list = || {
+            self.handles
+                .0
+                .lock()
+                .expect("editor handles")
+                .insert((catalog, id), entry.clone());
+        };
+        let listed = if adopted {
+            self.page_editors.admit(page, list)
+        } else {
+            list();
+            true
+        };
+        if !listed {
+            drop(state);
+            let _ = entry.close().await;
+            return Err(super::page_editors::PAGE_REPLACED.into());
+        }
         Ok(snapshot)
     }
 

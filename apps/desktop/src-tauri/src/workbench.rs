@@ -671,11 +671,14 @@ impl Workbench {
         Some(message)
     }
 
-    /// Stop this workspace's PostgreSQL Data tab requests at once, before an exit closes it.
+    /// Stop this workspace's Data tab requests at once, before an exit closes it: the
+    /// PostgreSQL requests here, and the MySQL, MariaDB and SQLite tabs through
+    /// `release_engine_tables`.
     pub(crate) fn stop_tables(&self) {
         self.tables.stop_all();
         // MySQL, MariaDB and SQLite Data tabs: their stops are recorded now, and the
-        // runtime sends MySQL's KILL QUERY and closes the tabs while the exit waits.
+        // runtime sends MySQL's KILL QUERY and closes the tabs while the exit waits;
+        // the workspace's own close, within that wait, sends the same stop.
         tauri::async_runtime::spawn(self.release_engine_tables());
     }
 
@@ -739,8 +742,7 @@ impl Workbench {
         &self,
         exporting: &crate::query_export::ExportingEditors,
     ) -> impl std::future::Future<Output = ()> + Send + use<> {
-        let mut editors = self.handles.take_adopted();
-        editors.extend(self.page_editors.take());
+        let editors = self.page_editors.take(|| self.handles.take_adopted());
         let state = Arc::new(self.state.downgrade());
         // Each closed editor leaves its source as its own close ends.
         let closed = Arc::new(move |id: Uuid| -> page_editors::Closing {
@@ -752,6 +754,17 @@ impl Workbench {
             })
         });
         page_editors::release(editors, exporting, closed)
+    }
+
+    /// Hold the next SQL editor open after its native open; see `PageEditors::opened`.
+    #[cfg(test)]
+    pub(crate) fn pause_next_editor_open(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<Uuid>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.page_editors.pause_next_open()
     }
 
     async fn close_sealing(&self, seal: bool) -> Result<(), String> {
