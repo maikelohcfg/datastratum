@@ -109,7 +109,8 @@ fn settled(main: &Window, key: &str, job: &str) -> Value {
             .find(|j| j["id"] == json!(job))
             .unwrap()["phase"]
             .clone();
-        if phase != "cancelling" && phase != "streaming" && phase != "queued" {
+        // Publishing passes on its own to published or to an unconfirmed publication.
+        if !["queued", "streaming", "cancelling", "publishing"].contains(&phase.as_str().unwrap()) {
             return phase;
         }
         assert!(
@@ -323,6 +324,7 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
     )
     .unwrap();
     let pid = blocked(admin, lock);
+    let exporting_page = crate::workbench_windows::page::tests::current(&main);
     crate::workbench_windows::page_loaded(app.handle(), MAIN_WINDOW);
     thread::sleep(Duration::from_secs(3));
     assert_eq!(
@@ -336,17 +338,24 @@ fn proof(admin: &mut Session, schema: &str, lock: u32) {
         "after page_loaded: export {} still waits at 3 s and is listed",
         shown["phase"]
     );
-    // The replaced page's Run on the editor its export holds finds no editor: the
-    // release took it out of the handle registry every editor command looks up.
-    let late = call(
-        &main,
-        Some(&key),
-        "editor_start",
-        json!({"sessionId": session, "editorId": editor, "requestId": Uuid::new_v4().to_string(),
-            "source": "SELECT 1", "start": 0, "end": 0, "scope": "all", "timeLimitSeconds": 0}),
+    // The replaced page's Run on the editor its export holds. Sent with that page's
+    // number, the page gate refuses it first. Sent with the current number, as a request
+    // the gate admitted would be, it finds no editor: the release took it out of the
+    // handle registry every editor command looks up.
+    let start = json!({"sessionId": session, "editorId": editor,
+        "requestId": Uuid::new_v4().to_string(), "source": "SELECT 1", "start": 0, "end": 0,
+        "scope": "all", "timeLimitSeconds": 0});
+    assert_eq!(
+        invoke_as(&main, Some(&exporting_page), "editor_start", start.clone()),
+        Err(refused("editor_start", MAIN_WINDOW))
     );
-    println!("the replaced page's Run on the exporting editor: {late:?}");
-    assert!(late.is_err(), "a Run reached the editor its export holds");
+    let late = call(&main, Some(&key), "editor_start", start);
+    println!("the replaced page's Run on the exporting editor, past the gate: {late:?}");
+    let late = late.expect_err("a Run reached the editor its export holds");
+    assert!(
+        late.to_string().contains("The SQL editor is closed."),
+        "refused by the editor registry, not the gate: {late}"
+    );
     let answer = call(&main, Some(&key), "export_cancel", json!({"jobId": job})).unwrap();
     let gone = disconnects(admin, &pid, Duration::from_secs(10));
     assert_eq!(waiting(admin, lock), "", "the statement left the server");
