@@ -47,6 +47,14 @@ function sqlBridge() {
         if (f.failReads) throw "The connection was lost.";
         // Only polling reads are held; the read the revoke itself makes after it is not.
         const own = f.afterRevoke; f.afterRevoke = false;
+        // failOwn fails only the revoke's own read; the next read, the panel's own, is held.
+        if (own && f.failOwn) { f.failOwn = false; f.holdNext = true; throw "The connection was lost."; }
+        if (f.holdNext) {
+          f.holdNext = false;
+          const snapshot = structuredClone(state);
+          await new Promise(resolve => f.heldReads.push({ startedAt:performance.now(), resume:resolve }));
+          return snapshot;
+        }
         if (!f.holdState || own) break;
         const snapshot = structuredClone(state);
         await new Promise(resolve => f.heldReads.push({ startedAt:performance.now(), resume:resolve }));
@@ -353,6 +361,25 @@ export async function verifyMcpSql(browser, origin, watch) {
     await p.evaluate(() => { window.sqlFixture.failReads = false; });
     await b("Refresh SQL grants").click();
     await grants.getByText("postgres", { exact: true }).waitFor();
+    assert.equal(await b("Revoke SQL grant on Staging owner").count(), 0);
+    // The revoke is carried out, its own read fails, and the panel's next read is held:
+    // while that read is out, the list is cleared, so the grant is never shown as active.
+    await b("Inspect role on Staging owner").click();
+    await duration.selectOption("480");
+    await b("Grant access as postgres").click();
+    await b("Revoke SQL grant on Staging owner").waitFor();
+    await p.evaluate(() => { const f = window.sqlFixture; f.heldReads.length = 0; f.failOwn = true; });
+    await b("Revoke SQL grant on Staging owner").click();
+    await p.getByRole("dialog",{name:"Revoke SQL grant?"}).getByRole("button",{name:"Revoke SQL access"}).click();
+    await p.waitForFunction(() => window.sqlFixture.heldReads.length === 1);
+    await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
+    await p.getByText("Checking SQL grants…").waitFor();
+    assert.equal(await b("Revoke SQL grant on Staging owner").count(), 0);
+    assert.equal(await grants.count(), 0);
+    await p.evaluate(() => window.sqlFixture.heldReads.shift().resume());
+    await p.getByText("The revoke was carried out.",{exact:true}).waitFor();
+    // Both postgres grants are listed now, and both are revoked.
+    await grants.getByText("postgres", { exact: true }).nth(1).waitFor();
     assert.equal(await b("Revoke SQL grant on Staging owner").count(), 0);
     await p.locator(".mcp-crumb").getByRole("button",{name:"AI integrations"}).click(); await h("AI integrations").waitFor();
     await b("Review SQL query grants").waitFor();

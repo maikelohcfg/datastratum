@@ -187,6 +187,9 @@ export function McpSqlWorkspace({ linked,client, back, active }: {linked?:string
     catch (error) {
       if (!current()) return;
       setNotice(error instanceof RevokedUnread ? error.message : typeof error === "string" ? text(error) : "The action was not confirmed. Check the current grants below.");
+      // The revoke was carried out but its list was not read: the list shown would still
+      // call the grant active, so clear it while the state is read again.
+      if (error instanceof RevokedUnread) setView(null);
       // A poll that started before the mutation cannot confirm its outcome.
       await pendingRead.current?.catch(() => {});
       if (!current()) return;

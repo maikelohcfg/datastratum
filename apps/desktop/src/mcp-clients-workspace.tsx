@@ -189,7 +189,9 @@ export default function ExternalClientsWorkspace(props:Props) {
     } catch (error) {
       if (mounted.current) {
         // The native mutation may have completed before its receipt was lost.
-        // Read back the authority before exposing another action.
+        // Read back the authority before exposing another action. A revoke that was
+        // carried out but not read back would still show as active: clear the list first.
+        if (error instanceof RevokedUnread) setView(null);
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
