@@ -451,23 +451,29 @@ async fn dump_inner(
     // A completed backup whose final ROLLBACK goes unanswered is still complete: its
     // transaction was read-only and its archive is already written and checked. The
     // session is retired.
-    end(s).await?;
+    end(s, DUMP_END_WAIT).await?;
     result
 }
-/// How long ending a backup's or a restore's transaction waits for `ROLLBACK` to be
-/// answered before the session is retired instead.
-const END_WAIT: Duration = crate::ROLLBACK_WAIT;
+/// How long ending a backup's read-only transaction waits for `ROLLBACK` to be answered
+/// before the session is retired instead.
+const DUMP_END_WAIT: Duration = crate::ROLLBACK_WAIT;
+/// How long ending a restore's transaction before COMMIT waits for `ROLLBACK`. Rolling
+/// back a restore removes the files of every relation it created and drops their pages
+/// from shared buffers. At the 256-table limit (247 MB, about 1,000 relation files),
+/// PostgreSQL 16.16 answered in 0.08 to 0.2 seconds with 128 MB to 4 GB of shared
+/// buffers. 10 seconds leaves room for larger buffers and slower storage.
+const RESTORE_END_WAIT: Duration = Duration::from_secs(10);
 /// End the transaction of a backup, or of a restore before its commit step, whether it
 /// completed, failed or was stopped. `ROLLBACK` is sent and its error returned as before,
 /// so a session that answers is still idle and usable afterwards and a restore's rollback
-/// is confirmed before this returns. Its answer is awaited for `END_WAIT` only. A session
+/// is confirmed before this returns. Its answer is awaited for `wait` only. A session
 /// whose `ROLLBACK` went unanswered cannot run another statement: its transaction state
 /// is unknown, and the answer may still arrive and would be read as the answer to the
 /// next one. It is retired, so the worker always ends. Returns whether PostgreSQL
 /// confirmed the rollback.
-async fn end(s: &mut Session) -> Result<bool> {
+async fn end(s: &mut Session, wait: Duration) -> Result<bool> {
     let c = client(s)?;
-    match tokio::time::timeout(END_WAIT, c.batch_execute("ROLLBACK")).await {
+    match tokio::time::timeout(wait, c.batch_execute("ROLLBACK")).await {
         Ok(answer) => answer.map(|()| true).map_err(Error::from),
         Err(_) => {
             s.retire();
@@ -480,7 +486,7 @@ async fn end(s: &mut Session) -> Result<bool> {
 /// transaction may still be open on the server, holding its locks, until the server
 /// notices that the connection is gone.
 async fn end_restore(s: &mut Session, mut error: Error) -> Error {
-    let note = match end(s).await {
+    let note = match end(s, RESTORE_END_WAIT).await {
         Ok(true) => return error,
         Ok(false) => "The connection did not answer, so the rollback was not confirmed.",
         Err(_) => "PostgreSQL did not confirm the rollback.",
