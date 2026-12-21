@@ -577,7 +577,7 @@ fn the_exit_wait_runs_outside_a_runtime_within_what_is_left() {
     assert!(waited >= left && waited < EXIT_WAIT, "{waited:?}");
     // One that has ended does not hold the exit.
     let waited = wait(tauri::async_runtime::spawn(async {}), EXIT_WAIT);
-    assert!(waited < Duration::from_millis(500), "{waited:?}");
+    assert!(waited < EXIT_WAIT / 2, "{waited:?}");
 }
 
 #[tokio::test]
