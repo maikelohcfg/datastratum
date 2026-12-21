@@ -50,7 +50,13 @@ sha2 = "0.10"
 tauri = { version = "=2.12.7", features = [] }
 tempfile = "3"
 toml_edit = "0.25.21"
-tokio = { version = "1", features = ["sync", "rt", "time", "process", "net", "io-util"] }
+tokio = { version = "1", features = ["sync", "rt", "time", "process", "net", "io-util", "macros"] }
+# Usage statistics: the same HTTP/1.1 and TLS stack as datastratum-ai-provider.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+native-tls = "0.2"
+tokio-native-tls = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [dev-dependencies]

@@ -1,0 +1,490 @@
+//! Every test sends only to a stand-in server on loopback, never to PostHog.
+
+use super::*;
+use datastratum_core::{
+    UsageActiveDays, UsageActivity, UsageAssistant, UsageAssistantPaired, UsageConnectionOpened,
+    UsageDurationRange, UsageErrorShown, UsageInstallAge, UsageOperationFinished,
+    UsageOperationKind, UsageOutcome, UsageRowRange, UsageSqlstateClass,
+};
+use serde_json::json;
+use std::net::SocketAddr;
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+const KEY: &str = "phc_test_key_for_loopback";
+
+fn monday() -> time::Date {
+    time::Date::from_calendar_date(2026, time::Month::December, 21).unwrap()
+}
+
+/// What the stand-in does with each connection.
+#[derive(Clone, Copy)]
+enum Server {
+    /// Reads the request and answers 200.
+    Accept,
+    /// Accepts the connection and never answers.
+    Silent,
+    /// Answers 503.
+    Busy,
+}
+
+struct StandIn {
+    address: SocketAddr,
+    /// The body of each request received, and the count of connections.
+    bodies: mpsc::UnboundedReceiver<serde_json::Value>,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+async fn stand_in(mode: Server) -> StandIn {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, bodies) = mpsc::unbounded_channel();
+    let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = connections.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if matches!(mode, Server::Silent) {
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    return;
+                }
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (head, body) = loop {
+                    let Ok(read) = socket.read(&mut chunk).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    buffer.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&buffer).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = text[..end].to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if buffer.len() >= end + 4 + length {
+                        break (head, buffer[end + 4..end + 4 + length].to_vec());
+                    }
+                };
+                // The request line and header names go with the body, for the test to check.
+                let mut received: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let mut names: Vec<&str> = head
+                    .lines()
+                    .skip(1)
+                    .filter_map(|line| line.split_once(':').map(|(name, _)| name))
+                    .collect();
+                names.sort_unstable();
+                received["__request"] = json!(head.lines().next().unwrap_or_default());
+                received["__headers"] = json!(names);
+                let _ = tx.send(received);
+                let answer: &[u8] = match mode {
+                    Server::Accept => {
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 15\r\n\r\n{\"status\":\"Ok\"}"
+                    }
+                    _ => b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+                };
+                let _ = socket.write_all(answer).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    StandIn {
+        address,
+        bodies,
+        connections,
+    }
+}
+
+fn usage(
+    directory: &Path,
+    key: Option<&'static str>,
+    address: SocketAddr,
+    decision: Option<bool>,
+) -> UsageStatistics {
+    let usage = UsageStatistics::new(directory, key, Endpoint::Loopback(address), monday);
+    if let Some(share) = decision {
+        usage.decide(share, "main").unwrap();
+    }
+    usage
+}
+
+fn connection(engine: UsageEngine) -> UsageEvent {
+    UsageEvent::ConnectionOpened(UsageConnectionOpened {
+        engine,
+        server_major_version: Some(16),
+    })
+}
+
+fn operation() -> UsageEvent {
+    UsageEvent::OperationFinished(UsageOperationFinished {
+        kind: UsageOperationKind::Import,
+        engine: UsageEngine::Postgresql,
+        outcome: UsageOutcome::Completed,
+        rows: UsageRowRange::of(Some(2_500)),
+        duration: UsageDurationRange::of(Duration::from_millis(3_200)),
+    })
+}
+
+fn connections(stand_in: &StandIn) -> usize {
+    stand_in
+        .connections
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn nothing_is_queued_or_connected_while_undecided_or_off() {
+    let server = stand_in(Server::Accept).await;
+    for decision in [None, Some(false)] {
+        let directory = tempfile::tempdir().unwrap();
+        let usage = usage(directory.path(), Some(KEY), server.address, decision);
+        usage.record(connection(UsageEngine::Postgresql));
+        usage.record(operation());
+        assert_eq!(usage.lock().queue.len(), 0);
+        assert!(usage.take().is_none());
+        usage.flush().await;
+        usage.flush_at_exit(EXIT_WAIT).await;
+        assert_eq!(usage.sent().waiting, 0);
+    }
+    assert_eq!(connections(&server), 0);
+}
+
+#[tokio::test]
+async fn a_build_without_a_key_never_asks_stores_or_connects() {
+    let server = stand_in(Server::Accept).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), None, server.address, None);
+    assert_eq!(
+        usage.view("main"),
+        UsageStatisticsView {
+            available: false,
+            decision: UsageDecision::Off,
+            ask: false,
+        }
+    );
+    assert!(usage.decide(true, "main").is_err());
+    usage.record(connection(UsageEngine::Postgresql));
+    assert!(usage.take().is_none());
+    tokio::time::timeout(Duration::from_millis(200), usage.run())
+        .await
+        .expect("an inert sender returns at once");
+    usage.flush_at_exit(EXIT_WAIT).await;
+    assert_eq!(connections(&server), 0);
+    assert!(!stored::path(directory.path()).exists());
+    // The release-only key is absent from every test and debug build.
+    assert_eq!(super::KEY, None);
+}
+
+#[test]
+fn the_first_launch_question_goes_to_one_window_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = "127.0.0.1:9".parse().unwrap();
+    let usage = usage(directory.path(), Some(KEY), address, None);
+    assert!(usage.view("main").ask);
+    assert!(!usage.view("workbench-1").ask);
+    // The same window, after a reload, asks again; nothing was decided.
+    assert!(usage.view("main").ask);
+    assert_eq!(usage.view("main").decision, UsageDecision::Undecided);
+    let decided = usage.decide(false, "main").unwrap();
+    assert!(!decided.ask);
+    assert_eq!(decided.decision, UsageDecision::Off);
+    // The next launch reads the decision and does not ask.
+    let next = UsageStatistics::new(
+        directory.path(),
+        Some(KEY),
+        Endpoint::Loopback(address),
+        monday,
+    );
+    assert!(!next.view("main").ask);
+    assert_eq!(next.view("main").decision, UsageDecision::Off);
+}
+
+#[test]
+fn an_undecided_launch_asks_again_at_the_next_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = "127.0.0.1:9".parse().unwrap();
+    let first = usage(directory.path(), Some(KEY), address, None);
+    assert!(first.view("main").ask);
+    let next = usage(directory.path(), Some(KEY), address, None);
+    assert!(next.view("main").ask);
+}
+
+/// The exact JSON PostHog receives for each event, with a fixed id.
+#[test]
+fn each_event_sends_exactly_its_pinned_json() {
+    let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    let activity = UsageActivity {
+        install_age: UsageInstallAge::UpTo3Months,
+        days_active_last_30: UsageActiveDays::UpTo9,
+    };
+    let events = [
+        UsageEvent::AppStarted(UsageAppStarted {
+            app_version: UsageAppVersion::parse("0.1.0-preview.2").unwrap(),
+            os: UsageOs::Macos,
+            os_major_version: Some(15),
+            arch: UsageArch::Aarch64,
+        }),
+        connection(UsageEngine::Mariadb),
+        UsageEvent::FeatureOpened(UsageFeatureOpened {
+            feature: UsageFeature::SchemaComparison,
+            engine: UsageEngine::Postgresql,
+        }),
+        operation(),
+        UsageEvent::ErrorShown(UsageErrorShown {
+            engine: UsageEngine::Postgresql,
+            sqlstate_class: UsageSqlstateClass::of("42P01"),
+        }),
+        UsageEvent::AssistantPaired(UsageAssistantPaired {
+            assistant: UsageAssistant::ClaudeCode,
+        }),
+        UsageEvent::ActiveWeek(activity),
+        UsageEvent::ActiveMonth(activity),
+    ];
+    let flags = |properties: serde_json::Value| {
+        let mut properties = properties;
+        properties["$process_person_profile"] = json!(false);
+        properties["$geoip_disable"] = json!(true);
+        properties
+    };
+    let id_text = "01234567-89ab-cdef-0123-456789abcdef";
+    let expected = json!({
+        "api_key": KEY,
+        "batch": [
+            {"event": "app_started", "distinct_id": id_text, "properties": flags(json!({
+                "app_version": "0.1.0", "os": "macos", "os_major_version": 15, "arch": "aarch64"}))},
+            {"event": "connection_opened", "distinct_id": id_text, "properties": flags(json!({
+                "engine": "mariadb", "server_major_version": 16}))},
+            {"event": "feature_opened", "distinct_id": id_text, "properties": flags(json!({
+                "feature": "schema_comparison", "engine": "postgresql"}))},
+            {"event": "operation_finished", "distinct_id": id_text, "properties": flags(json!({
+                "kind": "import", "engine": "postgresql", "outcome": "completed",
+                "rows": "101_to_10k", "duration": "1s_to_10s"}))},
+            {"event": "error_shown", "distinct_id": id_text, "properties": flags(json!({
+                "engine": "postgresql", "sqlstate_class": "42"}))},
+            {"event": "assistant_paired", "distinct_id": id_text, "properties": flags(json!({
+                "assistant": "claude_code"}))},
+            {"event": "active_week", "distinct_id": id_text, "properties": flags(json!({
+                "install_age": "1_to_3_months", "days_active_last_30": "5_to_9"}))},
+            {"event": "active_month", "distinct_id": id_text, "properties": flags(json!({
+                "install_age": "1_to_3_months", "days_active_last_30": "5_to_9"}))},
+        ]
+    });
+    let body = send::body(KEY, id, &events);
+    assert_eq!(body, expected);
+    // Nothing else: no `$set`, timestamp, IP or person fields anywhere.
+    for event in body["batch"].as_array().unwrap() {
+        let mut keys: Vec<_> = event.as_object().unwrap().keys().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["distinct_id", "event", "properties"]);
+        for key in event["properties"].as_object().unwrap().keys() {
+            assert!(
+                !key.starts_with('$')
+                    || key == "$process_person_profile"
+                    || key == "$geoip_disable",
+                "{key}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_batch_reaches_the_stand_in_and_is_listed_as_sent() {
+    let mut server = stand_in(Server::Accept).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), Some(KEY), server.address, Some(true));
+    usage.record(connection(UsageEngine::Sqlite));
+    usage.flush().await;
+    let body = server.bodies.recv().await.unwrap();
+    assert_eq!(body["__request"], "post /batch/ http/1.1");
+    // Only these headers: no user agent or anything else about this computer.
+    assert_eq!(
+        body["__headers"],
+        json!(["connection", "content-length", "content-type", "host"])
+    );
+    assert_eq!(body["api_key"], KEY);
+    let names: Vec<_> = body["batch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["event"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "app_started",
+            "active_week",
+            "active_month",
+            "connection_opened"
+        ]
+    );
+    let distinct = body["batch"][0]["distinct_id"].as_str().unwrap();
+    assert!(
+        body["batch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|event| event["distinct_id"] == distinct)
+    );
+    let listed = usage.sent();
+    assert_eq!(listed.sent.len(), 4);
+    assert_eq!(listed.waiting, 0);
+    // The random id is never written to the state file.
+    let file = std::fs::read_to_string(stored::path(directory.path())).unwrap();
+    assert!(!file.contains(distinct));
+}
+
+#[test]
+fn connections_features_and_errors_count_once_per_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = "127.0.0.1:9".parse().unwrap();
+    let usage = usage(directory.path(), Some(KEY), address, Some(true));
+    let base = usage.lock().queue.len();
+    usage.record(connection(UsageEngine::Postgresql));
+    usage.record(connection(UsageEngine::Postgresql));
+    usage.record(connection(UsageEngine::Mysql));
+    let feature =
+        |feature, engine| UsageEvent::FeatureOpened(UsageFeatureOpened { feature, engine });
+    usage.record(feature(UsageFeature::SqlEditor, UsageEngine::Postgresql));
+    usage.record(feature(UsageFeature::SqlEditor, UsageEngine::Postgresql));
+    usage.record(feature(UsageFeature::SqlEditor, UsageEngine::Mysql));
+    usage.record(feature(UsageFeature::Export, UsageEngine::Postgresql));
+    let error = |code| {
+        UsageEvent::ErrorShown(UsageErrorShown {
+            engine: UsageEngine::Postgresql,
+            sqlstate_class: UsageSqlstateClass::of(code),
+        })
+    };
+    usage.record(error("42P01"));
+    usage.record(error("42703"));
+    usage.record(error("23505"));
+    // Operations are counted each time.
+    usage.record(operation());
+    usage.record(operation());
+    assert_eq!(usage.lock().queue.len() - base, 2 + 3 + 2 + 2);
+}
+
+#[test]
+fn the_queue_stops_at_its_cap() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = "127.0.0.1:9".parse().unwrap();
+    let usage = usage(directory.path(), Some(KEY), address, Some(true));
+    for _ in 0..QUEUE_CAP * 3 {
+        usage.record(operation());
+    }
+    assert_eq!(usage.lock().queue.len(), QUEUE_CAP);
+    assert_eq!(usize::from(usage.sent().waiting), QUEUE_CAP);
+}
+
+#[tokio::test]
+async fn turning_off_discards_the_queue_and_drops_a_request_in_flight() {
+    let server = stand_in(Server::Silent).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = std::sync::Arc::new(usage(
+        directory.path(),
+        Some(KEY),
+        server.address,
+        Some(true),
+    ));
+    usage.record(operation());
+    let flushing = tokio::spawn({
+        let usage = usage.clone();
+        async move { usage.flush().await }
+    });
+    while connections(&server) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    usage.record(operation());
+    assert!(!usage.lock().queue.is_empty());
+    let started = Instant::now();
+    usage.decide(false, "main").unwrap();
+    assert!(usage.lock().queue.is_empty());
+    tokio::time::timeout(Duration::from_secs(1), flushing)
+        .await
+        .expect("off ends the request in flight")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(usage.sent().sent.is_empty());
+    usage.record(operation());
+    assert!(usage.lock().queue.is_empty());
+}
+
+#[tokio::test]
+async fn a_silent_server_does_not_hold_an_exit_past_its_bound() {
+    let server = stand_in(Server::Silent).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), Some(KEY), server.address, Some(true));
+    usage.record(operation());
+    let started = Instant::now();
+    usage.flush_at_exit(EXIT_WAIT).await;
+    let waited = started.elapsed();
+    assert!(
+        waited >= EXIT_WAIT && waited < EXIT_WAIT + Duration::from_millis(500),
+        "{waited:?}"
+    );
+    assert_eq!(connections(&server), 1);
+    // Dropped silently: nothing is listed as sent and nothing waits.
+    assert!(usage.sent().sent.is_empty());
+    assert_eq!(usage.sent().waiting, 0);
+}
+
+#[tokio::test]
+async fn a_refusing_or_busy_server_is_dropped_without_an_error() {
+    // Nothing listens on a port that was just released.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let refused = usage(directory.path(), Some(KEY), closed, Some(true));
+    let started = Instant::now();
+    refused.flush_at_exit(EXIT_WAIT).await;
+    assert!(started.elapsed() < EXIT_WAIT);
+    assert!(refused.sent().sent.is_empty());
+
+    let mut busy = stand_in(Server::Busy).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), Some(KEY), busy.address, Some(true));
+    usage.flush_at_exit(EXIT_WAIT).await;
+    assert!(busy.bodies.recv().await.is_some());
+    assert!(usage.sent().sent.is_empty());
+    assert_eq!(usage.sent().waiting, 0);
+}
+
+#[tokio::test]
+async fn a_busy_server_gets_three_attempts_then_the_batch_is_dropped() {
+    let mut busy = stand_in(Server::Busy).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), Some(KEY), busy.address, Some(true));
+    usage.flush().await;
+    for _ in 0..ATTEMPTS {
+        assert!(busy.bodies.recv().await.is_some());
+    }
+    assert!(busy.bodies.try_recv().is_err());
+    assert!(usage.sent().sent.is_empty());
+    assert_eq!(usage.sent().waiting, 0);
+}
+
+#[test]
+fn versions_and_keys_are_read_strictly() {
+    assert_eq!(major(b"15.2"), Some(15));
+    assert_eq!(major(b"6.8.0-49-generic"), Some(6));
+    assert_eq!(major(b"1000.1"), None);
+    assert_eq!(major(b"x"), None);
+    assert!(valid_key("phc_AbC123"));
+    assert!(!valid_key("short"));
+    assert!(!valid_key("phc key with spaces"));
+}
