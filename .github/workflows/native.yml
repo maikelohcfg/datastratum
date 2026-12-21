@@ -117,7 +117,12 @@ jobs:
         run: |
           rustc --version --verbose
           pnpm tauri info
+      # bash on every runner, as in release.yml. Under the Windows default,
+      # pwsh, "$BUNDLES" is a PowerShell variable rather than the environment
+      # variable, and pnpm's PowerShell shim drops the "--" that keeps
+      # --locked for Cargo, so the Tauri CLI rejects it.
       - name: Build the native package
+        shell: bash
         env:
           BUNDLES: ${{ matrix.bundles }}
         run: pnpm tauri build --ci --bundles "$BUNDLES" -- --locked
@@ -182,7 +187,9 @@ jobs:
           $destination = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
           $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          # pwsh reports only the last command's exit code: stop on a failed smoke test.
           pnpm desktop:smoke (Join-Path $destination 'datastratum-desktop.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/release/installed_sidecars.py $destination
       - name: Exercise the Windows protected credential dialog
         if: runner.os == 'Windows'
@@ -201,7 +208,10 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          python scripts/release/notices.py target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe}
+          # Windows runners provide python; Linux and macOS runners provide python3.
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/release/notices.py target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe}
       - name: Inventory the tested installers
         shell: bash
         run: |
@@ -210,8 +220,10 @@ jobs:
           shopt -s nullglob
           installers=(target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe})
           test "${#installers[@]}" -gt 0
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           for installer in "${installers[@]}"; do
-            python scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
+            "$python" scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
           done
       - name: Retain the tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
