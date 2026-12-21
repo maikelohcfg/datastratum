@@ -46,7 +46,7 @@ serde.workspace = true
 serde_json.workspace = true
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tauri = { version = "=2.12.7", features = [] }
 tempfile = "3"
 toml_edit = "0.25.21"

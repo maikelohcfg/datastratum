@@ -19,7 +19,7 @@ fixtures = ["datastratum-application/fixtures"]
 [dependencies]
 cap-primitives = "=4.0.3"
 same-file = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 clap = { version = "4", features = ["derive"] }
 datastratum-activity = { path = "../../crates/activity" }
 datastratum-application = { path = "../../crates/application", features = ["mongo"] }
