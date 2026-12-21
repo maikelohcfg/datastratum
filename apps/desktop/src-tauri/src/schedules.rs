@@ -117,6 +117,14 @@ impl Schedules {
         !s.exiting && !s.workers.is_empty()
     }
 
+    /// **Keep running** or **Keep desktop open** answered the close question: new
+    /// scheduled runs may start again. No run is touched.
+    pub(crate) fn keep_running(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.closing = false;
+        }
+    }
+
     /// The scheduled runs in progress, unless **Exit now** already let the exit end them.
     pub(crate) fn unconfirmed_runs(&self) -> BTreeSet<String> {
         self.state
@@ -169,11 +177,34 @@ impl Schedules {
             .is_ok_and(|s| s.closing && (s.exiting || s.workers.is_empty()))
     }
 
-    /// Tests elsewhere: a scheduled run is in progress, without a ledger or a worker.
+    /// Tests elsewhere: a scheduled run is in progress, without a ledger or a worker. The
+    /// flag is the run's stop signal.
     #[cfg(test)]
-    pub(crate) fn pretend_running(&self, run: &str) {
+    pub(crate) fn pretend_running(&self, run: &str) -> Arc<AtomicBool> {
         let mut s = self.state.lock().expect("schedules");
-        s.workers.insert(run.to_owned(), Arc::default());
+        let stop = Arc::<AtomicBool>::default();
+        s.workers.insert(run.to_owned(), stop.clone());
+        stop
+    }
+
+    /// Tests elsewhere: the run's worker ended, as a finished run's does.
+    #[cfg(test)]
+    pub(crate) fn pretend_finished(&self, run: &str) {
+        let mut s = self.state.lock().expect("schedules");
+        s.workers.remove(run);
+    }
+
+    /// Tests elsewhere: new scheduled runs are held back, because a close question is open
+    /// or the exit was decided.
+    #[cfg(test)]
+    pub(crate) fn is_closing(&self) -> bool {
+        self.state.lock().expect("schedules").closing
+    }
+
+    /// Tests elsewhere: **Exit now** or an answered quit let the exit end the runs.
+    #[cfg(test)]
+    pub(crate) fn is_exiting(&self) -> bool {
+        self.state.lock().expect("schedules").exiting
     }
 
     /// Tests elsewhere: the person chose to exit from the scheduled-jobs dialog, as

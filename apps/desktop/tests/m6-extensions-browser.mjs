@@ -27,7 +27,9 @@ function extensionsBridge(definition){
     if(!key(cmd))return base(cmd,a,options);
     await prepare;f.calls.push({cmd,...a});
     if(cmd==="portable_choose" || cmd==="portable_state")return structuredClone(workspace);
-    if(cmd==="schedule_closing")return f.mode==="already-finished" ? [] : ["run"];
+    // DataStratum already asked natively: the page must show nothing.
+    if(cmd==="schedule_closing")return f.mode==="asked-natively" ? null : f.mode==="already-finished" ? [] : ["run"];
+    if(cmd==="schedule_close_pending")return null;
     if(cmd==="schedule_shutdown" || cmd==="workbench_window_close")return;
     if(cmd==="schedule_history_jobs")return a.after ? [] : [job,{...job,id:"retired",name:"Retired daily backup"}];
     if(cmd.startsWith("schedule_") && a.jobId==="retired"){
@@ -139,8 +141,12 @@ export async function verifyM6Extensions(browser,origin,watch){
     await p.evaluate(()=>{window.extensionsFixture.schedule.runs[0].phase="uncertain";window.dispatchEvent(new Event("focus"));});
     await b("View receipt").click();await b("Check output").click();await p.getByText(/original worker exit unconfirmed/).waitFor();
     await b("Back to schedule").click();await b("Disable schedule…").click();await b("Disable schedule").click();await b("Review activation…").waitFor();
-    await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",null));await b("Keep desktop open").click();assert.equal((await calls("schedule_shutdown")).at(-1).mode,"keep_open");
-    await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",null);});
+    await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",{ticket:"ticket-1"}));await b("Keep desktop open").click();
+    assert.equal((await calls("schedule_closing")).at(-1).ticket,"ticket-1");
+    const kept=(await calls("schedule_shutdown")).at(-1);assert.equal(kept.ticket,"ticket-1");assert.equal(kept.mode,"keep_open");
+    await p.evaluate(()=>{window.extensionsFixture.mode="asked-natively";window.emitMcpFixture("schedule-close-request",{ticket:"ticket-2"});});
+    await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="schedule_closing" && x.ticket==="ticket-2"));await p.waitForTimeout(200);assert.equal(await b("Keep desktop open").count(),0);
+    await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",{ticket:"ticket-3"});});
     await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="workbench_window_close"));assert.equal(await b("Keep desktop open").count(),0);
     await b("Export formatters").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
     await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await p.getByText("Publisher named by the package",{exact:true}).waitFor();await capture("installation.png");

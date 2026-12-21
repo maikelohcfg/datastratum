@@ -16,6 +16,7 @@ mod exit_question;
 #[cfg(test)]
 mod exit_tests;
 pub(crate) mod page;
+pub(crate) mod schedule_exit;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
 
@@ -28,12 +29,17 @@ pub(crate) struct WorkbenchWindows {
     pages: page::Pages,
     /// The exit's own question is open.
     exit_asking: std::sync::atomic::AtomicBool,
+    /// The scheduled-run close question, page or native.
+    schedule_questions: Mutex<schedule_exit::Questions>,
     #[cfg(test)]
     exit_prompts: Mutex<Vec<(close_alert::Alert, close_alert::Done)>>,
     #[cfg(test)]
     exit_requests: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     fail_builds: std::sync::atomic::AtomicBool,
+    /// Tests: a native question cannot be shown.
+    #[cfg(test)]
+    fail_prompts: std::sync::atomic::AtomicBool,
 }
 
 impl WorkbenchWindows {
@@ -362,6 +368,8 @@ pub(crate) fn release<T>(work: impl std::future::Future<Output = T> + Send + 'st
 pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     // First, so that a request the old page sent is refused from now on.
     page::advance(app, label);
+    // The page that was asked about scheduled runs is gone: wait for the new one to ask.
+    schedule_exit::page_replaced(app, label);
     let Some(workspaces) = app.try_state::<Workspaces>() else {
         return;
     };
@@ -473,7 +481,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
     if windows.release_exit(label)
         && let Some(host) = hold_scheduled_exit(app)
     {
-        let _ = tauri::Emitter::emit_to(app, host.as_str(), "schedule-close-request", ());
+        schedule_exit::ask(app, &host);
     }
     let app = app.clone();
     let label = label.to_owned();
@@ -526,7 +534,7 @@ pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     if app.state::<crate::schedules::Schedules>().closing_request()
         && let Some(label) = hold_scheduled_exit(app)
     {
-        let _ = tauri::Emitter::emit_to(app, label.as_str(), "schedule-close-request", ());
+        schedule_exit::ask(app, &label);
         return true;
     }
     false
@@ -572,18 +580,6 @@ pub(crate) fn hold_scheduled_exit<R: Runtime>(app: &AppHandle<R>) -> Option<Stri
         .or_else(|| workbenches.next())
         .map(|window| window.label().to_owned());
     pending.clone()
-}
-
-pub(crate) fn decline_scheduled_exit<R: Runtime>(app: &AppHandle<R>, caller: &WindowOwner) {
-    if let Some(windows) = app.try_state::<WorkbenchWindows>() {
-        windows.release_exit(caller.label());
-        // Keeping the app open cancels any earlier decision to discard work.
-        windows
-            .changes
-            .lock()
-            .expect("window changes")
-            .revoke_approval();
-    }
 }
 
 pub(crate) fn require_exit_review_owner<R: Runtime>(

@@ -555,6 +555,7 @@ fn main() {
             schedules::commands::schedule_verify,
             schedules::commands::schedule_closing,
             schedules::commands::schedule_shutdown,
+            schedules::commands::schedule_close_pending,
             plugins::plugin_choose,
             plugins::plugin_install,
             plugins::plugin_list,
@@ -914,8 +915,7 @@ fn main() {
                     && app.state::<schedules::Schedules>().closing_request() =>
                 {
                     api.prevent_close();
-                    let _ =
-                        tauri::Emitter::emit_to(app, label.as_str(), "schedule-close-request", ());
+                    workbench_windows::schedule_exit::ask(app, label);
                 }
                 _ => {}
             }

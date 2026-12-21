@@ -109,6 +109,7 @@
             "allow-schedule-verify",
             "allow-schedule-closing",
             "allow-schedule-shutdown",
+            "allow-schedule-close-pending",
             "allow-plugin-choose",
             "allow-plugin-install",
             "allow-plugin-list",

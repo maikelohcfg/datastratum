@@ -44,6 +44,7 @@ fn live_schedule() {
         .manage(crate::workbench::snapshots::Snapshots::open(&dir))
         .manage(portable_workspace::PortableWorkspace::new(dir.clone()))
         .manage(Schedules::new(dir))
+        .manage(crate::workbench_windows::WorkbenchWindows::default())
         .invoke_handler(tauri::generate_handler![
             crate::workbench::snapshots::snapshot_start,
             crate::workbench::snapshots::snapshot_status,
@@ -65,6 +66,16 @@ fn live_schedule() {
         .build()
         .unwrap();
     let call = |name, args| test_invoke(&window, name, args);
+    // The close question the page answers: asked, and shown by the page, by its ticket.
+    let asked = || {
+        use crate::workbench_windows::schedule_exit;
+        schedule_exit::ask(app.handle(), "main");
+        let ticket = schedule_exit::pending(app.handle(), "main")
+            .expect("a close question")
+            .ticket;
+        assert!(schedule_exit::acknowledge(app.handle(), "main", &ticket).is_some());
+        ticket
+    };
     let w = app.state::<crate::workspaces::Workspaces>().sole();
     let profiles = app.state::<Profiles>();
     let mut fields = profile_fixture::fields(false);
@@ -195,17 +206,33 @@ fn live_schedule() {
         json!({"workspaceId":ws.id,"jobId":job,"runId":cancellable["runs"][0]["id"]}),
     )
     .unwrap();
-    call("schedule_shutdown", json!({"mode":"cancel_wait"})).unwrap();
+    call(
+        "schedule_shutdown",
+        json!({"ticket":asked(),"mode":"cancel_wait"}),
+    )
+    .unwrap();
     let cancelled = show();
     assert_eq!(cancelled["runs"][0]["phase"], "cancelled");
     assert_eq!(cancelled["runs"][0]["steps"][1]["phase"], "completed");
-    call("schedule_shutdown", json!({"mode":"keep_open"})).unwrap();
+    call(
+        "schedule_shutdown",
+        json!({"ticket":asked(),"mode":"keep_open"}),
+    )
+    .unwrap();
     fire(true);
     let in_progress = wait(&|v| v["runs"][0]["steps"][2]["phase"] == "running");
     assert!(sched.closing_request());
-    call("schedule_shutdown", json!({"mode":"keep_open"})).unwrap();
+    call(
+        "schedule_shutdown",
+        json!({"ticket":asked(),"mode":"keep_open"}),
+    )
+    .unwrap();
     assert!(sched.closing_request());
-    call("schedule_shutdown", json!({"mode":"leave_uncertain"})).unwrap();
+    call(
+        "schedule_shutdown",
+        json!({"ticket":asked(),"mode":"leave_uncertain"}),
+    )
+    .unwrap();
     assert!(!sched.closing_request());
     let uncertain = in_progress["runs"][0]["id"].as_str().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

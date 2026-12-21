@@ -204,8 +204,8 @@ use ts_rs::{Config, TS};
 use datastratum_core::{
     InstalledPlugin, PluginExportReview, PluginInfo, PluginReview, PluginRun, PortableDraft,
     PortableFile, PortableJob, PortableProfile, PortableProfilePage, PortableQuery,
-    PortableReference, PortableWorkspaceView, ScheduleReview, ScheduleRun, ScheduleStep,
-    ScheduleView,
+    PortableReference, PortableWorkspaceView, ScheduleCloseQuestion, ScheduleReview, ScheduleRun,
+    ScheduleShutdownMode, ScheduleStep, ScheduleView,
 };
 
 fn main() -> io::Result<()> {
@@ -307,6 +307,8 @@ fn bindings(args: &[String]) -> io::Result<()> {
         ScheduleStep::decl(&config),
         ScheduleRun::decl(&config),
         ScheduleView::decl(&config),
+        ScheduleCloseQuestion::decl(&config),
+        ScheduleShutdownMode::decl(&config),
         PluginInfo::decl(&config),
         PluginReview::decl(&config),
         InstalledPlugin::decl(&config),

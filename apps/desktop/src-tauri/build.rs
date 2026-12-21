@@ -236,6 +236,7 @@ fn main() {
         "schedule_verify",
         "schedule_closing",
         "schedule_shutdown",
+        "schedule_close_pending",
         "plugin_choose",
         "plugin_install",
         "plugin_list",
