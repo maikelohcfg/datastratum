@@ -31,6 +31,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The workspace links system libraries even without the desktop crate:
+      # datastratum-mcp-bridge draws its local pairing window with GTK 3 and
+      # probes it with pkg-config, and openssl-sys (native-tls) builds against
+      # the system OpenSSL. SQLite is bundled, and the DuckDB runtime is
+      # fetched by its own build script. No display or D-Bus session is
+      # needed: the tests here never draw the pairing window or open the
+      # Secret Service.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libssl-dev pkg-config
       - name: Check Rust formatting
         run: cargo fmt --all --check
       - name: Check core and native adapter code

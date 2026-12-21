@@ -19,6 +19,7 @@ You need:
 - Rust through [rustup](https://rustup.rs/). The repository pins the toolchain in `rust-toolchain.toml`, and rustup installs it on first use.
 - Node 24.21.0 and pnpm 9.15.0.
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
+- On Linux, the GTK 3 and OpenSSL development files and `pkg-config` (`libgtk-3-dev`, `libssl-dev` and `pkg-config` on Ubuntu or Debian), even to build the Rust workspace without the desktop: `datastratum-mcp-bridge` draws its local pairing window with GTK 3.
 - Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
 - For Linux installers, GNU `readelf` from `binutils`. The [Linux packaging step](scripts/linux-package.mjs) uses it to read the oldest glibc the binaries need and declare it as a package dependency.
 
