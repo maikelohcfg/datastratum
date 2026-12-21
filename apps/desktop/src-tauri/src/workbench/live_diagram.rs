@@ -125,7 +125,9 @@ pub(crate) async fn live_diagram_read(
     page: DiagramPage,
 ) -> Result<LiveDiagram, String> {
     check_page(&page)?;
+    let engine = crate::usage_statistics::diagram_engine(source.engine);
     let model = workbench.live_diagram(source, page).await?;
+    crate::usage_statistics::feature(datastratum_core::UsageFeature::Diagram, engine);
     if workbench.workspace().is_closing() {
         return Err(STALE.into());
     }

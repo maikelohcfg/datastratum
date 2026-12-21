@@ -19,12 +19,16 @@ pub async fn builder_metadata(
     refresh: Option<bool>,
 ) -> Result<BuilderMetadata, String> {
     let (session, tab) = reference(&session_id, &tab_id)?;
-    workbench
-        .table(session, tab)
-        .await?
-        .builder_metadata(foreign_key, refresh.unwrap_or(false))
-        .await
-        .map_err(|e| e.to_string())
+    crate::usage_statistics::opened(
+        workbench
+            .table(session, tab)
+            .await?
+            .builder_metadata(foreign_key, refresh.unwrap_or(false))
+            .await
+            .map_err(|e| e.to_string()),
+        datastratum_core::UsageFeature::QueryBuilder,
+        datastratum_core::UsageEngine::Postgresql,
+    )
 }
 
 #[tauri::command]
@@ -90,9 +94,13 @@ pub async fn table_open(
     schema: String,
     name: String,
 ) -> Result<TableDataInfo, String> {
-    workbench
-        .open_table(id(&session_id)?, id(&request_id)?, &schema, &name)
-        .await
+    crate::usage_statistics::opened(
+        workbench
+            .open_table(id(&session_id)?, id(&request_id)?, &schema, &name)
+            .await,
+        datastratum_core::UsageFeature::TableData,
+        datastratum_core::UsageEngine::Postgresql,
+    )
 }
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]

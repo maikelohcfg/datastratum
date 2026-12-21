@@ -307,7 +307,14 @@ pub(crate) async fn mysql_editor_open(
     source: MysqlCatalogSource,
     request_id: String,
 ) -> Result<MysqlEditorSnapshot, String> {
-    workbench.open_mysql_tab(source, id(&request_id)?).await
+    let opened = workbench.open_mysql_tab(source, id(&request_id)?).await;
+    if opened.is_ok() && crate::usage_statistics::enabled() {
+        crate::usage_statistics::feature(
+            datastratum_core::UsageFeature::SqlEditor,
+            workbench.mysql_usage_engine().await,
+        );
+    }
+    opened
 }
 
 async fn plan(

@@ -458,6 +458,21 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
     job_id: Uuid,
     destination_token: Uuid,
 ) -> Result<ExportJob, String> {
+    // Read before any lock this command holds across an await.
+    let engine = match match &request {
+        QueryExportRequest::Retained { source } => source.engine,
+        QueryExportRequest::Run { source } => source.engine,
+    } {
+        QueryExportEngine::Postgres => datastratum_core::UsageEngine::Postgresql,
+        // The family is read only while statistics are collected.
+        QueryExportEngine::Mysql if crate::usage_statistics::enabled() => {
+            workbench.mysql_usage_engine().await
+        }
+        QueryExportEngine::Mysql => datastratum_core::UsageEngine::Mysql,
+        QueryExportEngine::Sqlite => datastratum_core::UsageEngine::Sqlite,
+        QueryExportEngine::Duckdb => datastratum_core::UsageEngine::Duckdb,
+        QueryExportEngine::Sqlserver => datastratum_core::UsageEngine::Sqlserver,
+    };
     let store = exports.store()?;
     let digest = signature(&(&request, scope, format))?;
     let signed = signature(&(
@@ -533,13 +548,30 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
                 .map(|editor| exports.editors.hold(editor));
             #[cfg(test)]
             let gated = Uuid::parse_str(&job.source_tab_id).ok();
+            crate::usage_statistics::feature(datastratum_core::UsageFeature::Export, engine);
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _held = held;
                 #[cfg(test)]
                 export_gate(gated).await;
                 let run = Arc::new(run);
-                if let Err(error) = worker::write(&run, captured, page, format, job_id).await {
+                let started = std::time::Instant::now();
+                let written = worker::write(&run, captured, page, format, job_id).await;
+                use datastratum_core::UsageOutcome;
+                let outcome = match &written {
+                    Ok(_) => UsageOutcome::Completed,
+                    Err(error) if error.starts_with(UNCONFIRMED_OUTCOME) => UsageOutcome::Unknown,
+                    Err(_) if run.stop_requested().unwrap_or(false) => UsageOutcome::Cancelled,
+                    Err(_) => UsageOutcome::Failed,
+                };
+                crate::usage_statistics::finished(
+                    datastratum_core::UsageOperationKind::Export,
+                    engine,
+                    outcome,
+                    run.last_written().map(|(rows, _)| rows),
+                    started.elapsed(),
+                );
+                if let Err(error) = written {
                     let _ = tokio::task::spawn_blocking(move || record_failure(&run, error)).await;
                 }
             });

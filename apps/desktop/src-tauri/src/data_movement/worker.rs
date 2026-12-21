@@ -51,6 +51,8 @@ struct Running {
     rows_verified: u64,
     batch: Option<batch::State>,
     active_table: Option<usize>,
+    /// The source engine and start, for the usage statistics event at the end.
+    usage: (datastratum_core::UsageEngine, std::time::Instant),
 }
 
 impl Running {
@@ -202,6 +204,18 @@ impl Running {
             Err(End::Unknown(reason)) => (MovementPhase::OutcomeUnknown, reason, None),
         };
         self.receipt.phase = phase;
+        crate::usage_statistics::finished(
+            datastratum_core::UsageOperationKind::Transfer,
+            self.usage.0,
+            match phase {
+                MovementPhase::Verified => datastratum_core::UsageOutcome::Completed,
+                MovementPhase::Stopped => datastratum_core::UsageOutcome::Cancelled,
+                MovementPhase::OutcomeUnknown => datastratum_core::UsageOutcome::Unknown,
+                _ => datastratum_core::UsageOutcome::Failed,
+            },
+            Some(self.rows_committed),
+            self.usage.1.elapsed(),
+        );
         if let (Some(batch), Some(tables)) = (&self.batch, self.receipt.tables.as_mut()) {
             for (index, table) in tables.iter_mut().enumerate() {
                 let own_limit = limit
@@ -260,7 +274,15 @@ pub(super) async fn run(
     stop: Arc<AtomicBool>,
     batch: Option<batch::State>,
 ) {
+    let engine = crate::usage_statistics::movement_engine(match &plan {
+        Plan::Copy { source, .. } | Plan::Migrate { source, .. } => source.endpoint().engine,
+        Plan::Native { source, .. } => source.endpoint().engine,
+        Plan::Batch(plan) => plan.source.endpoint().engine,
+        Plan::NativeBatch(plan) => plan.source.endpoint().engine,
+    });
+    crate::usage_statistics::feature(datastratum_core::UsageFeature::Transfer, engine);
     let mut running = Running {
+        usage: (engine, std::time::Instant::now()),
         app,
         id,
         rows_committed: receipt

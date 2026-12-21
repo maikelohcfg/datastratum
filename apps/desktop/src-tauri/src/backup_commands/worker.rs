@@ -125,7 +125,27 @@ pub(super) async fn launch(
             }
             persisted
         };
+        let started = std::time::Instant::now();
         let result = run(&mut r, connection, archive, &stop, &on_commit, &report).await;
+        {
+            use datastratum_core::{UsageOperationKind, UsageOutcome};
+            crate::usage_statistics::finished(
+                if restore {
+                    UsageOperationKind::Restore
+                } else {
+                    UsageOperationKind::Backup
+                },
+                datastratum_core::UsageEngine::Postgresql,
+                match &result {
+                    Ok(_) => UsageOutcome::Completed,
+                    Err(e) if restore && e.dispatched => UsageOutcome::Unknown,
+                    Err(_) if stop.load(Ordering::Acquire) => UsageOutcome::Cancelled,
+                    Err(_) => UsageOutcome::Failed,
+                },
+                None,
+                started.elapsed(),
+            );
+        }
         if let Err(e) = result {
             r.status.exit_code = e.exit_code;
             r.status.sqlstate = e.sqlstate.clone();

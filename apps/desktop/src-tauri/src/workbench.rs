@@ -1126,6 +1126,10 @@ impl Connected {
             engine: format!("PostgreSQL {server_version}"),
             transaction: transaction.into(),
         };
+        crate::usage_statistics::connected(
+            datastratum_core::UsageEngine::Postgresql,
+            Some(&server_version),
+        );
         Ok(Self {
             target,
             metadata,

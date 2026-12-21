@@ -76,6 +76,15 @@ impl Workbench {
             }
         };
         let report = client.report();
+        crate::usage_statistics::connected(
+            match family {
+                datastratum_core::MysqlProfileEngine::Mysql => datastratum_core::UsageEngine::Mysql,
+                datastratum_core::MysqlProfileEngine::Mariadb => {
+                    datastratum_core::UsageEngine::Mariadb
+                }
+            },
+            Some(&report.version),
+        );
         let target = WorkbenchTarget {
             connection_id: owner.0.to_string(),
             connection_revision: owner.1,
@@ -118,5 +127,25 @@ impl Workbench {
         Ok(WorkbenchContext::Connected {
             target: Box::new(target),
         })
+    }
+}
+
+impl Workbench {
+    /// MySQL or MariaDB, as the open connection reported it, for usage statistics.
+    pub(crate) async fn mysql_usage_engine(&self) -> datastratum_core::UsageEngine {
+        let state = self.state.lock().await;
+        match &*state {
+            State::Mysql(session)
+                if session
+                    .target
+                    .mysql_identity
+                    .as_ref()
+                    .and_then(|identity| identity.family)
+                    == Some(datastratum_core::MysqlProfileEngine::Mariadb) =>
+            {
+                datastratum_core::UsageEngine::Mariadb
+            }
+            _ => datastratum_core::UsageEngine::Mysql,
+        }
     }
 }

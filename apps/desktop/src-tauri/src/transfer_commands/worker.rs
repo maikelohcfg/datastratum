@@ -103,7 +103,10 @@ async fn run(
     _lease: Lease,
     resume: bool,
 ) {
-    if let Err(message) = apply(&app, &profiles, id, &mut d, resume).await
+    let started = std::time::Instant::now();
+    let applied = apply(&app, &profiles, id, &mut d, resume).await;
+    let failed = applied.is_err();
+    if let Err(message) = applied
         && let Ok(store) = app.ledger()
     {
         let _ = store.edit(id, |_, r| {
@@ -121,7 +124,31 @@ async fn run(
             Ok(())
         });
     }
+    // The customer transfer reads from PostgreSQL and writes to MySQL.
+    if crate::usage_statistics::enabled()
+        && let Ok(status) = app
+            .ledger()
+            .and_then(|store| store.read(id))
+            .map(|r| r.status)
+    {
+        use datastratum_core::UsageOutcome;
+        crate::usage_statistics::finished(
+            datastratum_core::UsageOperationKind::Transfer,
+            datastratum_core::UsageEngine::Postgresql,
+            match status.phase {
+                Phase::Unknown => UsageOutcome::Unknown,
+                _ if failed => UsageOutcome::Failed,
+                Phase::Transferred | Phase::Verified => UsageOutcome::Completed,
+                // Stopped after the last completed chunk.
+                Phase::Paused => UsageOutcome::Cancelled,
+                _ => UsageOutcome::Failed,
+            },
+            Some(u64::from(status.acknowledged_rows)),
+            started.elapsed(),
+        );
+    }
 }
+
 async fn apply(
     app: &Transfers,
     profiles: &Profiles,

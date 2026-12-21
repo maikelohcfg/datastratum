@@ -77,6 +77,10 @@ pub(crate) fn schedule_history_jobs<R: Runtime>(
     after: Option<String>,
 ) -> Result<Vec<datastratum_core::PortableJob>> {
     let folder = schedule_folder(&app, &workspace_id)?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Schedules,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     app.state::<Schedules>().access(|s| {
         s.db()?
             .history_jobs(&folder, after.as_deref().unwrap_or(""))

@@ -368,13 +368,20 @@ pub(crate) async fn mysql_table_open(
     object_name: String,
     request_id: String,
 ) -> Result<Snapshot> {
-    workbench
+    let opened = workbench
         .open_mysql_data(
             source,
             uuid(&request_id)?,
             OpenOrigin::Catalog(page_id, object_name),
         )
-        .await
+        .await;
+    if opened.is_ok() && crate::usage_statistics::enabled() {
+        crate::usage_statistics::feature(
+            datastratum_core::UsageFeature::TableData,
+            workbench.mysql_usage_engine().await,
+        );
+    }
+    opened
 }
 #[tauri::command]
 pub(crate) async fn mysql_table_fresh(

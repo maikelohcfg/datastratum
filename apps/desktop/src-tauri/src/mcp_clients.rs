@@ -950,6 +950,7 @@ impl Registry {
         }
         self.store.event(id, "Pairing confirmed", 0)?;
         let pair = self.pairs.remove(id).ok_or(CODE_EXPIRED)?;
+        crate::usage_statistics::assistant_paired(&pair.view.label);
         self.unpaired.remove(&pair.session);
         self.record_end(id, "approved");
         self.outcomes.insert(pair.session.clone(), "approved");
