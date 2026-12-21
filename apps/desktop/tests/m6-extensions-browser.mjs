@@ -93,7 +93,10 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await portal.getByRole("heading",{name:"Ecommerce",exact:true}).waitFor();
     assert.equal(await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls"),scope);
     assert(await portal.locator(".port-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_")).length),0);
+    // No schedule data is read before the schedules are opened. The page only asks once,
+    // when it starts, whether a scheduled-run close question is open for this window.
+    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_") && call.cmd!=="schedule_close_pending").length),0);
+    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd==="schedule_close_pending").length),1);
 
     const entry=portal.getByRole("button",{name:"Jobs and schedules",exact:true});
     await entry.press("Enter");
@@ -107,7 +110,8 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await entry.click();
     assert.equal(await schedules.count(),1);
     assert.equal(await schedules.getAttribute("aria-selected"),"true");
-    const native=await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_") || call.cmd==="portable_connect"));
+    // The close-question check the page made when it started is counted above.
+    const native=await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>(call.cmd.startsWith("schedule_") && call.cmd!=="schedule_close_pending") || call.cmd==="portable_connect"));
     assert(native.some(call=>call.cmd==="schedule_view" && call.jobId==="daily-development-backup"));
     assert(native.every(call=>["schedule_history_jobs","schedule_view"].includes(call.cmd) && call.workspaceId==="w"));
     assert.equal(await page.evaluate(()=>window.host.calls.filter(call=>call.cmd==="workspace_open").length),0);
