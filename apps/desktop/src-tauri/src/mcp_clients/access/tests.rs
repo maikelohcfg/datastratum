@@ -1010,7 +1010,8 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     use crate::workbench_windows::WindowOwner;
 
     let desktop = Desktop::new();
-    let path = desktop.private.path().join("remembered-fixture.sqlite");
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("remembered-fixture.sqlite");
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch("CREATE TABLE items(id INTEGER PRIMARY KEY); INSERT INTO items VALUES(5);")
