@@ -113,7 +113,7 @@
             "allow-usage-statistics-state",
             "allow-usage-statistics-decide",
             "allow-usage-statistics-sent",
-            "allow-usage-statistics-open-docs",
+            "allow-usage-statistics-catalog",
             "allow-plugin-choose",
             "allow-plugin-install",
             "allow-plugin-list",

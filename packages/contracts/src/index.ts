@@ -1955,6 +1955,22 @@ sent: Array<UsageEvent>,
  */
 waiting: number, };
 
+export type UsageCatalog = { rows: Array<UsageCatalogRow>,
+/**
+ * Where the documentation page is published, shown as text and never opened.
+ */
+address: string, };
+
+export type UsageCatalogRow = { event: string, property: string,
+/**
+ * The exact values sent, when the property is one of a fixed list.
+ */
+values: Array<string>,
+/**
+ * What a number or version property holds, when it is not a fixed list.
+ */
+description: string | null, };
+
 export type UsageEngine = "postgresql" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "mongodb" | "redis" | "valkey" | "duckdb";
 
 export type UsageFeature = "table_data" | "sql_editor" | "query_builder" | "import" | "export" | "backup" | "restore" | "transfer" | "schema_comparison" | "migration" | "diagram" | "schedules" | "ai_context" | "assistant_access" | "analytics";
@@ -1963,7 +1979,7 @@ export type UsageOperationKind = "import" | "export" | "backup" | "restore" | "t
 
 export type UsageOutcome = "completed" | "cancelled" | "failed" | "unknown";
 
-export type UsageRowRange = "none" | "1_to_100" | "101_to_10k" | "10k_to_1m" | "over_1m" | "unknown";
+export type UsageRowRange = "none" | "1_to_10k" | "10k_to_1m" | "1m_to_100m" | "over_100m" | "unknown";
 
 export type UsageDurationRange = "under_1s" | "1s_to_10s" | "10s_to_1m" | "1m_to_10m" | "10m_to_1h" | "over_1h";
 

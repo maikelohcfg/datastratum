@@ -200,10 +200,10 @@ use datastratum_core::{
 };
 use datastratum_core::{
     UsageActiveDays, UsageActivity, UsageAppStarted, UsageAppVersion, UsageArch, UsageAssistant,
-    UsageAssistantPaired, UsageConnectionOpened, UsageDecision, UsageDurationRange, UsageEngine,
-    UsageErrorShown, UsageEvent, UsageFeature, UsageFeatureOpened, UsageInstallAge,
-    UsageOperationFinished, UsageOperationKind, UsageOs, UsageOutcome, UsageRowRange,
-    UsageSentList, UsageSqlstateClass, UsageStatisticsView,
+    UsageAssistantPaired, UsageCatalog, UsageCatalogRow, UsageConnectionOpened, UsageDecision,
+    UsageDurationRange, UsageEngine, UsageErrorShown, UsageEvent, UsageFeature, UsageFeatureOpened,
+    UsageInstallAge, UsageOperationFinished, UsageOperationKind, UsageOs, UsageOutcome,
+    UsageRowRange, UsageSentList, UsageSqlstateClass, UsageStatisticsView,
 };
 use std::{env, fs, io, path::PathBuf};
 use ts_rs::{Config, TS};
@@ -792,6 +792,8 @@ fn bindings(args: &[String]) -> io::Result<()> {
         UsageDecision::decl(&config),
         UsageStatisticsView::decl(&config),
         UsageSentList::decl(&config),
+        UsageCatalog::decl(&config),
+        UsageCatalogRow::decl(&config),
         UsageEngine::decl(&config),
         UsageFeature::decl(&config),
         UsageOperationKind::decl(&config),

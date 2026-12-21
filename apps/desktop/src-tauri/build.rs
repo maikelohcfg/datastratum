@@ -240,7 +240,7 @@ fn main() {
         "usage_statistics_state",
         "usage_statistics_decide",
         "usage_statistics_sent",
-        "usage_statistics_open_docs",
+        "usage_statistics_catalog",
         "plugin_choose",
         "plugin_install",
         "plugin_list",

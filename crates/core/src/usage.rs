@@ -95,14 +95,14 @@ pub enum UsageOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum UsageRowRange {
     None,
-    #[serde(rename = "1_to_100")]
-    UpTo100,
-    #[serde(rename = "101_to_10k")]
+    #[serde(rename = "1_to_10k")]
     UpTo10k,
     #[serde(rename = "10k_to_1m")]
     UpTo1m,
-    #[serde(rename = "over_1m")]
-    Over1m,
+    #[serde(rename = "1m_to_100m")]
+    UpTo100m,
+    #[serde(rename = "over_100m")]
+    Over100m,
     Unknown,
 }
 
@@ -111,10 +111,10 @@ impl UsageRowRange {
         match rows {
             None => Self::Unknown,
             Some(0) => Self::None,
-            Some(1..=100) => Self::UpTo100,
-            Some(101..=10_000) => Self::UpTo10k,
+            Some(1..=10_000) => Self::UpTo10k,
             Some(10_001..=1_000_000) => Self::UpTo1m,
-            Some(_) => Self::Over1m,
+            Some(1_000_001..=100_000_000) => Self::UpTo100m,
+            Some(_) => Self::Over100m,
         }
     }
 }
@@ -459,7 +459,7 @@ usage_values! {
         SchemaComparison, Migration, Diagram, Schedules, AiContext, AssistantAccess, Analytics;
     UsageOperationKind: Import, Export, Backup, Restore, Transfer;
     UsageOutcome: Completed, Cancelled, Failed, Unknown;
-    UsageRowRange: None, UpTo100, UpTo10k, UpTo1m, Over1m, Unknown;
+    UsageRowRange: None, UpTo10k, UpTo1m, UpTo100m, Over100m, Unknown;
     UsageDurationRange: Under1s, Under10s, Under1m, Under10m, Under1h, Over1h;
     UsageOs: Macos, Windows, Linux, Other;
     UsageArch: X86_64, Aarch64, Other;
@@ -473,71 +473,118 @@ usage_values! {
         OperatorIntervention, SystemError, PlpgsqlError, InternalError, Other;
 }
 
-/// The catalog of every event, property and allowed value, as the Markdown table in
-/// `docs/usage-statistics.md`. A test keeps the page equal to it.
-pub fn usage_catalog_markdown() -> String {
-    fn values<T: UsageValues>() -> String {
-        T::ALL
+/// One property of one event, with every value it can take.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCatalogRow {
+    pub event: &'static str,
+    pub property: &'static str,
+    /// The exact values sent, when the property is one of a fixed list.
+    pub values: Vec<String>,
+    /// What a number or version property holds, when it is not a fixed list.
+    pub description: Option<&'static str>,
+}
+
+/// Every event, property and allowed value, read by the Privacy dialog and written as the
+/// table in `docs/usage-statistics.md`, which a test keeps equal to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCatalog {
+    pub rows: Vec<UsageCatalogRow>,
+    /// Where the documentation page is published, shown as text and never opened.
+    pub address: &'static str,
+}
+
+/// The documentation page's address in the DataStratum repository.
+pub const USAGE_DOCS_ADDRESS: &str = concat!(
+    env!("CARGO_PKG_REPOSITORY"),
+    "/blob/main/docs/usage-statistics.md"
+);
+
+const USAGE_APP_VERSION_TEXT: &str =
+    "major.minor.patch of this build, without any pre-release suffix";
+const USAGE_OS_VERSION_TEXT: &str = "the macOS major version, a whole number from 0 to 999; null on Windows, Linux and other systems";
+const USAGE_SERVER_VERSION_TEXT: &str =
+    "the server's major version, a whole number from 0 to 999, or null when it is not known";
+
+/// The catalog of every event, property and allowed value.
+pub fn usage_catalog() -> UsageCatalog {
+    fn row<T: UsageValues>(event: &'static str, property: &'static str) -> UsageCatalogRow {
+        let values = T::ALL
             .iter()
             .map(|value| match serde_json::to_value(value) {
-                Ok(serde_json::Value::String(text)) => format!("`{text}`"),
+                Ok(serde_json::Value::String(text)) => text,
                 _ => unreachable!("usage values are strings"),
             })
-            .collect::<Vec<_>>()
-            .join(", ")
+            .collect();
+        UsageCatalogRow {
+            event,
+            property,
+            values,
+            description: None,
+        }
     }
-    let major = format!("a whole number from 0 to {USAGE_MAX_MAJOR_VERSION}, or `null`");
-    let rows: Vec<(&str, &str, String)> = vec![
-        (
-            "app_started",
-            "app_version",
-            "`major.minor.patch` of this build, without any pre-release suffix".into(),
-        ),
-        ("app_started", "os", values::<UsageOs>()),
-        (
-            "app_started",
-            "os_major_version",
-            format!(
-                "{major} (macOS product version; Linux kernel version; always `null` on Windows)"
+    fn text(
+        event: &'static str,
+        property: &'static str,
+        description: &'static str,
+    ) -> UsageCatalogRow {
+        UsageCatalogRow {
+            event,
+            property,
+            values: Vec::new(),
+            description: Some(description),
+        }
+    }
+    const _: () = assert!(USAGE_MAX_MAJOR_VERSION == 999);
+    UsageCatalog {
+        rows: vec![
+            text("app_started", "app_version", USAGE_APP_VERSION_TEXT),
+            row::<UsageOs>("app_started", "os"),
+            text("app_started", "os_major_version", USAGE_OS_VERSION_TEXT),
+            row::<UsageArch>("app_started", "arch"),
+            row::<UsageEngine>("connection_opened", "engine"),
+            text(
+                "connection_opened",
+                "server_major_version",
+                USAGE_SERVER_VERSION_TEXT,
             ),
-        ),
-        ("app_started", "arch", values::<UsageArch>()),
-        ("connection_opened", "engine", values::<UsageEngine>()),
-        ("connection_opened", "server_major_version", major.clone()),
-        ("feature_opened", "feature", values::<UsageFeature>()),
-        ("feature_opened", "engine", values::<UsageEngine>()),
-        ("operation_finished", "kind", values::<UsageOperationKind>()),
-        ("operation_finished", "engine", values::<UsageEngine>()),
-        ("operation_finished", "outcome", values::<UsageOutcome>()),
-        ("operation_finished", "rows", values::<UsageRowRange>()),
-        (
-            "operation_finished",
-            "duration",
-            values::<UsageDurationRange>(),
-        ),
-        ("error_shown", "engine", values::<UsageEngine>()),
-        (
-            "error_shown",
-            "sqlstate_class",
-            values::<UsageSqlstateClass>(),
-        ),
-        ("assistant_paired", "assistant", values::<UsageAssistant>()),
-        ("active_week", "install_age", values::<UsageInstallAge>()),
-        (
-            "active_week",
-            "days_active_last_30",
-            values::<UsageActiveDays>(),
-        ),
-        ("active_month", "install_age", values::<UsageInstallAge>()),
-        (
-            "active_month",
-            "days_active_last_30",
-            values::<UsageActiveDays>(),
-        ),
-    ];
+            row::<UsageFeature>("feature_opened", "feature"),
+            row::<UsageEngine>("feature_opened", "engine"),
+            row::<UsageOperationKind>("operation_finished", "kind"),
+            row::<UsageEngine>("operation_finished", "engine"),
+            row::<UsageOutcome>("operation_finished", "outcome"),
+            row::<UsageRowRange>("operation_finished", "rows"),
+            row::<UsageDurationRange>("operation_finished", "duration"),
+            row::<UsageEngine>("error_shown", "engine"),
+            row::<UsageSqlstateClass>("error_shown", "sqlstate_class"),
+            row::<UsageAssistant>("assistant_paired", "assistant"),
+            row::<UsageInstallAge>("active_week", "install_age"),
+            row::<UsageActiveDays>("active_week", "days_active_last_30"),
+            row::<UsageInstallAge>("active_month", "install_age"),
+            row::<UsageActiveDays>("active_month", "days_active_last_30"),
+        ],
+        address: USAGE_DOCS_ADDRESS,
+    }
+}
+
+/// The catalog as the Markdown table in `docs/usage-statistics.md`.
+pub fn usage_catalog_markdown() -> String {
     let mut table = String::from("| Event | Property | Allowed values |\n| --- | --- | --- |\n");
-    for (event, property, allowed) in rows {
-        table.push_str(&format!("| `{event}` | `{property}` | {allowed} |\n"));
+    for row in usage_catalog().rows {
+        let allowed = match row.description {
+            Some(description) => description.to_owned(),
+            None => row
+                .values
+                .iter()
+                .map(|value| format!("`{value}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        table.push_str(&format!(
+            "| `{}` | `{}` | {allowed} |\n",
+            row.event, row.property
+        ));
     }
     table
 }
@@ -624,9 +671,18 @@ mod tests {
     fn ranges_and_versions_are_bounded() {
         assert_eq!(UsageRowRange::of(None), UsageRowRange::Unknown);
         assert_eq!(UsageRowRange::of(Some(0)), UsageRowRange::None);
-        assert_eq!(UsageRowRange::of(Some(100)), UsageRowRange::UpTo100);
-        assert_eq!(UsageRowRange::of(Some(101)), UsageRowRange::UpTo10k);
-        assert_eq!(UsageRowRange::of(Some(1_000_001)), UsageRowRange::Over1m);
+        assert_eq!(UsageRowRange::of(Some(1)), UsageRowRange::UpTo10k);
+        assert_eq!(UsageRowRange::of(Some(10_000)), UsageRowRange::UpTo10k);
+        assert_eq!(UsageRowRange::of(Some(10_001)), UsageRowRange::UpTo1m);
+        assert_eq!(UsageRowRange::of(Some(1_000_001)), UsageRowRange::UpTo100m);
+        assert_eq!(
+            UsageRowRange::of(Some(100_000_000)),
+            UsageRowRange::UpTo100m
+        );
+        assert_eq!(
+            UsageRowRange::of(Some(100_000_001)),
+            UsageRowRange::Over100m
+        );
         assert_eq!(
             UsageDurationRange::of(std::time::Duration::from_millis(999)),
             UsageDurationRange::Under1s

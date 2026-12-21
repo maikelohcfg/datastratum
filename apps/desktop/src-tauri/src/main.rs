@@ -567,7 +567,7 @@ fn main() {
             usage_statistics::usage_statistics_state,
             usage_statistics::usage_statistics_decide,
             usage_statistics::usage_statistics_sent,
-            usage_statistics::usage_statistics_open_docs,
+            usage_statistics::usage_statistics_catalog,
             plugins::plugin_choose,
             plugins::plugin_install,
             plugins::plugin_list,

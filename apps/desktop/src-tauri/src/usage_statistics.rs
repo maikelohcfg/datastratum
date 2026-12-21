@@ -10,7 +10,7 @@
 mod send;
 mod stored;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::workbench_windows::WindowOwner;
 use datastratum_core::{
@@ -228,25 +228,9 @@ fn os_major_version() -> Option<u16> {
     major(&buffer[..size.min(buffer.len())])
 }
 
-/// The Linux kernel's major version, such as 6.
-#[cfg(target_os = "linux")]
-fn os_major_version() -> Option<u16> {
-    // SAFETY: `uname` fills the zeroed structure.
-    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
-    if unsafe { libc::uname(&mut name) } != 0 {
-        return None;
-    }
-    let release: Vec<u8> = name
-        .release
-        .iter()
-        .take_while(|c| **c != 0)
-        .map(|c| *c as u8)
-        .collect();
-    major(&release)
-}
-
-/// Not read on Windows: sent as null.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Not read outside macOS: sent as null. A Linux kernel major says little about the
+/// system, and the Windows version has not been verified on Windows.
+#[cfg(not(target_os = "macos"))]
 fn os_major_version() -> Option<u16> {
     None
 }
@@ -584,41 +568,11 @@ pub(crate) fn usage_statistics_sent() -> UsageSentList {
     )
 }
 
-/// The page that lists every event and value. Fixed at build time; the page cannot name
-/// another address.
-const DOCS_URL: &str = concat!(
-    env!("CARGO_PKG_REPOSITORY"),
-    "/blob/main/docs/usage-statistics.md"
-);
-
-/// Opens the usage statistics page in the system browser, on the person's click.
+/// Every event, property and allowed value, from the same list that the documentation
+/// page is checked against.
 #[tauri::command]
-pub(crate) fn usage_statistics_open_docs() -> Result<(), String> {
-    const FAILED: &str = "DataStratum could not open the page. It is docs/usage-statistics.md in the DataStratum repository.";
-    #[cfg(target_os = "macos")]
-    let mut command = std::process::Command::new("/usr/bin/open");
-    #[cfg(target_os = "linux")]
-    let mut command = std::process::Command::new("xdg-open");
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = std::process::Command::new("rundll32.exe");
-        command.arg("url.dll,FileProtocolHandler");
-        command
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    return Err(FAILED.into());
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    command
-        .arg(DOCS_URL)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|mut child| {
-            // Reap it off the command thread; the opener exits at once.
-            std::thread::spawn(move || child.wait());
-        })
-        .map_err(|_| FAILED.to_owned())
+pub(crate) fn usage_statistics_catalog() -> datastratum_core::UsageCatalog {
+    datastratum_core::usage_catalog()
 }
 
 /// The usage engine of a live diagram's source.
