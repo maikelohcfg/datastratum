@@ -54,6 +54,10 @@ pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(2);
 const SENT_KEPT: usize = 200;
 
 const UNAVAILABLE: &str = "This build does not share usage statistics.";
+/// At most this many installation IDs are made in one launch, so a page cannot flood the
+/// project with new installations by resetting or turning sharing off and on.
+const IDS_PER_LAUNCH: u8 = 5;
+const TOO_MANY_IDS: &str = "DataStratum has already made five installation IDs in this launch. Restart DataStratum to make another.";
 
 /// What the person asked for, so a failed save can say what the next launch will do.
 #[derive(Clone, Copy)]
@@ -122,6 +126,8 @@ struct Inner {
     asker: Option<String>,
     /// `app_started` was queued for the current ID.
     started: bool,
+    /// Installation IDs made in this launch, by turning sharing on or by Reset ID.
+    made: u8,
 }
 
 impl Inner {
@@ -338,6 +344,7 @@ impl UsageStatistics {
                 sent: VecDeque::new(),
                 asker: None,
                 started: false,
+                made: 0,
             }),
             changes,
             wake: Notify::new(),
@@ -458,10 +465,22 @@ impl UsageStatistics {
         }
         let saved = {
             let mut inner = self.lock();
+            let on = inner.stored.decision() == UsageDecision::On;
+            let makes = match change {
+                Change::On => !on,
+                Change::Reset => on,
+                Change::Off => false,
+            };
+            if makes && inner.made >= IDS_PER_LAUNCH {
+                return Err(TOO_MANY_IDS.into());
+            }
             let made = apply(&mut inner.stored).map_err(|_| {
                 "DataStratum could not read the system's random source, so nothing changed."
                     .to_owned()
             })?;
+            if made {
+                inner.made = inner.made.saturating_add(1);
+            }
             if made || inner.stored.decision() != UsageDecision::On {
                 inner.new_id();
             }

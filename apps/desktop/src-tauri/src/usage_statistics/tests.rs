@@ -829,3 +829,42 @@ fn a_failed_save_and_removal_says_the_old_state_returns() {
         assert_eq!(next.installation_id.as_deref(), Some(old.as_str()));
     }
 }
+
+/// A page cannot flood the project with new installations: one launch makes at most five
+/// IDs, whether by Reset ID or by turning sharing on again. Off is never refused.
+#[test]
+fn one_launch_makes_at_most_five_installation_ids() {
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(
+        directory.path(),
+        Some(KEY),
+        "127.0.0.1:9".parse().unwrap(),
+        Some(true),
+    );
+    for _ in 0..4 {
+        usage.reset("main").unwrap();
+    }
+    let fifth = id_in_file(directory.path()).unwrap();
+    let refused = "DataStratum has already made five installation IDs in this launch. Restart DataStratum to make another.";
+    assert_eq!(usage.reset("main").unwrap_err(), refused);
+    assert_eq!(
+        id_in_file(directory.path()).as_deref(),
+        Some(fifth.as_str())
+    );
+    assert_eq!(
+        usage.view("main").installation_id.as_deref(),
+        Some(fifth.as_str())
+    );
+    // Off still works; turning sharing on again would make a sixth ID.
+    usage.decide(false, "main").unwrap();
+    assert_eq!(usage.decide(true, "main").unwrap_err(), refused);
+    assert_eq!(usage.view("main").decision, UsageDecision::Off);
+    assert_eq!(id_in_file(directory.path()), None);
+    // A new launch may make IDs again.
+    let next = UsageStatistics::new(
+        directory.path(),
+        Some(KEY),
+        Endpoint::Loopback("127.0.0.1:9".parse().unwrap()),
+    );
+    assert!(next.decide(true, "main").is_ok());
+}
