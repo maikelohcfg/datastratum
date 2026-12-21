@@ -155,7 +155,7 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       const privacySwitch = privacy.getByRole("switch", { name: "Share usage statistics" });
       assert(await privacySwitch.isChecked());
       await privacySwitch.uncheck();
-      await privacy.getByText("Off. DataStratum makes no connection to PostHog. The ID was deleted and anything not yet sent was discarded.").waitFor();
+      await privacy.getByText("Off. DataStratum makes no further connection to PostHog. The ID was deleted from this computer and events still waiting were discarded.").waitFor();
       await privacy.getByText("Nothing has been sent in this launch.").waitFor();
       assert.equal(await privacy.getByLabel("Installation ID").count(), 0, "no ID while off");
       assert.equal(await privacy.getByRole("button", { name: "Reset ID" }).count(), 0);
@@ -184,7 +184,7 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       assert.deepEqual((await calls(page, "usage_statistics_decide")).map(call => call.args), [{ share: false }]);
       await page.getByRole("button", { name: "Privacy", exact: true }).click();
       const privacy = page.getByRole("dialog", { name: "Privacy" });
-      await privacy.getByText("Off. DataStratum makes no connection to PostHog. The ID was deleted and anything not yet sent was discarded.").waitFor();
+      await privacy.getByText("Off. DataStratum makes no further connection to PostHog. The ID was deleted from this computer and events still waiting were discarded.").waitFor();
       assert(!(await privacy.getByRole("switch").isChecked()));
       assert.equal(await privacy.getByLabel("Installation ID").count(), 0);
       // Off sends nothing, so the page never asks for a list it would show as empty anyway.

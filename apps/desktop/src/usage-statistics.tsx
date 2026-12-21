@@ -82,7 +82,7 @@ function values(event:UsageEvent){
 
 function status(view:UsageStatisticsView){
   if(view.decision==="on")return "On. Sent to PostHog in the United States under the random ID below. PostHog keeps your country, not your IP address.";
-  if(view.decision==="off")return "Off. DataStratum makes no connection to PostHog. The ID was deleted and anything not yet sent was discarded.";
+  if(view.decision==="off")return "Off. DataStratum makes no further connection to PostHog. The ID was deleted from this computer and events still waiting were discarded.";
   return "Not decided. Nothing is sent until you turn this on or choose Continue in the first-launch question.";
 }
 
