@@ -193,6 +193,9 @@ function installFixture({ firstSql, finalSql }) {
     }
     // A single-connection host has no workspace registry; the shell then runs one pane.
     if (command === "workspaces_list") throw "Not a multi-connection host";
+    // Every page asks once, when it starts, whether a scheduled-run close question is open
+    // for its window. None is.
+    if (command === "schedule_close_pending") return null;
     check(false, "Unexpected native command " + command);
   } };
 }

@@ -3,6 +3,7 @@ mod export;
 mod results;
 mod runner;
 
+use super::page_editors::OvertakenClose;
 use super::{State, Workbench, catalog::source_matches, mysql::MysqlSession};
 use crate::{
     activity::journal,
@@ -56,8 +57,8 @@ struct Tab {
     /// Set when a page release keeps this tab for its running export: it then
     /// refuses new runs and exports, and closes once the export ends.
     kept_for_export: AtomicBool,
-    /// Counted in `orphans` from a close that gave up waiting until the session is
-    /// released, or the tab dropped.
+    /// Counted in `orphans` from a close that gave up waiting, or from an open that a
+    /// reload overtook, until the session is released or the tab dropped.
     orphaned: AtomicBool,
     orphans: Arc<AtomicUsize>,
     cancel: EditorCancel,
@@ -76,6 +77,21 @@ impl Drop for Tab {
 }
 
 impl Tab {
+    /// Whether this tab's close has ended.
+    fn is_closed(&self) -> bool {
+        self.closed
+            .try_lock()
+            .is_ok_and(|receipt| receipt.is_some())
+    }
+
+    /// Keep this tab's place among its profile's eight until its session is released:
+    /// its close, or its drop, gives the place back.
+    fn count_as_orphan(&self) {
+        if !self.orphaned.swap(true, Ordering::AcqRel) {
+            self.orphans.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn view(&self) -> MutexGuard<'_, runner::View> {
         self.view.lock().expect("SQL editor state mutex poisoned")
     }
@@ -181,7 +197,7 @@ impl Workbench {
             return Err(if running == 0 {
                 "A database workspace supports eight concurrent SQL tabs. Close a tab to open another.".into()
             } else {
-                "A database workspace supports eight concurrent SQL tabs, including closed tabs whose statement is still running on the server. Close a tab, or wait for those statements to end, to open another.".into()
+                "A database workspace supports eight concurrent SQL tabs, including closed tabs whose statement or session is still ending on the server. Close a tab, or wait for those statements to end, to open another.".into()
             });
         }
         let owner = session.owner;
@@ -254,22 +270,34 @@ impl Workbench {
             closed: Default::default(),
         });
         self.page_editors.opened(editor_id).await;
-        match self.mysql_source(&mut state, &source).await {
+        let refused = match self.mysql_source(&mut state, &source).await {
             Ok(session) => {
                 let listed = Arc::downgrade(&tab);
                 let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
-                if !self.page_editors.register(page, editor_id, listed) {
-                    let _ = tab.close().await;
-                    return Err(super::page_editors::PAGE_REPLACED.into());
+                if self.page_editors.register(page, editor_id, listed) {
+                    session.editors.open.insert(editor_id, tab);
+                    return Ok(snapshot);
                 }
-                session.editors.open.insert(editor_id, tab);
-                Ok(snapshot)
+                super::page_editors::PAGE_REPLACED.to_owned()
             }
-            Err(error) => {
-                let _ = tab.close().await;
-                Err(error)
-            }
+            Err(error) => error,
+        };
+        // The tab is listed nowhere, so nothing else can reach it. It keeps its place
+        // among the profile's eight tabs as an orphan until its session is released,
+        // and the workspace is not held while the server disconnects it.
+        let how = self.page_editors.overtaken_close();
+        if how != OvertakenClose::Uncounted {
+            tab.count_as_orphan();
         }
+        if how != OvertakenClose::UnderLock {
+            drop(state);
+        }
+        let probe = Arc::clone(&tab);
+        self.page_editors
+            .closing(editor_id, move || probe.is_closed())
+            .await;
+        let _ = tab.close().await;
+        Err(refused)
     }
 }
 

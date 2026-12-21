@@ -46,7 +46,15 @@ function pairingFixture() {
     if (cmd === "mcp_inbox") return { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
       clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending),
       pairingEnded: structuredClone(f.ended).reverse().slice(0, 16) };
-    if (cmd === "mcp_clients_state") return state();
+    if (cmd === "mcp_clients_state") {
+      // As the host: a revoke that failed while it ended a conversation is finished at the next read.
+      const retiring = f.clients.find(item => item.status === "retiring");
+      if (retiring) {
+        retiring.status = "revoked";
+        f.persistent = f.persistent.filter(item => item.clientId !== retiring.id);
+      }
+      return state();
+    }
     if (cmd === "mcp_preferences_list") return [];
     if (cmd === "mcp_assistants_state") return { endpoint: { status: "off", port: null, url: null, message: null, warning: null }, logins: [], trusts: [], ended: [], storeError: null };
     if (["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"].includes(cmd)) {
@@ -76,9 +84,27 @@ function pairingFixture() {
       return state();
     }
     if (cmd === "mcp_client_pause") { f.calls.push({ cmd, ...a }); f.paused[a.clientId] = a.paused; return; }
+    if (cmd === "mcp_access_forget") {
+      f.calls.push({ cmd, ...a });
+      if (!f.persistent.some(item => item.id === a.id && item.clientId === a.clientId)) throw "Remembered access is no longer available.";
+      f.persistent = f.persistent.filter(item => item.id !== a.id);
+      return null;
+    }
     if (cmd === "mcp_clients_revoke") {
       f.calls.push({ cmd, ...a });
       const c = f.clients.find(item => item.id === a.clientId);
+      // As the host when a revoke cannot start, because an earlier store write that every
+      // registry call retries first fails again: nothing changes, and nothing retries it.
+      if (f.failStart === a.clientId) throw "The private MCP registration store is unavailable.";
+      if (f.failRevoke === a.clientId) {
+        // As the host when a store write fails while it ends the conversation: its sessions
+        // and grants have ended already, and the revoke is finished at the next read.
+        f.failRevoke = null;
+        Object.assign(c, { status: "retiring", connected: false });
+        throw "The private MCP registration store is unavailable.";
+      }
+      // As the host: a revoke removes the conversation's remembered access.
+      f.persistent = f.persistent.filter(item => item.clientId !== a.clientId);
       c.status = "revoked"; c.connected = false; f.activity.push("registration revoked");
       // The revoke answers nothing; Forget reads the state once after its revokes.
       return null;
@@ -694,9 +720,59 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await page.getByRole("status").getByText("Codex was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.").waitFor();
     // Focus returns to the card's heading after Forget.
     await p.waitForFunction(() => document.activeElement?.tagName === "H3" && document.activeElement.textContent === "Codex");
-    assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-now" }]);
-    await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
+    // Every conversation of the assistant that is not revoked yet is revoked, connected or not.
+    assert.deepEqual((await calls(p, "mcp_clients_revoke")).map(c => c.clientId), ["codex-old", "codex-now"]);
+    const activeSessions = codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) });
+    await activeSessions.getByText("None", { exact: true }).waitFor();
     assert(await codex.getByRole("button", { name: "Pause access" }).isDisabled(), "with no session and nothing remembered there is nothing to pause");
+    await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
+
+    // Three more conversations, and a revoke failing in each of the two places it can on the
+    // host. codex-two's fails while saving the end of the conversation: its sessions and
+    // grants have ended, and the next read finishes it. codex-four's never starts: it keeps
+    // its session and remembered access, and nothing retries it. codex-three, disconnected
+    // with remembered access, is revoked. The notice counts both failures, and the list shows
+    // what is left: codex-four, still connected.
+    await fixture(p, () => {
+      const f = window.pairFixture, verified = "a".repeat(64);
+      f.clients.push(
+        { id: "codex-two", label: "Codex", keyFingerprint: "d".repeat(58) + "two004", clientKeyFingerprint: verified, connected: true, status: "paired", grant: null },
+        { id: "codex-three", label: "Codex", keyFingerprint: "d".repeat(58) + "thr005", clientKeyFingerprint: verified, connected: false, status: "disconnected", grant: null },
+        { id: "codex-four", label: "Codex", keyFingerprint: "d".repeat(58) + "fou006", clientKeyFingerprint: verified, connected: true, status: "paired", grant: null },
+      );
+      const remembered = (id, clientId) => ({ id, clientId, connectionName: "Warehouse", database: "orders", engine: "postgresql",
+        environment: "development", active: false, paused: false, databases: [], future: false });
+      f.persistent.push(remembered("remember-codex", "codex-three"), remembered("remember-four", "codex-four"));
+      f.failRevoke = "codex-two";
+      f.failStart = "codex-four";
+      f.calls = f.calls.filter(c => c.cmd !== "mcp_clients_revoke");
+      window.dispatchEvent(new Event("focus"));
+    });
+    await activeSessions.getByText("2", { exact: true }).waitFor();
+    await codex.getByRole("button", { name: "Forget assistant…" }).click();
+    await forget.getByRole("button", { name: "Forget assistant" }).click();
+    await page.getByRole("status").getByText("Codex was not fully forgotten: 2 of 3 revokes failed. The list shows what is left. Choose Forget assistant again if anything is.", { exact: true }).waitFor();
+    assert.deepEqual((await calls(p, "mcp_clients_revoke")).map(c => c.clientId), ["codex-two", "codex-three", "codex-four"]);
+    assert.equal(await calls(p, "mcp_access_forget").then(list => list.length), 0);
+    await activeSessions.getByText("1", { exact: true }).waitFor();
+    const codexStates = () => fixture(p, () => window.pairFixture.clients.filter(c => ["codex-two", "codex-three", "codex-four"].includes(c.id)).map(c => [c.id, c.status, c.connected]));
+    assert.deepEqual(await codexStates(), [["codex-two", "revoked", false], ["codex-three", "revoked", false], ["codex-four", "paired", true]]);
+    assert.deepEqual(await fixture(p, () => window.pairFixture.persistent.map(item => item.id)), ["remember-claude", "remember-four"]);
+    assert.equal(await page.getByText("Codex was forgotten.", { exact: false }).count(), 0);
+    // Nothing retries codex-four's revoke: the person chooses Forget again, and nothing is left.
+    await fixture(p, () => {
+      const f = window.pairFixture;
+      f.failStart = null;
+      f.calls = f.calls.filter(c => c.cmd !== "mcp_clients_revoke");
+    });
+    await codex.getByRole("button", { name: "Forget assistant…" }).click();
+    await forget.getByRole("button", { name: "Forget assistant" }).click();
+    await page.getByRole("status").getByText("Codex was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.").waitFor();
+    assert.deepEqual((await calls(p, "mcp_clients_revoke")).map(c => c.clientId), ["codex-four"]);
+    await activeSessions.getByText("None", { exact: true }).waitFor();
+    assert.deepEqual(await codexStates(), [["codex-two", "revoked", false], ["codex-three", "revoked", false], ["codex-four", "revoked", false]]);
+    assert.deepEqual(await fixture(p, () => window.pairFixture.persistent.map(item => item.id)), ["remember-claude"]);
+    assert(await codex.getByRole("button", { name: "Forget assistant…" }).isDisabled(), "nothing of Codex is left to forget");
     await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
 
     await page.getByRole("button", { name: "Claude Code · Manage permissions" }).click();

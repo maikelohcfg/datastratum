@@ -27,7 +27,9 @@ function extensionsBridge(definition){
     if(!key(cmd))return base(cmd,a,options);
     await prepare;f.calls.push({cmd,...a});
     if(cmd==="portable_choose" || cmd==="portable_state")return structuredClone(workspace);
-    if(cmd==="schedule_closing")return f.mode==="already-finished" ? [] : ["run"];
+    // DataStratum already asked natively: the page must show nothing.
+    if(cmd==="schedule_closing")return f.mode==="asked-natively" ? null : f.mode==="already-finished" ? [] : ["run"];
+    if(cmd==="schedule_close_pending")return null;
     if(cmd==="schedule_shutdown" || cmd==="workbench_window_close")return;
     if(cmd==="schedule_history_jobs")return a.after ? [] : [job,{...job,id:"retired",name:"Retired daily backup"}];
     if(cmd.startsWith("schedule_") && a.jobId==="retired"){
@@ -91,7 +93,10 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await portal.getByRole("heading",{name:"Ecommerce",exact:true}).waitFor();
     assert.equal(await tabs.getByRole("tab",{selected:true}).getAttribute("aria-controls"),scope);
     assert(await portal.locator(".port-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_")).length),0);
+    // No schedule data is read before the schedules are opened. The page only asks once,
+    // when it starts, whether a scheduled-run close question is open for this window.
+    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_") && call.cmd!=="schedule_close_pending").length),0);
+    assert.equal(await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd==="schedule_close_pending").length),1);
 
     const entry=portal.getByRole("button",{name:"Jobs and schedules",exact:true});
     await entry.press("Enter");
@@ -105,7 +110,8 @@ async function verifySharedSchedules(browser,origin,watch,definition){
     await entry.click();
     assert.equal(await schedules.count(),1);
     assert.equal(await schedules.getAttribute("aria-selected"),"true");
-    const native=await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>call.cmd.startsWith("schedule_") || call.cmd==="portable_connect"));
+    // The close-question check the page made when it started is counted above.
+    const native=await page.evaluate(()=>window.extensionsFixture.calls.filter(call=>(call.cmd.startsWith("schedule_") && call.cmd!=="schedule_close_pending") || call.cmd==="portable_connect"));
     assert(native.some(call=>call.cmd==="schedule_view" && call.jobId==="daily-development-backup"));
     assert(native.every(call=>["schedule_history_jobs","schedule_view"].includes(call.cmd) && call.workspaceId==="w"));
     assert.equal(await page.evaluate(()=>window.host.calls.filter(call=>call.cmd==="workspace_open").length),0);
@@ -139,8 +145,12 @@ export async function verifyM6Extensions(browser,origin,watch){
     await p.evaluate(()=>{window.extensionsFixture.schedule.runs[0].phase="uncertain";window.dispatchEvent(new Event("focus"));});
     await b("View receipt").click();await b("Check output").click();await p.getByText(/original worker exit unconfirmed/).waitFor();
     await b("Back to schedule").click();await b("Disable schedule…").click();await b("Disable schedule").click();await b("Review activation…").waitFor();
-    await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",null));await b("Keep desktop open").click();assert.equal((await calls("schedule_shutdown")).at(-1).mode,"keep_open");
-    await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",null);});
+    await p.evaluate(()=>window.emitMcpFixture("schedule-close-request",{ticket:"ticket-1"}));await b("Keep desktop open").click();
+    assert.equal((await calls("schedule_closing")).at(-1).ticket,"ticket-1");
+    const kept=(await calls("schedule_shutdown")).at(-1);assert.equal(kept.ticket,"ticket-1");assert.equal(kept.mode,"keep_open");
+    await p.evaluate(()=>{window.extensionsFixture.mode="asked-natively";window.emitMcpFixture("schedule-close-request",{ticket:"ticket-2"});});
+    await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="schedule_closing" && x.ticket==="ticket-2"));await p.waitForTimeout(200);assert.equal(await b("Keep desktop open").count(),0);
+    await p.evaluate(()=>{window.extensionsFixture.mode="already-finished";window.emitMcpFixture("schedule-close-request",{ticket:"ticket-3"});});
     await p.waitForFunction(()=>window.extensionsFixture.calls.some(x=>x.cmd==="workbench_window_close"));assert.equal(await b("Keep desktop open").count(),0);
     await b("Export formatters").click();await b("Choose plugin package…").click();const trust=p.getByRole("checkbox",{name:"I trust this native formatter on this device."});
     await trust.waitFor();assert(await b("Install formatter").isDisabled());await p.getByText("Unsigned package").waitFor();await p.getByText("Publisher named by the package",{exact:true}).waitFor();await capture("installation.png");

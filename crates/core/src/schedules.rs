@@ -57,3 +57,24 @@ pub struct ScheduleView {
     pub review_id: Option<String>,
     pub runs: Vec<ScheduleRun>,
 }
+
+/// The scheduled-run close question, as DataStratum sends it to the page of the window
+/// being closed (event `schedule-close-request`) and as `schedule_close_pending` returns it
+/// to a page that starts while it is open. The page answers by its ticket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleCloseQuestion {
+    pub ticket: String,
+}
+
+/// The page's answer to the scheduled-run close question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleShutdownMode {
+    /// **Keep desktop open**: the runs go on and the close is cancelled.
+    KeepOpen,
+    /// **Cancel and wait**: cancel the runs and wait for their workers, then close.
+    CancelWait,
+    /// **Exit now**: leave the runs' outcomes unconfirmed and close.
+    LeaveUncertain,
+}

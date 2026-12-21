@@ -31,7 +31,7 @@ import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
-import { REVOKED, RevokedUnread } from "./revoke-native";
+import { REVOKED, RevokedUnread, RevokesFailed, revokeAllThenRead, revokeThenRead } from "./revoke-native";
 
 const restoreFailure = "Restore was not confirmed. Verify the assistant is connected and open the original saved database before retrying.";
 
@@ -191,7 +191,9 @@ export default function ExternalClientsWorkspace(props:Props) {
         // The native mutation may have completed before its receipt was lost.
         // Read back the authority before exposing another action. A revoke that was
         // carried out but not read back would still show as active: clear the list first.
-        if (error instanceof RevokedUnread) setView(null);
+        // A revoke that failed may still have ended part of what it revoked, so after a failed
+        // revoke among several the list is cleared too.
+        if (error instanceof RevokedUnread || error instanceof RevokesFailed) setView(null);
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
@@ -199,9 +201,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(error instanceof RevokedUnread ? REVOKED : known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
+            setNotice(error instanceof RevokedUnread ? REVOKED : error instanceof RevokesFailed ? error.message : known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
-        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false); if (error instanceof RevokedUnread) setNotice(error.message);}}
+        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false); if (error instanceof RevokedUnread || error instanceof RevokesFailed) setNotice(error.message);}}
       }
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };
@@ -237,22 +239,28 @@ export default function ExternalClientsWorkspace(props:Props) {
   function revokeTrust(a:Assistant) {
     if (!a.trustId) return;
     const id = a.trustId;
-    void run(async()=>{
+    void run(()=>revokeThenRead(async()=>{
       try { await trustNative.revoke(id); }
       catch (reason) { throw typeof reason==="string" && reason.startsWith("Revoked for now") ? new StaleChoice(reason) : reason; }
       finally { trust.refresh(); }
-      return mcpNative.state();
-    },()=>{
+    },mcpNative.state),()=>{
       setNotice(`Trust in ${text(a.label)} revoked. Its sessions and their database access ended. It must sign in again.`);
       requestAnimationFrame(() => document.querySelector<HTMLElement>(".ai-assistants > header h2")?.focus());
     });
   }
+  // Forget revokes every conversation of the assistant that is not revoked yet, connected or
+  // not. A revoke ends the conversation and removes its remembered access, whether or not an
+  // approval is in use, so a conversation that reconnects with its saved key meanwhile is
+  // ended too. One revoke that fails does not stop the others: the notice says how many
+  // failed, and the list read afterwards shows what is left. The answer does not say where a
+  // revoke failed. One that failed while saving has ended the conversation's sessions and
+  // grants, and the host finishes it at its next read; one the host could not start leaves
+  // the conversation listed with what it had, and only choosing Forget again revokes it.
   function forgetConfirmed(a:Assistant) {
-    void run(async()=>{
-      for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
-      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revokeOnly(c.id);
-      return mcpNative.state();
-    },()=>{
+    const revokes = a.registrations.filter(c=>c.status!=="revoked").map(c=>()=>mcpNative.revokeOnly(c.id));
+    const label = text(a.label);
+    void run(()=>revokeAllThenRead(revokes,mcpNative.state,(failed,total)=>
+      `${label} was not fully forgotten: ${total===1 ? "its revoke" : `${failed} of ${total} revokes`} failed. The list shows what is left. Choose Forget assistant again if anything is.`),()=>{
       setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
       // The Forget button is gone with the card's access: return focus to the
       // card's heading, or to the list if the card is gone.
@@ -289,11 +297,11 @@ export default function ExternalClientsWorkspace(props:Props) {
     if (!client || !currentSet || !visibleSetAction || !setAction || busy || unavailable) return;
     setSetAction(null);
     const { kind } = setAction;
+    const member = currentMember;
     void run(async () => {
-      if (kind==="refresh") await accessSetNative.refresh(currentSet);
-      else if (kind==="revoke") await accessSetNative.revoke(client.id,currentSet.id);
-      else if (currentMember) await aiAccessNative.revoke(client.id,currentMember.id);
-      return mcpNative.state();
+      if (kind==="refresh") { await accessSetNative.refresh(currentSet); return mcpNative.state(); }
+      if (kind==="exclude" && !member) return mcpNative.state();
+      return revokeThenRead(() => member ? aiAccessNative.revoke(client.id,member.id) : accessSetNative.revoke(client.id,currentSet.id), mcpNative.state);
     },()=>{
       if (kind==="refresh") {setNotice("Database set checked for changes.");return;}
       const warning = setSqlReachWarning(currentSet.server.engine);
@@ -440,7 +448,7 @@ export default function ExternalClientsWorkspace(props:Props) {
     </>}
     {forgetting && client && !unavailable && <RevokeDialog scope="remembered" label={forgetting.connectionName+" / "+(forgetting.database ?? forgetting.databases.join(", "))} close={yes=>{
       setForgetId(null);
-      if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
+      if(yes)void run(()=>revokeThenRead(()=>aiAccessNative.forget(client.id,forgetting.id),mcpNative.state),()=>setNotice("Remembered access revoked."));
     }}/>}
     {forgetting_assistant?.trustId && !unavailable && <RevokeTrustDialog name={forgetting_assistant.label} close={yes=>{
       setForgetAssistant(null);
@@ -454,17 +462,15 @@ export default function ExternalClientsWorkspace(props:Props) {
       setConfirmRevoke(false);
       // A signed-in session is ended where it lives, so the assistant is told
       // at its next request and can open a new one under the same trust.
-      if (yes && signedIn) void run(async () => { await trustNative.endSession(signedIn.sessionId); return mcpNative.state(); },
+      if (yes && signedIn) void run(() => revokeThenRead(() => trustNative.endSession(signedIn.sessionId), mcpNative.state),
         () => {setPanel(null); setNotice(trustOf?.trust === "sessionOnly" ? "Session ended, and with it the trust in this assistant." : "Session ended. The assistant can open a new one without a code until you revoke its trust."); trust.refresh(); heading.current?.focus();});
       else if (yes) void run(() => mcpNative.revoke(client.id), () => {setPanel(null); setNotice("Revocation recorded."); heading.current?.focus();});
     }}/>}
     {currentGrant && client && !unavailable && <RevokeDialog scope="access"
       label={[client.label,currentGrant.scope.connectionName,currentGrant.scope.database].join(" / ")} close={yes=>{
         setRevokingGrant(null);
-        if(yes)void run(async()=>{
-          await aiAccessNative.revoke(client.id,currentGrant.id);
-          return mcpNative.state();
-        },()=>setNotice("Database access revoked."));
+        if(yes)void run(()=>revokeThenRead(()=>aiAccessNative.revoke(client.id,currentGrant.id),mcpNative.state),
+          ()=>setNotice("Database access revoked."));
       }}/>}
     {visibleSetAction && setAction && currentSet && client && !unavailable && <DatabaseSetConfirmation
       kind={setAction.kind} set={currentSet} member={currentMember} assistant={client.label}

@@ -13,7 +13,7 @@ use uuid::Uuid;
 const STALE: &str = "Work changed in an open window. Keep editing and try closing again.";
 /// How long a page has to confirm the close question before DataStratum asks
 /// natively.
-const ANSWER_WAIT: Duration = Duration::from_secs(3);
+pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
