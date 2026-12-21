@@ -1,0 +1,17 @@
+.usage-dialog .td-dialog-content { display: grid; gap: 12px; }
+.usage-dialog .td-dialog-content p { margin: 0; color: var(--ink); }
+.usage-dialog h3 { margin: 0 0 6px; font-size: 13px; font-weight: 650; color: var(--ink); }
+.usage-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.usage-lists section { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--side); }
+.usage-lists ul, .usage-sent ul { margin: 0; padding-left: 18px; color: var(--sub); }
+.usage-lists li + li { margin-top: 3px; }
+.usage-switch { display: flex; align-items: center; gap: 8px; min-height: 34px; color: var(--ink); font-weight: 600; }
+.usage-switch input { width: 16px; height: 16px; accent-color: var(--action); }
+.usage-note, .usage-status { color: var(--sub) !important; }
+.usage-sent { border-top: 1px solid var(--line); padding-top: 10px; }
+.usage-sent ul { max-height: 220px; overflow: auto; padding-right: 4px; }
+.usage-sent li { display: grid; gap: 2px; padding: 4px 0; }
+.usage-sent li code { color: var(--ink); font-family: var(--mono); font-size: 12px; }
+.usage-sent li span { color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.usage-dialog footer { justify-content: space-between; }
+@media (max-width: 640px) { .usage-lists { grid-template-columns: 1fr; } }

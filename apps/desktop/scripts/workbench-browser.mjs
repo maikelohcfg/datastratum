@@ -77,6 +77,7 @@ import { verifyMultiConnection } from "../tests/multi-connection-browser.mjs";
 import { verifyMultiConnectionReview } from "../tests/multi-connection-review-browser.mjs";
 import { verifyWorkbenchNavigation } from "../tests/workbench-navigation-browser.mjs";
 import { verifyPageStart } from "../tests/page-start-browser.mjs";
+import { verifyUsageStatistics } from "../tests/usage-statistics-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
@@ -95,6 +96,7 @@ const suites = [
   verifyLargeResult, verifyQueryExport, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
   verifyMultiConnection, verifyMultiConnectionReview, verifyWorkbenchNavigation, verifyPageStart,
+  verifyUsageStatistics,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
@@ -121,9 +123,13 @@ const errors = [];
 // `workbench_page` before the suite's own mock sees it, and reports any other command that
 // reaches the mock without the number. `window.__pageHost.fault` makes the answer a
 // refusal ("refuse"), never come ("silent"), or come after the page's 10 s wait ("late").
+// It also answers the usage statistics question every page asks at start with a build that
+// shares nothing, so the suites' strict mocks need not know it; a suite that tests usage
+// statistics sets `window.__pageHost.usage` to its own handler for every `usage_statistics_*`
+// command.
 function pageHost() {
   if ("__pageHost" in window) return;
-  const host = window.__pageHost = { number: 1, fault: null };
+  const host = window.__pageHost = { number: 1, fault: null, usage: null };
   let inner;
   const outer = new Proxy({}, {
     get(_, key) {
@@ -140,6 +146,10 @@ function pageHost() {
         }
         const headers = options?.headers;
         const sent = headers instanceof Headers ? headers.get("datastratum-page") : headers?.["datastratum-page"];
+        const usage = command.startsWith("usage_statistics_");
+        if (usage && options !== undefined && sent !== String(host.number)) console.error(`datastratum-page-header: ${command} carried ${sent}`);
+        if (usage && typeof host.usage === "function") return Promise.resolve().then(() => host.usage(command, args));
+        if (command === "usage_statistics_state") return Promise.resolve({ available: false, decision: "off", ask: false });
         // Plugin commands (events, windows) go to Tauri's plugins, not through `authorize`.
         // A call without options is a suite's mock handing a command on to the mock it
         // replaced; the page's own call, with its options, was checked on the way in.
