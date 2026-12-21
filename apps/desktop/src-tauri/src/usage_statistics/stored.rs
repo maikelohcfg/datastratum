@@ -10,6 +10,10 @@ use uuid::Uuid;
 
 pub(super) const FILE: &str = "usage-statistics.json";
 const VERSION: u8 = 2;
+/// The name prefix of the temporary files written on the way to `FILE`. Only regular files
+/// with this prefix are ever removed from the state folder: a crash between writing and
+/// renaming leaves one behind, and it may hold an ID.
+const TEMPORARY: &str = ".usage-statistics-";
 
 #[cfg(test)]
 thread_local! {
@@ -66,6 +70,9 @@ impl Stored {
     /// match its decision, is undecided, so the first-launch question returns rather than
     /// anything being sent.
     pub fn load(path: &Path) -> Self {
+        if let Some(directory) = path.parent() {
+            remove_leftovers(directory);
+        }
         std::fs::read(path)
             .ok()
             .filter(|bytes| bytes.len() <= 4 * 1024)
@@ -90,10 +97,15 @@ impl Stored {
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?;
         crate::private_state::private_dir(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        remove_leftovers(directory);
+        let mut file = tempfile::Builder::new()
+            .prefix(TEMPORARY)
+            .suffix(".tmp")
+            .tempfile_in(directory)?;
         serde_json::to_writer(&mut file, self)?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|error| error.error)?;
+        sync_directory(directory);
         Ok(())
     }
 
@@ -105,10 +117,15 @@ impl Stored {
             return Err(std::io::Error::other("removal failed for the test"));
         }
         match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
+        if let Some(directory) = path.parent() {
+            remove_leftovers(directory);
+            sync_directory(directory);
+        }
+        Ok(())
     }
 
     pub fn decision(&self) -> UsageDecision {
@@ -149,6 +166,35 @@ pub(super) fn path(directory: &Path) -> PathBuf {
     directory.join(FILE)
 }
 
+/// Removes temporary files a crash left between writing and renaming. Only regular files
+/// named with this module's own prefix are touched; nothing else in the folder is read.
+fn remove_leftovers(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TEMPORARY))
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Makes a rename or removal durable on Unix, so a power loss cannot bring back an earlier
+/// file. Elsewhere the system offers no portable way to sync a folder.
+fn sync_directory(directory: &Path) {
+    #[cfg(unix)]
+    if let Ok(folder) = std::fs::File::open(directory) {
+        let _ = folder.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +204,80 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         value["id"].as_str().map(str::to_owned)
+    }
+
+    /// Every file in the folder whose bytes contain `id`.
+    fn copies(directory: &Path, id: &str) -> Vec<String> {
+        std::fs::read_dir(directory)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                std::fs::read(entry.path())
+                    .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(id))
+            })
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// A temporary file a crash left between writing and renaming may hold an old ID. The
+    /// next load, save or removal deletes it; files this module did not create are kept.
+    #[test]
+    fn leftover_temporary_files_are_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = path(directory.path());
+        let leftover = directory.path().join(".usage-statistics-crashed.tmp");
+        let other = directory.path().join(".tmpOther1");
+        let neighbour = directory.path().join("usage-statistics-notes.tmp");
+        let plant = || {
+            std::fs::write(
+                &leftover,
+                r#"{"id":"6f1c2a52-6a77-4b7e-9d0e-2f7c1b9d3a10"}"#,
+            )
+            .unwrap()
+        };
+        std::fs::write(&other, "kept").unwrap();
+        std::fs::write(&neighbour, "kept").unwrap();
+        plant();
+        assert_eq!(Stored::load(&file), Stored::default());
+        assert!(!leftover.exists(), "load removes it");
+        plant();
+        Stored::default().save(&file).unwrap();
+        assert!(!leftover.exists(), "save removes it");
+        plant();
+        Stored::forget(&file).unwrap();
+        assert!(!leftover.exists(), "removal removes it");
+        assert!(other.exists() && neighbour.exists());
+    }
+
+    /// After Off or a reset, no file in the state folder holds the old ID, even when a
+    /// crash had left a temporary copy of it.
+    #[test]
+    fn off_and_reset_leave_no_copy_of_the_old_id() {
+        for reset in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let file = path(directory.path());
+            let mut stored = Stored::default();
+            stored.decide(UsageDecision::On).unwrap();
+            stored.save(&file).unwrap();
+            let old = id_in_file(&file).unwrap();
+            // What a crash between writing and renaming leaves behind.
+            std::fs::write(
+                directory.path().join(".usage-statistics-a1B2c3.tmp"),
+                std::fs::read(&file).unwrap(),
+            )
+            .unwrap();
+            if reset {
+                stored.reset().unwrap();
+            } else {
+                stored.decide(UsageDecision::Off).unwrap();
+            }
+            stored.save(&file).unwrap();
+            assert_eq!(
+                copies(directory.path(), &old),
+                Vec::<String>::new(),
+                "reset: {reset}"
+            );
+        }
     }
 
     #[test]
