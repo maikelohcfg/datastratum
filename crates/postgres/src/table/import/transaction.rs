@@ -315,9 +315,10 @@ async fn private_settings(s: &mut Session) -> Result<()> {
 /// the cancel is spent on that statement and not on the ROLLBACK that follows. A cancel
 /// that lands on the ROLLBACK anyway is answered there with 57014, and [`roll_back`] sends
 /// ROLLBACK once more. A step not answered by then is dropped. Whatever the step did, this
-/// returns an error, so the append never reaches its COMMIT: after a Cancel the session is
-/// sent at most a ROLLBACK (by [`roll_back`], or by the settle of an operation that was
-/// dropped while it waited and so retired its session), never a COMMIT.
+/// returns an error, so the append never reaches its COMMIT. After a Cancel the session is
+/// sent only what the step sends while it is awaited (on a server that answers, its next
+/// statements within the transaction) and then a ROLLBACK, by [`roll_back`] or by the
+/// settle of an operation dropped while it waited; never a COMMIT.
 async fn stoppable<T, F, Fut>(
     work: impl Future<Output = Result<T>>,
     guard: &mut F,
