@@ -255,7 +255,7 @@ export default function ExternalClientsWorkspace(props:Props) {
   // failed, and the list read afterwards shows what is left. The answer does not say where a
   // revoke failed. One that failed while saving has ended the conversation's sessions and
   // grants, and the host finishes it at its next read; one the host could not start leaves
-  // the conversation connected or paired, and only choosing Forget again revokes it.
+  // the conversation listed with what it had, and only choosing Forget again revokes it.
   function forgetConfirmed(a:Assistant) {
     const revokes = a.registrations.filter(c=>c.status!=="revoked").map(c=>()=>mcpNative.revokeOnly(c.id));
     const label = text(a.label);
