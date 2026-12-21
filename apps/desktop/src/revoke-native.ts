@@ -19,3 +19,21 @@ export async function revokeThenRead<T>(revoke: () => Promise<unknown>, read: ()
     throw new RevokedUnread();
   }
 }
+
+/** Some of several revokes failed. The others were carried out, and no state was read. */
+export class RevokesFailed extends Error {
+  constructor(readonly failed: number, readonly total: number, message: string) {
+    super(message);
+  }
+}
+
+// Several revokes for one decision: one that fails does not stop the others.
+export async function revokeAllThenRead<T>(revokes: (() => Promise<unknown>)[], read: () => Promise<T>,
+  failure: (failed: number, total: number) => string): Promise<T> {
+  let failed = 0;
+  for (const revoke of revokes) {
+    try { await revoke(); } catch { failed++; }
+  }
+  if (failed) throw new RevokesFailed(failed, revokes.length, failure(failed, revokes.length));
+  return revokeThenRead(async () => {}, read);
+}

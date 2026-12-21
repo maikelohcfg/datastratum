@@ -31,7 +31,7 @@ import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
-import { REVOKED, RevokedUnread, revokeThenRead } from "./revoke-native";
+import { REVOKED, RevokedUnread, RevokesFailed, revokeAllThenRead, revokeThenRead } from "./revoke-native";
 
 const restoreFailure = "Restore was not confirmed. Verify the assistant is connected and open the original saved database before retrying.";
 
@@ -191,7 +191,7 @@ export default function ExternalClientsWorkspace(props:Props) {
         // The native mutation may have completed before its receipt was lost.
         // Read back the authority before exposing another action. A revoke that was
         // carried out but not read back would still show as active: clear the list first.
-        if (error instanceof RevokedUnread) setView(null);
+        if (error instanceof RevokedUnread || error instanceof RevokesFailed && error.failed < error.total) setView(null);
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
@@ -199,9 +199,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(error instanceof RevokedUnread ? REVOKED : known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
+            setNotice(error instanceof RevokedUnread ? REVOKED : error instanceof RevokesFailed ? error.message : known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
-        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false); if (error instanceof RevokedUnread) setNotice(error.message);}}
+        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false); if (error instanceof RevokedUnread || error instanceof RevokesFailed) setNotice(error.message);}}
       }
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };
@@ -246,12 +246,18 @@ export default function ExternalClientsWorkspace(props:Props) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>(".ai-assistants > header h2")?.focus());
     });
   }
+  // Forget revokes each conversation, which also removes its remembered access, then the
+  // remembered access of conversations that were not connected. One revoke that fails does
+  // not stop the others: the notice says how many failed, and the list read afterwards
+  // still shows what they left, a conversation whose revoke failed as paired.
   function forgetConfirmed(a:Assistant) {
-    void run(async()=>{
-      for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
-      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revokeOnly(c.id);
-      return mcpNative.state();
-    },()=>{
+    const clients = a.registrations.filter(c=>["active","paired"].includes(c.status)).map(c=>c.id);
+    const revokes = [...clients.map(id=>()=>mcpNative.revokeOnly(id)),
+      ...a.persistent.filter(item=>!clients.includes(item.clientId)).map(item=>()=>aiAccessNative.forget(item.clientId,item.id))];
+    const label = text(a.label);
+    void run(()=>revokeAllThenRead(revokes,mcpNative.state,(failed,total)=>failed===total
+      ? `${label} was not forgotten: ${total===1 ? "its revoke" : `all ${total} of its revokes`} failed. Check its status and try again.`
+      : `${label} was not fully forgotten: ${failed} of ${total} revokes failed, and the others were carried out. What failed is still shown. Choose Forget assistant again to retry it.`),()=>{
       setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
       // The Forget button is gone with the card's access: return focus to the
       // card's heading, or to the list if the card is gone.
