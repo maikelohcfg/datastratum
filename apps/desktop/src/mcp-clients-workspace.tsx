@@ -191,7 +191,9 @@ export default function ExternalClientsWorkspace(props:Props) {
         // The native mutation may have completed before its receipt was lost.
         // Read back the authority before exposing another action. A revoke that was
         // carried out but not read back would still show as active: clear the list first.
-        if (error instanceof RevokedUnread || error instanceof RevokesFailed && error.failed < error.total) setView(null);
+        // A revoke that failed may still have ended part of what it revoked, so after a failed
+        // revoke among several the list is cleared too.
+        if (error instanceof RevokedUnread || error instanceof RevokesFailed) setView(null);
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
@@ -248,16 +250,16 @@ export default function ExternalClientsWorkspace(props:Props) {
   }
   // Forget revokes each conversation, which also removes its remembered access, then the
   // remembered access of conversations that were not connected. One revoke that fails does
-  // not stop the others: the notice says how many failed, and the list read afterwards
-  // still shows what they left, a conversation whose revoke failed as paired.
+  // not stop the others: the notice says how many failed, and the list read afterwards shows
+  // what is left. A conversation revoke that failed on a store write has already ended the
+  // conversation, and the host finishes it when it next reads the state.
   function forgetConfirmed(a:Assistant) {
     const clients = a.registrations.filter(c=>["active","paired"].includes(c.status)).map(c=>c.id);
     const revokes = [...clients.map(id=>()=>mcpNative.revokeOnly(id)),
       ...a.persistent.filter(item=>!clients.includes(item.clientId)).map(item=>()=>aiAccessNative.forget(item.clientId,item.id))];
     const label = text(a.label);
-    void run(()=>revokeAllThenRead(revokes,mcpNative.state,(failed,total)=>failed===total
-      ? `${label} was not forgotten: ${total===1 ? "its revoke" : `all ${total} of its revokes`} failed. Check its status and try again.`
-      : `${label} was not fully forgotten: ${failed} of ${total} revokes failed, and the others were carried out. What failed is still shown. Choose Forget assistant again to retry it.`),()=>{
+    void run(()=>revokeAllThenRead(revokes,mcpNative.state,(failed,total)=>
+      `${label} was not fully forgotten: ${total===1 ? "its revoke" : `${failed} of ${total} revokes`} failed. The list shows what is left. Choose Forget assistant again if anything is.`),()=>{
       setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
       // The Forget button is gone with the card's access: return focus to the
       // card's heading, or to the list if the card is gone.

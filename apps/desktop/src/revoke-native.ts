@@ -20,7 +20,8 @@ export async function revokeThenRead<T>(revoke: () => Promise<unknown>, read: ()
   }
 }
 
-/** Some of several revokes failed. The others were carried out, and no state was read. */
+/** Some of several revokes failed; the others were carried out. No state was read after them,
+ *  and a failed revoke may still have ended part of what it revoked. */
 export class RevokesFailed extends Error {
   constructor(readonly failed: number, readonly total: number, message: string) {
     super(message);

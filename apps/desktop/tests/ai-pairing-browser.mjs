@@ -703,7 +703,7 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     await activeSessions.getByText("2", { exact: true }).waitFor();
     await codex.getByRole("button", { name: "Forget assistant…" }).click();
     await forget.getByRole("button", { name: "Forget assistant" }).click();
-    await page.getByRole("status").getByText("Codex was not fully forgotten: 1 of 2 revokes failed, and the others were carried out. What failed is still shown. Choose Forget assistant again to retry it.", { exact: true }).waitFor();
+    await page.getByRole("status").getByText("Codex was not fully forgotten: 1 of 2 revokes failed. The list shows what is left. Choose Forget assistant again if anything is.", { exact: true }).waitFor();
     assert.deepEqual((await calls(p, "mcp_clients_revoke")).map(c => c.clientId), ["codex-now", "codex-two"]);
     await activeSessions.getByText("1", { exact: true }).waitFor();
     assert.equal(await fixture(p, () => window.pairFixture.clients.find(c => c.id === "codex-two").status), "paired");
