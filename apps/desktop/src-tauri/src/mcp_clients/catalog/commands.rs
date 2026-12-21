@@ -246,23 +246,23 @@ pub(crate) fn mcp_catalog_revoke(
     clients: tauri::State<'_, McpClients>,
     client_id: String,
     grant_id: String,
-) -> Result<McpCatalogGrant> {
+) -> Result<()> {
     clients.access(|r, _| {
         let session = r.comparison_session(&client_id)?;
         let slot = r.catalogs.get_mut(&session).ok_or(CHANGED)?;
         if let Some(prior) = &slot.receipt
             && prior.id == grant_id
         {
-            return Ok(prior.clone());
+            return Ok(());
         }
         if slot.active.as_ref().is_none_or(|g| g.view.id != grant_id) {
             return Err(CHANGED.into());
         }
-        let view = receipt(slot, "revoked").ok_or(CHANGED)?;
+        receipt(slot, "revoked").ok_or(CHANGED)?;
         r.receipt_warning |= r
             .store
             .event(&client_id, "Relationship grant revoked", 0)
             .is_err();
-        Ok(view)
+        Ok(())
     })
 }

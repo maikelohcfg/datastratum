@@ -1,4 +1,4 @@
-//! Closing windows and quitting while a PostgreSQL import appends. A row trigger on the
+//! Closing windows and quitting while a PostgreSQL import appends. A CHECK function on the
 //! target waits while a gate table is empty, so the append stays in flight, before its
 //! COMMIT, until the test opens the gate or something stops it.
 use super::*;
@@ -21,7 +21,7 @@ use tauri::{
     test::{MockRuntime, mock_builder},
 };
 
-fn sql(s: &mut Session, q: &str) -> Vec<Row> {
+pub(super) fn sql(s: &mut Session, q: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     block_on(
         s.operation()
@@ -37,7 +37,7 @@ fn sql(s: &mut Session, q: &str) -> Vec<Row> {
     rows
 }
 
-fn count(s: &mut Session, q: &str) -> i64 {
+pub(super) fn count(s: &mut Session, q: &str) -> i64 {
     match sql(s, q).as_slice() {
         [row] => match row.as_slice() {
             [Cell::Int64(n)] => n.parse().unwrap(),
@@ -74,14 +74,14 @@ fn prepare(s: &mut Session, schema: &str) {
     }
 }
 
-struct Desktop {
-    app: App<MockRuntime>,
+pub(super) struct Desktop {
+    pub(super) app: App<MockRuntime>,
     window: WebviewWindow<MockRuntime>,
     ids: Owner,
 }
 impl Desktop {
     /// The main window, with a Data tab on `schema.items`, and a second, empty window.
-    fn open(private: &Path, schema: &str) -> Self {
+    pub(super) fn open(private: &Path, schema: &str) -> Self {
         let app = mock_builder()
             .manage(Workspaces::single_with_mongo(
                 Workbench::new(Some((ConnectionMode::LoopbackFixture, private.into()))),
@@ -123,7 +123,7 @@ impl Desktop {
         test_invoke(&self.window, command, args)
     }
     /// Review `path` and start its append in the main window's Data tab.
-    fn start(&self, path: &Path) -> Uuid {
+    pub(super) fn start(&self, path: &Path) -> Uuid {
         let wb = self
             .app
             .state::<Workspaces>()
@@ -151,7 +151,7 @@ impl Desktop {
         job
     }
     /// The job's phase in the import journal, read without a window.
-    fn phase(&self, job: Uuid) -> String {
+    pub(super) fn phase(&self, job: Uuid) -> String {
         let imports = self.app.state::<Imports>();
         let ledger = imports.ledger().unwrap().clone();
         let phase = block_on(ledger.call(move |s| s.phase(job))).unwrap();
@@ -161,7 +161,7 @@ impl Desktop {
             .unwrap()
             .to_owned()
     }
-    fn wait_for(&self, job: Uuid, phases: &[&str]) -> String {
+    pub(super) fn wait_for(&self, job: Uuid, phases: &[&str]) -> String {
         let before = Instant::now();
         loop {
             let phase = self.phase(job);
@@ -177,7 +177,7 @@ impl Desktop {
     }
 }
 
-fn run(name: &str, test: impl FnOnce(&mut Session, &str, &Path)) {
+pub(super) fn run(name: &str, test: impl FnOnce(&mut Session, &str, &Path)) {
     let (mut s, _) = block_on(connect_from_environment(ConnectionMode::LoopbackFixture)).unwrap();
     let schema = format!("ds_import_exit_{}", Uuid::new_v4().simple());
     let tmp = tempfile::tempdir().unwrap();

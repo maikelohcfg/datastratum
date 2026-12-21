@@ -13,7 +13,9 @@ from postgres_desktop_fixture import database_fixture, tls  # noqa: E402
 from postgres_snapshot_acceptance import sql  # noqa: E402
 
 
-def main():
+def run_case(test, setup=(), extra_env=None):
+    """Run one ignored scheduler test against a fresh disposable PostgreSQL. `setup` is
+    SQL run after the standard role and table; `extra_env` is added to the test's environment."""
     with tempfile.TemporaryDirectory(prefix="ds-scheduler-") as temp:
         root = Path(temp)
         with database_fixture(root, linux=False) as (database, _):
@@ -29,11 +31,14 @@ def main():
                   INSERT INTO public.schedule_items VALUES(1,'Alpha'),(2,'Beta');
                   GRANT SELECT ON public.schedule_items TO ds_shell_reader;""",
             )
+            for statement in setup:
+                sql(database, statement)
             env = dict(
                 os.environ,
                 DS_PROFILE_READER_PASSWORD=password,
                 DS_TLS_FIXTURE_PORT=str(tls.published_port(database, 5432)),
                 DS_TLS_FIXTURE_CA=str(root / "ca.crt"),
+                **(extra_env or {}),
             )
             result = subprocess.run(
                 [
@@ -45,7 +50,7 @@ def main():
                     "datastratum-desktop",
                     "--features",
                     "fixtures",
-                    "schedules::tests::live_schedule",
+                    test,
                     "--",
                     "--ignored",
                     "--exact",
@@ -60,8 +65,12 @@ def main():
             print(result.stdout, end="")
             result.check_returncode()
             if "1 passed" not in result.stdout:
-                raise RuntimeError("The live scheduler case was not exercised")
+                raise RuntimeError(f"The scheduler case {test} was not exercised")
             print("PostgreSQL", sql(database, "SHOW server_version"))
+
+
+def main():
+    run_case("schedules::tests::live_schedule")
 
 
 if __name__ == "__main__":

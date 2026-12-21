@@ -49,6 +49,16 @@ impl Desktop {
         test_invoke(&self.window, command, args).unwrap_or_else(|e| panic!("{command}: {e}"))
     }
     fn profile(&self, db: &'static str, user: &'static str, existing: Option<Uuid>) -> (Uuid, u32) {
+        let port = env::var("DS_TLS_FIXTURE_PORT").unwrap().parse().unwrap();
+        self.profile_at(db, user, existing, port)
+    }
+    fn profile_at(
+        &self,
+        db: &'static str,
+        user: &'static str,
+        existing: Option<Uuid>,
+        port: u16,
+    ) -> (Uuid, u32) {
         block_on(self.app.state::<Profiles>().run(move |r| {
             let v = r.open_engine(existing, Some(ProfileEngine::Postgresql))?;
             let id = uuid(&v.draft_id)?;
@@ -60,7 +70,7 @@ impl Desktop {
                 f.username = user.into();
                 f.storage = ProfileStorage::Session;
                 f.environment = ProfileEnvironment::Staging;
-                f.port = env::var("DS_TLS_FIXTURE_PORT").unwrap().parse().unwrap();
+                f.port = port;
             }
             let v = r.accept_entry(
                 id,
@@ -570,4 +580,65 @@ fn live_exit_stops_a_dump_held_behind_a_lock() {
         status["stage"], status["message"]
     );
     barrier(&root, "exited");
+}
+
+/// Stop a desktop backup after its connection went silent, while the harness's gate holds
+/// pg_dump. Either of the dump step's two stop watchers may see the Stop first. The job
+/// ends incomplete within its bounds and no longer counts as running.
+#[cfg(feature = "fixtures")]
+#[test]
+#[ignore = "Run apps/desktop/src-tauri/tests/postgres_backup_silent.py"]
+fn live_stop_ends_a_backup_whose_connection_went_silent() {
+    use crate::silent_proxy::SilentProxy;
+    use std::net::SocketAddr;
+    let root = PathBuf::from(env::var("DS_BACKUP_TEST_DIR").unwrap());
+    let port = env::var("DS_TLS_FIXTURE_PORT").unwrap().parse().unwrap();
+    let proxy = SilentProxy::start(SocketAddr::from(([127, 0, 0, 1], port)));
+    let app = Desktop::new(&root.join("app"));
+    let source = app.profile_at("orders_dev", "ds_backup", None, proxy.port);
+    let session = app.connect(source);
+    let entry = app.call("backup_open", json!({"sessionId":session}));
+    assert!(entry["utilities"].is_object(), "{entry}");
+    let choice = app.choose(&session, root.join("silent.dump"));
+    assert_eq!(choice.phase, Phase::Selected);
+    app.call("backup_start", json!({"id":choice.id}));
+    // The gate marks pg_dump's start, after the backup's snapshot and its session's share
+    // locks, and holds it there.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !root.join("dump-started").exists() {
+        assert!(Instant::now() < until, "pg_dump never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    proxy.silence();
+    let started = Instant::now();
+    let stopping = app.call("backup_stop", json!({"id":choice.id}));
+    println!("Stop with the connection silent: {}", stopping["phase"]);
+    let running = || {
+        !app.app
+            .state::<Backups>()
+            .running
+            .lock()
+            .unwrap()
+            .is_empty()
+    };
+    let status = loop {
+        let status = app.call("backup_status", json!({"id":choice.id}));
+        if !["dumping", "stopping"].contains(&status["phase"].as_str().unwrap()) && !running() {
+            break status;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the stopped backup did not end: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    println!(
+        "the backup ended {:?} after Stop: {}: {}",
+        started.elapsed(),
+        status["stage"],
+        status["message"]
+    );
+    assert_eq!(status["phase"], "incomplete", "{status}");
+    assert!(!crate::workbench_windows::exit_held(app.app.handle()));
+    barrier(&root, "stopped");
 }

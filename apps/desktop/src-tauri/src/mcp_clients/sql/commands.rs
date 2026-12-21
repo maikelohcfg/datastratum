@@ -155,13 +155,9 @@ pub(crate) async fn mcp_sql_duration<R: Runtime>(
 }
 
 #[tauri::command]
-pub(crate) async fn mcp_sql_revoke<R: Runtime>(
-    app: AppHandle<R>,
-    grant_id: String,
-) -> Result<McpSqlState> {
+pub(crate) async fn mcp_sql_revoke<R: Runtime>(app: AppHandle<R>, grant_id: String) -> Result<()> {
     app.state::<McpClients>()
-        .access(|r, _| r.end_sql_grant(&grant_id, "revoked", "SQL query grant revoked"))?;
-    state(&app).await
+        .access(|r, _| r.end_sql_grant(&grant_id, "revoked", "SQL query grant revoked"))
 }
 
 #[tauri::command]

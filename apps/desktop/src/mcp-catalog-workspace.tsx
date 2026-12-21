@@ -6,6 +6,7 @@ import {RevokeDialog} from "./mcp-client-panels";
 import {objectName,text,type CatalogProps} from "./mcp-grant-review";
 import {Heading} from "./mcp-table-scope";
 import {useOnScreen,type Target} from "./native";
+import { RevokedUnread } from "./revoke-native";
 
 type Preview=Awaited<ReturnType<typeof catalogApi.review>>;
 function EdgeFacts({preview}:{preview:Preview}){
@@ -103,14 +104,14 @@ export function McpCatalogWorkspace({client,target,preferred,back}:{client:McpCl
     window.addEventListener("focus",refresh);
     return ()=>{alive.current=false;++sequence.current;clearInterval(timer);window.removeEventListener("focus",refresh);};
   },[refresh,onScreen]);
-  async function mutate(action:()=>Promise<McpCatalogGrant>,approved?:Preview){
+  async function mutate(action:()=>Promise<McpCatalogGrant|null>,approved?:Preview){
     if(lock.current)return;
     ++sequence.current;lock.current=true;working(true);setIssue("");
     try{
       const g=await action();
       if(alive.current){setGrant(g);retain(approved??null);ack("");}
-    }catch{
-      if(alive.current){setGrant(undefined);retain(null);restart(n=>n+1);setIssue("The receipt could not be confirmed. Check the current native grant status before another review.");}
+    }catch(error){
+      if(alive.current){setGrant(undefined);retain(null);restart(n=>n+1);setIssue(error instanceof RevokedUnread ? error.message : "The receipt could not be confirmed. Check the current native grant status before another review.");}
     }finally{
       lock.current=false;if(alive.current){working(false);void refresh();}
     }
