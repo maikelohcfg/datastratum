@@ -80,7 +80,8 @@ function pairingFixture() {
       f.calls.push({ cmd, ...a });
       const c = f.clients.find(item => item.id === a.clientId);
       c.status = "revoked"; c.connected = false; f.activity.push("registration revoked");
-      return state();
+      // The revoke answers nothing; Forget reads the state once after its revokes.
+      return null;
     }
     return base(cmd, a);
   }

@@ -157,7 +157,7 @@ pub(crate) fn mcp_comparison_revoke(
     clients: State<'_, McpClients>,
     client_id: String,
     grant_id: String,
-) -> Result<McpClientsState> {
+) -> Result<()> {
     clients.access(|r, _| {
         // Revoke remains available even if the same registered key has opened a second session.
         let session = r
@@ -168,8 +168,7 @@ pub(crate) fn mcp_comparison_revoke(
             })
             .ok_or(CHANGED)?;
         r.revoke_comparison(&session, &grant_id, "Comparison grant revoked")
-    })?;
-    clients.view()
+    })
 }
 
 #[tauri::command]

@@ -224,7 +224,7 @@ pub(crate) fn mcp_row_revoke(
     clients: State<'_, McpClients>,
     client_id: String,
     grant_id: String,
-) -> Result<McpClientsState> {
+) -> Result<()> {
     clients.access(|r, _| {
         let session = r
             .sessions
@@ -234,6 +234,5 @@ pub(crate) fn mcp_row_revoke(
             })
             .ok_or(CHANGED)?;
         r.end_row(&session, &grant_id, "revoked", "One-use row grant revoked")
-    })?;
-    clients.view()
+    })
 }

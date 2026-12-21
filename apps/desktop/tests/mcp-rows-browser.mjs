@@ -15,10 +15,10 @@ function rowBridge() {
     {id:"9007199254740993",status:"sample\u202E <img>",visible:true},
     {id:"9223372036854775807",status:null,visible:null},
   ];
-  const f=window.rowFixture={calls:[],scope,review:null,client,reviews:0,scopes:0,oversized:false,stale:false,
+  const f=window.rowFixture={calls:[],order:[],scope,review:null,client,reviews:0,scopes:0,oversized:false,stale:false,
     terminal(status){client.rowRead.status=status; client.rowRead.review.resultJson="";client.rowRead.review.afterKey=null;window.dispatchEvent(new Event("focus"));}};
   window.__TAURI_INTERNALS__.invoke=async function(cmd,a={}) {
-    if(cmd==="mcp_clients_state")return structuredClone(state);
+    if(cmd==="mcp_clients_state"){f.order.push(cmd);return structuredClone(state);}
     if(!cmd.startsWith("mcp_row_"))return original(cmd,a);
     f.calls.push({cmd,...a});
     if(a.clientId!==client.id)throw Error("Wrong client");
@@ -39,7 +39,9 @@ function rowBridge() {
       if(f.stale)throw "The reviewed page, source or access changed. Review a fresh page.";
       if(a.reviewId!==f.review.id || a.consent!==true || ![15,60].includes(a.minutes))throw Error("Invalid consent");
       client.rowRead={id:"grant-"+f.reviews,expiresAt:"2099-01-01T00:00:00Z",status:"active",review:structuredClone(f.review)};
-    }else if(cmd==="mcp_row_revoke" && a.grantId===client.rowRead.id){f.terminal("revoked");}
+    }else if(cmd==="mcp_row_revoke" && a.grantId===client.rowRead.id){
+      // The revoke answers nothing; the page reads the state after it.
+      f.terminal("revoked");f.order.push(cmd);return null;}
     else throw Error(cmd);
     return structuredClone(state);
   };
@@ -101,6 +103,7 @@ export async function verifyMcpRows(browser,origin,watch) {
     await p.evaluate(()=>{window.rowFixture.client.connected=false;window.rowFixture.client.status="disconnected";window.rowFixture.terminal("disconnected");});
     await h("Bridge disconnected").waitFor();assert(await b("Review another page").isDisabled());
     assert.equal((await calls("mcp_row_grant")).length,3);assert.equal((await calls("mcp_row_revoke")).length,1);
+    const order=await p.evaluate(()=>window.rowFixture.order);assert.equal(order[order.indexOf("mcp_row_revoke")+1],"mcp_clients_state");
     console.log("MCP row renderer passed Explorer binding, exact typed and empty pages, byte inspection, limits, 7 viewport sizes, consent reset, stale review, one-use and terminal receipts.");
   } finally {await p.close();}
 }

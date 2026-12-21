@@ -3,6 +3,7 @@ import { projectedPlan } from "./mcp-query-native";
 import { checkedRowScope, checkedRowWindow } from "./mcp-row-native";
 import { reviewedResult } from "./mcp-comparison-native";
 import { invoke } from "./native";
+import { revokeThenRead } from "./revoke-native";
 import type { McpClient, McpClientsState, McpScope } from "../../../packages/contracts/src/index";
 import type { Target } from "./native";
 
@@ -56,20 +57,23 @@ async function state(command: string, args?: Record<string, unknown>): Promise<M
     typeof r.status==="string" && (!r.sqlstate || /^[0-9A-Z]{5}$/.test(r.sqlstate)) && typeof r.canVerify==="boolean" && (r.observation===null || Object.hasOwn(observations,r.observation))));
   return view;
 }
+// Each revoke answers nothing; the state is read after it (see revoke-native.ts).
+const revoked = (command: string, args: Record<string, unknown>) =>
+  revokeThenRead(() => invoke<null>(command, args), () => state("mcp_clients_state"));
 export const mcpNative = {
   state: () => state("mcp_clients_state"),
   grantChange:(clientId:string,scopeId:string)=>state("mcp_change_grant",{clientId,scopeId,consent:true}),
-  revokeChange:(clientId:string,grantId:string)=>state("mcp_change_revoke",{clientId,grantId}),
+  revokeChange:(clientId:string,grantId:string)=>revoked("mcp_change_revoke",{clientId,grantId}),
   decideChange:(clientId:string,approvalId:string,digest:string,approve:boolean)=>state("mcp_change_decide",{clientId,approvalId,digest,approve}),
   verifyChange:(jobId:string)=>state("mcp_change_verify",{jobId}),
   archiveChange:(jobId:string)=>state("mcp_change_archive",{jobId}),
   grantQuery:(clientId:string,reviewId:string,allowEditor:boolean)=>state("mcp_query_grant",{clientId,reviewId,consent:true,allowEditor}),
-  revokeQuery:(clientId:string,grantId:string)=>state("mcp_query_revoke",{clientId,grantId}),
+  revokeQuery:(clientId:string,grantId:string)=>revoked("mcp_query_revoke",{clientId,grantId}),
   grantRow: (clientId:string, reviewId:string, minutes:number) => state("mcp_row_grant",{clientId,reviewId,minutes,consent:true}),
-  revokeRow: (clientId:string, grantId:string) => state("mcp_row_revoke",{clientId,grantId}),
+  revokeRow: (clientId:string, grantId:string) => revoked("mcp_row_revoke",{clientId,grantId}),
   grantComparison: (clientId: string, reviewId: string, minutes: number, allowProposal: boolean) =>
     state("mcp_comparison_grant",{clientId,reviewId,minutes,allowProposal,consent:true}),
-  revokeComparison: (clientId: string, grantId: string) => state("mcp_comparison_revoke",{clientId,grantId}),
+  revokeComparison: (clientId: string, grantId: string) => revoked("mcp_comparison_revoke",{clientId,grantId}),
   // Pairing: review asks the request's own bridge to show a fresh code, which
   // never comes back here. Reject ends the request; dismiss hides its notice.
   review: (requestId: string) => state("mcp_clients_review", { requestId }),
@@ -77,7 +81,9 @@ export const mcpNative = {
   dismiss: (requestId: string) => state("mcp_clients_dismiss", { requestId }),
   confirm: (requestId: string, code: string) => state("mcp_clients_confirm", { requestId, code }),
   decline: (requestId: string) => state("mcp_clients_decline", { requestId }),
-  revoke: (clientId: string) => state("mcp_clients_revoke", { clientId }),
+  revoke: (clientId: string) => revoked("mcp_clients_revoke", { clientId }),
+  // The revoke alone, for a caller that revokes several clients and reads once after.
+  revokeOnly: (clientId: string) => invoke<null>("mcp_clients_revoke", { clientId }),
   async scope(clientId: string, target: Target, schema: string, table: string) {
     const scope = await invoke<McpScope>("mcp_clients_scope", { clientId, sessionId: target.sessionId, schema, table });
     check(scope && scope.id && scope.table === table && scope.schema === schema && scope.database === target.database &&
