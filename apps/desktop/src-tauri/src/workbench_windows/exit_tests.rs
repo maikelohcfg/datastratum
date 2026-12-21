@@ -514,3 +514,33 @@ fn stop_and_quit_ends_only_the_scheduled_runs_it_named() {
     assert!(schedules.unconfirmed_runs().is_empty());
     assert!(!exit_held(handle), "both runs were named");
 }
+
+/// Review note N5: a quit with a scheduled run in progress asks the window's page. A page
+/// that failed to start or froze never answers, so the quit waited for good. After a few
+/// seconds without the page's confirmation, DataStratum asks natively instead, and only
+/// asks: the run is not stopped until the person answers.
+#[test]
+fn a_scheduled_run_question_the_page_never_answers_is_asked_natively() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let schedules = app.state::<crate::schedules::Schedules>();
+    schedules.pretend_running("scheduled-run");
+    assert!(exit_held(handle), "the scheduled run holds the quit");
+    // The page never confirms. The native question follows the page's 3 s.
+    std::thread::sleep(std::time::Duration::from_millis(3600));
+    let shown = exit_question::shown(handle);
+    println!("a quit whose page never answers, after 3.6 s: {shown:?}");
+    let [[title, body, stop, keep]] = shown.try_into().expect("one native question");
+    assert_eq!(
+        (title.as_str(), stop.as_str(), keep.as_str()),
+        ("Quit DataStratum?", "Stop and quit", "Keep running")
+    );
+    assert_eq!(
+        body,
+        "The window is not responding to the close question. 1 scheduled job is active. \
+         Quitting now can leave its outcome unconfirmed."
+    );
+    assert_eq!(exit_question::exit_requests(handle), 0, "it only asked");
+    assert_eq!(schedules.unconfirmed_runs().len(), 1);
+}
