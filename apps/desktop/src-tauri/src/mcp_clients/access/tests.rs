@@ -994,12 +994,13 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
     );
 }
 
-/// Forget assistant revokes each connected conversation first and then forgets only the
-/// remembered access of conversations it did not revoke. That order rests on two facts,
-/// pinned here through the commands: `mcp_access_forget` refuses an approval while it is
-/// in use, and `mcp_clients_revoke` removes the revoked client's remembered access. A revoke
-/// whose store write fails has ended the conversation already, and the host finishes it at
-/// its next registry call.
+/// Forget assistant revokes every conversation of the assistant that is not revoked yet, and
+/// sends no forget of remembered access. That rests on facts pinned here through the
+/// commands: `mcp_access_forget` refuses an approval while it is in use, while
+/// `mcp_clients_revoke` removes the revoked client's remembered access whether or not an
+/// approval is in use, and whether the conversation is connected or not. A revoke whose store
+/// write fails has ended the conversation already, and the host finishes it at its next
+/// registry call.
 #[test]
 fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_access() {
     use crate::mcp_clients::durable::{Member, REVIEW, Registration, Target};
@@ -1187,4 +1188,17 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     assert_eq!(state(&blocked, &held), Ok((None, false, false, false)));
     assert_eq!(status(&blocked), "revoked");
     assert!(matches!(open(&keyed(35, 79)), Ok(Pairing::Unpaired)));
+
+    // A conversation that disconnected keeps its remembered access, no longer in use, for a
+    // reconnect with its saved key. Revoking it is carried out as well, and nothing of it is
+    // left: a reconnect has to pair again.
+    let resting = keyed(36, 80);
+    let (dormant, kept) = remembering(&resting);
+    clients.access(|r, _| r.close(&resting.session)).unwrap();
+    assert_eq!(status(&dormant), "disconnected");
+    assert_eq!(state(&dormant, &kept), Ok((Some(false), true, true, false)));
+    assert_eq!(revoke(&dormant), Ok(()));
+    assert_eq!(state(&dormant, &kept), Ok((None, false, false, false)));
+    assert_eq!(status(&dormant), "revoked");
+    assert!(matches!(open(&keyed(37, 80)), Ok(Pairing::Unpaired)));
 }

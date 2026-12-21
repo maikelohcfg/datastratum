@@ -248,15 +248,14 @@ export default function ExternalClientsWorkspace(props:Props) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>(".ai-assistants > header h2")?.focus());
     });
   }
-  // Forget revokes each conversation, which also removes its remembered access, then the
-  // remembered access of conversations that were not connected. One revoke that fails does
-  // not stop the others: the notice says how many failed, and the list read afterwards shows
-  // what is left. A conversation revoke that failed on a store write has already ended the
-  // conversation, and the host finishes it when it next reads the state.
+  // Forget revokes every conversation of the assistant that is not revoked yet, connected or
+  // not. A revoke ends the conversation and removes its remembered access, whether or not an
+  // approval is in use, so a conversation that reconnects with its saved key meanwhile is
+  // ended too. One revoke that fails does not stop the others: the notice says how many
+  // failed, and the list read afterwards shows what is left. A revoke that failed on a store
+  // write has already ended the conversation, and the host finishes it at its next read.
   function forgetConfirmed(a:Assistant) {
-    const clients = a.registrations.filter(c=>["active","paired"].includes(c.status)).map(c=>c.id);
-    const revokes = [...clients.map(id=>()=>mcpNative.revokeOnly(id)),
-      ...a.persistent.filter(item=>!clients.includes(item.clientId)).map(item=>()=>aiAccessNative.forget(item.clientId,item.id))];
+    const revokes = a.registrations.filter(c=>c.status!=="revoked").map(c=>()=>mcpNative.revokeOnly(c.id));
     const label = text(a.label);
     void run(()=>revokeAllThenRead(revokes,mcpNative.state,(failed,total)=>
       `${label} was not fully forgotten: ${total===1 ? "its revoke" : `${failed} of ${total} revokes`} failed. The list shows what is left. Choose Forget assistant again if anything is.`),()=>{
