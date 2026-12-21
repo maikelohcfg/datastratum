@@ -104,12 +104,8 @@ pub(crate) fn mcp_clients_decline(
     state.view()
 }
 #[tauri::command]
-pub(crate) fn mcp_clients_revoke(
-    state: State<'_, McpClients>,
-    client_id: String,
-) -> Result<McpClientsState> {
-    state.access(|r, _| r.finish(&client_id, "revoked", "Client access revoked"))?;
-    state.view()
+pub(crate) fn mcp_clients_revoke(state: State<'_, McpClients>, client_id: String) -> Result<()> {
+    state.access(|r, _| r.finish(&client_id, "revoked", "Client access revoked"))
 }
 
 #[tauri::command]

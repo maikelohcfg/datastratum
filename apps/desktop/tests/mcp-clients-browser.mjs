@@ -8,7 +8,7 @@ function bridge() {
   const columns = ["id","customer_id","placed_at","total"].map((name,i) => ({name,nativeType:i === 2 ? "timestamp with time zone" : "bigint",nullable:i === 3}));
   const view = {pending:[],clients:[],activity:[],message:"",configuration:JSON.stringify({mcpServers:{datastratum:{
     command:"/installed/DataStratum/bin/datastratum-mcp",args:["serve","--transport","stdio"]}}},null,2)};
-  const f = window.mcpFixture = { view, target, calls:[], scopes:[], unavailable:false, loseReply:false, connected:true, contextRequests:4, verificationAmbiguous:false, setupCalls:[], canApply:true, invalidPreview:false,
+  const f = window.mcpFixture = { view, target, calls:[], order:[], heldReads:[], scopes:[], unavailable:false, loseReply:false, connected:true, contextRequests:4, verificationAmbiguous:false, setupCalls:[], canApply:true, invalidPreview:false,
     add(id,label,independent=false) {view.pending.push({id,label,keyFingerprint:"b".repeat(58)+id.padEnd(6,"0"),clientKeyFingerprint:independent?"a".repeat(64):null,
       attemptsLeft:0,remainingSeconds:300,phase:"waiting",codeRemainingSeconds:null,group:label,sequence:view.pending.length,dismissed:false});}
   };
@@ -56,7 +56,20 @@ function bridge() {
     }
     if (!cmd.startsWith("mcp_clients_")) throw new Error(cmd);
     const op = cmd.slice("mcp_clients_".length);
-    if (op === "state") {if (f.unavailable) throw Error("Disconnected"); return structuredClone(view);}
+    if (op === "state" || op === "revoke") f.order.push(op);
+    if (op === "state") {
+      if (f.unavailable) throw Error("Disconnected");
+      // failOwn fails only the revoke's own read; the next read, the panel's own, is held.
+      const own = f.afterRevoke; f.afterRevoke = false;
+      if (own && f.failOwn) { f.failOwn = false; f.holdNext = true; throw Error("Disconnected"); }
+      if (f.holdNext) {
+        f.holdNext = false;
+        const snapshot = structuredClone(view);
+        await new Promise(resolve => f.heldReads.push(resolve));
+        return snapshot;
+      }
+      return structuredClone(view);
+    }
     // Keep one-time input out of test calls and snapshot activity.
     f.calls.push({op,...Object.fromEntries(Object.entries(a).filter(([k])=>k!=="code"))});
     if (op === "review" || op === "reject" || op === "dismiss") {
@@ -94,7 +107,8 @@ function bridge() {
         c.status="active";view.activity.push("grant issued");
         if (f.loseReply) throw Error("Reply lost");
       }
-      if (op === "revoke") { c.status="revoked"; c.connected=false; view.activity.push("registration revoked"); }
+      // The revoke answers nothing; the page reads the state after it.
+      if (op === "revoke") { c.status="revoked"; c.connected=false; view.activity.push("registration revoked"); f.afterRevoke=true; return null; }
     }
     return structuredClone(view);
   }};
@@ -301,8 +315,35 @@ export async function verifyMcpClients(browser, origin, watch) {
     assert.doesNotMatch(prompt,/private-profile-|connection-east|sql-east/);
     await b("Revoke client access…").click(); assert.equal(await p.evaluate(()=>document.activeElement?.textContent),"Cancel");
     await p.keyboard.press("Escape"); assert.equal(await p.getByRole("dialog").count(),0);assert(await b("Revoke client access…").evaluate(e=>e===document.activeElement));
-    await b("Revoke client access…").click();await b("Revoke access").click();await h("Client access revoked").waitFor();
-    await p.getByText("Local activity · 2 events").click();await p.getByText("registration revoked",{exact:true}).waitFor();
+    // The revoke is carried out, its own read fails, and the panel's next read is held:
+    // while that read is out, the list is cleared, so the client is never shown as active.
+    await p.evaluate(()=>{window.mcpFixture.failOwn=true;});
+    await b("Revoke client access…").click();await b("Revoke access").click();
+    await p.waitForFunction(()=>window.mcpFixture.heldReads.length===1);
+    await p.getByText("Checking local bridge…").waitFor();
+    assert.equal(await b("Revoke client access…").count(),0);
+    assert.equal(await p.locator(".ai-grant").count(),0);
+    await p.evaluate(()=>window.mcpFixture.heldReads.shift()());
+    await p.getByText("The revoke was carried out.",{exact:true}).waitFor();
+    await h("Client access revoked").waitFor();
+    assert.equal(await p.getByText("The action was not confirmed",{exact:false}).count(),0);
+    // The client is active again for the next case.
+    await p.evaluate(()=>{const c=window.mcpFixture.view.clients[0];c.status="active";c.connected=true;window.dispatchEvent(new Event("focus"));});
+    await b("Revoke client access…").waitFor();
+    // The revoke is carried out but the state read after it fails: the panel says the revoke
+    // was carried out, never that it failed, and shows no client until a refresh.
+    await p.evaluate(()=>{window.mcpFixture.unavailable=true;});
+    await b("Revoke client access…").click();await b("Revoke access").click();
+    await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
+    await h("Client status unavailable").waitFor();
+    assert.equal(await p.getByText("The action was not confirmed",{exact:false}).count(),0);
+    assert.equal(await p.getByText("Revocation recorded.").count(),0);
+    assert.equal(await b("Revoke client access…").count(),0);
+    {const order=await p.evaluate(()=>window.mcpFixture.order);assert.equal(order[order.lastIndexOf("revoke")+1],"state");}
+    await b("Refresh clients").waitFor();
+    // The panel also reads the state every second, so the next read shows the revoked client.
+    await p.evaluate(()=>{window.mcpFixture.unavailable=false;});await h("Client access revoked").waitFor();
+    await p.getByText("Local activity · 3 events").click();await p.getByText("registration revoked",{exact:true}).nth(1).waitFor();
     assert(!(await p.locator(".mcp-audit").innerText()).includes("024680"));
     await all(); await inbox.getByRole("button",{name:"Review request"}).click(); await dialog.waitFor();
     await p.evaluate(()=>{const m=window.mcpFixture;m.ended=m.view.pending.map(r=>({requestId:r.id,outcome:"disconnected",clientId:null}));m.view.pending=[];});

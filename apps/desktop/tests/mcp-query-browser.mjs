@@ -22,7 +22,7 @@ function queryBridge(){
   const state={pending:[],clients:[client],activity:[],message:"",configuration:null};
   const columns=[["id","bigint"],["status","text"],["flag","boolean"],["other","bigint"]].map(([name,nativeType])=>({name,nativeType,nullable:name!=="id"}));
   const scope={id:"scope",database:"fixture",connectionName:"Workbench QA",connectionRevision:"4",schema:"public",table:"type_cases",role:"ds_mcp_reader",primaryKey:"id",columns};
-  const f=window.queryFixture={calls:[],client,n:0,mode:"",used:new Set(),adopted:new Set(),adoptionChecks:[],pending:null,review:null,sql:"",
+  const f=window.queryFixture={calls:[],order:[],client,n:0,mode:"",used:new Set(),adopted:new Set(),adoptionChecks:[],pending:null,review:null,sql:"",
     terminal(status){client.query.status=status;Object.assign(client.query.review,{sql:"",resultJson:"",afterKey:""});window.dispatchEvent(new Event("focus"));},
     request(id){window.emitMcpFixture("mcp-query-editor-request",id);}};
   native.invoke=async(cmd,a={},options)=>{
@@ -35,7 +35,7 @@ function queryBridge(){
       f.adoptionChecks.push(a.editorId);
       return f.adopted.has(a.editorId);
     }
-    if(cmd==="mcp_clients_state")return structuredClone(state);
+    if(cmd==="mcp_clients_state"){f.order.push(cmd);return structuredClone(state);}
     if(!cmd.startsWith("mcp_query_"))return base(cmd,a,options);
     f.calls.push({cmd,...a});
     switch(cmd){
@@ -52,7 +52,8 @@ function queryBridge(){
       }
       case "mcp_query_grant":
         if(a.reviewId!==f.review.id || !a.consent)throw "Stale consent";client.query={id:"grant-"+f.n,review:structuredClone(f.review),expiresAt:"2099-01-01T00:00:00Z",allowEditor:a.allowEditor,status:"active"};break;
-      case "mcp_query_revoke":f.terminal(client.query.status==="pendingEditor" ? "uncertainEditor" : "revoked");break;
+      // The revoke answers nothing; the page reads the state after it.
+      case "mcp_query_revoke":f.terminal(client.query.status==="pendingEditor" ? "uncertainEditor" : "revoked");f.order.push(cmd);return null;
       case "mcp_query_take":{
         if(client.query?.status!=="delivered" || !client.query.allowEditor || f.used.has(a.requestId))throw "Grant ended";
         f.used.add(a.requestId);
@@ -191,6 +192,8 @@ export async function verifyMcpQuery(browser,origin,watch){
     await b("Revoke grant…").click();await b("Revoke query access").click();await h("Handoff unconfirmed").waitFor();
     await request("after revoke");assert.equal(await p.locator(".sql-doc-tab").count(),2);
     assert.equal((await queryCalls("mcp_query_revoke")).length,2);
+    const order=await p.evaluate(()=>window.queryFixture.order);
+    assert.deepEqual(order.flatMap((c,i)=>c==="mcp_query_revoke"?[order[i+1]]:[]),["mcp_clients_state","mcp_clients_state"]);
     console.log("MCP query renderer passed 7 viewports, projection limits, exact plan, separate consent, fresh visible Monaco tab, empty binding, denied duplicate and unchanged previous editor.");
   }finally{await p.close();}
 }
