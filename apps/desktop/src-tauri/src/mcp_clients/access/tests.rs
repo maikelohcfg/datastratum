@@ -997,10 +997,13 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
 /// Forget assistant revokes each connected conversation first and then forgets only the
 /// remembered access of conversations it did not revoke. That order rests on two facts,
 /// pinned here through the commands: `mcp_access_forget` refuses an approval while it is
-/// in use, and `mcp_clients_revoke` removes the revoked client's remembered access.
+/// in use, and `mcp_clients_revoke` removes the revoked client's remembered access. A revoke
+/// whose store write fails has ended the conversation already, and the host finishes it at
+/// its next registry call.
 #[test]
 fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_access() {
     use crate::mcp_clients::durable::{Member, REVIEW, Registration, Target};
+    use crate::mcp_clients::store::PRIVATE;
     use crate::mcp_clients::{mcp_access_forget, mcp_clients_revoke};
     use crate::workbench_windows::WindowOwner;
 
@@ -1026,137 +1029,162 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     let workbench = || Scoped::<Workbench>::sole(&desktop.app);
     let app = || desktop.app.handle().clone();
 
-    // An assistant with a saved key, paired with a code the person confirmed.
-    let peer = Peer {
-        session: format!("{:032x}", 31),
+    let keyed = |index: u8, key: u8| Peer {
+        session: format!("{index:032x}"),
         label: "Remembering assistant".into(),
-        bridge_key: format!("{:064x}", 31),
-        client_key: Some(format!("{:064x}", 78)),
+        bridge_key: format!("{index:064x}"),
+        client_key: Some(format!("{key:064x}")),
     };
-    let (client, key) = clients
-        .access(|r, now| {
-            assert!(matches!(
-                r.opened(&clients.clock, now, &peer)?,
-                Pairing::Unpaired
-            ));
-            let (client, code) = r.test_code(&clients.clock, now, &peer.session);
-            r.confirm(&client, &code)?;
-            let key = r.verified_client_key(&client, &peer.session)?;
-            Ok((client, key))
-        })
-        .unwrap();
-
-    // A live reviewed grant, issued through the commands.
-    let grant = tauri::async_runtime::block_on(async {
-        let scope = mcp_access_inspect(
-            app(),
-            workbench(),
-            client.clone(),
-            workspace.to_string(),
-            session.clone(),
-        )
-        .await
-        .unwrap();
-        let review = mcp_access_review(
-            app(),
-            workbench(),
-            client.clone(),
-            scope.id,
-            options(&["schema", "sql"], None),
-            None,
-        )
-        .await
-        .unwrap();
-        mcp_access_grant(app(), workbench(), client.clone(), review.id, true, false)
+    let open = |peer: &Peer| clients.access(|r, now| r.opened(&clients.clock, now, peer));
+    // An assistant with a saved key, paired with a code the person confirmed. It holds a
+    // live reviewed grant issued through the commands, remembered under the grant's id as a
+    // persistent grant on a saved server connection is. A SQLite session cannot hold
+    // persistent access, so that record is written here.
+    let remembering = |peer: &Peer| {
+        let (client, key) = clients
+            .access(|r, now| {
+                assert!(matches!(
+                    r.opened(&clients.clock, now, peer)?,
+                    Pairing::Unpaired
+                ));
+                let (client, code) = r.test_code(&clients.clock, now, &peer.session);
+                r.confirm(&client, &code)?;
+                let key = r.verified_client_key(&client, &peer.session)?;
+                Ok((client, key))
+            })
+            .unwrap();
+        let grant = tauri::async_runtime::block_on(async {
+            let scope = mcp_access_inspect(
+                app(),
+                workbench(),
+                client.clone(),
+                workspace.to_string(),
+                session.clone(),
+            )
             .await
-            .unwrap()
-    });
-
-    // Remembered under the grant's id, as a persistent grant on a saved server connection
-    // is. A SQLite session cannot hold persistent access, so the record is written here.
-    let remembered = clients
-        .access(|r, _| {
-            let target = Target {
-                owner: "main".into(),
-                profile: Uuid::new_v4().to_string(),
-                revision: 1,
-                name: "local".into(),
-                database: "orders".into(),
-                engine: "postgresql".into(),
-                environment: "development".into(),
-                role: "reader".into(),
-                origin: [7; 32],
-            };
-            let mut persistent = options(&["metadata"], None);
-            persistent.minutes = McpGrantDuration::Bound(McpGrantBound::Persistent);
-            let item = Registration {
-                members: vec![Member {
-                    id: grant.id.clone(),
-                    target: target.clone(),
-                    options: persistent,
-                    operations: vec!["list_objects".into()],
-                    sql: None,
-                }],
-                target,
-                id: grant.id.clone(),
-                key,
-                client: client.clone(),
-                paused: false,
-                policy: None,
-            };
-            r.commit_remembered(None, Some(item), &[])?;
-            Ok(grant.id.clone())
-        })
-        .unwrap();
-    let state = || {
+            .unwrap();
+            let review = mcp_access_review(
+                app(),
+                workbench(),
+                client.clone(),
+                scope.id,
+                options(&["schema", "sql"], None),
+                None,
+            )
+            .await
+            .unwrap();
+            mcp_access_grant(app(), workbench(), client.clone(), review.id, true, false)
+                .await
+                .unwrap()
+        });
         clients
             .access(|r, _| {
-                let views = r.persistent_views();
-                let view = views.iter().find(|view| view.id == remembered);
-                Ok((
-                    view.map(|view| (view.client_id.clone(), view.active)),
-                    r.remembered.values().any(|item| item.client == client),
-                    r.store
-                        .registrations()?
-                        .into_iter()
-                        .any(|item| item.client == client),
-                    r.access.shares.contains_key(&remembered),
-                ))
+                let target = Target {
+                    owner: "main".into(),
+                    profile: Uuid::new_v4().to_string(),
+                    revision: 1,
+                    name: "local".into(),
+                    database: "orders".into(),
+                    engine: "postgresql".into(),
+                    environment: "development".into(),
+                    role: "reader".into(),
+                    origin: [7; 32],
+                };
+                let mut persistent = options(&["metadata"], None);
+                persistent.minutes = McpGrantDuration::Bound(McpGrantBound::Persistent);
+                let item = Registration {
+                    members: vec![Member {
+                        id: grant.id.clone(),
+                        target: target.clone(),
+                        options: persistent,
+                        operations: vec!["list_objects".into()],
+                        sql: None,
+                    }],
+                    target,
+                    id: grant.id.clone(),
+                    key,
+                    client: client.clone(),
+                    paused: false,
+                    policy: None,
+                };
+                r.commit_remembered(None, Some(item), &[])
             })
+            .unwrap();
+        (client, grant.id)
+    };
+    // Whether the page lists the approval, and as in use; whether the client has remembered
+    // access in the registry and in its store; and whether the grant is live.
+    let state = |client: &str, id: &str| {
+        clients.access(|r, _| {
+            let views = r.persistent_views();
+            Ok((
+                views.iter().find(|view| view.id == id).map(|view| view.active),
+                r.remembered.values().any(|item| item.client == client),
+                r.store
+                    .registrations()?
+                    .into_iter()
+                    .any(|item| item.client == client),
+                r.access.shares.contains_key(id),
+            ))
+        })
+    };
+    let status = |client: &str| {
+        clients
+            .access(|r, _| Ok(r.clients[client].view.status.clone()))
             .unwrap()
     };
-    // Control: the approval is remembered, stored, and in use: the page lists it as active.
-    assert_eq!(
-        state(),
-        (Some((client.clone(), true)), true, true, true)
-    );
-
-    // Forgetting it while it is in use is refused, and changes nothing.
-    let forget = || {
+    let forget = |client: &str, id: &str| {
         mcp_access_forget(
             desktop.app.state::<McpClients>(),
             WindowOwner::primary(),
-            client.clone(),
-            remembered.clone(),
+            client.into(),
+            id.into(),
         )
     };
+    let revoke =
+        |client: &str| mcp_clients_revoke(desktop.app.state::<McpClients>(), client.into());
+
+    let (client, approval) = remembering(&keyed(31, 78));
+    // Control: the approval is remembered, stored, and in use: the page lists it as active.
+    assert_eq!(state(&client, &approval), Ok((Some(true), true, true, true)));
+
+    // Forgetting it while it is in use is refused, and changes nothing.
     assert_eq!(
-        forget(),
+        forget(&client, &approval),
         Err("This approval is active. Revoke its current grant instead.".into())
     );
-    assert_eq!(
-        state(),
-        (Some((client.clone(), true)), true, true, true)
-    );
+    assert_eq!(state(&client, &approval), Ok((Some(true), true, true, true)));
 
     // Revoking the client is carried out, ends the grant, and leaves no remembered access
     // for that client, in the registry or in its store.
-    assert_eq!(
-        mcp_clients_revoke(desktop.app.state::<McpClients>(), client.clone()),
-        Ok(())
-    );
-    assert_eq!(state(), (None, false, false, false));
-    // So a forget sent after the revoke finds nothing to forget, which is why Forget does
-    // not forget the remembered access of the conversations it revokes.
-    assert_eq!(forget(), Err(REVIEW.into()));
+    assert_eq!(revoke(&client), Ok(()));
+    assert_eq!(state(&client, &approval), Ok((None, false, false, false)));
+    assert_eq!(status(&client), "revoked");
+    // So a forget sent after the revoke finds nothing to forget, and a reconnect with the
+    // saved key is not resumed: it has to pair again, with a code the person confirms.
+    assert_eq!(forget(&client, &approval), Err(REVIEW.into()));
+    assert!(matches!(open(&keyed(32, 78)), Ok(Pairing::Unpaired)));
+
+    // A revoke whose store write fails answers the store's fixed text. It has ended the
+    // conversation's session and grant already. While the store keeps failing, every registry
+    // call is refused, so the approval can be neither listed, restored nor resumed by a
+    // reconnect with the saved key.
+    let (blocked, held) = remembering(&keyed(33, 79));
+    assert_eq!(state(&blocked, &held), Ok((Some(true), true, true, true)));
+    let db = rusqlite::Connection::open(desktop.private.path().join("external-mcp/grants.sqlite"))
+        .unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_receipt BEFORE INSERT ON events
+         BEGIN SELECT RAISE(ABORT, 'fixture audit unavailable'); END;",
+    )
+    .unwrap();
+    assert_eq!(revoke(&blocked), Err(PRIVATE.into()));
+    assert_eq!(state(&blocked, &held), Err(PRIVATE.into()));
+    assert!(open(&keyed(34, 79)).is_err());
+    // Once the store works again, the next registry call finishes the revoke first: nothing
+    // of the conversation's access is left, and a reconnect has to pair again.
+    db.execute_batch("DROP TRIGGER block_receipt").unwrap();
+    assert_eq!(state(&blocked, &held), Ok((None, false, false, false)));
+    assert_eq!(status(&blocked), "revoked");
+    assert!(matches!(open(&keyed(35, 79)), Ok(Pairing::Unpaired)));
 }
