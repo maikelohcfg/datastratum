@@ -1,10 +1,11 @@
-//! Quitting while PostgreSQL stops answering an import, so that neither its cancel nor its
-//! COMMIT can settle within `EXIT_WAIT`. The desktop runs in a child process whose
-//! connections pass through a proxy in this test. The test silences the proxy once the import
-//! waits on a lock this test holds. The child quits as a person does, and the exit returns at
-//! the bound. Then the child process ends, and this test opens the same import journal as the
-//! next start does. That recovery records what `limits.md` says, and the table is counted on
-//! the server.
+//! Stopping an import while PostgreSQL stops answering it. The desktop runs in a child
+//! process whose connections pass through a proxy in this test. The test silences the proxy
+//! once the import waits on a lock this test holds. The child then quits as a person does, or
+//! presses Cancel. Before the COPY, the import ends by itself within seconds and records that
+//! its rollback was not confirmed. After its COMMIT was sent, the exit returns at
+//! `EXIT_WAIT`. Then the child process ends, and this test opens the same import journal as
+//! the next start does. That records what `limits.md` says, and the table is counted on the
+//! server.
 use super::exit_fixture::{Desktop, count, run, sql};
 use super::*;
 use crate::workbench_windows::{changes, destroyed, exit_held};
@@ -21,6 +22,11 @@ use std::{
 use tauri::{Manager, async_runtime::block_on};
 
 const CHILD: &str = "DS_IMPORT_BOUND_CHILD";
+/// What the child does once the proxy is silent: `quit`, or `cancel` the import.
+const ACTION: &str = "DS_IMPORT_BOUND_ACTION";
+/// The record of an import whose session ended before its rollback was confirmed.
+const UNCONFIRMED: &str =
+    "The PostgreSQL session ended without a rollback acknowledgment. No COMMIT was sent.";
 
 fn wait_file(path: &Path, limit: Duration) -> String {
     let before = Instant::now();
@@ -60,6 +66,35 @@ fn child(dir: &Path) {
     };
     write_file(&dir.join("job"), &format!("{job}\t{scope}"));
     wait_file(&dir.join("silenced"), Duration::from_secs(60));
+    if env::var(ACTION).as_deref() == Ok("cancel") {
+        // The person presses Cancel in the import view.
+        let before = Instant::now();
+        let answer = host
+            .call(
+                "import_cancel",
+                serde_json::json!({"jobId": job.to_string()}),
+            )
+            .unwrap();
+        println!("child: Cancel answered {answer}");
+        let phase = host.wait_for(
+            job,
+            &[
+                "cancelled",
+                "rolled_back",
+                "rejected",
+                "committed",
+                "commit_unknown",
+            ],
+        );
+        let took = before.elapsed();
+        println!("child: the import ended {phase} {took:?} after Cancel");
+        write_file(
+            &dir.join("exited"),
+            &format!("{}\t{phase}", took.as_millis()),
+        );
+        wait_file(&dir.join("end"), Duration::from_secs(120));
+        std::process::exit(0);
+    }
     // The person closes the main window, then the last one, and answers Stop and quit: the
     // flow of `closing_the_window_of_a_running_import_then_the_last_window_asks_before_the_exit`.
     assert!(changes::hold(app, Some(MAIN_WINDOW)));
@@ -94,6 +129,8 @@ fn child(dir: &Path) {
 enum Case {
     /// The import waits for its table's insert lock, before COPY: the exit cancels it.
     BeforeCommit,
+    /// The same wait, and the person presses Cancel instead of quitting.
+    CancelBeforeCommit,
     /// The import's COMMIT was sent, and its deferred foreign key waits for the parent
     /// row: the exit cannot cancel it and waits for the COMMIT's answer.
     CommitSent,
@@ -110,7 +147,9 @@ fn parent(name: &str, test: &str, case: Case) {
         let holder = count(s, "SELECT pg_backend_pid()::int8");
         sql(s, "BEGIN");
         match case {
-            Case::BeforeCommit => sql(s, &format!("LOCK TABLE {schema}.items IN SHARE MODE")),
+            Case::BeforeCommit | Case::CancelBeforeCommit => {
+                sql(s, &format!("LOCK TABLE {schema}.items IN SHARE MODE"))
+            }
             Case::CommitSent => sql(s, &format!("SELECT id FROM {schema}.parent FOR UPDATE")),
         };
         let upstream = (
@@ -133,6 +172,14 @@ fn parent(name: &str, test: &str, case: Case) {
             ])
             .env(CHILD, dir)
             .env("DS_IMPORT_BOUND_SCHEMA", schema)
+            .env(
+                ACTION,
+                if case == Case::CancelBeforeCommit {
+                    "cancel"
+                } else {
+                    "quit"
+                },
+            )
             .env("PGHOST", "127.0.0.1")
             .env("PGPORT", proxy.port.to_string())
             .stdout(fs::File::create(&log).unwrap())
@@ -190,18 +237,23 @@ fn parent(name: &str, test: &str, case: Case) {
             let exited = wait_file(&dir.join("exited"), Duration::from_secs(60));
             let (took, left) = exited.trim_end().split_once('\t').unwrap();
             let took = Duration::from_millis(took.parse().unwrap());
-            println!("{name}: exiting returned after {took:?}, leaving the import {left}");
-            assert!(
-                took >= EXIT_WAIT && took < EXIT_WAIT + Duration::from_secs(2),
-                "{took:?}"
-            );
-            assert_eq!(
-                left,
-                match case {
-                    Case::BeforeCommit => "cancelling",
-                    Case::CommitSent => "committing",
+            println!("{name}: the stop returned after {took:?}, leaving the import {left}");
+            match case {
+                // Before the COPY, each step watches Cancel: the worker sends a cancel
+                // request, waits up to a second each for it and for the statement's answer,
+                // then up to 3 seconds for ROLLBACK, and records the outcome itself.
+                Case::BeforeCommit | Case::CancelBeforeCommit => {
+                    assert!(took < Duration::from_secs(7), "{took:?}");
+                    assert_eq!(left, "rejected");
                 }
-            );
+                Case::CommitSent => {
+                    assert!(
+                        took >= EXIT_WAIT && took < EXIT_WAIT + Duration::from_secs(2),
+                        "{took:?}"
+                    );
+                    assert_eq!(left, "committing");
+                }
+            }
             // The next start opens the same journal. While the old process lives, its worker
             // still holds the job's lease, and recovery leaves the job alone.
             let next = Imports::open(&dir.join("state"));
@@ -225,7 +277,7 @@ fn parent(name: &str, test: &str, case: Case) {
             let message = recovered.problem.as_ref().map(|p| p.message.clone());
             let phase = serde_json::to_value(recovered.phase).unwrap();
             println!("{name}: after the process ended, recovery records {phase}: {message:?}");
-            if case == Case::BeforeCommit {
+            if case != Case::CommitSent {
                 sql(s, "ROLLBACK");
             }
             // The old session's backend ends once it sees its connection closed.
@@ -244,14 +296,9 @@ fn parent(name: &str, test: &str, case: Case) {
             );
             println!("{name}: the table holds {rows} rows");
             match case {
-                Case::BeforeCommit => {
+                Case::BeforeCommit | Case::CancelBeforeCommit => {
                     assert_eq!(phase, "rejected");
-                    assert_eq!(
-                        message.as_deref(),
-                        Some(
-                            "The worker stopped before commit was authorized. No COMMIT was sent."
-                        )
-                    );
+                    assert_eq!(message.as_deref(), Some(UNCONFIRMED));
                     assert_eq!(rows, 0);
                 }
                 Case::CommitSent => {
@@ -282,20 +329,35 @@ fn child_dir() -> Option<PathBuf> {
     env::var_os(CHILD).map(PathBuf::from)
 }
 
-/// Before its COMMIT: PostgreSQL stops answering while the import waits for its insert
-/// lock. The exit's cancel is recorded but cannot reach the worker, so the exit returns at
-/// the bound. The next start records the import as stopped before commit was authorized,
-/// and the table is unchanged.
+/// Before its COPY: PostgreSQL stops answering while the import waits for its insert lock.
+/// The exit's cancel reaches the worker, which ends within seconds, well inside the exit's
+/// bound, and records that its rollback was not confirmed and no COMMIT was sent. The table
+/// is unchanged.
 #[test]
 #[ignore = "requires the repository's loopback development PostgreSQL fixture owner"]
-fn quitting_leaves_an_import_that_cannot_stop_before_its_commit_to_recovery() {
+fn quitting_ends_an_import_whose_session_went_silent_before_its_copy() {
     if let Some(dir) = child_dir() {
         return child(&dir);
     }
     parent(
-        "bound before commit",
-        "import_commands::tests::exit_bound::quitting_leaves_an_import_that_cannot_stop_before_its_commit_to_recovery",
+        "quit before the copy",
+        "import_commands::tests::exit_bound::quitting_ends_an_import_whose_session_went_silent_before_its_copy",
         Case::BeforeCommit,
+    );
+}
+
+/// The same import, stopped by Cancel in the import view instead of a quit: it ends within
+/// seconds with the same record.
+#[test]
+#[ignore = "requires the repository's loopback development PostgreSQL fixture owner"]
+fn cancel_ends_an_import_whose_session_went_silent_before_its_copy() {
+    if let Some(dir) = child_dir() {
+        return child(&dir);
+    }
+    parent(
+        "cancel before the copy",
+        "import_commands::tests::exit_bound::cancel_ends_an_import_whose_session_went_silent_before_its_copy",
+        Case::CancelBeforeCommit,
     );
 }
 

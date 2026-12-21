@@ -117,7 +117,7 @@ impl Desktop {
         let ids = (catalog, id(&tab.tab_id).unwrap());
         Self { app, window, ids }
     }
-    fn call(&self, command: &str, mut args: Value) -> std::result::Result<Value, Value> {
+    pub(super) fn call(&self, command: &str, mut args: Value) -> std::result::Result<Value, Value> {
         args["sessionId"] = json!(self.ids.0.to_string());
         args["tabId"] = json!(self.ids.1.to_string());
         test_invoke(&self.window, command, args)

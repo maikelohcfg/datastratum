@@ -30,15 +30,42 @@ const ROLLBACK_WAIT: Duration = Duration::from_secs(3);
 /// Bytes of COPY data sent to PostgreSQL at a time.
 const COPY_CHUNK: usize = 256 * 1024;
 
+/// How long each statement the append sends before its COPY may go unanswered: the
+/// search-path read that runs before the job's own timeouts are set, the settings, each
+/// statement of the recheck, and the COPY's start. It bounds each statement, not their
+/// total. On a server that answers, the job's 3-second lock timeout and 15-second
+/// statement timeout end a statement first. A statement unanswered at this bound is
+/// cancelled on the server and its session retired, so the append is recorded as aborted:
+/// no COMMIT was sent, and the rollback is not claimed.
+pub const PREPARE_WAIT: Duration = Duration::from_secs(30);
+/// How long a Cancel before the COPY waits for the server cancel request to be sent, and
+/// then for the stopped statement's own answer, before the ROLLBACK goes out.
+const CANCEL_REQUEST: Duration = Duration::from_secs(1);
+const UNANSWERED: &str =
+    "PostgreSQL did not answer while the append was being prepared (30 seconds).";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Original {
     pub pid: i32,
     pub backend_start: String,
 }
 impl Original {
+    /// Identify the job's session before its transaction. Its statement is bounded by
+    /// [`PREPARE_WAIT`]; unanswered, the session is retired and nothing was sent.
     pub async fn capture(s: &mut Session) -> Result<Self> {
         let q = "SELECT pg_catalog.pg_backend_pid(), EXTRACT(epoch FROM backend_start)::pg_catalog.numeric(30,6)::pg_catalog.text FROM pg_catalog.pg_stat_activity WHERE pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()";
-        let rows = catalog_rows(s, q, &[], 1).await.map_err(table_problem)?;
+        let previous = s.bound_statements(PREPARE_WAIT);
+        let rows = catalog_rows(s, q, &[], 1).await;
+        s.bound_statements(previous);
+        let rows = rows.map_err(|e| {
+            if unanswered(&e) {
+                Problem::new(
+                    "PostgreSQL did not identify the import session within 30 seconds. No rows were sent.",
+                )
+            } else {
+                table_problem(e)
+            }
+        })?;
         let Some([Value::Int64(pid), Value::Text(start)]) = rows.first().map(Vec::as_slice) else {
             return Err(Problem::new(
                 "The PostgreSQL session identity could not be established.",
@@ -88,6 +115,21 @@ pub struct Verification {
 
 fn rejected() -> Problem {
     Problem::new("The append was cancelled or its authorization changed.")
+}
+/// Whether a statement went unanswered at its bound: the session's operation cancelled it,
+/// before or after it was dispatched, and retired the session.
+fn unanswered(e: &TableError) -> bool {
+    matches!(
+        e,
+        TableError::Native(crate::Error::Deadline | crate::Error::CancelledBeforeDispatch)
+    )
+}
+fn prepare_problem(e: TableError) -> Problem {
+    if unanswered(&e) {
+        Problem::new(UNANSWERED)
+    } else {
+        table_problem(e)
+    }
 }
 fn backend(error: crate::Error) -> Problem {
     let mut p = Problem::new("PostgreSQL did not complete the append.");
@@ -166,12 +208,25 @@ where
         session,
         settled: false,
     };
-    if !matches!(timeout(Duration::from_secs(30), command(batch.session, "BEGIN ISOLATION LEVEL READ COMMITTED")).await,
-        Ok(Ok(())) if batch.session.transaction_status() == TransactionStatus::Active)
-    {
-        return Outcome::Aborted(Problem::new(
-            "PostgreSQL did not acknowledge the start of the append.",
-        ));
+    // Cancel is watched while BEGIN waits. Only BEGIN was sent then, so no row was; the
+    // unsettled batch retires the session.
+    let begun = guarded(
+        timeout(
+            Duration::from_secs(30),
+            command(batch.session, "BEGIN ISOLATION LEVEL READ COMMITTED"),
+        ),
+        &mut guard,
+        0,
+    )
+    .await;
+    match begun {
+        None => return Outcome::Rejected(rejected()),
+        Some(Ok(Ok(()))) if batch.session.transaction_status() == TransactionStatus::Active => {}
+        Some(_) => {
+            return Outcome::Aborted(Problem::new(
+                "PostgreSQL did not acknowledge the start of the append.",
+            ));
+        }
     }
     let problem = match load(batch.session, target, plan, rows, &mut guard).await {
         Ok(()) => {
@@ -201,7 +256,7 @@ where
     }
 }
 
-/// Roll back a load that did not commit. Our server cancel of the COPY travels
+/// Roll back a load that did not commit. Our server cancel of a statement travels
 /// on a connection of its own, and on a direct connection the client does not
 /// wait for the server to act on it, so it can land on this ROLLBACK instead of
 /// the COPY. The ROLLBACK then fails with 57014 and the transaction stays open,
@@ -245,13 +300,92 @@ async fn roll_back(mut batch: ActiveBatch<'_>) -> bool {
 async fn private_settings(s: &mut Session) -> Result<()> {
     command(s, "SET LOCAL search_path TO pg_catalog,pg_temp")
         .await
-        .map_err(table_problem)?;
+        .map_err(prepare_problem)?;
     command(s, "SET LOCAL lock_timeout TO '3s'")
         .await
-        .map_err(table_problem)?;
+        .map_err(prepare_problem)?;
     command(s, "SET LOCAL statement_timeout TO '15s'")
         .await
-        .map_err(table_problem)
+        .map_err(prepare_problem)
+}
+
+/// Wait for a step of the append before or after its COPY while watching Cancel, with
+/// `done` rows sent so far. On Cancel the server is asked to cancel what the step is
+/// running, and the step's own answer is awaited, each for at most [`CANCEL_REQUEST`], so
+/// the cancel is spent on that statement and not on the ROLLBACK that follows. A cancel
+/// that lands on the ROLLBACK anyway is answered there with 57014, and [`roll_back`] sends
+/// ROLLBACK once more. A step not answered by then is dropped. Whatever the step did, this
+/// returns an error, so the append never reaches its COMMIT: after a Cancel the session is
+/// sent at most a ROLLBACK (by [`roll_back`], or by the settle of an operation that was
+/// dropped while it waited and so retired its session), never a COMMIT.
+async fn stoppable<T, F, Fut>(
+    work: impl Future<Output = Result<T>>,
+    guard: &mut F,
+    cancel: Option<&BackendCancel>,
+    done: usize,
+) -> Result<T>
+where
+    F: FnMut(Phase) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    tokio::pin!(work);
+    match guarded(&mut work, guard, done).await {
+        Some(result) => result,
+        None => {
+            if let Some(cancel) = cancel {
+                let _ = timeout(CANCEL_REQUEST, cancel.request()).await;
+            }
+            let _ = timeout(CANCEL_REQUEST, &mut work).await;
+            Err(rejected())
+        }
+    }
+}
+
+/// The statements of the append before its COPY: the job's settings and the recheck of
+/// the reviewed target under its insert lock. Returns the COPY's column list.
+async fn before_copy(s: &mut Session, target: &Target, plan: &Plan) -> Result<String> {
+    let paths = catalog_rows(
+        s,
+        "SELECT pg_catalog.current_setting('search_path')",
+        &[],
+        1,
+    )
+    .await
+    .map_err(prepare_problem)?;
+    let Some([Value::Text(path)]) = paths.first().map(Vec::as_slice) else {
+        return Err(Problem::new(
+            "The job session settings could not be confirmed.",
+        ));
+    };
+    private_settings(s).await?;
+    target.recheck(s, true).await.map_err(prepare_problem)?;
+    let names = plan
+        .attnums
+        .iter()
+        .map(|n| {
+            target
+                .table
+                .column(*n)
+                .expect("reviewed column")
+                .quoted_name()
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Defaults and constraint functions run under the connection's ordinary
+    // search path. COPY parses each value with its column type's input
+    // function, as the reviewed `$n::text::type` cast did, and fires no rules.
+    catalog_rows(
+        s,
+        "SELECT pg_catalog.set_config('search_path',$1,true)",
+        &[&super::BoundText(path)],
+        1,
+    )
+    .await
+    .map_err(prepare_problem)?;
+    command(s, "SET LOCAL statement_timeout TO 0")
+        .await
+        .map_err(prepare_problem)?;
+    Ok(names)
 }
 
 fn escape_copy(out: &mut BytesMut, value: &str) {
@@ -352,61 +486,50 @@ where
     F: FnMut(Phase) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let paths = catalog_rows(
-        s,
-        "SELECT pg_catalog.current_setting('search_path')",
-        &[],
-        1,
-    )
-    .await
-    .map_err(table_problem)?;
-    let Some([Value::Text(path)]) = paths.first().map(Vec::as_slice) else {
-        return Err(Problem::new(
-            "The job session settings could not be confirmed.",
-        ));
-    };
-    private_settings(s).await?;
-    target.recheck(s, true).await.map_err(table_problem)?;
-    let names = plan
-        .attnums
-        .iter()
-        .map(|n| {
-            target
-                .table
-                .column(*n)
-                .expect("reviewed column")
-                .quoted_name()
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    // Defaults and constraint functions run under the connection's ordinary
-    // search path. COPY parses each value with its column type's input
-    // function, as the reviewed `$n::text::type` cast did, and fires no rules.
-    catalog_rows(
-        s,
-        "SELECT pg_catalog.set_config('search_path',$1,true)",
-        &[&super::BoundText(path)],
-        1,
-    )
-    .await
-    .map_err(table_problem)?;
-    command(s, "SET LOCAL statement_timeout TO 0")
-        .await
-        .map_err(table_problem)?;
     let cancel = s.backend_cancel();
+    // Each statement before the COPY is bounded by PREPARE_WAIT, and Cancel is watched
+    // throughout.
+    let previous = s.bound_statements(PREPARE_WAIT);
+    let before = stoppable(before_copy(s, target, plan), guard, cancel.as_ref(), 0).await;
+    s.bound_statements(previous);
+    let names = before?;
     let relation = target.table.name.as_str();
-    let client = s
-        .client
-        .as_ref()
-        .ok_or(crate::Error::SessionClosed)
-        .map_err(backend)?;
-    let sink = client
-        .copy_in::<_, bytes::Bytes>(&format!(
-            "COPY {} ({names}) FROM STDIN",
-            target.table.qualified_name()
-        ))
-        .await;
-    let sink = sink.map_err(|e| copy_failure(s, relation, e))?;
+    let statement = format!(
+        "COPY {} ({names}) FROM STDIN",
+        target.table.qualified_name()
+    );
+    // The COPY's start is sent outside the session's operations, so it has its own bound.
+    let started = {
+        let client = s
+            .client
+            .as_ref()
+            .ok_or(crate::Error::SessionClosed)
+            .map_err(backend)?;
+        let start = client.copy_in::<_, bytes::Bytes>(&statement);
+        tokio::pin!(start);
+        match guarded(timeout(PREPARE_WAIT, &mut start), guard, 0).await {
+            Some(Ok(answer)) => Ok(answer),
+            Some(Err(_)) => Err(None),
+            None => {
+                if let Some(cancel) = &cancel {
+                    let _ = timeout(CANCEL_REQUEST, cancel.request()).await;
+                }
+                // A COPY that starts now is dropped with its sink, which ends it.
+                let _ = timeout(CANCEL_REQUEST, &mut start).await;
+                Err(Some(rejected()))
+            }
+        }
+    };
+    let sink = match started {
+        Ok(answer) => answer.map_err(|e| copy_failure(s, relation, e))?,
+        Err(Some(cancelled)) => return Err(cancelled),
+        Err(None) => {
+            // Unanswered: retire the session with a cancel request, as an operation does
+            // at its bound.
+            s.settle(true);
+            return Err(Problem::new(UNANSWERED));
+        }
+    };
     futures_util::pin_mut!(sink);
     let mut chunk = BytesMut::with_capacity(COPY_CHUNK + 64 * 1024);
     let mut count = 0usize;
@@ -482,14 +605,21 @@ where
             "The target did not accept exactly the reviewed rows.",
         ));
     }
+    // The settings and the recheck before COMMIT watch Cancel too, as those before the
+    // COPY do. Each statement keeps the session's own bound.
+    stoppable(after_copy(s, target), guard, cancel.as_ref(), count).await
+}
+
+/// The statements of the append after its COPY and before COMMIT: the job's settings and
+/// the recheck of the target.
+async fn after_copy(s: &mut Session, target: &Target) -> Result<()> {
     command(s, "SET LOCAL search_path TO pg_catalog, pg_temp")
         .await
         .map_err(table_problem)?;
     command(s, "SET LOCAL statement_timeout TO '15s'")
         .await
         .map_err(table_problem)?;
-    target.recheck(s, true).await.map_err(table_problem)?;
-    Ok(())
+    target.recheck(s, true).await.map_err(table_problem)
 }
 
 /// Compare rows held in memory. See [`verify_rows`].

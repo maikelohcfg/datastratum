@@ -642,3 +642,147 @@ fn live_stop_ends_a_backup_whose_connection_went_silent() {
     assert!(!crate::workbench_windows::exit_held(app.app.handle()));
     barrier(&root, "stopped");
 }
+
+/// Verification of a restore target whose connection went silent while `pg::verify`'s
+/// comparison waited for a table lock the harness holds (through a view's definition; the
+/// probe before it, with its own 8-second bound, does not touch that table). `pg::verify`
+/// has no bound of its own: the desktop's `INSPECTION_DEADLINE` ends it, drops its
+/// read-only transaction with its dedicated session, and records the target as
+/// unavailable.
+#[cfg(feature = "fixtures")]
+#[test]
+#[ignore = "Run apps/desktop/src-tauri/tests/postgres_verify_silent.py"]
+fn verification_on_a_silent_connection_ends_at_the_inspection_deadline() {
+    use crate::silent_proxy::SilentProxy;
+    use std::net::SocketAddr;
+    let root = PathBuf::from(env::var("DS_BACKUP_TEST_DIR").unwrap());
+    let port = env::var("DS_TLS_FIXTURE_PORT").unwrap().parse().unwrap();
+    let proxy = SilentProxy::start(SocketAddr::from(([127, 0, 0, 1], port)));
+    let app = Desktop::new(&root.join("app"));
+    let target = app.profile_at("orders_dev", "ds_restore", None, proxy.port);
+    let profiles = app.app.state::<Profiles>();
+    let backups = app.app.state::<Backups>();
+    let store = backups.ledger().unwrap();
+    let (endpoint, auth, database, baseline) = block_on(async {
+        let (_, endpoint, auth, _) = profile(&profiles, target.0, Some(target.1)).await.unwrap();
+        let mut db = open_connection(&profiles, &endpoint, &auth, false, false)
+            .await
+            .unwrap();
+        let database = pg::probe(&mut db.live.session).await.unwrap();
+        let blank = pg::Archive {
+            path: root.join("absent.dump"),
+            bytes: 0,
+            sha256: String::new(),
+            origin: database.clone(),
+            baseline: pg::Manifest::default(),
+        };
+        let seen = pg::verify(&mut db.live.session, &database, &blank)
+            .await
+            .unwrap();
+        (endpoint, auth, database, seen.actual)
+    });
+    let archive_id = Uuid::new_v4();
+    let status = |id: Uuid, operation, phase| BackupStatus {
+        id: id.to_string(),
+        operation,
+        archive_id: None,
+        phase,
+        stage: String::new(),
+        source: endpoint.clone(),
+        target: None,
+        archive_path: String::new(),
+        archive_bytes: None,
+        archive_hash: None,
+        baseline_hash: None,
+        utilities: None,
+        estimated_bytes: None,
+        approval_id: None,
+        message: String::new(),
+        exit_code: None,
+        sqlstate: None,
+        unknown_outcome: false,
+        holds_target: false,
+        updated_ms: now().to_string(),
+        checks: vec![],
+        differences: vec![],
+        baseline_samples: vec![],
+        target_samples: vec![],
+    };
+    let mut archived = Record {
+        status: status(archive_id, Op::Backup, Phase::Saved),
+        source_session: String::new(),
+        source_auth: auth.clone(),
+        origin: database.clone(),
+        tools: pg::Utilities {
+            dump: "/absent/pg_dump".into(),
+            restore: "/absent/pg_restore".into(),
+            version: "fixture".into(),
+            major: database.major,
+        },
+        path: root.join("absent.dump"),
+        archive: Some(pg::Archive {
+            path: root.join("absent.dump"),
+            bytes: 0,
+            sha256: String::new(),
+            origin: database.clone(),
+            baseline,
+        }),
+        target_auth: None,
+        target: None,
+        owner: String::new(),
+        held: false,
+        commit_possible: false,
+    };
+    store.save(&mut archived).unwrap();
+    let id = Uuid::new_v4();
+    let mut restored = archived.clone();
+    restored.archive = None;
+    restored.status = status(id, Op::Restore, Phase::Unknown);
+    restored.status.archive_id = Some(archive_id.to_string());
+    restored.status.target = Some(endpoint.clone());
+    restored.status.unknown_outcome = true;
+    restored.target_auth = Some(auth);
+    restored.target = Some(database);
+    restored.held = true;
+    restored.commit_possible = true;
+    store.save(&mut restored).unwrap();
+
+    // The harness takes an ACCESS EXCLUSIVE lock on the table behind a seeded view, and
+    // says when a statement of the verification waits for it. The proxy then goes silent: the
+    // statement's 4-second lock timeout is never heard.
+    barrier(&root, "lock");
+    let silencer = {
+        let root = root.clone();
+        let proxy = std::sync::Arc::new(proxy);
+        let silence = std::sync::Arc::clone(&proxy);
+        thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(60);
+            while !root.join("verify-waiting").exists() {
+                assert!(Instant::now() < until, "verification never waited");
+                thread::sleep(Duration::from_millis(10));
+            }
+            silence.silence();
+            println!("the verification waits on the harness's lock; the proxy is silent");
+            proxy
+        })
+    };
+    let started = Instant::now();
+    let verified = app.call("backup_verify", json!({"id":id}));
+    let took = started.elapsed();
+    let _proxy = silencer.join().unwrap();
+    println!(
+        "verification ended after {took:?}: {}: {}",
+        verified["phase"], verified["message"]
+    );
+    assert_eq!(verified["phase"], "unavailable", "{verified}");
+    assert_eq!(
+        verified["message"],
+        "Fresh verification timed out. Check the target again."
+    );
+    assert!(
+        took >= INSPECTION_DEADLINE && took < INSPECTION_DEADLINE + Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert!(store.read(id).unwrap().held);
+    barrier(&root, "verified");
+}

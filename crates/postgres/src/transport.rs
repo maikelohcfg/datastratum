@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
@@ -28,6 +28,9 @@ pub(crate) struct WireState {
     pub transaction: AtomicU8,
     pub command: Mutex<Option<String>>,
     dialect: Mutex<Dialect>,
+    /// The session's bound on each statement's answer, in milliseconds; 0 is the default.
+    /// Kept here rather than in the session, whose size other enums hold inline.
+    pub statement_wait: AtomicU64,
 }
 
 #[derive(Default)]

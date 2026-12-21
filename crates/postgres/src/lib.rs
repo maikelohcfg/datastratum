@@ -437,6 +437,30 @@ impl Session {
         })
     }
 
+    /// Bound each statement that [`Operation::run`] sends on this session by `wait`
+    /// instead of [`STATEMENT_WAIT`], and return the bound it replaces. A statement that
+    /// goes unanswered for `wait` is cancelled on the server and its session retired.
+    pub fn bound_statements(&mut self, wait: Duration) -> Duration {
+        let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1);
+        let previous = self.wire.statement_wait.swap(millis, Ordering::AcqRel);
+        Self::wait_of(previous)
+    }
+
+    /// How long [`Operation::run`] waits for a statement's answer before it asks the
+    /// server to cancel it; see [`Self::bound_statements`].
+    pub(crate) fn statement_wait(&self) -> Duration {
+        Self::wait_of(self.wire.statement_wait.load(Ordering::Acquire))
+    }
+
+    /// The bound held in the wire state: 0 is the default, [`STATEMENT_WAIT`].
+    fn wait_of(millis: u64) -> Duration {
+        if millis == 0 {
+            STATEMENT_WAIT
+        } else {
+            Duration::from_millis(millis)
+        }
+    }
+
     pub fn operation(&mut self) -> Result<Operation<'_>, Error> {
         let client = self
             .client
@@ -729,6 +753,8 @@ impl Session {
 
 /// How long closing a session waits for the server to confirm a ROLLBACK.
 pub const ROLLBACK_WAIT: Duration = Duration::from_secs(2);
+/// How long [`Operation::run`] waits for a statement's answer by default.
+pub const STATEMENT_WAIT: Duration = Duration::from_secs(120);
 
 impl Drop for Session {
     fn drop(&mut self) {
@@ -946,7 +972,8 @@ impl Operation<'_> {
         F: FnMut(Event) -> Fut,
         Fut: Future<Output = Result<(), Error>>,
     {
-        self.run_with_deadline(sql, params, limits, Duration::from_secs(120), sink)
+        let wait = self.session.statement_wait();
+        self.run_with_deadline(sql, params, limits, wait, sink)
             .await
     }
 

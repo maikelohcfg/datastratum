@@ -555,6 +555,10 @@ async fn admit(c: &Client, archive: &Archive, major: u32) -> Result<Database> {
     }
     Ok(db)
 }
+/// Check an archive and its restore target in a read-only transaction. The server limits
+/// each statement to 60 seconds and each lock wait to 4, but nothing here bounds a
+/// connection that stops answering: the caller must, and must drop the session then. The
+/// desktop's restore admission does, within its inspection deadline.
 pub async fn prepare(s: &mut Session, archive: &Archive, tools: &Utilities) -> Result<Database> {
     utility::check_bytes(archive).await?;
     let c = readonly(s).await?;
@@ -774,6 +778,10 @@ async fn apply(
         }
     }
 }
+/// Compare a restore target with an archive's manifest in a read-only transaction. The
+/// server limits each statement to 60 seconds and each lock wait to 4, but nothing here
+/// bounds a connection that stops answering: the caller must, and must drop the session
+/// then. The desktop's verification does, within its inspection deadline.
 pub async fn verify(s: &mut Session, target: &Database, archive: &Archive) -> Result<Observation> {
     let c = readonly(s).await?;
     let result = async {
