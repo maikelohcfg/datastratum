@@ -385,12 +385,18 @@ fn catalog_check(
         true
     );
     let (third, _) = create();
+    // The revoke answers nothing; the page reads the receipt through its status command.
     assert_eq!(
         desktop(
             "mcp_catalog_revoke",
             json!({"clientId":client,"grantId":third["id"]})
-        )["status"],
-        "revoked"
+        ),
+        Value::Null
+    );
+    let receipt = desktop("mcp_catalog_status", json!({"clientId":client}));
+    assert_eq!(
+        (&receipt["id"], &receipt["status"]),
+        (&third["id"], &json!("revoked"))
     );
     assert_eq!(
         tool("get_relationships", json!({"connection":third["id"]}))["isError"],

@@ -1,4 +1,5 @@
 import { invoke } from "./native";
+import { revokeThenRead } from "./revoke-native";
 import type {McpCatalogEdge,McpCatalogGrant,McpCatalogObject,McpCatalogReview,McpCatalogScope} from "../../../packages/contracts/src/index";
 import type {Target} from "./native";
 
@@ -50,8 +51,11 @@ export const catalogApi={
     const g=checkedGrant(await invoke<McpCatalogGrant>("mcp_catalog_grant",{clientId,reviewId,consent:true}));
     check(g.id===handle && g.status==="active");return g;
   },
+  // The revoke answers nothing; the receipt is read after it (see revoke-native.ts).
   async revoke(clientId:string,grantId:string){
-    const g=checkedGrant(await invoke<McpCatalogGrant>("mcp_catalog_revoke",{clientId,grantId}));
-    check(g.id===grantId && g.status!=="active");return g;
+    const g=await revokeThenRead(()=>invoke<null>("mcp_catalog_revoke",{clientId,grantId}),
+      ()=>invoke<McpCatalogGrant|null>("mcp_catalog_status",{clientId}));
+    if(g===null)return null;
+    checkedGrant(g);check(g.id!==grantId || g.status!=="active");return g;
   },
 };

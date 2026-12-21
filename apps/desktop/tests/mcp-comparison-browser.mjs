@@ -8,7 +8,7 @@ function grantedPair() {
   const [reference,target]=window.comparisonTest.receipts;
   const client={id:"paired",label:"Codex CLI",keyFingerprint:"b".repeat(64),clientKeyFingerprint:null,connected:true,status:"paired",grant:null};
   const state={pending:[],clients:[client],activity:[],message:"",configuration:null};
-  const f=window.grantTest={calls:[],ackFails:false,open:null};
+  const f=window.grantTest={calls:[],order:[],ackFails:false,open:null};
   let scope=0;
   const originalRows=["quantity","ta\u202Ex","route","<packing>"].map(name=>({table:"Orders",kind:"column",name,classification:"changed"}));
   function review(r,t) {
@@ -18,7 +18,7 @@ function grantedPair() {
   }
   f.open=(id,bad=false)=>{f.bad=bad;window.emitMcpFixture("mcp-migration-request",id);};
   native.invoke=async(cmd,args={})=>{
-    if(cmd==="mcp_clients_state")return structuredClone(state);
+    if(cmd==="mcp_clients_state"){f.order.push(cmd);return structuredClone(state);}
     if(!cmd.startsWith("mcp_comparison_"))return invoke(cmd,args);
     f.calls.push({cmd,args});
     if(cmd==="mcp_comparison_captures")return args.offset===0 ? {offset:0,items:[],nextOffset:96} : args.offset===96 ? {offset:96,items:[],nextOffset:64} :
@@ -33,7 +33,8 @@ function grantedPair() {
     }
     if(cmd==="mcp_comparison_revoke"){
       if(client.comparison?.id!==args.grantId)throw Error("Unexpected grant");
-      delete client.comparison;return structuredClone(state);
+      // The revoke answers nothing; the page reads the state after it.
+      delete client.comparison;f.order.push(cmd);return null;
     }
     if(cmd==="mcp_comparison_take")return {reference,target,planFingerprint:(f.bad?"e":"d").repeat(64)};
     if(cmd==="mcp_comparison_opened"){
@@ -103,6 +104,7 @@ export async function verifyMcpComparison(browser,origin,watch) {
     await h("Comparison grant ended").waitFor();
     assert.equal(await p.getByRole("tab",{name:"Migration plan · Staging"}).count(),1);
     assert.equal(await p.evaluate(()=>window.grantTest.calls.filter(c=>c.cmd==="mcp_comparison_revoke").length),1);
+    const order=await p.evaluate(()=>window.grantTest.order);assert.equal(order[order.indexOf("mcp_comparison_revoke")+1],"mcp_clients_state");
     console.log("MCP comparisons passed · pagination, limited visibility, exact result, separate consent, expiry choice, reviewed fingerprint, focused plan, revoke and 7 viewport sizes.");
   }finally{await p.close();}
 }

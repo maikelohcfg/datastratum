@@ -9,6 +9,7 @@ import { RevokeDialog } from "./mcp-client-panels";
 import { text } from "./mcp-grant-review";
 import { DEFAULT_CAPS, SQL_LIMITS, kib, payloadBytes, sqlNative, validCaps } from "./mcp-sql-native";
 import "./mcp-sql.css";
+import { REVOKED, RevokedUnread } from "./revoke-native";
 
 type Act = (action: () => Promise<McpSqlState>, done?: (next: McpSqlState) => void) => Promise<void>;
 const environmentName = { development: "Development", staging: "Staging", production: "Production" } as const;
@@ -185,11 +186,14 @@ export function McpSqlWorkspace({ linked,client, back, active }: {linked?:string
     try {const next = await action(); if (current()) {setView(next); setUnavailable(false); done?.(next);}}
     catch (error) {
       if (!current()) return;
-      setNotice(typeof error === "string" ? text(error) : "The action was not confirmed. Check the current grants below.");
+      setNotice(error instanceof RevokedUnread ? error.message : typeof error === "string" ? text(error) : "The action was not confirmed. Check the current grants below.");
+      // The revoke was carried out but its list was not read: the list shown would still
+      // call the grant active, so clear it while the state is read again.
+      if (error instanceof RevokedUnread) setView(null);
       // A poll that started before the mutation cannot confirm its outcome.
       await pendingRead.current?.catch(() => {});
       if (!current()) return;
-      try {const next = await readState(); if (current()) {setView(next); setUnavailable(false);}}
+      try {const next = await readState(); if (current()) {setView(next); setUnavailable(false); if (error instanceof RevokedUnread) setNotice(REVOKED);}}
       catch {if (current()) setUnavailable(true);}
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };

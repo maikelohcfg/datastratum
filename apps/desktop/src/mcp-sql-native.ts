@@ -1,5 +1,6 @@
 import { invoke } from "./native";
 import type { McpGrantDuration, McpSqlReview, McpSqlState, RestrictedReadCaps } from "../../../packages/contracts/src/index";
+import { revokeThenRead } from "./revoke-native";
 
 export const SQL_LIMITS = { maxRows: 200, minBytes: 1024, maxBytes: 256 * 1024, maxSeconds: 30 };
 export const DEFAULT_CAPS: RestrictedReadCaps = { maxRows: 200, maxBytes: 64 * 1024, timeoutSeconds: 30 };
@@ -55,7 +56,7 @@ export const sqlNative = {
     check(result.grants.some(g => g.clientId === clientId && g.id === grantId && g.duration === minutes));
     return result;
   },
-  revoke: (grantId: string) => state("mcp_sql_revoke", { grantId }),
+  revoke: (grantId: string) => revokeThenRead(() => invoke<null>("mcp_sql_revoke", { grantId }), () => state("mcp_sql_state")),
   release: (resultId: string) => state("mcp_sql_release", { resultId }),
   decline: (resultId: string) => state("mcp_sql_decline", { resultId }),
   resume: (grantId: string) => state("mcp_sql_resume", { grantId }),
