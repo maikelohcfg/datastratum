@@ -272,7 +272,7 @@ fn each_event_sends_exactly_its_pinned_json() {
                 "feature": "schema_comparison", "engine": "postgresql"}))},
             {"event": "operation_finished", "distinct_id": id_text, "properties": flags(json!({
                 "kind": "import", "engine": "postgresql", "outcome": "completed",
-                "rows": "101_to_10k", "duration": "1s_to_10s"}))},
+                "rows": "1_to_10k", "duration": "1s_to_10s"}))},
             {"event": "error_shown", "distinct_id": id_text, "properties": flags(json!({
                 "engine": "postgresql", "sqlstate_class": "42"}))},
             {"event": "assistant_paired", "distinct_id": id_text, "properties": flags(json!({
@@ -487,4 +487,120 @@ fn versions_and_keys_are_read_strictly() {
     assert!(valid_key("phc_AbC123"));
     assert!(!valid_key("short"));
     assert!(!valid_key("phc key with spaces"));
+}
+
+/// A sender started on Tauri's runtime, as the desktop starts it, with sharing on and
+/// sending to a stand-in. The exit tests use it to show that a held exit leaves it working.
+pub(crate) struct Running {
+    usage: &'static UsageStatistics,
+    stand_in: StandIn,
+    _directory: tempfile::TempDir,
+}
+
+impl Running {
+    pub(crate) fn start() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let stand_in = tauri::async_runtime::block_on(stand_in(Server::Accept));
+        let usage: &'static UsageStatistics = Box::leak(Box::new(usage(
+            directory.path(),
+            Some(KEY),
+            stand_in.address,
+            Some(true),
+        )));
+        tauri::async_runtime::spawn(usage.run());
+        Self {
+            usage,
+            stand_in,
+            _directory: directory,
+        }
+    }
+
+    /// Events queued and not yet sent.
+    pub(crate) fn waiting(&self) -> u16 {
+        self.usage.sent().waiting
+    }
+
+    /// Connections the stand-in has accepted.
+    pub(crate) fn connections(&self) -> usize {
+        self.stand_in
+            .connections
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Queues a connection event without waking the sender.
+    pub(crate) fn record(&self) {
+        self.usage.record(connection(UsageEngine::Postgresql));
+    }
+
+    /// Wakes the sender as a full queue would.
+    pub(crate) fn wake(&self) {
+        self.usage.wake.notify_one();
+    }
+
+    /// The names of the events in the next batch the stand-in receives.
+    pub(crate) fn received(&mut self) -> Vec<String> {
+        let bodies = &mut self.stand_in.bodies;
+        let body = tauri::async_runtime::block_on(async move {
+            tokio::time::timeout(Duration::from_secs(5), bodies.recv()).await
+        })
+        .expect("the sender sent nothing within 5 seconds")
+        .unwrap();
+        let mut names: Vec<String> = body["batch"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["event"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// The last batch starts only at Tauri's real exit, never at an exit request that the close
+/// and quit questions may still hold or refuse, and the exit code never reaches the sender.
+#[test]
+fn only_the_real_exit_starts_the_last_batch() {
+    let main = include_str!("../main.rs");
+    assert_eq!(main.matches("usage_statistics::exit_started(").count(), 1);
+    assert_eq!(main.matches("usage_statistics::exit_finished(").count(), 1);
+    let arm = main
+        .find("if let tauri::RunEvent::Exit = event {")
+        .expect("the RunEvent::Exit arm");
+    let end = arm
+        + main[arm..]
+            .find("\n            }\n")
+            .expect("the arm's end");
+    for call in [
+        "usage_statistics::exit_started(",
+        "usage_statistics::exit_finished(",
+    ] {
+        let at = main.find(call).unwrap();
+        assert!(
+            arm < at && at < end,
+            "{call} is outside the RunEvent::Exit arm"
+        );
+    }
+    for (name, source) in [
+        (
+            "workbench_windows.rs",
+            include_str!("../workbench_windows.rs"),
+        ),
+        (
+            "exit_question.rs",
+            include_str!("../workbench_windows/exit_question.rs"),
+        ),
+        (
+            "schedule_exit.rs",
+            include_str!("../workbench_windows/schedule_exit.rs"),
+        ),
+        (
+            "changes.rs",
+            include_str!("../workbench_windows/changes.rs"),
+        ),
+    ] {
+        assert!(
+            !source.contains("usage_statistics"),
+            "{name} reaches the usage statistics sender"
+        );
+    }
 }
