@@ -55,6 +55,40 @@ const SENT_KEPT: usize = 200;
 
 const UNAVAILABLE: &str = "This build does not share usage statistics.";
 
+/// What the person asked for, so a failed save can say what the next launch will do.
+#[derive(Clone, Copy)]
+enum Change {
+    On,
+    Off,
+    Reset,
+}
+
+impl Change {
+    /// The message for a choice that could not be saved. An On that is not saved leaves the
+    /// file undecided or off, so the next launch sends nothing. An Off or a reset that is not
+    /// saved would leave the file On with the old ID, so the file is removed and the next
+    /// launch asks again; if even that fails, the message says the old state returns.
+    fn unsaved(self, path: &std::path::Path) -> &'static str {
+        match self {
+            Change::On => {
+                "DataStratum could not save this choice. It applies until DataStratum quits."
+            }
+            Change::Off if Stored::forget(path).is_ok() => {
+                "DataStratum could not save this choice, so it removed its usage statistics file. Nothing is sent, and DataStratum asks again at the next launch."
+            }
+            Change::Reset if Stored::forget(path).is_ok() => {
+                "DataStratum could not save the new installation ID, so it removed its usage statistics file. The new ID is used until DataStratum quits, and DataStratum asks again at the next launch."
+            }
+            Change::Off => {
+                "Your choice to turn sharing off could not be saved. DataStratum will share again the next time it starts unless you turn it off again."
+            }
+            Change::Reset => {
+                "The new installation ID could not be saved. DataStratum will send under the old ID again the next time it starts unless you reset it again."
+            }
+        }
+    }
+}
+
 /// A key is the PostHog project token: short and plain.
 fn valid_key(key: &str) -> bool {
     (8..=128).contains(&key.len())
@@ -403,18 +437,20 @@ impl UsageStatistics {
         } else {
             UsageDecision::Off
         };
-        self.change(window, |stored| stored.decide(decision))
+        let change = if share { Change::On } else { Change::Off };
+        self.change(window, change, |stored| stored.decide(decision))
     }
 
     /// Replaces the installation ID with a new, unrelated one. Events not yet sent are
     /// discarded and a request in flight is dropped, so no batch mixes the two IDs.
     pub(crate) fn reset(&self, window: &str) -> Result<UsageStatisticsView, String> {
-        self.change(window, Stored::reset)
+        self.change(window, Change::Reset, Stored::reset)
     }
 
     fn change(
         &self,
         window: &str,
+        change: Change,
         apply: impl FnOnce(&mut Stored) -> Result<bool, stored::NoRandom>,
     ) -> Result<UsageStatisticsView, String> {
         if !self.available() {
@@ -429,16 +465,16 @@ impl UsageStatistics {
             if made || inner.stored.decision() != UsageDecision::On {
                 inner.new_id();
             }
-            inner.stored.save(&self.path)
+            match inner.stored.save(&self.path) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(change.unsaved(&self.path)),
+            }
         };
         self.changes.send_modify(|count| *count += 1);
         self.start();
         match saved {
             Ok(()) => Ok(self.view(window)),
-            Err(_) => Err(
-                "DataStratum could not save this choice. It applies until DataStratum quits."
-                    .into(),
-            ),
+            Err(message) => Err(message.into()),
         }
     }
 

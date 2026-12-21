@@ -11,6 +11,14 @@ use uuid::Uuid;
 pub(super) const FILE: &str = "usage-statistics.json";
 const VERSION: u8 = 2;
 
+#[cfg(test)]
+thread_local! {
+    /// Makes `save` fail on this thread, to test what a failed save leaves behind.
+    pub(super) static FAIL_SAVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes removing the file fail on this thread as well.
+    pub(super) static FAIL_REMOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stored {
@@ -74,6 +82,10 @@ impl Stored {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        if FAIL_SAVES.with(std::cell::Cell::get) {
+            return Err(std::io::Error::other("save failed for the test"));
+        }
         let directory = path
             .parent()
             .ok_or_else(|| std::io::Error::other("no parent"))?;
@@ -83,6 +95,20 @@ impl Stored {
         file.as_file().sync_all()?;
         file.persist(path).map_err(|error| error.error)?;
         Ok(())
+    }
+
+    /// Removes the file, so the next launch is undecided and asks again. A file that is
+    /// already gone counts as removed.
+    pub fn forget(path: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        if FAIL_REMOVES.with(std::cell::Cell::get) {
+            return Err(std::io::Error::other("removal failed for the test"));
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn decision(&self) -> UsageDecision {

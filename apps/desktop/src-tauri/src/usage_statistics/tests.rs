@@ -723,3 +723,109 @@ fn only_the_real_exit_starts_the_last_batch() {
         );
     }
 }
+
+/// Makes saving, and optionally removing, the state file fail on this thread until dropped.
+struct Failing;
+
+impl Failing {
+    fn saves(removes: bool) -> Self {
+        stored::FAIL_SAVES.with(|fail| fail.set(true));
+        stored::FAIL_REMOVES.with(|fail| fail.set(removes));
+        Failing
+    }
+}
+
+impl Drop for Failing {
+    fn drop(&mut self) {
+        stored::FAIL_SAVES.with(|fail| fail.set(false));
+        stored::FAIL_REMOVES.with(|fail| fail.set(false));
+    }
+}
+
+/// What the next launch would do with the state folder as it is now.
+fn next_launch(directory: &Path) -> UsageStatisticsView {
+    let address = "127.0.0.1:9".parse().unwrap();
+    UsageStatistics::new(directory, Some(KEY), Endpoint::Loopback(address)).view("main")
+}
+
+/// Off or a reset that cannot be saved must not leave the file saying On with the old ID:
+/// the file is removed, so the next launch asks again and sends nothing.
+#[test]
+fn a_failed_save_of_off_or_reset_removes_the_file() {
+    for reset in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let usage = usage(
+            directory.path(),
+            Some(KEY),
+            "127.0.0.1:9".parse().unwrap(),
+            Some(true),
+        );
+        let old = id_in_file(directory.path()).unwrap();
+        let failing = Failing::saves(false);
+        let error = if reset {
+            usage.reset("main")
+        } else {
+            usage.decide(false, "main")
+        }
+        .unwrap_err();
+        drop(failing);
+        if reset {
+            assert_eq!(
+                error,
+                "DataStratum could not save the new installation ID, so it removed its usage statistics file. The new ID is used until DataStratum quits, and DataStratum asks again at the next launch."
+            );
+            let now = usage.view("main").installation_id.unwrap();
+            assert_ne!(now, old);
+        } else {
+            assert_eq!(
+                error,
+                "DataStratum could not save this choice, so it removed its usage statistics file. Nothing is sent, and DataStratum asks again at the next launch."
+            );
+            assert_eq!(usage.view("main").decision, UsageDecision::Off);
+            usage.record(operation());
+            assert!(usage.take().is_none());
+        }
+        assert!(!stored::path(directory.path()).exists(), "reset: {reset}");
+        let next = next_launch(directory.path());
+        assert_eq!(next.decision, UsageDecision::Undecided);
+        assert!(next.ask);
+        assert_eq!(next.installation_id, None);
+    }
+}
+
+/// When the file can be neither saved nor removed, the dialog says plainly that the old
+/// state returns at the next launch.
+#[test]
+fn a_failed_save_and_removal_says_the_old_state_returns() {
+    for reset in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let usage = usage(
+            directory.path(),
+            Some(KEY),
+            "127.0.0.1:9".parse().unwrap(),
+            Some(true),
+        );
+        let old = id_in_file(directory.path()).unwrap();
+        let failing = Failing::saves(true);
+        let error = if reset {
+            usage.reset("main")
+        } else {
+            usage.decide(false, "main")
+        }
+        .unwrap_err();
+        drop(failing);
+        assert_eq!(
+            error,
+            if reset {
+                "The new installation ID could not be saved. DataStratum will send under the old ID again the next time it starts unless you reset it again."
+            } else {
+                "Your choice to turn sharing off could not be saved. DataStratum will share again the next time it starts unless you turn it off again."
+            }
+        );
+        // That is exactly what the next launch does.
+        assert_eq!(id_in_file(directory.path()).as_deref(), Some(old.as_str()));
+        let next = next_launch(directory.path());
+        assert_eq!(next.decision, UsageDecision::On);
+        assert_eq!(next.installation_id.as_deref(), Some(old.as_str()));
+    }
+}
