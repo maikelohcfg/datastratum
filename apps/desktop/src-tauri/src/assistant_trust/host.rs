@@ -678,8 +678,19 @@ impl AssistantTrust {
         let Some(running) = &inner.endpoint else {
             return McpAssistantApproveResult::Ended;
         };
+        // Read before the approval removes the pending sign-in; only its family is counted.
+        let name = running
+            .pending()
+            .into_iter()
+            .find(|pending| pending.id == login)
+            .map(|pending| pending.client_name);
         match running.approve(login, typed, trust_choice(trust)) {
-            Ok(()) => McpAssistantApproveResult::Approved,
+            Ok(()) => {
+                if let Some(name) = name {
+                    crate::usage_statistics::assistant_paired(&name);
+                }
+                McpAssistantApproveResult::Approved
+            }
             Err(ApproveError::WrongCode { attempts_left }) => {
                 McpAssistantApproveResult::WrongCode { attempts_left }
             }

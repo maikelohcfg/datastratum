@@ -475,6 +475,10 @@ pub(crate) async fn ai_context_open(
     {
         return Err(STALE.into());
     }
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::AiContext,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     let _reader = state
         .readers
         .try_acquire()

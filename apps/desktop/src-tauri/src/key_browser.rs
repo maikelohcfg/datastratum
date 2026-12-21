@@ -489,6 +489,13 @@ impl KeyBrowser {
             audit.close().await.map_err(|e| e.to_string())?;
             return Err(error);
         }
+        crate::usage_statistics::connected(
+            match client.engine() {
+                datastratum_keyvalue::KeyEngine::Redis => datastratum_core::UsageEngine::Redis,
+                datastratum_keyvalue::KeyEngine::Valkey => datastratum_core::UsageEngine::Valkey,
+            },
+            client.version(),
+        );
         let engine = match client.version() {
             Some(version) => format!("{} {version}", client.engine().label()),
             None => format!("{} (configured)", client.engine().label()),

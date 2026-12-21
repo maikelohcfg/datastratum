@@ -161,6 +161,10 @@ pub async fn export_formats(
         .capture_table_export(id(&session_id)?, id(&tab_id)?)
         .await?;
     let columns = columns(&source.table);
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Export,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     Ok(ExportFormat::ALL
         .into_iter()
         .map(|format| ExportCapability {
@@ -399,9 +403,24 @@ pub async fn export_start(
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _running = running;
-                if let Err(reason) =
-                    crate::export_worker::write(&run, source, format, columns, query).await
-                {
+                let started = std::time::Instant::now();
+                let written =
+                    crate::export_worker::write(&run, source, format, columns, query).await;
+                use datastratum_core::UsageOutcome;
+                let outcome = match &written {
+                    Ok(()) => UsageOutcome::Completed,
+                    Err(crate::export_worker::Failure::ReadUnconfirmed(_)) => UsageOutcome::Unknown,
+                    Err(_) if run.stop_requested().unwrap_or(false) => UsageOutcome::Cancelled,
+                    Err(_) => UsageOutcome::Failed,
+                };
+                crate::usage_statistics::finished(
+                    datastratum_core::UsageOperationKind::Export,
+                    datastratum_core::UsageEngine::Postgresql,
+                    outcome,
+                    run.last_written().map(|(rows, _)| rows),
+                    started.elapsed(),
+                );
+                if let Err(reason) = written {
                     let _ = reason.record(&run);
                 }
             });

@@ -20,7 +20,7 @@ DataStratum is a Tauri 2 desktop application. A React/TypeScript interface runs 
                                                engine crates ──► databases (TLS / SSH)
 ```
 
-There is no DataStratum server, account or telemetry. Database connections and optional AI provider calls originate on the user's machine.
+There is no DataStratum server or account. Database connections and optional AI provider calls originate on the user's machine. Release builds send [usage statistics](usage-statistics.md) to PostHog from the Rust host, under a random installation ID and with the country PostHog derives from the connection, on by default once the person chooses **Continue** in the first-launch dialog and off at any time under **Privacy**; builds from source, debug builds, the CLI and the MCP companion send nothing. See [Usage statistics](#usage-statistics).
 
 ## Crate map
 
@@ -158,6 +158,10 @@ Adding `-- --check` compares the output with the committed files and fails if th
 ## Activity and privacy
 
 The activity journal (`activity.sqlite`) records operation metadata: connection, revision, session, actor (desktop or CLI), action and state, with timestamps and affected-row counts. It stores no SQL text and no values. Query history is opt-in per connection revision, keeps parameterized templates with literals removed, and expires after 1, 7 or 30 days. Private SQL drafts store exact text only when the user chooses to keep a draft. AI receipts record a digest of the endpoint and model, not the request or response.
+
+## Usage statistics
+
+`apps/desktop/src-tauri/src/usage_statistics.rs` owns usage statistics. The events are Rust types in `crates/core/src/usage.rs`, with properties that are enums or bounded numbers turned into ranges; the page can read the sent events and set the decision through the `usage_statistics_*` commands but never builds an event. The decision (undecided, on or off) and the installation ID live in `usage-statistics.json` in the private state directory. The ID is a version 4 UUID from the operating system's random source, made when the decision becomes on, replaced by **Reset ID**, deleted when it becomes off, and never derived from the machine or the person; it is sent only as PostHog's `distinct_id` and shown only in the **Privacy** dialog. Nothing is queued or sent unless the decision is on. The app sends no location; PostHog derives country from the request, and the project's settings, which [RELEASING.md](../RELEASING.md) checks before each release, discard the IP address and every finer location property. A bounded in-memory queue is sent in batches to PostHog's United States ingestion host over HTTPS from the host, with the same HTTP/1.1 and native TLS stack as the AI provider; the WebView's content security policy is unchanged. The project key comes from `DATASTRATUM_POSTHOG_KEY` at compile time, only in release builds; without it the sender does not exist. [Usage statistics](usage-statistics.md) lists every event and value.
 
 ## Structure notes
 

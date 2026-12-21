@@ -216,6 +216,14 @@ pub(crate) async fn analytics_open(
     mongo.selected_other().await;
     workbench.keys.selected_other().await;
     openings.insert(request);
+    crate::usage_statistics::connected(
+        datastratum_core::UsageEngine::Duckdb,
+        Some(&snapshot.duckdb_version),
+    );
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Analytics,
+        datastratum_core::UsageEngine::Duckdb,
+    );
     *state = State::Analytics(Box::new(Local {
         open_id: request,
         restored: definition_id,

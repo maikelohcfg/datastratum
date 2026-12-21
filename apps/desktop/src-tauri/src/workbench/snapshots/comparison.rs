@@ -297,11 +297,15 @@ pub(crate) async fn snapshot_compare_page(
     filter: Option<ComparisonClass>,
     offset: u32,
 ) -> Result<ComparisonPage> {
-    snapshots
-        .with_comparison(reference_id, target_id, move |pair, _| {
-            Ok(pair.page(filter, offset))
-        })
-        .await
+    crate::usage_statistics::opened(
+        snapshots
+            .with_comparison(reference_id, target_id, move |pair, _| {
+                Ok(pair.page(filter, offset))
+            })
+            .await,
+        datastratum_core::UsageFeature::SchemaComparison,
+        datastratum_core::UsageEngine::Postgresql,
+    )
 }
 
 #[tauri::command]

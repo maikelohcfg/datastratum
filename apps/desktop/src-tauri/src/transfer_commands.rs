@@ -405,6 +405,10 @@ pub(crate) async fn transfer_open(
     let (_, source, _) = source_entry(&w, &profiles, &session_id, &tab_id).await?;
     let dest = mysql_targets(&profiles).await?;
     let receipts = app.ledger()?.receipts(&source)?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Transfer,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     Ok(TransferEntry {
         source,
         destinations: dest,

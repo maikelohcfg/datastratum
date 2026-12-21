@@ -574,6 +574,10 @@ impl Workbench {
             activity,
             data: HashMap::new(),
         }));
+        crate::usage_statistics::connected(
+            datastratum_core::UsageEngine::Duckdb,
+            Some(&receipt.duckdb_version),
+        );
         Ok(WorkbenchContext::Duckdb { receipt })
     }
 }

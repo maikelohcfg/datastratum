@@ -153,6 +153,10 @@ impl Workbench {
             .await
             .map_err(|_| "Could not register the local SQL Server session.")?;
         let identity = client.identity().clone();
+        crate::usage_statistics::connected(
+            datastratum_core::UsageEngine::Sqlserver,
+            Some(&identity.version),
+        );
         let encrypted = client.encrypted();
         let catalog = audit.session_id();
         let transport = crate::profile_network::sqlserver::transport(&client, fields.ssh.is_some());

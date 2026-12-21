@@ -731,6 +731,10 @@ pub async fn import_list(
 ) -> Result<Vec<Job>> {
     let scope = scope(&capture(&workbench, owner(&session_id, &tab_id)?).await?)?;
     let jobs = imports.ledger()?.call(move |s| s.list(&scope)).await?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Import,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     Ok(jobs.into_iter().map(|j| imports.decorate(j)).collect())
 }
 #[tauri::command]

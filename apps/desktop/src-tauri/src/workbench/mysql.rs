@@ -76,6 +76,15 @@ impl Workbench {
             }
         };
         let report = client.report();
+        crate::usage_statistics::connected(
+            match family {
+                datastratum_core::MysqlProfileEngine::Mysql => datastratum_core::UsageEngine::Mysql,
+                datastratum_core::MysqlProfileEngine::Mariadb => {
+                    datastratum_core::UsageEngine::Mariadb
+                }
+            },
+            Some(&report.version),
+        );
         let target = WorkbenchTarget {
             connection_id: owner.0.to_string(),
             connection_revision: owner.1,
@@ -114,9 +123,60 @@ impl Workbench {
             return Err(stale);
         }
         self.duck_choices.lock().await.reset();
+        self.mysql_mariadb.store(
+            target
+                .mysql_identity
+                .as_ref()
+                .and_then(|identity| identity.family)
+                == Some(datastratum_core::MysqlProfileEngine::Mariadb),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         *state = State::Mysql(Box::new(session));
         Ok(WorkbenchContext::Connected {
             target: Box::new(target),
         })
+    }
+}
+
+impl Workbench {
+    /// MySQL or MariaDB, as the server last connected reported it, for usage statistics.
+    /// It takes no lock, so recording an event never waits on database work.
+    pub(crate) fn mysql_usage_engine(&self) -> datastratum_core::UsageEngine {
+        if self
+            .mysql_mariadb
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            datastratum_core::UsageEngine::Mariadb
+        } else {
+            datastratum_core::UsageEngine::Mysql
+        }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Recording an event never waits for the workbench state lock, which database work
+    /// holds: the engine family is read while another task holds that lock.
+    #[tokio::test]
+    async fn the_usage_engine_never_waits_for_the_state_lock() {
+        let workbench = Workbench::new(None);
+        let held = workbench.state.lock().await;
+        let engine = tokio::time::timeout(Duration::from_millis(500), async {
+            workbench.mysql_usage_engine()
+        })
+        .await;
+        assert_eq!(engine, Ok(datastratum_core::UsageEngine::Mysql));
+        // A MariaDB server's report is carried from the connection, not read from the state.
+        workbench
+            .mysql_mariadb
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            workbench.mysql_usage_engine(),
+            datastratum_core::UsageEngine::Mariadb
+        );
+        drop(held);
     }
 }

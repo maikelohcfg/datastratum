@@ -181,6 +181,10 @@ pub async fn editor_open(
     session_id: String,
     request_id: Option<String>,
 ) -> Result<EditorSnapshot, EditorOpenError> {
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::SqlEditor,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     if let Some(request) = request_id {
         let rejected = |message| EditorOpenError::Keyed(EditorStartError::Rejected { message });
         return workbench
@@ -214,9 +218,19 @@ pub async fn editor_peek(
     session_id: String,
     editor_id: String,
 ) -> Result<EditorSnapshot, String> {
-    Ok(workbench
+    let snapshot = workbench
         .attached_editor(id(&session_id)?, id(&editor_id)?)?
-        .peek())
+        .peek();
+    // The page shows each failed statement's SQLSTATE; only its class is counted.
+    for code in snapshot
+        .batch
+        .iter()
+        .flat_map(|batch| &batch.statements)
+        .filter_map(|statement| statement.sqlstate.as_deref())
+    {
+        crate::usage_statistics::error_shown(datastratum_core::UsageEngine::Postgresql, code);
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]

@@ -474,6 +474,10 @@ pub(crate) async fn sqlserver_grid_open<R: tauri::Runtime>(
     object_id: i32,
     workspace_key: Option<Uuid>,
 ) -> Result<GridOpened> {
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::TableData,
+        datastratum_core::UsageEngine::Sqlserver,
+    );
     let saved = if let Some(key) = workspace_key {
         let workspace = saved_workspace(&window, key)?;
         Some(

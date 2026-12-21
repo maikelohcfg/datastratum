@@ -235,6 +235,10 @@ pub(crate) async fn duckdb_editor_open(
     let pages = workbench.page_editors.clone();
     let page = pages.page();
     let opening = id(&request_id)?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::SqlEditor,
+        datastratum_core::UsageEngine::Duckdb,
+    );
     // Admission outlives a dropped IPC response. Retrying the request therefore
     // observes the same tab even if the native open or journal admission was in flight.
     let owner = workbench.state.clone();

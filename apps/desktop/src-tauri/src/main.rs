@@ -108,6 +108,7 @@ mod sqlserver;
 mod table_commands;
 mod transfer_commands;
 mod tunnel;
+mod usage_statistics;
 mod workbench;
 mod workbench_windows;
 mod workspaces;
@@ -359,6 +360,11 @@ fn main() {
                 directory
             };
             workbench::duckdb_sources::configure_resources(&directory);
+            {
+                // Sends nothing until the person decides, and never without a release key.
+                let usage = usage_statistics::install(&directory, smoke_test);
+                tauri::async_runtime::spawn(usage.run());
+            }
             app.manage(portable_workspace::PortableWorkspace::new(
                 directory.clone(),
             ));
@@ -558,6 +564,11 @@ fn main() {
             schedules::commands::schedule_closing,
             schedules::commands::schedule_shutdown,
             schedules::commands::schedule_close_pending,
+            usage_statistics::usage_statistics_state,
+            usage_statistics::usage_statistics_decide,
+            usage_statistics::usage_statistics_sent,
+            usage_statistics::usage_statistics_catalog,
+            usage_statistics::usage_statistics_reset,
             plugins::plugin_choose,
             plugins::plugin_install,
             plugins::plugin_list,
@@ -935,10 +946,13 @@ fn main() {
                     window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
             }
             if let tauri::RunEvent::Exit = event {
+                // The last usage batch goes while the rest of the exit runs.
+                let usage = usage_statistics::exit_started();
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
                 // Stop running reads, backups and restores, then close every workspace.
                 workbench_windows::exiting(app);
+                usage_statistics::exit_finished(usage);
             }
         });
 }

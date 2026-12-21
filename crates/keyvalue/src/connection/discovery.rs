@@ -178,7 +178,7 @@ mod tests {
         let info = b"# Keyspace\r\ndb12:keys=3\r\ndb2:keys=1\r\ndb3:keys=10\r\ndb02:keys=9\r\n";
         assert_eq!(observed_databases(info, 5, None), [2, 3, 5, 12]);
         assert_eq!(observed_databases(info, 5, Some(3)), [5, 12]);
-        assert_eq!(observed_databases(info, 5, Some(12)), []);
+        assert_eq!(observed_databases(info, 5, Some(12)), Vec::<u32>::new());
     }
 
     #[tokio::test]

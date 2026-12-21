@@ -1933,4 +1933,83 @@ export type ImportJob = { id: string, format: ExportFormat, fileName: string, sc
  */
 observations: Array<ImportObservation>, };
 
+export type UsageDecision = "undecided" | "on" | "off";
+
+export type UsageStatisticsView = {
+/**
+ * False when this build has no project key, or is a development build: it sends nothing.
+ */
+available: boolean, decision: UsageDecision,
+/**
+ * True for the one window that should show the first-launch question in this launch.
+ */
+ask: boolean,
+/**
+ * The random installation ID sent with every event, present only while sharing is on,
+ * so the person can quote it when asking for its events to be deleted.
+ */
+installationId: string | null, };
+
+export type UsageSentList = {
+/**
+ * Events the stand-in or PostHog accepted in this launch, oldest first, at most 200.
+ */
+sent: Array<UsageEvent>,
+/**
+ * Events queued and not yet sent.
+ */
+waiting: number, };
+
+export type UsageCatalog = { rows: Array<UsageCatalogRow>,
+/**
+ * Where the documentation page is published, shown as text and never opened.
+ */
+address: string, };
+
+export type UsageCatalogRow = { event: string, property: string,
+/**
+ * The exact values sent, when the property is one of a fixed list.
+ */
+values: Array<string>,
+/**
+ * What a number or version property holds, when it is not a fixed list.
+ */
+description: string | null, };
+
+export type UsageEngine = "postgresql" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "mongodb" | "redis" | "valkey" | "duckdb";
+
+export type UsageFeature = "table_data" | "sql_editor" | "query_builder" | "import" | "export" | "backup" | "restore" | "transfer" | "schema_comparison" | "migration" | "diagram" | "schedules" | "ai_context" | "assistant_access" | "analytics";
+
+export type UsageOperationKind = "import" | "export" | "backup" | "restore" | "transfer";
+
+export type UsageOutcome = "completed" | "cancelled" | "failed" | "unknown";
+
+export type UsageRowRange = "none" | "1_to_10k" | "10k_to_1m" | "1m_to_100m" | "over_100m" | "unknown";
+
+export type UsageDurationRange = "under_1s" | "1s_to_10s" | "10s_to_1m" | "1m_to_10m" | "10m_to_1h" | "over_1h";
+
+export type UsageOs = "macos" | "windows" | "linux" | "other";
+
+export type UsageArch = "x86_64" | "aarch64" | "other";
+
+export type UsageAssistant = "claude_desktop" | "claude_code" | "codex" | "cursor" | "vs_code" | "windsurf" | "other";
+
+export type UsageSqlstateClass = "01" | "08" | "0A" | "22" | "23" | "25" | "28" | "3D" | "3F" | "40" | "42" | "53" | "54" | "55" | "57" | "58" | "P0" | "XX" | "other";
+
+export type UsageAppVersion = string;
+
+export type UsageEvent = { "event": "app_started", "properties": UsageAppStarted } | { "event": "connection_opened", "properties": UsageConnectionOpened } | { "event": "feature_opened", "properties": UsageFeatureOpened } | { "event": "operation_finished", "properties": UsageOperationFinished } | { "event": "error_shown", "properties": UsageErrorShown } | { "event": "assistant_paired", "properties": UsageAssistantPaired };
+
+export type UsageAppStarted = { app_version: UsageAppVersion, os: UsageOs, os_major_version: number | null, arch: UsageArch, };
+
+export type UsageConnectionOpened = { engine: UsageEngine, server_major_version: number | null, };
+
+export type UsageFeatureOpened = { feature: UsageFeature, engine: UsageEngine, };
+
+export type UsageOperationFinished = { kind: UsageOperationKind, engine: UsageEngine, outcome: UsageOutcome, rows: UsageRowRange, duration: UsageDurationRange, };
+
+export type UsageErrorShown = { engine: UsageEngine, sqlstate_class: UsageSqlstateClass, };
+
+export type UsageAssistantPaired = { assistant: UsageAssistant, };
+
 export type * from './sqlserver';

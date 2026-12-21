@@ -50,6 +50,7 @@ mod sqlite_file;
 mod sqlite_table;
 mod table;
 mod transfer;
+mod usage;
 
 pub use administration::*;
 pub use ai_context::*;
@@ -101,3 +102,4 @@ pub use sqlite_file::*;
 pub use sqlite_table::*;
 pub use table::*;
 pub use transfer::*;
+pub use usage::*;

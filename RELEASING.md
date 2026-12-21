@@ -22,7 +22,8 @@ Every installer contains the desktop application, the `datastratum` CLI, the `da
    ```
 
 3. Run `cargo deny check advisories licenses sources` and read the transitive advisories as described in [deny.toml](deny.toml).
-4. Merge, and confirm that [checks.yml](.github/workflows/checks.yml), [native.yml](.github/workflows/native.yml) and [contributor-checks.yml](.github/workflows/contributor-checks.yml) passed on that commit of `main`.
+4. Check the PostHog project that receives [usage statistics](docs/usage-statistics.md), because the app cannot enforce these settings itself. In the DataStratum project, **Settings › Project › Privacy › Discard client IP data** must be on, and a filter must drop the city, region, postal code, coordinates and time zone from events, keeping only country and continent. Do not start a release while either is missing: the first-launch and **Privacy** wording promise both. The repository variable `POSTHOG_PROJECT_KEY` must hold that project's key ([release setup](docs/release-setup.md#3-variables-and-secrets)); without it the build sends nothing.
+5. Merge, and confirm that [checks.yml](.github/workflows/checks.yml), [native.yml](.github/workflows/native.yml) and [contributor-checks.yml](.github/workflows/contributor-checks.yml) passed on that commit of `main`.
 
 ## 2. Start the release
 

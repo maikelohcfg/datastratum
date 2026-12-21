@@ -445,6 +445,10 @@ pub(crate) async fn sqlite_table_open(
     object_id: String,
     request_id: String,
 ) -> Result<Snapshot> {
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::TableData,
+        datastratum_core::UsageEngine::Sqlite,
+    );
     workbench
         .open_sqlite_data(
             &profiles,

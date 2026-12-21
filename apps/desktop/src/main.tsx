@@ -8,6 +8,7 @@ import { keyFamily, signalReady, startPage, usePageFailure, useWorkbenchContext,
 import type { HeldDesigner } from "./use-designer-documents";
 import {usePortableWorkspace} from "./use-portable-workspace";
 import {ScheduleClose} from "./schedule-close";
+import {UsageStatisticsPrompt} from "./usage-statistics";
 import { WindowCloseReview } from "./window-close-review";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
@@ -249,4 +250,4 @@ initializeAppearance();
 if (isTauri()) startPage().catch(() => {});
 const container = document.getElementById("root");
 if (!container) throw new Error("Missing desktop root element");
-createRoot(container).render(<PageStart><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/></PageStart>);
+createRoot(container).render(<PageStart><LaunchSurface/><WindowCloseReview/><ScheduleClose/><AiRequestNotices/><UsageStatisticsPrompt/></PageStart>);

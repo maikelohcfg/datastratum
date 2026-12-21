@@ -168,6 +168,10 @@ pub(crate) async fn migration_plan_page(
     section: MigrationSection,
     offset: u32,
 ) -> Result<MigrationPlanPage> {
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Migration,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     snapshots
         .with_saved_pair(reference_id, target_id, move |pair, db| {
             let state = pair.state(db)?;

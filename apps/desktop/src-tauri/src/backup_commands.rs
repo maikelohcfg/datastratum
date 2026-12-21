@@ -283,6 +283,10 @@ pub(crate) async fn backup_open(
 ) -> Result<BackupEntry> {
     let _permit = app.inspect()?;
     let source = BoundSource::get(&w, &profiles, &session_id).await?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Backup,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     let (receipts, next_receipt) = app
         .ledger()?
         .list(&source.endpoint.profile_id, after.as_deref())?;
@@ -448,6 +452,10 @@ pub(crate) async fn backup_prepare(
     let _permit = app.inspect()?;
     let archive_id = uuid(&id)?;
     let (mut r, archive) = app.require_archive(archive_id)?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Restore,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     let next = Uuid::new_v4();
     let (_, endpoint, auth, production) =
         profile(&profiles, uuid(&profile_id)?, Some(revision)).await?;

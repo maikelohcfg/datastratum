@@ -247,10 +247,25 @@ pub(super) async fn run(
     record: Record,
     _lease: Lease,
 ) {
+    let started = std::time::Instant::now();
     let (phase, issue) = match execute(&service, id, &source, file, &record).await {
         Ok(result) => result,
         Err(p) => (ImportPhase::Rejected, Some(p)),
     };
+    crate::usage_statistics::finished(
+        datastratum_core::UsageOperationKind::Import,
+        datastratum_core::UsageEngine::Postgresql,
+        match phase {
+            ImportPhase::Committed => datastratum_core::UsageOutcome::Completed,
+            ImportPhase::Cancelled => datastratum_core::UsageOutcome::Cancelled,
+            ImportPhase::Rejected | ImportPhase::RolledBack => {
+                datastratum_core::UsageOutcome::Failed
+            }
+            _ => datastratum_core::UsageOutcome::Unknown,
+        },
+        Some(u64::from(record.job.rows)),
+        started.elapsed(),
+    );
     // If storage fails here, recovery uses the last durable checkpoint after the
     // worker lease drops. A lost terminal save can never authorize another append.
     if let Ok(ledger) = service.ledger()

@@ -77,6 +77,10 @@ pub(crate) async fn snapshot_er_page(
     if let Some(table) = focus.as_deref() {
         identifier(table)?;
     }
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Diagram,
+        datastratum_core::UsageEngine::Postgresql,
+    );
     snapshots
         .with_er_capture(
             snapshot_id.clone(),

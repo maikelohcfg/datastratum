@@ -64,6 +64,10 @@ pub(crate) async fn mcp_access_inspect<R: Runtime>(
         &session_id,
     )
     .await?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::AssistantAccess,
+        crate::usage_statistics::catalog_engine(&binding.engine),
+    );
     let scope = binding
         .with_authority(&workspaces, || {
             clients.access(|r, _| {

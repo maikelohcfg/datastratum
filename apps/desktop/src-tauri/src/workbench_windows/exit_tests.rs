@@ -544,3 +544,32 @@ fn a_scheduled_run_question_the_page_never_answers_is_asked_natively() {
     assert_eq!(exit_question::exit_requests(handle), 0, "it only asked");
     assert_eq!(schedules.unconfirmed_runs().len(), 1);
 }
+
+/// A held exit answered with Keep running leaves usage statistics as they were: nothing is
+/// flushed for an exit that did not happen, and the sender goes on sending afterwards.
+#[test]
+fn keep_running_leaves_usage_statistics_sending() {
+    let mut usage = crate::usage_statistics::tests::Running::start();
+    // Turning sharing on wakes the sender: its first batch goes at once.
+    assert_eq!(usage.received(), ["app_started"]);
+    assert_eq!(usage.connections(), 1);
+    usage.record();
+    assert_eq!(usage.waiting(), 1);
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let backups = app.state::<Backups>();
+    let _job = backups.running_in(MAIN_WINDOW);
+    close_all(&app);
+    assert!(exit_held(handle));
+    exit_question::answer_shown(handle, false);
+    assert_eq!(exit_question::exit_requests(handle), 0);
+    assert_eq!(usage.connections(), 1, "a held exit sent the last batch");
+    assert_eq!(usage.waiting(), 1, "a held exit took the queue");
+    usage.wake();
+    let sent = usage.received();
+    println!("after Keep running the sender sent {sent:?}");
+    assert_eq!(sent, ["connection_opened"]);
+    assert_eq!(usage.connections(), 2);
+    assert_eq!(usage.waiting(), 0);
+}

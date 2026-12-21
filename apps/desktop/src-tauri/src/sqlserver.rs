@@ -718,6 +718,10 @@ pub(crate) async fn sqlserver_live_diagram(
         Failure::Local("The diagram search or page cursor exceeds its supported size.")
     })?;
     let origin = state.diagram_origin(session_id, window.label())?;
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::Diagram,
+        datastratum_core::UsageEngine::Sqlserver,
+    );
     let mut session = state.session(session_id, window.label())?;
     if !grid::same_target(&origin, session.identity()) {
         return Err(Failure::Local(
@@ -936,6 +940,10 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
     // The page this open belongs to, read before any wait: a reload while the saved
     // source waits for its workspace lock must count against this open.
     let page = state.page(window.label());
+    crate::usage_statistics::feature(
+        datastratum_core::UsageFeature::SqlEditor,
+        datastratum_core::UsageEngine::Sqlserver,
+    );
     let saved = match (workspace_key, catalog_session) {
         (Some(key), Some(catalog)) => {
             let workspace = saved_workspace(&window, key)?;
@@ -962,6 +970,10 @@ pub(crate) async fn sqlserver_open<R: tauri::Runtime>(
     };
     let id = Uuid::new_v4();
     let identity = session.identity().clone();
+    crate::usage_statistics::connected(
+        datastratum_core::UsageEngine::Sqlserver,
+        Some(&identity.version),
+    );
     let Some(_pages) = state.current_page(window.label(), page) else {
         let _ = session.close().await;
         return Err(Failure::Local(PAGE_REPLACED));

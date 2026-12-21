@@ -834,6 +834,8 @@ impl Connected {
             engine: "MongoDB".into(),
             transaction: "Idle".into(),
         };
+        // No server version is read for MongoDB.
+        crate::usage_statistics::connected(datastratum_core::UsageEngine::Mongodb, None);
         Self {
             target,
             client: Mutex::new(Some(client)),

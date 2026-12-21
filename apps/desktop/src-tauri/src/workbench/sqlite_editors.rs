@@ -265,9 +265,13 @@ pub(crate) async fn sqlite_editor_open(
     session_id: String,
     request_id: String,
 ) -> Result<SqliteEditorSnapshot, String> {
-    workbench
-        .open_sqlite_tab(&profiles, session_id, id(&request_id)?)
-        .await
+    crate::usage_statistics::opened(
+        workbench
+            .open_sqlite_tab(&profiles, session_id, id(&request_id)?)
+            .await,
+        datastratum_core::UsageFeature::SqlEditor,
+        datastratum_core::UsageEngine::Sqlite,
+    )
 }
 #[tauri::command]
 pub(crate) async fn sqlite_editor_status(

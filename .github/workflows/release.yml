@@ -190,6 +190,10 @@ jobs:
         env:
           BUNDLES: ${{ matrix.bundles }}
           WINDOWS_SIGNING_CONFIG: ${{ steps.windows-signing.outputs.config }}
+          # The PostHog project key for usage statistics (docs/usage-statistics.md).
+          # It is public by design; read at compile time by release builds only. Unset or
+          # empty, the build sends nothing.
+          DATASTRATUM_POSTHOG_KEY: ${{ vars.POSTHOG_PROJECT_KEY }}
           # Tauri imports the certificate, signs and notarizes when these are present.
           APPLE_CERTIFICATE: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
           APPLE_CERTIFICATE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}

@@ -327,6 +327,10 @@ impl Workbench {
             tables: Default::default(),
             sample: None,
         }));
+        crate::usage_statistics::connected(
+            datastratum_core::UsageEngine::Sqlite,
+            Some(&receipt.sqlite_version),
+        );
         Ok(WorkbenchContext::Sqlite { receipt })
     }
 }
@@ -418,6 +422,10 @@ pub(crate) async fn sqlite_sample_open(
     if workbench.workspace().is_closing() {
         return Err(stale());
     }
+    crate::usage_statistics::connected(
+        datastratum_core::UsageEngine::Sqlite,
+        Some(&receipt.sqlite_version),
+    );
     Ok(WorkbenchContext::Sqlite { receipt })
 }
 
