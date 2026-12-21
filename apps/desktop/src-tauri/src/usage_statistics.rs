@@ -231,7 +231,8 @@ pub(crate) fn exit_started() -> Option<(std::time::Instant, tauri::async_runtime
     ))
 }
 
-/// Waits for the last batch only for what is left of `EXIT_WAIT`.
+/// Waits for the last batch only for what is left of `EXIT_WAIT`. Tauri's event loop calls
+/// this on its own thread, outside the runtime.
 pub(crate) fn exit_finished(
     flush: Option<(std::time::Instant, tauri::async_runtime::JoinHandle<()>)>,
 ) {
@@ -241,7 +242,10 @@ pub(crate) fn exit_finished(
     let Some(left) = EXIT_WAIT.checked_sub(started.elapsed()) else {
         return;
     };
-    let _ = tauri::async_runtime::block_on(tokio::time::timeout(left, flush));
+    // A timeout registers its timer when it is made, so it is made inside the runtime.
+    tauri::async_runtime::block_on(async move {
+        let _ = tokio::time::timeout(left, flush).await;
+    });
 }
 
 fn os() -> (UsageOs, Option<u16>) {

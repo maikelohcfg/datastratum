@@ -560,6 +560,26 @@ async fn a_silent_server_does_not_hold_an_exit_past_its_bound() {
     assert_eq!(usage.sent().waiting, 0);
 }
 
+/// Tauri's event loop calls the exit wait on its own thread, outside any runtime context.
+#[test]
+fn the_exit_wait_runs_outside_a_runtime_within_what_is_left() {
+    let wait = |flush: tauri::async_runtime::JoinHandle<()>, left: Duration| {
+        let now = Instant::now();
+        let started = now.checked_sub(EXIT_WAIT - left).unwrap();
+        std::thread::spawn(move || exit_finished(Some((started, flush))))
+            .join()
+            .expect("the exit wait panicked");
+        now.elapsed()
+    };
+    // A last batch that never ends is waited for only for what is left of EXIT_WAIT.
+    let left = Duration::from_millis(200);
+    let waited = wait(tauri::async_runtime::spawn(std::future::pending()), left);
+    assert!(waited >= left && waited < EXIT_WAIT, "{waited:?}");
+    // One that has ended does not hold the exit.
+    let waited = wait(tauri::async_runtime::spawn(async {}), EXIT_WAIT);
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+}
+
 #[tokio::test]
 async fn a_refusing_or_busy_server_is_dropped_without_an_error() {
     // Nothing listens on a port that was just released.
