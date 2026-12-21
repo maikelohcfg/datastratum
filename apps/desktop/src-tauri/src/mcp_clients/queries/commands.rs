@@ -226,7 +226,7 @@ pub(crate) fn mcp_query_revoke(
     clients: State<'_, McpClients>,
     client_id: String,
     grant_id: String,
-) -> Result<McpClientsState> {
+) -> Result<()> {
     clients.access(|r, _| {
         let s = r
             .sessions
@@ -239,8 +239,7 @@ pub(crate) fn mcp_query_revoke(
             })
             .ok_or(CHANGED)?;
         r.end_query(&s, &grant_id, "revoked", "Query grant revoked")
-    })?;
-    clients.view()
+    })
 }
 
 fn fingerprint(sql: &str) -> String {

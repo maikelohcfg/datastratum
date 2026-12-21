@@ -183,7 +183,7 @@ pub(crate) fn mcp_change_revoke(
     clients: State<'_, McpClients>,
     client_id: String,
     grant_id: String,
-) -> Result<McpClientsState> {
+) -> Result<()> {
     clients.access(|r, _| {
         let g = r
             .changes
@@ -200,8 +200,7 @@ pub(crate) fn mcp_change_revoke(
             "Staging proposal revoked",
             0,
         )
-    })?;
-    clients.view()
+    })
 }
 
 #[tauri::command]

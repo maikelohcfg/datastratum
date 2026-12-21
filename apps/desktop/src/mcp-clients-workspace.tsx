@@ -31,6 +31,7 @@ import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
+import { REVOKED, RevokedUnread } from "./revoke-native";
 
 const restoreFailure = "Restore was not confirmed. Verify the assistant is connected and open the original saved database before retrying.";
 
@@ -188,7 +189,9 @@ export default function ExternalClientsWorkspace(props:Props) {
     } catch (error) {
       if (mounted.current) {
         // The native mutation may have completed before its receipt was lost.
-        // Read back the authority before exposing another action.
+        // Read back the authority before exposing another action. A revoke that was
+        // carried out but not read back would still show as active: clear the list first.
+        if (error instanceof RevokedUnread) setView(null);
         try {
           const current = await mcpNative.state();
           if (mounted.current) {
@@ -196,9 +199,9 @@ export default function ExternalClientsWorkspace(props:Props) {
             const known = typeof error === "string" && (/^The code did not match\. [12] attempts remain\.$/.test(error)
               || error === "The reviewed PostgreSQL source changed. Open a fresh grant review." || error === "Revoke the existing grant for this registered key first."
               || error === "The reviewed page, source or access changed. Review a fresh page.");
-            setNotice(known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
+            setNotice(error instanceof RevokedUnread ? REVOKED : known ? error : error instanceof RestoreFailure || error instanceof StaleChoice ? error.message : "The action was not confirmed. Check the current request or session below.");
           }
-        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false);}}
+        } catch {if (mounted.current) {setUnavailable(true); setRevokingGrant(null); setConfirmRevoke(false); if (error instanceof RevokedUnread) setNotice(error.message);}}
       }
     } finally {mutating.current = false; if (mounted.current) setBusy(false);}
   };
@@ -247,7 +250,7 @@ export default function ExternalClientsWorkspace(props:Props) {
   function forgetConfirmed(a:Assistant) {
     void run(async()=>{
       for (const item of a.persistent) await aiAccessNative.forget(item.clientId,item.id);
-      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revoke(c.id);
+      for (const c of a.registrations.filter(c=>["active","paired"].includes(c.status))) await mcpNative.revokeOnly(c.id);
       return mcpNative.state();
     },()=>{
       setNotice(`${text(a.label)} was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.`);
