@@ -458,17 +458,13 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
     job_id: Uuid,
     destination_token: Uuid,
 ) -> Result<ExportJob, String> {
-    // Read before any lock this command holds across an await.
+    // Takes no lock: the MySQL family was recorded when the connection was made.
     let engine = match match &request {
         QueryExportRequest::Retained { source } => source.engine,
         QueryExportRequest::Run { source } => source.engine,
     } {
         QueryExportEngine::Postgres => datastratum_core::UsageEngine::Postgresql,
-        // The family is read only while statistics are collected.
-        QueryExportEngine::Mysql if crate::usage_statistics::enabled() => {
-            workbench.mysql_usage_engine().await
-        }
-        QueryExportEngine::Mysql => datastratum_core::UsageEngine::Mysql,
+        QueryExportEngine::Mysql => workbench.mysql_usage_engine(),
         QueryExportEngine::Sqlite => datastratum_core::UsageEngine::Sqlite,
         QueryExportEngine::Duckdb => datastratum_core::UsageEngine::Duckdb,
         QueryExportEngine::Sqlserver => datastratum_core::UsageEngine::Sqlserver,

@@ -378,7 +378,7 @@ pub(crate) async fn mysql_table_open(
     if opened.is_ok() && crate::usage_statistics::enabled() {
         crate::usage_statistics::feature(
             datastratum_core::UsageFeature::TableData,
-            workbench.mysql_usage_engine().await,
+            workbench.mysql_usage_engine(),
         );
     }
     opened

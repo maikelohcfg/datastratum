@@ -80,6 +80,10 @@ pub struct Workbench {
     /// The page of this workspace's window that DuckDB Table Data commands belong to,
     /// advanced when the window's page is replaced. Each tab keeps the page it opened in.
     duckdb_page: std::sync::atomic::AtomicU64,
+    /// Whether the MySQL-protocol server last connected reported itself as MariaDB. Usage
+    /// statistics read it without the state lock, so recording an event never waits on
+    /// database work.
+    mysql_mariadb: std::sync::atomic::AtomicBool,
     /// Tests: set while `hold_duckdb_release`'s guard lives.
     #[cfg(test)]
     hold_duckdb_release: Arc<std::sync::atomic::AtomicBool>,
@@ -241,6 +245,7 @@ impl Workbench {
             duck_choices: Default::default(),
             duckdb_count: Default::default(),
             duckdb_page: Default::default(),
+            mysql_mariadb: Default::default(),
             #[cfg(test)]
             hold_duckdb_release: Default::default(),
             analytics_opens: Default::default(),
