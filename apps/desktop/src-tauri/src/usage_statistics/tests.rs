@@ -287,7 +287,7 @@ fn each_event_sends_exactly_its_pinned_json() {
 /// change to either is a one-line, visible diff here.
 #[test]
 fn the_posthog_flags_are_pinned() {
-    assert!(!send::PROCESS_PERSON_PROFILE);
+    const { assert!(!send::PROCESS_PERSON_PROFILE) };
     assert_eq!(send::GEOIP_DISABLE, None);
     let body = send::body(KEY, Uuid::from_u128(1), &[connection(UsageEngine::Redis)]);
     let properties = body["batch"][0]["properties"].as_object().unwrap();
