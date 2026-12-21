@@ -89,7 +89,7 @@ impl Target {
             );
             // The Parse is sent outside the session's operations, so it gets their bound
             // here: unanswered, the session is retired with a cancel request.
-            let wait = session.statement_wait;
+            let wait = session.statement_wait();
             let client = session.client.as_ref().ok_or(crate::Error::SessionClosed)?;
             let statement = match tokio::time::timeout(wait, client.prepare(&sql)).await {
                 Ok(parsed) => parsed.map_err(|e| session.error(e, false))?,

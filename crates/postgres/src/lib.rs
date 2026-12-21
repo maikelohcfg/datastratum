@@ -211,9 +211,6 @@ pub struct Session {
     /// Set while a read-only transaction of a Data tab read is open: an operation abandoned
     /// in it also gets a cancel request before its settle.
     pub(crate) cancel_abandoned: bool,
-    /// How long [`Operation::run`] waits for a statement's answer before it asks the
-    /// server to cancel it; see [`STATEMENT_WAIT`] and [`Self::bound_statements`].
-    statement_wait: Duration,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -341,7 +338,6 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
-            statement_wait: STATEMENT_WAIT,
         })
     }
 
@@ -411,7 +407,6 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
-            statement_wait: STATEMENT_WAIT,
         })
     }
 
@@ -446,7 +441,24 @@ impl Session {
     /// instead of [`STATEMENT_WAIT`], and return the bound it replaces. A statement that
     /// goes unanswered for `wait` is cancelled on the server and its session retired.
     pub fn bound_statements(&mut self, wait: Duration) -> Duration {
-        std::mem::replace(&mut self.statement_wait, wait)
+        let millis = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX).max(1);
+        let previous = self.wire.statement_wait.swap(millis, Ordering::AcqRel);
+        Self::wait_of(previous)
+    }
+
+    /// How long [`Operation::run`] waits for a statement's answer before it asks the
+    /// server to cancel it; see [`Self::bound_statements`].
+    pub(crate) fn statement_wait(&self) -> Duration {
+        Self::wait_of(self.wire.statement_wait.load(Ordering::Acquire))
+    }
+
+    /// The bound held in the wire state: 0 is the default, [`STATEMENT_WAIT`].
+    fn wait_of(millis: u64) -> Duration {
+        if millis == 0 {
+            STATEMENT_WAIT
+        } else {
+            Duration::from_millis(millis)
+        }
     }
 
     pub fn operation(&mut self) -> Result<Operation<'_>, Error> {
@@ -960,7 +972,7 @@ impl Operation<'_> {
         F: FnMut(Event) -> Fut,
         Fut: Future<Output = Result<(), Error>>,
     {
-        let wait = self.session.statement_wait;
+        let wait = self.session.statement_wait();
         self.run_with_deadline(sql, params, limits, wait, sink)
             .await
     }
