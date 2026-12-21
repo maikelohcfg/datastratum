@@ -335,29 +335,54 @@ pub(crate) async fn schedule_verify<R: Runtime>(
     schedules.access(|s| s.db()?.observe(&run_id, reason))?;
     current_or_history(&app, &workspace_id, &job_id).await
 }
+/// The page of `caller` shows the scheduled-run close question `ticket`: the runs in
+/// progress, or `None` when it must not show it, because DataStratum already asked
+/// natively or the ticket is not the open question.
 #[tauri::command]
-pub(crate) async fn schedule_closing<R: Runtime>(app: AppHandle<R>) -> Result<Vec<String>> {
+pub(crate) async fn schedule_closing<R: Runtime>(
+    app: AppHandle<R>,
+    caller: crate::workbench_windows::WindowOwner,
+    ticket: String,
+) -> Result<Option<Vec<String>>> {
+    use crate::workbench_windows::schedule_exit;
+    if schedule_exit::acknowledge(&app, caller.label(), &ticket).is_none() {
+        return Ok(None);
+    }
     app.state::<Schedules>()
-        .access(|s| Ok(s.workers.keys().cloned().collect()))
+        .access(|s| Ok(Some(s.workers.keys().cloned().collect())))
 }
+/// The scheduled-run close question open for `caller`'s page, for a page that starts
+/// while it is open: after a reload, the question it was sent went to the old page.
+#[tauri::command]
+pub(crate) fn schedule_close_pending<R: Runtime>(
+    app: AppHandle<R>,
+    caller: crate::workbench_windows::WindowOwner,
+) -> Option<datastratum_core::ScheduleCloseQuestion> {
+    crate::workbench_windows::schedule_exit::pending(&app, caller.label())
+}
+/// The page's answer to the scheduled-run close question `ticket`. Only the first answer
+/// to the open question is carried out: a later **Keep desktop open** does nothing, and a
+/// later stop is refused and stops nothing.
 #[tauri::command]
 pub(crate) async fn schedule_shutdown<R: Runtime>(
     app: AppHandle<R>,
     caller: crate::workbench_windows::WindowOwner,
-    mode: String,
+    ticket: String,
+    mode: datastratum_core::ScheduleShutdownMode,
 ) -> Result<()> {
+    use crate::workbench_windows::schedule_exit;
+    use datastratum_core::ScheduleShutdownMode;
     crate::workbench_windows::require_exit_review_owner(&app, &caller)?;
+    if !schedule_exit::decide(&app, caller.label(), &ticket, mode)? {
+        return Ok(());
+    }
     let schedules = app.state::<Schedules>();
-    match mode.as_str() {
-        "keep_open" => {
-            schedules.access(|s| {
-                s.closing = false;
-                Ok(())
-            })?;
-            crate::workbench_windows::decline_scheduled_exit(&app, &caller);
+    match mode {
+        ScheduleShutdownMode::KeepOpen => {
+            schedule_exit::keep_running(&app, caller.label());
             Ok(())
         }
-        "leave_uncertain" => schedules.access(|s| {
+        ScheduleShutdownMode::LeaveUncertain => schedules.access(|s| {
             let runs = s.workers.keys().cloned().collect::<Vec<_>>();
             s.db()?.interrupt(&runs)?;
             s.closing = true;
@@ -367,27 +392,31 @@ pub(crate) async fn schedule_shutdown<R: Runtime>(
             }
             Ok(())
         }),
-        "cancel_wait" => {
-            schedules.access(|s| {
-                s.closing = true;
-                for (run, stop) in &s.workers {
-                    if matches!(s.db()?.run(run)?.1.phase.as_str(), "running" | "cancelling") {
-                        s.db()?.edit(run, |r| {
-                            r.phase = "cancelling".into();
-                            Ok(())
-                        })?;
+        ScheduleShutdownMode::CancelWait => {
+            let cancelled = async {
+                schedules.access(|s| {
+                    s.closing = true;
+                    for (run, stop) in &s.workers {
+                        if matches!(s.db()?.run(run)?.1.phase.as_str(), "running" | "cancelling") {
+                            s.db()?.edit(run, |r| {
+                                r.phase = "cancelling".into();
+                                Ok(())
+                            })?;
+                        }
+                        stop.store(true, Ordering::Release);
                     }
-                    stop.store(true, Ordering::Release);
+                    Ok(())
+                })?;
+                loop {
+                    if schedules.access(|s| Ok(s.workers.is_empty()))? {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                Ok(())
-            })?;
-            loop {
-                if schedules.access(|s| Ok(s.workers.is_empty()))? {
-                    return Ok(());
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            .await;
+            schedule_exit::waited(&app, caller.label(), &ticket);
+            cancelled
         }
-        _ => Err("Unknown desktop shutdown choice.".into()),
     }
 }

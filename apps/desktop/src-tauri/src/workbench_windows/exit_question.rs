@@ -38,7 +38,7 @@ pub(super) fn ask<R: Runtime>(app: &AppHandle<R>, work: Option<Work>, runs: BTre
 }
 
 /// What quitting does to scheduled runs, as the scheduled-jobs dialog says it.
-fn scheduled_note(runs: usize) -> String {
+pub(super) fn scheduled_note(runs: usize) -> String {
     match runs {
         0 => String::new(),
         1 => "1 scheduled job is active. Quitting now can leave its outcome unconfirmed.".into(),
@@ -123,7 +123,7 @@ fn prompt<R: Runtime>(app: &AppHandle<R>, alert: Alert, done: Done) {
 }
 
 #[cfg(not(test))]
-fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub(super) fn quit<R: Runtime>(app: &AppHandle<R>) {
     app.exit(0);
 }
 
@@ -140,7 +140,7 @@ fn prompt<R: Runtime>(app: &AppHandle<R>, alert: Alert, done: Done) {
 
 /// Tests: record the exit instead of requesting it.
 #[cfg(test)]
-fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub(super) fn quit<R: Runtime>(app: &AppHandle<R>) {
     let windows = app.state::<WorkbenchWindows>();
     windows.exit_requests.fetch_add(1, Ordering::SeqCst);
 }

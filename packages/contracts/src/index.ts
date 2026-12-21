@@ -421,6 +421,10 @@ export type ScheduleRun = { id: string, occurrence: string, phase: string, reaso
 
 export type ScheduleView = { review: ScheduleReview, phase: string, reason: string | null, nextAt: string | null, outputFolder: string | null, activationId: string | null, reviewId: string | null, runs: Array<ScheduleRun>, };
 
+export type ScheduleCloseQuestion = { ticket: string, };
+
+export type ScheduleShutdownMode = "keep_open" | "cancel_wait" | "leave_uncertain";
+
 export type PluginInfo = { id: string, name: string, publisher: string, version: string, extension: string, fingerprint: string, signer: string | null, protocol: number, };
 
 export type PluginReview = { reviewId: string, plugin: PluginInfo, };
