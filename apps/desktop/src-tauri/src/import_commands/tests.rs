@@ -221,4 +221,6 @@ async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
     assert_eq!(whole.rows, 1_000);
 }
 #[cfg(feature = "fixtures")]
+mod exit_bound;
+#[cfg(feature = "fixtures")]
 mod exit_fixture;

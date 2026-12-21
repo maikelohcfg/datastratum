@@ -94,6 +94,8 @@ mod query_export;
 mod schedules;
 #[cfg(test)]
 mod server_explorer_ipc_tests;
+#[cfg(all(test, feature = "fixtures"))]
+mod silent_proxy;
 #[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
