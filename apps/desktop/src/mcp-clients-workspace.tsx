@@ -31,7 +31,7 @@ import { mcpNative } from "./mcp-clients-native";
 import { GrantReview, text, type CatalogProps, type Run } from "./mcp-grant-review";
 import "./schema-snapshot.css";
 import "./mcp-clients.css";
-import { REVOKED, RevokedUnread } from "./revoke-native";
+import { REVOKED, RevokedUnread, revokeThenRead } from "./revoke-native";
 
 const restoreFailure = "Restore was not confirmed. Verify the assistant is connected and open the original saved database before retrying.";
 
@@ -237,12 +237,11 @@ export default function ExternalClientsWorkspace(props:Props) {
   function revokeTrust(a:Assistant) {
     if (!a.trustId) return;
     const id = a.trustId;
-    void run(async()=>{
+    void run(()=>revokeThenRead(async()=>{
       try { await trustNative.revoke(id); }
       catch (reason) { throw typeof reason==="string" && reason.startsWith("Revoked for now") ? new StaleChoice(reason) : reason; }
       finally { trust.refresh(); }
-      return mcpNative.state();
-    },()=>{
+    },mcpNative.state),()=>{
       setNotice(`Trust in ${text(a.label)} revoked. Its sessions and their database access ended. It must sign in again.`);
       requestAnimationFrame(() => document.querySelector<HTMLElement>(".ai-assistants > header h2")?.focus());
     });
@@ -289,11 +288,11 @@ export default function ExternalClientsWorkspace(props:Props) {
     if (!client || !currentSet || !visibleSetAction || !setAction || busy || unavailable) return;
     setSetAction(null);
     const { kind } = setAction;
+    const member = currentMember;
     void run(async () => {
-      if (kind==="refresh") await accessSetNative.refresh(currentSet);
-      else if (kind==="revoke") await accessSetNative.revoke(client.id,currentSet.id);
-      else if (currentMember) await aiAccessNative.revoke(client.id,currentMember.id);
-      return mcpNative.state();
+      if (kind==="refresh") { await accessSetNative.refresh(currentSet); return mcpNative.state(); }
+      if (kind==="exclude" && !member) return mcpNative.state();
+      return revokeThenRead(() => member ? aiAccessNative.revoke(client.id,member.id) : accessSetNative.revoke(client.id,currentSet.id), mcpNative.state);
     },()=>{
       if (kind==="refresh") {setNotice("Database set checked for changes.");return;}
       const warning = setSqlReachWarning(currentSet.server.engine);
@@ -440,7 +439,7 @@ export default function ExternalClientsWorkspace(props:Props) {
     </>}
     {forgetting && client && !unavailable && <RevokeDialog scope="remembered" label={forgetting.connectionName+" / "+(forgetting.database ?? forgetting.databases.join(", "))} close={yes=>{
       setForgetId(null);
-      if(yes)void run(async()=>{await aiAccessNative.forget(client.id,forgetting.id);return mcpNative.state();},()=>setNotice("Remembered access revoked."));
+      if(yes)void run(()=>revokeThenRead(()=>aiAccessNative.forget(client.id,forgetting.id),mcpNative.state),()=>setNotice("Remembered access revoked."));
     }}/>}
     {forgetting_assistant?.trustId && !unavailable && <RevokeTrustDialog name={forgetting_assistant.label} close={yes=>{
       setForgetAssistant(null);
@@ -454,17 +453,15 @@ export default function ExternalClientsWorkspace(props:Props) {
       setConfirmRevoke(false);
       // A signed-in session is ended where it lives, so the assistant is told
       // at its next request and can open a new one under the same trust.
-      if (yes && signedIn) void run(async () => { await trustNative.endSession(signedIn.sessionId); return mcpNative.state(); },
+      if (yes && signedIn) void run(() => revokeThenRead(() => trustNative.endSession(signedIn.sessionId), mcpNative.state),
         () => {setPanel(null); setNotice(trustOf?.trust === "sessionOnly" ? "Session ended, and with it the trust in this assistant." : "Session ended. The assistant can open a new one without a code until you revoke its trust."); trust.refresh(); heading.current?.focus();});
       else if (yes) void run(() => mcpNative.revoke(client.id), () => {setPanel(null); setNotice("Revocation recorded."); heading.current?.focus();});
     }}/>}
     {currentGrant && client && !unavailable && <RevokeDialog scope="access"
       label={[client.label,currentGrant.scope.connectionName,currentGrant.scope.database].join(" / ")} close={yes=>{
         setRevokingGrant(null);
-        if(yes)void run(async()=>{
-          await aiAccessNative.revoke(client.id,currentGrant.id);
-          return mcpNative.state();
-        },()=>setNotice("Database access revoked."));
+        if(yes)void run(()=>revokeThenRead(()=>aiAccessNative.revoke(client.id,currentGrant.id),mcpNative.state),
+          ()=>setNotice("Database access revoked."));
       }}/>}
     {visibleSetAction && setAction && currentSet && client && !unavailable && <DatabaseSetConfirmation
       kind={setAction.kind} set={currentSet} member={currentMember} assistant={client.label}
