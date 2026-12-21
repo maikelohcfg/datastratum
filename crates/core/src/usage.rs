@@ -16,7 +16,7 @@ pub enum UsageDecision {
 }
 
 /// What the page may know about usage statistics.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageStatisticsView {
     /// False when this build has no project key, or is a development build: it sends nothing.
@@ -27,6 +27,22 @@ pub struct UsageStatisticsView {
     /// The random installation ID sent with every event, present only while sharing is on,
     /// so the person can quote it when asking for its events to be deleted.
     pub installation_id: Option<String>,
+}
+
+/// Debug output never shows the installation ID, so a log line or a failed assertion
+/// cannot carry it.
+impl std::fmt::Debug for UsageStatisticsView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UsageStatisticsView")
+            .field("available", &self.available)
+            .field("decision", &self.decision)
+            .field("ask", &self.ask)
+            .field(
+                "installation_id",
+                &self.installation_id.as_ref().map(|_| "<installation id>"),
+            )
+            .finish()
+    }
 }
 
 /// What this launch has sent, for the Privacy dialog.
@@ -527,6 +543,20 @@ pub fn usage_catalog_markdown() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A failed assertion or a debug line never prints the installation ID.
+    #[test]
+    fn the_view_debug_output_never_shows_the_id() {
+        let view = super::UsageStatisticsView {
+            available: true,
+            decision: super::UsageDecision::On,
+            ask: false,
+            installation_id: Some("6f1c2a52-6a77-4b7e-9d0e-2f7c1b9d3a10".into()),
+        };
+        let shown = format!("{view:?}");
+        assert!(!shown.contains("6f1c2a52"), "{}", shown.len());
+        assert!(shown.contains("<installation id>"));
+    }
+
     use super::*;
 
     /// The page lists exactly what the types allow. Regenerate the table between the markers
