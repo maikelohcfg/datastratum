@@ -1120,7 +1120,10 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
         clients.access(|r, _| {
             let views = r.persistent_views();
             Ok((
-                views.iter().find(|view| view.id == id).map(|view| view.active),
+                views
+                    .iter()
+                    .find(|view| view.id == id)
+                    .map(|view| view.active),
                 r.remembered.values().any(|item| item.client == client),
                 r.store
                     .registrations()?
@@ -1148,14 +1151,20 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
 
     let (client, approval) = remembering(&keyed(31, 78));
     // Control: the approval is remembered, stored, and in use: the page lists it as active.
-    assert_eq!(state(&client, &approval), Ok((Some(true), true, true, true)));
+    assert_eq!(
+        state(&client, &approval),
+        Ok((Some(true), true, true, true))
+    );
 
     // Forgetting it while it is in use is refused, and changes nothing.
     assert_eq!(
         forget(&client, &approval),
         Err("This approval is active. Revoke its current grant instead.".into())
     );
-    assert_eq!(state(&client, &approval), Ok((Some(true), true, true, true)));
+    assert_eq!(
+        state(&client, &approval),
+        Ok((Some(true), true, true, true))
+    );
 
     // Revoking the client is carried out, ends the grant, and leaves no remembered access
     // for that client, in the registry or in its store.
@@ -1189,7 +1198,10 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     let (blocked, held) = remembering(&keyed(33, 79));
     let (untouched, kept_live) = remembering(&keyed(38, 81));
     assert_eq!(state(&blocked, &held), Ok((Some(true), true, true, true)));
-    assert_eq!(state(&untouched, &kept_live), Ok((Some(true), true, true, true)));
+    assert_eq!(
+        state(&untouched, &kept_live),
+        Ok((Some(true), true, true, true))
+    );
     let live_status = status(&untouched);
     let db = rusqlite::Connection::open(desktop.private.path().join("external-mcp/grants.sqlite"))
         .unwrap();
@@ -1223,10 +1235,16 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     assert_eq!(state(&blocked, &held), Ok((None, false, false, false)));
     assert_eq!(status(&blocked), "revoked");
     assert!(matches!(open(&keyed(35, 79)), Ok(Pairing::Unpaired)));
-    assert_eq!(state(&untouched, &kept_live), Ok((Some(true), true, true, true)));
+    assert_eq!(
+        state(&untouched, &kept_live),
+        Ok((Some(true), true, true, true))
+    );
     assert_eq!(status(&untouched), live_status);
     assert_eq!(revoke(&untouched), Ok(()));
-    assert_eq!(state(&untouched, &kept_live), Ok((None, false, false, false)));
+    assert_eq!(
+        state(&untouched, &kept_live),
+        Ok((None, false, false, false))
+    );
     assert_eq!(status(&untouched), "revoked");
 
     // A conversation that disconnected keeps its remembered access, no longer in use, for a
