@@ -309,10 +309,10 @@ async fn private_settings(s: &mut Session) -> Result<()> {
         .map_err(prepare_problem)
 }
 
-/// Wait for a step of the append before its COPY while watching Cancel. On Cancel the
-/// server is asked to cancel what the step is running, and the step's own answer is
-/// awaited, each for at most [`CANCEL_REQUEST`], so the cancel is spent on that statement
-/// and not on the ROLLBACK that follows. A cancel that lands on the ROLLBACK anyway is
+/// Wait for a step of the append before or after its COPY while watching Cancel, with
+/// `done` rows sent so far. On Cancel the server is asked to cancel what the step is
+/// running, and the step's own answer is awaited, each for at most [`CANCEL_REQUEST`], so
+/// the cancel is spent on that statement and not on the ROLLBACK that follows. A cancel that lands on the ROLLBACK anyway is
 /// answered there with 57014, and [`roll_back`] sends ROLLBACK once more. A step not
 /// answered by then is dropped: an operation dropped while it waits retires its session,
 /// so no statement is sent on it again, COMMIT included.
@@ -320,13 +320,14 @@ async fn stoppable<T, F, Fut>(
     work: impl Future<Output = Result<T>>,
     guard: &mut F,
     cancel: Option<&BackendCancel>,
+    done: usize,
 ) -> Result<T>
 where
     F: FnMut(Phase) -> Fut,
     Fut: Future<Output = bool>,
 {
     tokio::pin!(work);
-    match guarded(&mut work, guard, 0).await {
+    match guarded(&mut work, guard, done).await {
         Some(result) => result,
         None => {
             if let Some(cancel) = cancel {
@@ -487,7 +488,7 @@ where
     // Each statement before the COPY is bounded by PREPARE_WAIT, and Cancel is watched
     // throughout.
     let previous = s.bound_statements(PREPARE_WAIT);
-    let before = stoppable(before_copy(s, target, plan), guard, cancel.as_ref()).await;
+    let before = stoppable(before_copy(s, target, plan), guard, cancel.as_ref(), 0).await;
     s.bound_statements(previous);
     let names = before?;
     let relation = target.table.name.as_str();
@@ -602,14 +603,21 @@ where
             "The target did not accept exactly the reviewed rows.",
         ));
     }
+    // The settings and the recheck before COMMIT watch Cancel too, as those before the
+    // COPY do. Each statement keeps the session's own bound.
+    stoppable(after_copy(s, target), guard, cancel.as_ref(), count).await
+}
+
+/// The statements of the append after its COPY and before COMMIT: the job's settings and
+/// the recheck of the target.
+async fn after_copy(s: &mut Session, target: &Target) -> Result<()> {
     command(s, "SET LOCAL search_path TO pg_catalog, pg_temp")
         .await
         .map_err(table_problem)?;
     command(s, "SET LOCAL statement_timeout TO '15s'")
         .await
         .map_err(table_problem)?;
-    target.recheck(s, true).await.map_err(table_problem)?;
-    Ok(())
+    target.recheck(s, true).await.map_err(table_problem)
 }
 
 /// Compare rows held in memory. See [`verify_rows`].
