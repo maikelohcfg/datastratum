@@ -269,7 +269,10 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           mkdir -p target/release-candidate
-          python3 -c 'import json, sys; print(json.dumps({"platform": sys.argv[1], "status": sys.argv[2]}))' \
+          # Windows runners provide python; Linux runners provide python3.
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" -c 'import json, sys; print(json.dumps({"platform": sys.argv[1], "status": sys.argv[2]}))' \
             "$PLATFORM" "$(cat "$RUNNER_TEMP/signing-status")" > "target/release-candidate/$PLATFORM.signing.json"
 
       - name: Check licence notices, write checksums and SPDX inventories
@@ -282,9 +285,12 @@ jobs:
           shopt -s nullglob
           installers=(target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe})
           test "${#installers[@]}" -gt 0
-          python scripts/release/notices.py "${installers[@]}"
+          # Windows runners provide python; Linux and macOS runners provide python3.
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/release/notices.py "${installers[@]}"
           for installer in "${installers[@]}"; do
-            python scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$SOURCE_REVISION" --output-dir target/release-candidate
+            "$python" scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$SOURCE_REVISION" --output-dir target/release-candidate
             cp "$installer" target/release-candidate/
           done
           cd target/release-candidate
