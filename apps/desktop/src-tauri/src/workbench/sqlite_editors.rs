@@ -1,6 +1,7 @@
 //! SQL editors are children of an admitted native file session. Each tab owns one SQLite connection.
 mod export;
 mod runner;
+use super::page_editors::OvertakenClose;
 use super::{
     State, Workbench,
     sqlite_files::{self, LocalSession},
@@ -34,6 +35,10 @@ const SOURCE_GONE: &str = "This SQLite file session has ended. Return to the con
 #[derive(Default)]
 pub(super) struct Editors {
     open: HashMap<Uuid, Arc<Tab>>,
+    /// Tabs whose open a reload overtook, while they close outside the workspace
+    /// state lock: they keep their place among the eight, and `close_all` waits for
+    /// them.
+    closing: HashMap<Uuid, Arc<Tab>>,
     closed: VecDeque<CloseReceipt>,
 }
 struct CloseReceipt {
@@ -70,6 +75,13 @@ struct ReceiptGate {
 }
 
 impl Tab {
+    /// Whether this tab's close has ended.
+    fn is_closed(&self) -> bool {
+        self.closed
+            .try_lock()
+            .is_ok_and(|receipt| receipt.is_some())
+    }
+
     fn view(&self) -> MutexGuard<'_, runner::View> {
         self.view
             .lock()
@@ -86,7 +98,8 @@ impl Editors {
             tab.retire();
         }
         let mut result = Ok(());
-        for tab in self.open.into_values() {
+        // A closing tab's close is already running: this waits for it to end.
+        for tab in self.open.into_values().chain(self.closing.into_values()) {
             if let Err(error) = tab.close().await {
                 result = Err(error);
             }
@@ -136,7 +149,7 @@ impl Workbench {
         if session.editors.closed.iter().any(|r| r.opening == opening) {
             return Err(TAB_GONE.into());
         }
-        if session.editors.open.len() >= 8 {
+        if session.editors.open.len() + session.editors.closing.len() >= 8 {
             return Err("Close an existing query tab before opening a ninth tab.".into());
         }
         let file = session.file.clone();
@@ -181,22 +194,45 @@ impl Workbench {
             pause_receipt: Default::default(),
         });
         self.page_editors.opened(editor_id).await;
+        let how;
         match source(&mut state, &session_id).await {
             Ok(current) => {
                 let listed = Arc::downgrade(&tab);
                 let listed: std::sync::Weak<dyn super::page_editors::PageEditor> = listed;
-                if !self.page_editors.register(page, editor_id, listed) {
-                    let _ = tab.close().await;
-                    return Err(super::page_editors::PAGE_REPLACED.into());
+                if self.page_editors.register(page, editor_id, listed) {
+                    current.editors.open.insert(editor_id, tab);
+                    return Ok(snapshot);
                 }
-                current.editors.open.insert(editor_id, tab);
-                Ok(snapshot)
+                // Listed nowhere, the tab keeps its place among the eight while it
+                // closes, and the workspace is not held for its close.
+                how = self.page_editors.overtaken_close();
+                if how == OvertakenClose::Released {
+                    current.editors.closing.insert(editor_id, Arc::clone(&tab));
+                }
             }
             Err(error) => {
+                // The workspace no longer has this source: close the tab as before.
                 let _ = tab.close().await;
-                Err(error)
+                return Err(error);
             }
         }
+        if how != OvertakenClose::UnderLock {
+            drop(state);
+        }
+        let probe = Arc::clone(&tab);
+        self.page_editors
+            .closing(editor_id, move || probe.is_closed())
+            .await;
+        let _ = tab.close().await;
+        if how == OvertakenClose::Released {
+            let mut state = self.state.lock().await;
+            if let State::Sqlite(session) = &mut *state
+                && session.receipt.session_id == session_id
+            {
+                session.editors.closing.remove(&editor_id);
+            }
+        }
+        Err(super::page_editors::PAGE_REPLACED.into())
     }
 }
 

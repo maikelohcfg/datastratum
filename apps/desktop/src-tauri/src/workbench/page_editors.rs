@@ -55,7 +55,36 @@ struct Registry {
     mysql_orphans: HashMap<Uuid, Arc<AtomicUsize>>,
     #[cfg(test)]
     gate: Option<OpenGate>,
+    #[cfg(test)]
+    close_gate: Option<CloseGate>,
+    #[cfg(test)]
+    overtaken: OvertakenClose,
 }
+
+/// How an open that its page's reload overtook closes its tab. Only tests choose
+/// another way than `Released`, as negative controls.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) enum OvertakenClose {
+    /// The workspace state lock is released first, and the tab keeps its place among
+    /// the eight until its close ends.
+    #[default]
+    Released,
+    /// As before: the tab closes while the open holds the workspace state lock.
+    UnderLock,
+    /// The lock is released, but the closing tab is not counted.
+    Uncounted,
+}
+
+/// Tells a test whether the overtaken tab's session has closed.
+#[cfg(test)]
+pub(crate) type ClosedProbe = Box<dyn Fn() -> bool + Send>;
+
+#[cfg(test)]
+type CloseGate = (
+    tokio::sync::oneshot::Sender<(Uuid, ClosedProbe)>,
+    tokio::sync::oneshot::Receiver<()>,
+);
 
 #[cfg(test)]
 type OpenGate = (
@@ -137,6 +166,47 @@ impl PageEditors {
         let _ = id;
     }
 
+    /// Called by an open that its page's reload overtook, with the workspace state
+    /// lock already released, just before it closes its tab. Tests hold it there, and
+    /// keep `closed` to ask whether the tab's close has ended; elsewhere it is dropped
+    /// at once.
+    pub(super) async fn closing(&self, id: Uuid, closed: impl Fn() -> bool + Send + 'static) {
+        #[cfg(test)]
+        {
+            let gate = self.registry().close_gate.take();
+            if let Some((observed, resume)) = gate {
+                let _ = observed.send((id, Box::new(closed)));
+                let _ = resume.await;
+            }
+        }
+        #[cfg(not(test))]
+        let _ = (id, closed);
+    }
+
+    /// How an overtaken open closes its tab: always `Released` outside tests, where a
+    /// negative control applies to the next overtaken open only.
+    pub(super) fn overtaken_close(&self) -> OvertakenClose {
+        #[cfg(test)]
+        return std::mem::take(&mut self.registry().overtaken);
+        #[cfg(not(test))]
+        OvertakenClose::Released
+    }
+
+    /// Hold the next overtaken open just before it closes its tab, until the returned
+    /// sender is used or dropped. The receiver gets the editor's id.
+    #[cfg(test)]
+    pub(super) fn pause_next_close(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<(Uuid, ClosedProbe)>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (observed, seen) = tokio::sync::oneshot::channel();
+        let (resume, resumed) = tokio::sync::oneshot::channel();
+        self.registry().close_gate = Some((observed, resumed));
+        (seen, resume)
+    }
+
     /// Hold the next open after its native open, until the returned sender is used or
     /// dropped. The receiver gets the editor's id.
     #[cfg(test)]
@@ -194,4 +264,29 @@ pub(super) fn release(
         }
         while closing.join_next().await.is_some() {}
     })
+}
+
+#[cfg(test)]
+impl super::Workbench {
+    /// Hold this workspace's next overtaken open just before it closes its tab.
+    pub(crate) fn pause_next_overtaken_close(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<(Uuid, ClosedProbe)>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.page_editors.pause_next_close()
+    }
+
+    /// Negative control: this workspace's next overtaken open closes its tab while it
+    /// holds the workspace state lock, as before.
+    pub(crate) fn close_overtaken_under_lock_for_test(&self) {
+        self.page_editors.registry().overtaken = OvertakenClose::UnderLock;
+    }
+
+    /// Negative control: this workspace's next overtaken open releases the workspace
+    /// state lock, but its closing tab does not count among the eight.
+    pub(crate) fn leave_overtaken_uncounted_for_test(&self) {
+        self.page_editors.registry().overtaken = OvertakenClose::Uncounted;
+    }
 }

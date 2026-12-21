@@ -794,3 +794,164 @@ fn a_batch_on_a_tab_kept_for_its_export_stops_at_its_next_statement() {
         w.disconnect();
     }
 }
+
+/// How a test sets up the workspace's overtaken opens.
+#[derive(Clone, Copy)]
+enum Overtaken {
+    Released,
+    UnderLock,
+    Uncounted,
+}
+
+/// An open that its page's reload overtook, held just before it closes its tab: the
+/// probe says whether its editor has closed, the sender lets the close go on, and the
+/// thread ends with what the open returned.
+type Closing = (
+    Box<dyn Fn() -> bool + Send>,
+    tokio::sync::oneshot::Sender<()>,
+    std::thread::JoinHandle<Result<Value, Value>>,
+);
+
+fn overtaken_and_closing(w: &Workspace, table: &Value, how: Overtaken) -> Closing {
+    use tauri::Manager;
+    let host = w
+        .desktop
+        .app
+        .state::<crate::workspaces::Workspaces>()
+        .sole();
+    match how {
+        Overtaken::Released => {}
+        Overtaken::UnderLock => host.close_overtaken_under_lock_for_test(),
+        Overtaken::Uncounted => host.leave_overtaken_uncounted_for_test(),
+    }
+    let (seen, resume) = host.pause_next_editor_open();
+    let (closing, finish) = host.pause_next_overtaken_close();
+    let main = w.desktop.main.clone();
+    let args = w.open_args(table);
+    let opening = std::thread::spawn(move || invoke(&main, "duckdb_editor_open", args));
+    tauri::async_runtime::block_on(seen).unwrap();
+    crate::workbench_windows::page_loaded(w.desktop.app.handle(), w.desktop.main.label());
+    resume.send(()).unwrap();
+    let (_, probe) = tauri::async_runtime::block_on(closing).unwrap();
+    (probe, finish, opening)
+}
+
+/// A new page's open, which ends in the returned receiver.
+fn opening(w: &Workspace, table: &Value) -> std::sync::mpsc::Receiver<Result<Value, Value>> {
+    let main = w.desktop.main.clone();
+    let args = w.open_args(table);
+    let (sent, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(invoke(&main, "duckdb_editor_open", args));
+    });
+    answer
+}
+
+const PROMPT: Duration = Duration::from_secs(2);
+
+/// An overtaken open releases the workspace state lock before it closes its editor, so
+/// the new page's open proceeds; the closing editor keeps its place among the eight
+/// until its close ends, so the new page cannot have eight tabs while it closes.
+#[test]
+fn an_overtaken_tab_closes_outside_the_workspace_lock_and_keeps_its_place() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let table = w.table("samples");
+    let (closed, finish, overtaken) = overtaken_and_closing(&w, &table, Overtaken::Released);
+    let first = opening(&w, &table)
+        .recv_timeout(PROMPT)
+        .expect("an open proceeds while the overtaken tab closes");
+    assert!(first.is_ok(), "{first:?}");
+    for _ in 1..7 {
+        w.tab(&table);
+    }
+    let eighth = opening(&w, &table).recv_timeout(PROMPT).unwrap();
+    println!("eighth tab while the overtaken one closes: {eighth:?}");
+    assert!(
+        eighth
+            .unwrap_err()
+            .to_string()
+            .contains("before opening another"),
+        "the closing tab still counts"
+    );
+    assert!(!closed(), "the overtaken tab is still closing");
+    finish.send(()).unwrap();
+    assert!(
+        overtaken
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("reloaded"),
+        "the open reports the reload"
+    );
+    assert!(closed(), "the overtaken tab's editor closed");
+    let eighth = opening(&w, &table).recv_timeout(PROMPT).unwrap();
+    assert!(
+        eighth.is_ok(),
+        "its place is free once it closed: {eighth:?}"
+    );
+    w.disconnect();
+}
+
+/// A disconnect while an overtaken tab is still closing closes it before it returns.
+#[test]
+fn a_disconnect_waits_for_an_overtaken_tab_that_is_closing() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let table = w.table("samples");
+    let (closed, finish, overtaken) = overtaken_and_closing(&w, &table, Overtaken::Released);
+    assert!(!closed());
+    w.disconnect();
+    println!(
+        "overtaken tab closed when the disconnect returned: {}",
+        closed()
+    );
+    assert!(closed(), "the disconnect closed the overtaken tab");
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+}
+
+/// Negative control: an overtaken open that closes its editor under the workspace state
+/// lock holds the new page's open until its close ends.
+#[test]
+fn control_an_overtaken_close_under_the_lock_holds_the_workspace() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let table = w.table("samples");
+    let (_, finish, overtaken) = overtaken_and_closing(&w, &table, Overtaken::UnderLock);
+    let held = opening(&w, &table);
+    let answer = held.recv_timeout(PROMPT);
+    println!("open while an overtaken tab closes under the lock: {answer:?}");
+    assert!(answer.is_err(), "the open waits for the close");
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    assert!(held.recv_timeout(PROMPT).unwrap().is_ok());
+    w.disconnect();
+}
+
+/// Negative control: an overtaken editor that does not count while it closes lets the
+/// new page open eight tabs beside it.
+#[test]
+fn control_an_uncounted_overtaken_close_lets_a_ninth_editor_open() {
+    let desktop = Desktop::new();
+    let data = tempfile::tempdir().unwrap();
+    let (db, _) = fixtures(data.path(), false);
+    let w = Workspace::open(&desktop, &db, Kind::Database);
+    let table = w.table("samples");
+    let (closed, finish, overtaken) = overtaken_and_closing(&w, &table, Overtaken::Uncounted);
+    for _ in 0..8 {
+        let opened = opening(&w, &table).recv_timeout(PROMPT).unwrap();
+        assert!(opened.is_ok(), "{opened:?}");
+    }
+    assert!(!closed(), "nine editors are open at once");
+    finish.send(()).unwrap();
+    assert!(overtaken.join().unwrap().is_err());
+    w.disconnect();
+}
