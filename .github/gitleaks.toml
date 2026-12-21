@@ -1,0 +1,12 @@
+# Read by the secret scan in contributor-checks.yml, as the base commit (on
+# main, HEAD) has it. Keep every exemption as narrow as one line of one file.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "keyField in the SQLite table workspace holds a column, not a secret: generic-api-key reads `keyField=s.keyColumns.length===1` as a key."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/desktop/src/sqlite-table-workspace\.tsx$''']
+regexTarget = "line"
+regexes = ['''^\s*const keyField=s\.keyColumns\.length===1 \? s\.columns\[s\.keyColumns\[0\]\] : undefined;$''']
