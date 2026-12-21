@@ -32,15 +32,23 @@ async fn prepare(
         ));
     }
     let mut live = source.connect().await.map_err(|e| problem(&e))?;
-    if let (Some(slot), Some(cancel)) = (connected, live.session.backend_cancel()) {
+    let cancel = live.session.backend_cancel();
+    if let (Some(slot), Some(cancel)) = (connected, cancel.clone()) {
         let _ = slot.set(cancel);
     }
     tokio::pin!(stopped);
     // Cancel is watched while the target is inspected. The inspection is bounded on its
-    // own; a stopped one is dropped with the session, which is retired.
+    // own. A stopped one is dropped, which retires its session, and the server is asked
+    // to cancel its statement: a statement waiting for a lock would otherwise wait on
+    // until PostgreSQL saw the closed connection, which a lock wait does not.
     let target = tokio::select! {
         biased;
-        () = &mut stopped => return Ok(None),
+        () = &mut stopped => {
+            if let Some(cancel) = &cancel {
+                let _ = cancel.request().await;
+            }
+            return Ok(None);
+        }
         inspected = Target::inspect(&mut live.session, &source.table) => {
             inspected.map_err(target_problem)?
         }
