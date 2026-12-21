@@ -252,8 +252,10 @@ export default function ExternalClientsWorkspace(props:Props) {
   // not. A revoke ends the conversation and removes its remembered access, whether or not an
   // approval is in use, so a conversation that reconnects with its saved key meanwhile is
   // ended too. One revoke that fails does not stop the others: the notice says how many
-  // failed, and the list read afterwards shows what is left. A revoke that failed on a store
-  // write has already ended the conversation, and the host finishes it at its next read.
+  // failed, and the list read afterwards shows what is left. The answer does not say where a
+  // revoke failed. One that failed while saving has ended the conversation's sessions and
+  // grants, and the host finishes it at its next read; one the host could not start leaves
+  // the conversation connected or paired, and only choosing Forget again revokes it.
   function forgetConfirmed(a:Assistant) {
     const revokes = a.registrations.filter(c=>c.status!=="revoked").map(c=>()=>mcpNative.revokeOnly(c.id));
     const label = text(a.label);
