@@ -27,6 +27,10 @@ const SEARCH_PATH: &[u8] = b"current_setting('search_path')";
 const INSERT_PARSE: &[u8] = b"RETURNING reviewed.tableoid";
 /// The start of the COPY.
 const COPY_START: &[u8] = b") FROM STDIN";
+/// After the COPY, the first statement of the settings and recheck before COMMIT. The
+/// recheck before the COPY sends the same text, so the proxy looks for it only after the
+/// COPY's start.
+const AFTER_COPY: &[u8] = b"search_path TO pg_catalog, pg_temp";
 
 const UNANSWERED: &str =
     "PostgreSQL did not answer while the append was being prepared (30 seconds).";
@@ -45,6 +49,17 @@ struct Ended {
 /// Append two rows through a proxy that goes silent when the client sends `trigger`.
 /// With `cancel_after`, the guard refuses that long after the silence, as Cancel does.
 async fn silent_append(schema: &str, trigger: &[u8], cancel_after: Option<Duration>) -> Ended {
+    silent_append_after(schema, None, trigger, cancel_after).await
+}
+
+/// As [`silent_append`], with the trigger looked for only once the client has sent
+/// `after`.
+async fn silent_append_after(
+    schema: &str,
+    after: Option<&[u8]>,
+    trigger: &[u8],
+    cancel_after: Option<Duration>,
+) -> Ended {
     let mut tab = session().await;
     let q = format!("{schema}.target");
     rows(
@@ -65,7 +80,10 @@ async fn silent_append(schema: &str, trigger: &[u8], cancel_after: Option<Durati
             &[Some(1), Some(2)],
         )
         .unwrap();
-    proxy.silence_on(trigger);
+    match after {
+        Some(after) => proxy.silence_on_after(after, trigger),
+        None => proxy.silence_on(trigger),
+    }
     let mut silenced: Option<Instant> = None;
     let started = Instant::now();
     let outcome = tokio::time::timeout(
@@ -176,6 +194,34 @@ async fn cancel_before_the_copy_ends_a_silent_import_and_sends_nothing_after_it(
         assert!(ended.session_closed);
         assert_eq!(ended.rows_stored, Value::Int64("0".into()));
         sent_nothing_else(&ended, SEARCH_PATH);
+    })
+    .await
+}
+
+/// Cancel after the COPY, while the settings and the recheck before COMMIT run on a
+/// silent connection, ends the import within seconds, not at the 120-second bound of each
+/// of those statements. The rows already sent are rolled back by the server when the
+/// connection closes; the rollback is not claimed, and COMMIT is never sent.
+#[tokio::test]
+#[ignore = "requires the DataStratum PostgreSQL development fixture"]
+async fn cancel_after_the_copy_ends_a_silent_import_and_sends_nothing_after_it() {
+    with_schema(|schema| async move {
+        let ended = silent_append_after(
+            &schema,
+            Some(COPY_START),
+            AFTER_COPY,
+            Some(Duration::from_millis(300)),
+        )
+        .await;
+        assert!(
+            matches!(&ended.outcome, Outcome::Aborted(p) if p.message == CANCELLED),
+            "{:?}",
+            ended.outcome
+        );
+        assert!(ended.took < Duration::from_secs(8), "{:?}", ended.took);
+        assert!(ended.session_closed);
+        assert_eq!(ended.rows_stored, Value::Int64("0".into()));
+        sent_nothing_else(&ended, AFTER_COPY);
     })
     .await
 }

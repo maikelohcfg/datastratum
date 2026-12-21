@@ -26,6 +26,8 @@ struct State {
     silent: AtomicBool,
     /// Bytes that silence the proxy when a client sends them, before they are forwarded.
     trigger: Mutex<Option<Vec<u8>>>,
+    /// Bytes a client must send before the trigger is looked for.
+    armed_by: Mutex<Option<Vec<u8>>>,
     /// What each client connection sent once the proxy was silent.
     sent: Mutex<Vec<Sent>>,
 }
@@ -76,6 +78,13 @@ impl Silent {
     /// the message that contains it never reaches the server.
     pub fn silence_on(&self, pattern: &[u8]) {
         *self.state.trigger.lock().unwrap() = Some(pattern.to_vec());
+    }
+
+    /// As [`Silent::silence_on`], but only once a client has sent `after`: a pattern that
+    /// also occurs earlier silences at its first occurrence after `after`.
+    pub fn silence_on_after(&self, after: &[u8], pattern: &[u8]) {
+        *self.state.armed_by.lock().unwrap() = Some(after.to_vec());
+        self.silence_on(pattern);
     }
 
     pub fn is_silent(&self) -> bool {
@@ -140,12 +149,15 @@ async fn pump(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 let data = &buffer[..n];
+                let contains = |p: &Vec<u8>| data.windows(p.len()).any(|w| w == p.as_slice());
                 if client.is_some() {
+                    let mut armed_by = state.armed_by.lock().unwrap();
+                    let armed = armed_by.is_none();
+                    if armed_by.as_ref().is_some_and(contains) {
+                        *armed_by = None;
+                    }
                     let mut trigger = state.trigger.lock().unwrap();
-                    if trigger
-                        .as_ref()
-                        .is_some_and(|p| data.windows(p.len()).any(|w| w == p.as_slice()))
-                    {
+                    if armed && trigger.as_ref().is_some_and(contains) {
                         state.silent.store(true, Ordering::Release);
                         *trigger = None;
                     }
