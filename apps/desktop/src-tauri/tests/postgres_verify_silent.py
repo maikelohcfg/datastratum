@@ -1,6 +1,11 @@
-"""Verify a restore target whose connection goes silent while a statement of the
-verification waits for a table lock this harness holds: the desktop's inspection
-deadline ends the read, and no session of it stays on the server."""
+"""Verify a restore target whose connection goes silent while the comparison waits for a
+table lock this harness holds: the desktop's inspection deadline ends the read, and no
+session of it stays on the server.
+
+The lock is on a table in information_schema that a view in the seeded schema reads. The
+comparison reads that view's definition, and pg_get_viewdef locks the tables a view
+reads. The identity checks before the comparison (the probe, with its own 8-second
+bound) size only the tables outside information_schema, so they never wait for it."""
 import os
 from pathlib import Path
 import secrets
@@ -15,7 +20,9 @@ from postgres_desktop_fixture import database_fixture, tls
 from postgres_snapshot_acceptance import sql
 import runpy
 
-HOLD = "BEGIN; LOCK TABLE dispatch.customers IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(900);"
+HELD = """CREATE TABLE information_schema.ds_verify_hold(id int);
+CREATE VIEW dispatch.ds_verify_hold AS SELECT id FROM information_schema.ds_verify_hold;"""
+HOLD = "BEGIN; LOCK TABLE information_schema.ds_verify_hold IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(900);"
 WAITING = """SELECT count(*) FROM pg_stat_activity
 WHERE usename='ds_restore' AND wait_event_type='Lock'"""
 IN_TRANSACTION = """SELECT count(*) FROM pg_stat_activity
@@ -38,10 +45,13 @@ def main():
         root = Path(temp).resolve()
         with database_fixture(root, False) as (db, _):
             password = secrets.token_hex(32)
-            sql(db, f"CREATE ROLE ds_restore LOGIN PASSWORD '{password}'")
+            # The seed grants to ds_backup; only ds_restore connects.
+            for role in ("ds_backup", "ds_restore"):
+                sql(db, f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
             sql(db, "CREATE DATABASE orders_dev OWNER postgres TEMPLATE template0")
             sql(db, "GRANT EXECUTE ON FUNCTION pg_control_system() TO ds_restore", "orders_dev")
             sql(db, design["SEED"], "orders_dev")
+            sql(db, HELD, "orders_dev")
             sql(db, "GRANT USAGE ON SCHEMA dispatch TO ds_restore; GRANT SELECT ON ALL TABLES IN SCHEMA dispatch TO ds_restore", "orders_dev")
             print("Native fixture PostgreSQL " + sql(db, "SHOW server_version"), flush=True)
             env = dict(os.environ, DS_BACKUP_TEST_DIR=str(root), DS_BACKUP_PASSWORD=password,

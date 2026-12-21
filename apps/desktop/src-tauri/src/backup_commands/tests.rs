@@ -643,10 +643,12 @@ fn live_stop_ends_a_backup_whose_connection_went_silent() {
     barrier(&root, "stopped");
 }
 
-/// Verification of a restore target whose connection went silent while a statement of
-/// `verify` waited for a table lock the harness holds. `pg::verify` has no bound of its
-/// own: the desktop's `INSPECTION_DEADLINE` ends it, drops its read-only transaction with
-/// its dedicated session, and records the target as unavailable.
+/// Verification of a restore target whose connection went silent while `pg::verify`'s
+/// comparison waited for a table lock the harness holds (through a view's definition; the
+/// probe before it, with its own 8-second bound, does not touch that table). `pg::verify`
+/// has no bound of its own: the desktop's `INSPECTION_DEADLINE` ends it, drops its
+/// read-only transaction with its dedicated session, and records the target as
+/// unavailable.
 #[cfg(feature = "fixtures")]
 #[test]
 #[ignore = "Run apps/desktop/src-tauri/tests/postgres_verify_silent.py"]
@@ -745,8 +747,8 @@ fn verification_on_a_silent_connection_ends_at_the_inspection_deadline() {
     restored.commit_possible = true;
     store.save(&mut restored).unwrap();
 
-    // The harness takes an ACCESS EXCLUSIVE lock on a seeded table, and says when a
-    // statement of the verification waits for it. The proxy then goes silent: the
+    // The harness takes an ACCESS EXCLUSIVE lock on the table behind a seeded view, and
+    // says when a statement of the verification waits for it. The proxy then goes silent: the
     // statement's 4-second lock timeout is never heard.
     barrier(&root, "lock");
     let silencer = {
