@@ -154,6 +154,7 @@ mod tests {
 
     /// A client socket that a process still holds after its connection was reset keeps
     /// the old addresses, but its port is free to bind. It must not count as ours.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn native_lookup_rejects_a_reset_connection_still_held() {
         use super::{Native, PeerCheck};
@@ -191,6 +192,7 @@ mod tests {
     /// A client configured for the endpoint port that tried to connect while the endpoint
     /// was closed keeps a dead socket naming that port. Once the endpoint listens, the
     /// dead socket must not vouch for a connection from its local port.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn native_lookup_rejects_a_refused_connect_still_held() {
         use super::{Native, PeerCheck};
