@@ -97,7 +97,7 @@ Restoring DataStratum's data from a backup can restore trust that you revoked af
 
 **Pause** stops new work for an assistant that is already paired. It also clears its approvals for the session and withdraws its pending results. Paused remembered access stays paused when that assistant reconnects. Pause does not cover new pairings: another conversation can still ask, and once you approve it, it starts unpaused.
 
-**Revoke client access…** ends one paired conversation's grants and any remembered access stored for it. **Forget assistant…** does this for every connected conversation of that assistant and removes all its remembered access. After either one, the assistant must ask again, and you confirm a new code. **Revoke remembered access…** removes one stored approval that is not in use, so the assistant can no longer resume it. None of these can recall information the assistant has already received.
+**Revoke client access…** ends one paired conversation's grants and any remembered access stored for it. **Forget assistant…** does this for every connected conversation of that assistant and removes all its remembered access. If one of these revokes fails, Forget still carries out the others and says how many failed. What failed is still shown, a conversation as connected: choose **Forget assistant…** again to retry it. After either one, the assistant must ask again, and you confirm a new code. **Revoke remembered access…** removes one stored approval that is not in use, so the assistant can no longer resume it. None of these can recall information the assistant has already received.
 
 ### If it does not work
 
