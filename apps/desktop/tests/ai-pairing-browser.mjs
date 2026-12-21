@@ -78,6 +78,7 @@ function pairingFixture() {
     if (cmd === "mcp_client_pause") { f.calls.push({ cmd, ...a }); f.paused[a.clientId] = a.paused; return; }
     if (cmd === "mcp_clients_revoke") {
       f.calls.push({ cmd, ...a });
+      if (f.failRevoke === a.clientId) throw "The private MCP registration store is unavailable.";
       const c = f.clients.find(item => item.id === a.clientId);
       c.status = "revoked"; c.connected = false; f.activity.push("registration revoked");
       // The revoke answers nothing; Forget reads the state once after its revokes.
@@ -689,12 +690,36 @@ export async function verifyAssistantDashboard(browser, origin, watch) {
     assert(await forget.getByRole("button", { name: "Cancel" }).evaluate(e => e === document.activeElement));
     await forget.getByRole("button", { name: "Cancel" }).click();
     assert.deepEqual(await calls(p, "mcp_clients_revoke"), []);
+    // The revoke of one of two conversations fails. Forget still revokes the other, says how
+    // many failed, and the list read afterwards still shows the failed one as connected.
+    await fixture(p, () => {
+      const f = window.pairFixture;
+      f.clients.push({ id: "codex-two", label: "Codex", keyFingerprint: "d".repeat(58) + "two004", clientKeyFingerprint: "a".repeat(64),
+        connected: true, status: "paired", grant: null });
+      f.failRevoke = "codex-two";
+      window.dispatchEvent(new Event("focus"));
+    });
+    const activeSessions = codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) });
+    await activeSessions.getByText("2", { exact: true }).waitFor();
+    await codex.getByRole("button", { name: "Forget assistant…" }).click();
+    await forget.getByRole("button", { name: "Forget assistant" }).click();
+    await page.getByRole("status").getByText("Codex was not fully forgotten: 1 of 2 revokes failed, and the others were carried out. What failed is still shown. Choose Forget assistant again to retry it.", { exact: true }).waitFor();
+    assert.deepEqual((await calls(p, "mcp_clients_revoke")).map(c => c.clientId), ["codex-now", "codex-two"]);
+    await activeSessions.getByText("1", { exact: true }).waitFor();
+    assert.equal(await fixture(p, () => window.pairFixture.clients.find(c => c.id === "codex-two").status), "paired");
+    assert.equal(await page.getByText("Codex was forgotten.", { exact: false }).count(), 0);
+    // With every revoke working, Forget ends the conversation that is left.
+    await fixture(p, () => {
+      const f = window.pairFixture;
+      f.failRevoke = null;
+      f.calls = f.calls.filter(c => c.cmd !== "mcp_clients_revoke");
+    });
     await codex.getByRole("button", { name: "Forget assistant…" }).click();
     await forget.getByRole("button", { name: "Forget assistant" }).click();
     await page.getByRole("status").getByText("Codex was forgotten. Its sessions, grants and remembered access ended. To connect again it must ask, and you confirm a new code.").waitFor();
     // Focus returns to the card's heading after Forget.
     await p.waitForFunction(() => document.activeElement?.tagName === "H3" && document.activeElement.textContent === "Codex");
-    assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-now" }]);
+    assert.deepEqual(await calls(p, "mcp_clients_revoke"), [{ cmd: "mcp_clients_revoke", clientId: "codex-two" }]);
     await codex.locator(".ai-assistant-facts > div").filter({ has: p.locator("dt", { hasText: "Active sessions" }) }).getByText("None", { exact: true }).waitFor();
     assert(await codex.getByRole("button", { name: "Pause access" }).isDisabled(), "with no session and nothing remembered there is nothing to pause");
     await page.getByRole("heading", { name: "Active sessions · 0", exact: true }).waitFor();
