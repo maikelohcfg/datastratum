@@ -10,7 +10,9 @@ function accessHost() {
     clientKeyFingerprint: null, connected: true, status: "paired", grant: null };
   const scopes = new Map(), reviews = new Map(), grants = new Map(), sqlGrants = new Map(), preferences = new Map(), persistent = new Map();
   let reviewed = 0, granted = 0;
-  const fixture = window.accessFixture = { calls: [], releaseEarlierReview: null, failReplacement: false, holdReplacement: false, restoreError: "" };
+  const fixture = window.accessFixture = { calls: [], releaseEarlierReview: null, failReplacement: false, holdReplacement: false, restoreError: "",
+    afterRevoke: false, failOwn: false, holdNext: false, heldReads: [], forgotten: null };
+  fixture.rememberAgain = () => persistent.set(fixture.forgotten.id, fixture.forgotten);
   fixture.snapshot = () => structuredClone([...grants.values()]);
   fixture.verifyRegistration = () => { client.clientKeyFingerprint = "f".repeat(64); };
   fixture.reconnect = () => {
@@ -45,8 +47,15 @@ function accessHost() {
     return scope;
   }
   host.invoke = async (command, args = {}, options) => {
-    if (command === "mcp_clients_state") return structuredClone({ configuration: null, message: "", pending: [], clients: [client],
-      activity: [], changeReceipts: [], persistent: [...persistent.values()] });
+    if (command === "mcp_clients_state") {
+      const view = structuredClone({ configuration: null, message: "", pending: [], clients: [client],
+        activity: [], changeReceipts: [], persistent: [...persistent.values()] });
+      // failOwn fails only the read right after a revoke; the next read, the panel's own, is held.
+      const own = fixture.afterRevoke; fixture.afterRevoke = false;
+      if (own && fixture.failOwn) { fixture.failOwn = false; fixture.holdNext = true; throw Error("Disconnected"); }
+      if (fixture.holdNext) { fixture.holdNext = false; await new Promise(resolve => fixture.heldReads.push(resolve)); }
+      return view;
+    }
     if (command === "mcp_inbox") return { paired: client.connected ? 1 : 0, pending: 0, clients: client.connected ? [{ clientId: client.id, clientLabel: client.label,
       access: fixture.snapshot(), contextRequests: 0, verificationKey:client.keyFingerprint, sessionAllowances: [],
       catalog: null, sets: [], paused:false, queryCount:0, sql: structuredClone([...sqlGrants.values()]), pendingSql: 0, requests: [] }] : [] };
@@ -136,7 +145,10 @@ function accessHost() {
       return structuredClone(grant);
     }
     if (command === "mcp_access_forget") {
+      const item = persistent.get(args.id);
       if (client.connected || !persistent.delete(args.id)) throw "Remembered access is no longer available.";
+      fixture.forgotten = item;
+      fixture.afterRevoke = true;
       return;
     }
     if (command === "mcp_access_restore") {
@@ -567,13 +579,29 @@ export async function verifyAiAccess(browser, origin, watch) {
       window.dispatchEvent(new Event("focus"));
     });
     await restore.waitFor({ state: "hidden" });
-    await button("Revoke remembered access…", rememberedSection).click();
     const forget = page.getByRole("dialog", { name: "Revoke remembered access?", exact: true });
+    // The revoke is carried out, the read after it fails, and the panel's next read is held:
+    // while that read is out the list is cleared, so the revoked approval is never shown as remembered.
+    await page.evaluate(() => { window.accessFixture.failOwn = true; });
+    await button("Revoke remembered access…", rememberedSection).click();
+    await forget.getByText("Shop-local / shop_archive", { exact: true }).waitFor();
+    await button("Revoke remembered access", forget).click();
+    await page.waitForFunction(() => window.accessFixture.heldReads.length === 1);
+    await page.getByText("Checking local bridge…", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Remembered access", exact: true }).count(), 0);
+    await page.evaluate(() => window.accessFixture.heldReads.shift()());
+    await page.getByRole("status").getByText("The revoke was carried out.", { exact: true }).waitFor();
+    await rememberedSection.waitFor({ state: "hidden" });
+    assert.equal(await page.getByText("The action was not confirmed", { exact: false }).count(), 0);
+    // The same approval again, revoked with every read working.
+    await page.evaluate(() => { window.accessFixture.rememberAgain(); window.dispatchEvent(new Event("focus")); });
+    await button("Revoke remembered access…", rememberedSection).click();
     await forget.getByText("Shop-local / shop_archive", { exact: true }).waitFor();
     await button("Revoke remembered access", forget).click();
     await page.getByRole("status").getByText("Remembered access revoked.").waitFor();
     await rememberedSection.waitFor({ state: "hidden" });
-    assert.deepEqual((await calls("mcp_access_forget")).map(call => call.args), [{ clientId: "fixture-assistant", id: remembered.id }]);
+    assert.deepEqual((await calls("mcp_access_forget")).map(call => call.args), [
+      { clientId: "fixture-assistant", id: remembered.id }, { clientId: "fixture-assistant", id: remembered.id }]);
     console.log("AI access passed · presets, exact MariaDB scope, administrator SQL, in-place duration updates, atomic replacement, and fresh saved-preference consent.");
   } finally { await page.close(); }
 }
