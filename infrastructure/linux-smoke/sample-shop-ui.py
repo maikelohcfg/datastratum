@@ -48,6 +48,25 @@ class SampleShop(profile.Surface):
         label = f"status, row {number}, {status} · TEXT"
         return self.wait(label, lambda node: node.get_name() == label)
 
+    def choose_filter_column(self, number, column):
+        # The picker is a button with aria-haspopup="listbox". WebKitGTK exposes it
+        # as a push button or a combo box, and names its action "press" or "select"
+        # depending on the version, so open it from the keyboard as a person would.
+        name = f"Filter column {number}"
+        self.key_action(name)
+        # The popup's search box takes focus when it opens. It is an input with
+        # role="combobox", so find it by name and focus rather than by role.
+        search = f"Search filter column {number}"
+        self.wait(search, lambda node: (node.get_name() or "").startswith(search)
+                  and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        self.keyboard.enter(ctypes.create_string_buffer(column.encode("utf-8")))
+        self.wait("search for " + column, lambda node: (node.get_name() or "").startswith(search)
+                  and node.get_text_iface() is not None and Atspi.Text.get_text(node, 0, 512) == column)
+        # Enter chooses the first match, closes the popup and focuses the picker again.
+        self.keyboard.keys("Return")
+        self.wait("focus back on " + name, lambda node: node.get_name() == name
+                  and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+
     def check_file(self, expected):
         # Use a separate read-only connection. An open cell edit must leave
         # the original order in place for other readers.
@@ -174,9 +193,7 @@ class SampleShop(profile.Surface):
         self.action("Filter rows")
         self.wait("focused filter column", lambda node: node.get_name().startswith("Filter column 1")
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-        self.action("Filter column 1")
-        self.field("Search filter column 1", None, "status")
-        self.keyboard.keys("Return")
+        self.choose_filter_column(1, "status")
         self.field("Filter value 1", None, "Shipped")
         self.action("Apply filter")
         self.wait("two shipped orders", lambda node: node.get_name() == "id, row 2, 103 · INTEGER")

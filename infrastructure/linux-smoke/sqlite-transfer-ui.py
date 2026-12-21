@@ -50,12 +50,21 @@ class Transfer(local.LocalFile):
         self.wait("receipt for " + path.name, lambda node: node.get_role_name() == "heading" and node.get_name() == path.name)
 
     def select(self, label, *keys):
+        # A database list stays disabled until its connection is chosen.
         control = self.wait(label, lambda node: node.get_role_name() in ("combo box", "list box")
-                            and (node.get_name() or "").startswith(label))
+                            and (node.get_name() or "").startswith(label)
+                            and node.get_state_set().contains(Atspi.StateType.ENABLED))
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {label}")
         for key in keys:
             self.keyboard.keys(key)
+
+    def endpoint(self, side, *keys):
+        # Each side has a connection list and a database list. Choosing a file's
+        # connection only lists its one database, main; choosing that database is
+        # what binds the side to the file.
+        self.select(side + " connection", *keys)
+        self.select(side + " database", "End")
 
     def focused(self, name):
         self.wait("focus on " + name, lambda node: (node.get_name() or "").startswith(name)
@@ -86,9 +95,9 @@ class Transfer(local.LocalFile):
         self.open_database(target, writable=True)
         profile.progress("Opened a read-only source and a writable destination")
         self.action("Transfer data…")
-        self.select("Source connection", "Home", "Down")
+        self.endpoint("Source", "Home", "Down")
         self.label("Select matching")
-        self.select("Destination connection", "End")
+        self.endpoint("Destination", "End")
         self.key_action("Select matching")
         self.label("20 selected")
         self.focused("Select matching")
@@ -106,15 +115,19 @@ class Transfer(local.LocalFile):
         self.action(f"main.{TABLES[-1]} Edit mapping")
         self.select("Destination action", "End")
         self.check_exclusion()
-        self.select("Source connection", "End")
+        # The question about replacing the plan comes when the new source's database is chosen.
+        self.endpoint("Source", "End")
         self.wait("safe source change", lambda node: node.get_name() == "Keep current work"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.keyboard.keys("Escape")
         self.check_exclusion()
+        # With no destination the review bar asks for one and Review transfer is disabled.
+        # Choosing the same file again restores it without a notice, since no review exists
+        # yet; the plan's exclusion must still be there.
         self.select("Destination connection", "Home")
-        self.label("Destination cleared. Your exclusions and write modes are saved in this draft.")
-        self.select("Destination connection", "End")
-        self.label("Destination restored. Review the plan again before approving.")
+        self.label("Choose the connection to read from and the connection to write to.")
+        self.endpoint("Destination", "End")
+        self.check_exclusion()
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")
 
         self.key_action("Review transfer")
