@@ -275,6 +275,11 @@ async fn stop_leaves_no_archive_and_rolls_back_a_restore_that_has_applied_statem
         assert!(!stopped.exists());
         assert!(std::fs::read_dir(folder.path()).unwrap().next().is_none());
 
+        // A stopped backup's session is not used again: whichever watcher sees the
+        // stop first decides whether it is kept or closed. Every product path opens
+        // its own session per backup, as this one does.
+        drop(db);
+        let mut db = session(&s).await;
         let path = folder.path().join("whole.dump");
         let never = AtomicBool::new(false);
         let archive = dump_with(&mut db, &origin, &access, &tools, &path, &never, &|_| {})
