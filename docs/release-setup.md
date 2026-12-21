@@ -65,6 +65,7 @@ In **Settings** (the last tab on the repository page):
 Gitleaks reads `git log -p`, so it sees text changes. Each point below was tried with Gitleaks 8.30.1 and a synthetic token. Read pull requests that touch these places with care; GitHub secret scanning and push protection, enabled above, are a second layer.
 
 - **Paths that Gitleaks' default rules skip, whatever the file holds.** These include images (`.png`, `.jpg`, `.gif`, `.svg`, …), fonts, Office documents, PDF, `.exe`, `.dll` and `.bin` files, lockfiles such as `pnpm-lock.yaml`, and anything under `node_modules/` or `vendor/`. Removing them would mean keeping a copy of the whole default configuration.
+- **Gitleaks' own configuration:** the default rules also skip a file named `gitleaks.toml`, so a secret in `.github/gitleaks.toml` is not found. Changes under `.github/` are code-owned ([CODEOWNERS](../.github/CODEOWNERS)), so with *Require review from Code Owners* set as above, a change to this file needs the maintainer's review.
 - **Encoded or packed content:** UTF-16 text, compressed files and archives. Gitleaks does decode base64, hex and percent-encoding.
 - **Content kept outside the repository:** a submodule's files and Git LFS objects. The scan sees only the pointer. The repository uses neither today.
 - **On `main` only:** file types that `main`'s root `.gitattributes` marks binary (`.png`, `.ico`, `.icns`). Pull requests are scanned without that list, so these changes were scanned when they were proposed.
