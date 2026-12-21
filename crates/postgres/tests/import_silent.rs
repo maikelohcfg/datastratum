@@ -2,7 +2,7 @@
 //! PostgreSQL development fixture, through a proxy that silences the connection when
 //! the client sends a chosen statement. Every statement the import sends before its COPY
 //! has its own bound, Cancel is watched throughout, and a session whose rollback was not
-//! confirmed is never sent another statement.
+//! confirmed is sent at most a ROLLBACK, never a COMMIT.
 #![cfg(feature = "fixtures")]
 
 use datastratum_core::{ExportFormat, Value};
@@ -178,8 +178,8 @@ async fn each_statement_before_the_copy_has_its_own_bound_on_a_silent_connection
 }
 
 /// Cancel before the COPY on a silent connection ends the import within seconds, not at
-/// the statement's bound. The rollback cannot be confirmed, so the session is retired and
-/// never sent another statement, COMMIT included.
+/// the statement's bound. The rollback cannot be confirmed, so the session is closed, and
+/// it is sent at most a ROLLBACK after the silence, never a COMMIT.
 #[tokio::test]
 #[ignore = "requires the DataStratum PostgreSQL development fixture"]
 async fn cancel_before_the_copy_ends_a_silent_import_and_sends_nothing_after_it() {
