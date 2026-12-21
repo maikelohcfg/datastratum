@@ -16,7 +16,7 @@ use datastratum_core::{Row, Value};
 use datastratum_postgres::backup::{
     Access, Progress, Step, discover, dump_with, prepare, probe, restore_with, verify,
 };
-use datastratum_postgres::{Config, Event, PageLimits, Session};
+use datastratum_postgres::{Config, Event, PageLimits, Session, TransactionStatus};
 
 async fn session(database: &str) -> Session {
     session_at(database, env::var("PGPORT").unwrap().parse().unwrap()).await
@@ -277,8 +277,15 @@ async fn stop_leaves_no_archive_and_rolls_back_a_restore_that_has_applied_statem
 
         // A stopped backup's session is not used again: whichever watcher sees the
         // stop first decides whether it is kept or closed. Every product path opens
-        // its own session per backup, as this one does.
-        drop(db);
+        // its own session per backup, as this one does. Either state is accepted: the
+        // utility runner's error path leaves an answering session idle and open, and the
+        // dump's stop arm retires it. Only the kept session's close must be confirmed:
+        // a retired one reports its settle, whose cancel can land on its ROLLBACK.
+        match db.transaction_status() {
+            TransactionStatus::Idle => db.close().await.unwrap(),
+            TransactionStatus::Unknown => drop(db),
+            other => panic!("a stopped backup left its session {other:?}"),
+        }
         let mut db = session(&s).await;
         let path = folder.path().join("whole.dump");
         let never = AtomicBool::new(false);
