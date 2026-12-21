@@ -25,7 +25,7 @@ function CatalogView(){
   const events=[...new Set(catalog.rows.map(row=>row.event))];
   return <section className="usage-catalog" aria-labelledby="usage-catalog-title">
     <h3 id="usage-catalog-title">Exactly what is sent</h3>
-    <p>Every event DataStratum can send, each of its properties, and every value a property can take. Each event also carries the random installation ID, and a flag that asks PostHog to make no person profile. PostHog keeps the country it works out from the connection, not the IP address.</p>
+    <p>Every event DataStratum can send, each of its properties, and every value a property can take. Each event also carries the random installation ID, and a flag that asks PostHog to make no person profile. PostHog receives your IP address with each request, uses it only to work out the country and does not store it. Events are kept for 1 year.</p>
     <div className="usage-catalog-list" role="group" tabIndex={0} aria-label="Events and allowed values">{events.map(event=>
       <section key={event} aria-label={event}><h4><code>{event}</code></h4><dl>{catalog.rows.filter(row=>row.event===event).map(row=><div key={row.property}>
         <dt><code>{row.property}</code></dt>

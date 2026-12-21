@@ -75,6 +75,8 @@ async function verifyCatalog(page, dialog, link, catalog) {
     const shown = (await view.getByRole("region", { name: row.event }).locator("dl > div").filter({ has: page.locator("dt", { hasText: new RegExp("^" + row.property + "$") }) }).locator("dd").textContent());
     assert.equal(shown, row.description ?? row.values.join(""), row.event + "." + row.property);
   }
+  // The view says what PostHog does with the IP address and how long events are kept.
+  await view.getByText("PostHog receives your IP address with each request, uses it only to work out the country and does not store it. Events are kept for 1 year.").waitFor({ timeout: 2000 });
   const address = view.getByText(catalog.address, { exact: true });
   assert.equal(await address.evaluate(el => el.tagName), "SPAN", "the address is text, not a link");
   assert.equal(await view.getByRole("link").count(), 0);
