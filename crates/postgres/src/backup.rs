@@ -459,9 +459,12 @@ async fn dump_inner(
 const DUMP_END_WAIT: Duration = crate::ROLLBACK_WAIT;
 /// How long ending a restore's transaction before COMMIT waits for `ROLLBACK`. Rolling
 /// back a restore removes the files of every relation it created and drops their pages
-/// from shared buffers. At the 256-table limit (247 MB, about 1,000 relation files),
-/// PostgreSQL 16.16 answered in 0.08 to 0.2 seconds with 128 MB to 4 GB of shared
-/// buffers. 10 seconds leaves room for larger buffers and slower storage.
+/// from shared buffers, so it takes longer the more the restore wrote, and archives have
+/// no size limit. At the 256-table limit, PostgreSQL 16.16 on an SSD answered in 0.035 to
+/// 0.05 seconds for 247 MB and 0.2 seconds for 2.2 GB, with 128 MB or 1 GB of shared
+/// buffers: about 0.09 seconds per GB. 10 seconds covers roughly 100 GB at that rate. A
+/// larger or slower rollback is reported as not confirmed, and the next restore of that
+/// database is refused until it has finished.
 const RESTORE_END_WAIT: Duration = Duration::from_secs(10);
 /// End the transaction of a backup, or of a restore before its commit step, whether it
 /// completed, failed or was stopped. `ROLLBACK` is sent and its error returned as before,
