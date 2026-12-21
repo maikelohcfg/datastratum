@@ -1,11 +1,14 @@
-//! Anonymous usage statistics, sent to PostHog only when the person running DataStratum has
-//! chosen to share them. Nothing is sent, queued or connected while the decision is
-//! undecided or off, in a development build, or in a build without a project key.
+//! Usage statistics, sent to PostHog only when the person running DataStratum has chosen to
+//! share them. Nothing is sent, queued or connected while the decision is undecided or off,
+//! in a development build, or in a build without a project key.
 //!
 //! Events are fixed Rust types (`datastratum_core::UsageEvent`); the page can read them but
-//! never builds one. Each launch makes a random id held only in memory. The queue is small
-//! and bounded; batches go on a timer, and once at exit within `EXIT_WAIT`. A failure is
-//! dropped silently and never slows database work or the interface.
+//! never builds one. Every event carries the random installation ID from `stored`, which
+//! exists only while sharing is on. It appears only in the state file, in the request body
+//! and in the Privacy dialog: never in a log, an error, the activity journal or anything
+//! else DataStratum writes. The queue is small and bounded; batches go on a timer, and once
+//! at exit within `EXIT_WAIT`. A failure is dropped silently and never slows database work
+//! or the interface.
 
 mod send;
 mod stored;
@@ -24,7 +27,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use stored::Stored;
 use tokio::sync::{Notify, watch};
-use uuid::Uuid;
 
 /// The project key, set only for release builds made by the release workflow. A build
 /// from source, any debug build and every test send nothing.
@@ -50,6 +52,8 @@ const BACKOFF: [Duration; 2] = if cfg!(test) {
 pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// Events kept for the Privacy dialog's list.
 const SENT_KEPT: usize = 200;
+
+const UNAVAILABLE: &str = "This build does not share usage statistics.";
 
 /// A key is the PostHog project token: short and plain.
 fn valid_key(key: &str) -> bool {
@@ -77,16 +81,23 @@ fn once(event: &UsageEvent) -> Option<Once> {
 
 struct Inner {
     stored: Stored,
-    /// Made at each launch, never written anywhere.
-    distinct_id: Uuid,
     seen: HashSet<Once>,
     queue: VecDeque<UsageEvent>,
     sent: VecDeque<UsageEvent>,
     /// The window asked the first-launch question in this launch.
     asker: Option<String>,
+    /// `app_started` was queued for the current ID.
     started: bool,
-    /// The last day the weekly and monthly events were checked.
-    checked: Option<time::Date>,
+}
+
+impl Inner {
+    /// A new ID starts afresh: nothing queued under the old one is sent under it, and the
+    /// launch and first-per-launch events are sent again for it.
+    fn new_id(&mut self) {
+        self.queue.clear();
+        self.seen.clear();
+        self.started = false;
+    }
 }
 
 pub(crate) struct UsageStatistics {
@@ -95,13 +106,9 @@ pub(crate) struct UsageStatistics {
     endpoint: Endpoint,
     path: PathBuf,
     inner: Mutex<Inner>,
-    decision: watch::Sender<UsageDecision>,
+    /// Bumped on every decision and reset, so a request in flight is dropped.
+    changes: watch::Sender<u64>,
     wake: Notify,
-    today: fn() -> time::Date,
-}
-
-fn today() -> time::Date {
-    time::OffsetDateTime::now_utc().date()
 }
 
 static INSTALLED: OnceLock<UsageStatistics> = OnceLock::new();
@@ -109,7 +116,7 @@ static INSTALLED: OnceLock<UsageStatistics> = OnceLock::new();
 /// Sets up usage statistics for this launch. `inert` (the smoke test) sends nothing.
 pub(crate) fn install(directory: &Path, inert: bool) -> &'static UsageStatistics {
     let key = KEY.filter(|key| !inert && valid_key(key));
-    INSTALLED.get_or_init(|| UsageStatistics::new(directory, key, Endpoint::PostHog, today))
+    INSTALLED.get_or_init(|| UsageStatistics::new(directory, key, Endpoint::PostHog))
 }
 
 /// Records an event if statistics are on. Safe to call from anywhere, at any time.
@@ -277,38 +284,29 @@ fn app_started() -> UsageEvent {
 }
 
 impl UsageStatistics {
-    fn new(
-        directory: &Path,
-        key: Option<&'static str>,
-        endpoint: Endpoint,
-        today: fn() -> time::Date,
-    ) -> Self {
+    fn new(directory: &Path, key: Option<&'static str>, endpoint: Endpoint) -> Self {
         let path = stored::path(directory);
-        let mut stored = Stored::default();
-        if key.is_some() {
-            stored = Stored::load(&path);
-            if stored.first_seen(today()) {
-                let _ = stored.save(&path);
-            }
-        }
-        let (decision, _) = watch::channel(stored.decision);
+        // Without a key nothing is read or written.
+        let stored = if key.is_some() {
+            Stored::load(&path)
+        } else {
+            Stored::default()
+        };
+        let (changes, _) = watch::channel(0);
         let usage = Self {
             key,
             endpoint,
             path,
             inner: Mutex::new(Inner {
                 stored,
-                distinct_id: Uuid::new_v4(),
                 seen: HashSet::new(),
                 queue: VecDeque::new(),
                 sent: VecDeque::new(),
                 asker: None,
                 started: false,
-                checked: None,
             }),
-            decision,
+            changes,
             wake: Notify::new(),
-            today,
         };
         usage.start();
         usage
@@ -325,10 +323,10 @@ impl UsageStatistics {
     }
 
     fn on(inner: &Inner, available: bool) -> bool {
-        available && inner.stored.decision == UsageDecision::On
+        available && inner.stored.decision() == UsageDecision::On && inner.stored.id().is_some()
     }
 
-    /// While on: the launch event once, then the weekly and monthly ones when due.
+    /// While on: the launch event once for the current ID, sent at once.
     fn start(&self) {
         let mut inner = self.lock();
         if !Self::on(&inner, self.available()) {
@@ -338,25 +336,8 @@ impl UsageStatistics {
             inner.started = true;
             Self::push(&mut inner, app_started());
         }
-        self.check_day(&mut inner);
         drop(inner);
         self.wake.notify_one();
-    }
-
-    fn check_day(&self, inner: &mut Inner) {
-        let today = (self.today)();
-        if inner.checked == Some(today) {
-            return;
-        }
-        inner.checked = Some(today);
-        let due = inner.stored.active(today);
-        let _ = inner.stored.save(&self.path);
-        if let Some(activity) = due.week {
-            Self::push(inner, UsageEvent::ActiveWeek(activity));
-        }
-        if let Some(activity) = due.month {
-            Self::push(inner, UsageEvent::ActiveMonth(activity));
-        }
     }
 
     fn push(inner: &mut Inner, event: UsageEvent) -> bool {
@@ -393,8 +374,12 @@ impl UsageStatistics {
 
     pub(crate) fn view(&self, window: &str) -> UsageStatisticsView {
         let mut inner = self.lock();
-        let decision = inner.stored.decision;
+        let decision = inner.stored.decision();
         let available = self.available();
+        let installation_id = (available && Self::on(&inner, available))
+            .then(|| inner.stored.id())
+            .flatten()
+            .map(|id| id.hyphenated().to_string());
         let ask = available
             && decision == UsageDecision::Undecided
             && inner.asker.get_or_insert_with(|| window.to_owned()) == window;
@@ -406,30 +391,47 @@ impl UsageStatistics {
                 UsageDecision::Off
             },
             ask,
+            installation_id,
         }
     }
 
-    /// Records the person's choice. Off takes effect at once: the queue is discarded and
-    /// any request in flight is dropped.
+    /// Records the person's choice. On makes the installation ID; Off deletes it from the
+    /// file at once, discards the queue and drops any request in flight.
     pub(crate) fn decide(&self, share: bool, window: &str) -> Result<UsageStatisticsView, String> {
-        if !self.available() {
-            return Err("This build does not share usage statistics.".into());
-        }
         let decision = if share {
             UsageDecision::On
         } else {
             UsageDecision::Off
         };
+        self.change(window, |stored| stored.decide(decision))
+    }
+
+    /// Replaces the installation ID with a new, unrelated one. Events not yet sent are
+    /// discarded and a request in flight is dropped, so no batch mixes the two IDs.
+    pub(crate) fn reset(&self, window: &str) -> Result<UsageStatisticsView, String> {
+        self.change(window, Stored::reset)
+    }
+
+    fn change(
+        &self,
+        window: &str,
+        apply: impl FnOnce(&mut Stored) -> Result<bool, stored::NoRandom>,
+    ) -> Result<UsageStatisticsView, String> {
+        if !self.available() {
+            return Err(UNAVAILABLE.into());
+        }
         let saved = {
             let mut inner = self.lock();
-            inner.stored.decide(decision);
-            if decision == UsageDecision::Off {
-                inner.queue.clear();
-                inner.checked = None;
+            let made = apply(&mut inner.stored).map_err(|_| {
+                "DataStratum could not read the system's random source, so nothing changed."
+                    .to_owned()
+            })?;
+            if made || inner.stored.decision() != UsageDecision::On {
+                inner.new_id();
             }
             inner.stored.save(&self.path)
         };
-        self.decision.send_replace(decision);
+        self.changes.send_modify(|count| *count += 1);
         self.start();
         match saved {
             Ok(()) => Ok(self.view(window)),
@@ -455,8 +457,9 @@ impl UsageStatistics {
         if !Self::on(&inner, true) || inner.queue.is_empty() {
             return None;
         }
+        let id = inner.stored.id()?;
         let events: Vec<UsageEvent> = inner.queue.drain(..).collect();
-        Some((send::body(key, inner.distinct_id, &events), events))
+        Some((send::body(key, id, &events), events))
     }
 
     fn delivered(&self, events: Vec<UsageEvent>) {
@@ -475,8 +478,8 @@ impl UsageStatistics {
     /// Sends what is queued, retrying a batch a few times. Turning statistics off drops
     /// the request in flight.
     async fn flush(&self) {
-        let mut decision = self.decision.subscribe();
-        decision.borrow_and_update();
+        let mut changes = self.changes.subscribe();
+        changes.borrow_and_update();
         let Some((body, events)) = self.take() else {
             return;
         };
@@ -496,7 +499,7 @@ impl UsageStatistics {
         };
         tokio::select! {
             delivered = attempts => if delivered { self.delivered(events) },
-            _ = decision.changed() => {}
+            _ = changes.changed() => {}
         }
     }
 
@@ -520,12 +523,6 @@ impl UsageStatistics {
                 _ = tokio::time::sleep(FLUSH_EVERY) => {}
                 _ = self.wake.notified() => {}
             }
-            {
-                let mut inner = self.lock();
-                if Self::on(&inner, true) {
-                    self.check_day(&mut inner);
-                }
-            }
             self.flush().await;
         }
     }
@@ -540,6 +537,7 @@ pub(crate) fn usage_statistics_state(caller: WindowOwner) -> UsageStatisticsView
             available: false,
             decision: UsageDecision::Off,
             ask: false,
+            installation_id: None,
         },
     }
 }
@@ -552,7 +550,16 @@ pub(crate) fn usage_statistics_decide(
 ) -> Result<UsageStatisticsView, String> {
     match INSTALLED.get() {
         Some(usage) => usage.decide(share, caller.label()),
-        None => Err("This build does not share usage statistics.".into()),
+        None => Err(UNAVAILABLE.into()),
+    }
+}
+
+/// Replaces the installation ID, from the Privacy dialog's Reset ID.
+#[tauri::command]
+pub(crate) fn usage_statistics_reset(caller: WindowOwner) -> Result<UsageStatisticsView, String> {
+    match INSTALLED.get() {
+        Some(usage) => usage.reset(caller.label()),
+        None => Err(UNAVAILABLE.into()),
     }
 }
 

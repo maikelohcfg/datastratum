@@ -551,10 +551,7 @@ fn a_scheduled_run_question_the_page_never_answers_is_asked_natively() {
 fn keep_running_leaves_usage_statistics_sending() {
     let mut usage = crate::usage_statistics::tests::Running::start();
     // Turning sharing on wakes the sender: its first batch goes at once.
-    assert_eq!(
-        usage.received(),
-        ["active_month", "active_week", "app_started"]
-    );
+    assert_eq!(usage.received(), ["app_started"]);
     assert_eq!(usage.connections(), 1);
     usage.record();
     assert_eq!(usage.waiting(), 1);

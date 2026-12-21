@@ -91,6 +91,7 @@ All are optional. The release works without any of them: it then builds unsigned
 | `MSIX_IDENTITY_NAME` | for example `12345Example.DataStratum` | Partner Center › your app › *Product management › Product identity* › `Package/Identity/Name` |
 | `MSIX_PUBLISHER` | `CN=` followed by a GUID | Same page, `Package/Identity/Publisher`. The workflow accepts only `CN=<GUID>`. |
 | `MSIX_PUBLISHER_DISPLAY_NAME` | your publisher name | Same page, `Package/Properties/PublisherDisplayName` |
+| `POSTHOG_PROJECT_KEY` | a PostHog project token, `phc_` followed by letters and digits | PostHog › the DataStratum project › *Settings › Project › General › Project token*. It is write-only and public by design. Without it, release builds send no [usage statistics](usage-statistics.md) and never ask. Check the project's privacy settings in [RELEASING.md](../RELEASING.md) before each release. |
 | `WINDOWS_TIMESTAMP_URL` | an RFC 3161 timestamp server | Your code-signing certificate's issuer. Defaults to `http://timestamp.digicert.com`. Used only when Windows signing is configured. |
 
 **Environment secrets** of `release`: *Settings › Environments › release*, under *Environment secrets*, **Add environment secret**. Do not add them under *Secrets and variables › Actions*, where every workflow could read them.

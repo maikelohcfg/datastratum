@@ -1943,7 +1943,12 @@ available: boolean, decision: UsageDecision,
 /**
  * True for the one window that should show the first-launch question in this launch.
  */
-ask: boolean, };
+ask: boolean,
+/**
+ * The random installation ID sent with every event, present only while sharing is on,
+ * so the person can quote it when asking for its events to be deleted.
+ */
+installationId: string | null, };
 
 export type UsageSentList = {
 /**
@@ -1989,15 +1994,11 @@ export type UsageArch = "x86_64" | "aarch64" | "other";
 
 export type UsageAssistant = "claude_desktop" | "claude_code" | "codex" | "cursor" | "vs_code" | "windsurf" | "other";
 
-export type UsageInstallAge = "first_week" | "1_to_4_weeks" | "1_to_3_months" | "over_3_months";
-
-export type UsageActiveDays = "1" | "2_to_4" | "5_to_9" | "10_to_19" | "20_to_30";
-
 export type UsageSqlstateClass = "01" | "08" | "0A" | "22" | "23" | "25" | "28" | "3D" | "3F" | "40" | "42" | "53" | "54" | "55" | "57" | "58" | "P0" | "XX" | "other";
 
 export type UsageAppVersion = string;
 
-export type UsageEvent = { "event": "app_started", "properties": UsageAppStarted } | { "event": "connection_opened", "properties": UsageConnectionOpened } | { "event": "feature_opened", "properties": UsageFeatureOpened } | { "event": "operation_finished", "properties": UsageOperationFinished } | { "event": "error_shown", "properties": UsageErrorShown } | { "event": "assistant_paired", "properties": UsageAssistantPaired } | { "event": "active_week", "properties": UsageActivity } | { "event": "active_month", "properties": UsageActivity };
+export type UsageEvent = { "event": "app_started", "properties": UsageAppStarted } | { "event": "connection_opened", "properties": UsageConnectionOpened } | { "event": "feature_opened", "properties": UsageFeatureOpened } | { "event": "operation_finished", "properties": UsageOperationFinished } | { "event": "error_shown", "properties": UsageErrorShown } | { "event": "assistant_paired", "properties": UsageAssistantPaired };
 
 export type UsageAppStarted = { app_version: UsageAppVersion, os: UsageOs, os_major_version: number | null, arch: UsageArch, };
 
@@ -2010,7 +2011,5 @@ export type UsageOperationFinished = { kind: UsageOperationKind, engine: UsageEn
 export type UsageErrorShown = { engine: UsageEngine, sqlstate_class: UsageSqlstateClass, };
 
 export type UsageAssistantPaired = { assistant: UsageAssistant, };
-
-export type UsageActivity = { install_age: UsageInstallAge, days_active_last_30: UsageActiveDays, };
 
 export type * from './sqlserver';

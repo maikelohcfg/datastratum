@@ -1,27 +1,39 @@
 # Usage statistics
 
-Release builds of DataStratum share anonymous usage statistics so the project can see which engines and features matter. This page lists everything that can be sent, where it goes and how to turn it off.
+Release builds of DataStratum share usage statistics so the project can see which engines and features matter. They carry a random ID for this installation, not your name or your data. This page lists everything that can be sent, where it goes, what PostHog keeps and how to turn it off or reset the ID.
 
 ## Your choice
 
-- **Nothing is sent until you choose.** At the first launch, and at the first launch after the update that adds usage statistics, a dialog titled **Usage statistics** asks. Its switch **Share anonymous usage statistics** starts on. Nothing is sent, queued or connected until you choose **Continue**. If you close the dialog another way, nothing is decided and it asks again at the next launch. With several windows open, it asks in one of them.
-- **Turn it off at any time.** Choose **Privacy** on the activity rail and turn off **Share anonymous usage statistics**. Off takes effect at once: events not yet sent are discarded, a request in progress is dropped and DataStratum makes no further connection to PostHog. The **Privacy** dialog also lists every event sent during the current launch, with its values.
+- **Nothing is sent until you choose.** At the first launch, and at the first launch after the update that adds usage statistics, a dialog titled **Usage statistics** asks. Its switch **Share usage statistics** starts on. Nothing is sent, queued or connected until you choose **Continue**. If you close the dialog another way, nothing is decided and it asks again at the next launch. With several windows open, it asks in one of them.
+- **Turn it off at any time.** Choose **Privacy** on the activity rail and turn off **Share usage statistics**. Off takes effect at once: the installation ID is deleted from your computer, events not yet sent are discarded, a request in progress is dropped and DataStratum makes no further connection to PostHog. The **Privacy** dialog also lists every event sent during the current launch, with its values.
 - **See the full list in the app.** **See exactly what is sent** in the first-launch dialog and **Read what DataStratum collects** in **Privacy** show every event, property and allowed value inside DataStratum, from the same Rust list as the table below. DataStratum never opens a browser for them.
-- **Builds from source send nothing.** The project key is added only when the release workflow builds an installer. A build without it, any debug build and every test never connect to PostHog, never show the dialog and never write the choice; **Privacy** says "This build does not share usage statistics." The `datastratum` CLI and the `datastratum-mcp` companion never send anything.
+- **Builds from source send nothing.** The project key is added only when the release workflow builds an installer. A build without it, any debug build and every test never connect to PostHog, never show the dialog, never make an ID and never write the choice; **Privacy** says "This build does not share usage statistics." The `datastratum` CLI and the `datastratum-mcp` companion never send anything.
 
-The choice is kept in `usage-statistics.json` in DataStratum's private state folder, never in a workspace file or a backup.
+## The installation ID
+
+Every event carries one random ID for this installation, as PostHog's `distinct_id`. It lets the project count installations and see which features are used together, without knowing who you are.
+
+- **What it is.** A version 4 UUID made from your operating system's random source at the moment you turn sharing on: when you choose **Continue** with the switch on, or turn the switch on in **Privacy**. Nothing about your computer or about you goes into it: no serial number, network address, machine or host name, user name, path or disk ID, and no time. Two IDs never reveal that they came from the same computer.
+- **Where it is.** In `usage-statistics.json` in DataStratum's private state folder, alongside the choice, and in each request sent to PostHog. The **Privacy** dialog shows it so you can quote it. It is not written to logs, the activity journal, workspace files, backups, exports, the analytics workspace, AI context, assistant tool answers or the CLI.
+- **When it exists.** Only while sharing is on. There is none while the question is undecided, while sharing is off, or in a build without the project key.
+- **Reset it.** **Reset ID** in **Privacy** replaces it with a new, unrelated one at once. Events not yet sent under the old ID are discarded, so no request mixes the two.
+- **Turning sharing off** deletes the ID from your computer. Turning sharing on again later makes a new, unrelated one.
+- **What PostHog already holds stays there.** Turning sharing off or resetting the ID deletes nothing that PostHog already received. Events are kept for **1 year** on the DataStratum project's current PostHog plan. To have the events under your ID deleted sooner, send the ID shown in **Privacy** to the project. <!-- OWNER: the contact address for deletion requests is not decided yet. Add it here before the first release. --> **Contact for deletion requests: not yet published (open point for the project owner).**
+
+The choice and the ID are kept in `usage-statistics.json`, never in a workspace file or a backup. The file holds nothing else.
 
 ## Where it goes
 
 Events go from the desktop's native host, never from the interface, to [PostHog](https://posthog.com) in the United States: an HTTPS `POST` to `https://us.i.posthog.com/batch/`. Requests carry only `Host`, `Connection`, `Content-Type` and `Content-Length` headers.
 
-PostHog receives the IP address the request comes from, as any server receives the address of a connection. DataStratum does not send it as a property, and the DataStratum project in PostHog is set to discard it after the request arrives. Every event also asks PostHog not to look up a location from it (`$geoip_disable`, described on PostHog's [data storage page](https://posthog.com/docs/privacy/data-storage)) and not to create a person profile (`$process_person_profile`).
+**Country, and nothing finer.** DataStratum sends no location, locale, time zone or language. The request reaches PostHog from your IP address, as any connection does. PostHog looks up the location of that address; the DataStratum project keeps the country and continent and drops the city, region, postal code, coordinates and time zone before events are stored, and the IP address itself is not stored. Every event also asks PostHog not to create a person profile (`$process_person_profile`).
 
-DataStratum connects to PostHog directly and does not use a system or environment proxy. On a network that allows outside connections only through a configured proxy, the events are not delivered and are dropped.
+These two settings live in the DataStratum project on PostHog's side, not in DataStratum: the app cannot enforce them. [RELEASING.md](../RELEASING.md) lists them as a check before each release:
 
-Each launch makes a random identifier for its events. It is held in memory only and is never written to disk, so events from different launches cannot be linked to one another or to this computer.
+- **Discard client IP data** is on.
+- A filter drops the city, region, postal code, coordinates and time zone, keeping country and continent.
 
-Weekly and monthly activity is counted on your computer. `usage-statistics.json` keeps the first day a build with usage statistics ran, and while sharing is on, the days within the last 30 on which DataStratum started. Only the ranges below are sent. Turning sharing off deletes the activity days.
+**No proxy.** DataStratum connects to PostHog directly and does not use a system or environment proxy. On a network that allows outside connections only through a configured proxy, the events are not delivered and are dropped.
 
 Events wait in a queue of at most 64. They are sent every minute, or sooner when 16 are waiting. A batch that fails is tried three times in all and then dropped; a failure is never shown. When DataStratum quits it tries once more for at most 2 seconds, alongside the rest of the exit, so quitting is never held up.
 
@@ -29,14 +41,12 @@ Events wait in a queue of at most 64. They are sent every minute, or sooner when
 
 | Event | When |
 | --- | --- |
-| `app_started` | Once per launch, when sharing is on, or when you turn it on. |
-| `connection_opened` | The first connection to each engine in a launch. The version is the server's major version; for SQLite and DuckDB it is the embedded library's major version. MongoDB sends no version. |
+| `app_started` | Once per launch while sharing is on, and again when you turn sharing on or reset the ID. |
+| `connection_opened` | The first connection to each engine in a launch, and again after a reset. The version is the server's major version; for SQLite and DuckDB it is the embedded library's major version. MongoDB sends no version. |
 | `feature_opened` | The first time a feature opens for each engine in a launch. |
 | `operation_finished` | Each time an import, export, backup, restore or transfer ends. The row range counts the rows in an import file, the rows written by an export or a data movement, and the rows acknowledged by a customer transfer. Backups and restores send `unknown`. |
 | `error_shown` | The first time each SQLSTATE class is shown for a failed statement in a PostgreSQL SQL editor in a launch. Only the two-character class is sent, never the full code or the message. This is PostgreSQL only for now: its SQLSTATE classes are a fixed, documented list, the same for every server version, so each one can be named here in advance. MySQL, MariaDB, SQL Server and SQLite report engine-specific numbers or messages with no comparable fixed list, so they and other views send no error events. |
 | `assistant_paired` | An assistant completes pairing, or a sign-in is approved. The family is matched from the name the assistant gives for itself; the name is never sent. |
-| `active_week` | At most once per ISO week, at the first launch in it with sharing on. |
-| `active_month` | At most once per calendar month, likewise. |
 
 Every property and every value an event can carry:
 
@@ -59,10 +69,6 @@ Every property and every value an event can carry:
 | `error_shown` | `engine` | `postgresql`, `mysql`, `mariadb`, `sqlserver`, `sqlite`, `mongodb`, `redis`, `valkey`, `duckdb` |
 | `error_shown` | `sqlstate_class` | `01`, `08`, `0A`, `22`, `23`, `25`, `28`, `3D`, `3F`, `40`, `42`, `53`, `54`, `55`, `57`, `58`, `P0`, `XX`, `other` |
 | `assistant_paired` | `assistant` | `claude_desktop`, `claude_code`, `codex`, `cursor`, `vs_code`, `windsurf`, `other` |
-| `active_week` | `install_age` | `first_week`, `1_to_4_weeks`, `1_to_3_months`, `over_3_months` |
-| `active_week` | `days_active_last_30` | `1`, `2_to_4`, `5_to_9`, `10_to_19`, `20_to_30` |
-| `active_month` | `install_age` | `first_week`, `1_to_4_weeks`, `1_to_3_months`, `over_3_months` |
-| `active_month` | `days_active_last_30` | `1`, `2_to_4`, `5_to_9`, `10_to_19`, `20_to_30` |
 <!-- usage-catalog:end -->
 
 A test in `crates/core/src/usage.rs` checks that this table matches the Rust definitions, so the two cannot drift apart.
@@ -72,12 +78,11 @@ Each event in a request looks like this, with no other fields:
 ```json
 {
   "event": "connection_opened",
-  "distinct_id": "a random identifier for this launch",
+  "distinct_id": "the installation ID, for example 3f1d6c2e-8b7a-4c5d-9e0f-1a2b3c4d5e6f",
   "properties": {
     "engine": "postgresql",
     "server_major_version": 16,
-    "$process_person_profile": false,
-    "$geoip_disable": true
+    "$process_person_profile": false
   }
 }
 ```
@@ -93,5 +98,5 @@ None of these is sent in any field:
 - Hosts, ports, user names or file paths
 - Row data, values or error messages
 - Connection, profile, workspace or session identifiers, or how many connections you have
-- Your language or locale
-- Any identifier for you, this installation or this computer's hardware
+- Your language, locale or time zone
+- Your name or email, or any ID taken from this computer or its hardware

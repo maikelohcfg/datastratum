@@ -43,8 +43,16 @@ pub(super) enum Delivery {
     Retry,
 }
 
-/// The exact JSON of one batch. Each event carries the launch's random id at the top level
-/// and only its own properties plus the two PostHog flags; no `$set`, no timestamp.
+/// `$process_person_profile`: PostHog makes no person profile for the installation ID.
+pub(super) const PROCESS_PERSON_PROFILE: bool = false;
+/// `$geoip_disable`: `Some(true)` would ask PostHog to skip its location lookup. The owner
+/// chose to keep country, which PostHog works out from the request's address, so it is not
+/// sent; the project drops every finer location property before events are stored.
+pub(super) const GEOIP_DISABLE: Option<bool> = None;
+
+/// The exact JSON of one batch. Each event carries the installation ID at the top level as
+/// `distinct_id`, and only its own properties plus the PostHog flags above; no `$set`, no
+/// timestamp.
 pub(super) fn body(key: &str, distinct_id: Uuid, events: &[UsageEvent]) -> Value {
     let batch: Vec<Value> = events
         .iter()
@@ -56,11 +64,16 @@ pub(super) fn body(key: &str, distinct_id: Uuid, events: &[UsageEvent]) -> Value
                 },
                 _ => Map::new(),
             };
-            properties.insert("$process_person_profile".into(), Value::Bool(false));
-            properties.insert("$geoip_disable".into(), Value::Bool(true));
+            properties.insert(
+                "$process_person_profile".into(),
+                Value::Bool(PROCESS_PERSON_PROFILE),
+            );
+            if let Some(disable) = GEOIP_DISABLE {
+                properties.insert("$geoip_disable".into(), Value::Bool(disable));
+            }
             json!({
                 "event": event.name(),
-                "distinct_id": distinct_id.to_string(),
+                "distinct_id": distinct_id.hyphenated().to_string(),
                 "properties": properties,
             })
         })

@@ -149,7 +149,7 @@ function pageHost() {
         const usage = command.startsWith("usage_statistics_");
         if (usage && options !== undefined && sent !== String(host.number)) console.error(`datastratum-page-header: ${command} carried ${sent}`);
         if (usage && typeof host.usage === "function") return Promise.resolve().then(() => host.usage(command, args));
-        if (command === "usage_statistics_state") return Promise.resolve({ available: false, decision: "off", ask: false });
+        if (command === "usage_statistics_state") return Promise.resolve({ available: false, decision: "off", ask: false, installationId: null });
         // Plugin commands (events, windows) go to Tauri's plugins, not through `authorize`.
         // A call without options is a suite's mock handing a command on to the mock it
         // replaced; the page's own call, with its options, was checked on the way in.

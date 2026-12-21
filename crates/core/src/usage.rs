@@ -1,4 +1,4 @@
-//! Anonymous usage statistics: every event the desktop can send, and every value a property
+//! Usage statistics: every event the desktop can send, and every value a property
 //! can take. Properties are enums or bounded integers turned into ranges, so no field can
 //! carry free text. The desktop host builds and sends events; the page only reads them.
 //! `docs/usage-statistics.md` lists the same catalog, and a test keeps the two equal.
@@ -24,6 +24,9 @@ pub struct UsageStatisticsView {
     pub decision: UsageDecision,
     /// True for the one window that should show the first-launch question in this launch.
     pub ask: bool,
+    /// The random installation ID sent with every event, present only while sharing is on,
+    /// so the person can quote it when asking for its events to be deleted.
+    pub installation_id: Option<String>,
 }
 
 /// What this launch has sent, for the Privacy dialog.
@@ -180,58 +183,6 @@ pub enum UsageAssistant {
     Other,
 }
 
-/// How long ago this computer first ran a DataStratum build with usage statistics.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum UsageInstallAge {
-    FirstWeek,
-    #[serde(rename = "1_to_4_weeks")]
-    UpTo4Weeks,
-    #[serde(rename = "1_to_3_months")]
-    UpTo3Months,
-    #[serde(rename = "over_3_months")]
-    Over3Months,
-}
-
-impl UsageInstallAge {
-    pub fn of_days(days: i64) -> Self {
-        match days {
-            ..=6 => Self::FirstWeek,
-            7..=27 => Self::UpTo4Weeks,
-            28..=90 => Self::UpTo3Months,
-            _ => Self::Over3Months,
-        }
-    }
-}
-
-/// On how many of the last 30 days DataStratum was started with usage statistics on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum UsageActiveDays {
-    #[serde(rename = "1")]
-    One,
-    #[serde(rename = "2_to_4")]
-    UpTo4,
-    #[serde(rename = "5_to_9")]
-    UpTo9,
-    #[serde(rename = "10_to_19")]
-    UpTo19,
-    #[serde(rename = "20_to_30")]
-    UpTo30,
-}
-
-impl UsageActiveDays {
-    pub fn of(days: usize) -> Self {
-        match days {
-            ..=1 => Self::One,
-            2..=4 => Self::UpTo4,
-            5..=9 => Self::UpTo9,
-            10..=19 => Self::UpTo19,
-            _ => Self::UpTo30,
-        }
-    }
-}
-
 /// A PostgreSQL SQLSTATE class: the first two characters of the code, never the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub enum UsageSqlstateClass {
@@ -364,7 +315,8 @@ pub fn usage_major_version(value: u64) -> Option<u16> {
 }
 
 /// Every event DataStratum can send. The JSON form of each variant's `properties` is
-/// exactly what PostHog receives, plus `$process_person_profile` and `$geoip_disable`.
+/// exactly what PostHog receives, plus `$process_person_profile`. Each request carries
+/// the installation ID as `distinct_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "event", content = "properties", rename_all = "snake_case")]
 pub enum UsageEvent {
@@ -374,8 +326,6 @@ pub enum UsageEvent {
     OperationFinished(UsageOperationFinished),
     ErrorShown(UsageErrorShown),
     AssistantPaired(UsageAssistantPaired),
-    ActiveWeek(UsageActivity),
-    ActiveMonth(UsageActivity),
 }
 
 impl UsageEvent {
@@ -387,8 +337,6 @@ impl UsageEvent {
             Self::OperationFinished(_) => "operation_finished",
             Self::ErrorShown(_) => "error_shown",
             Self::AssistantPaired(_) => "assistant_paired",
-            Self::ActiveWeek(_) => "active_week",
-            Self::ActiveMonth(_) => "active_month",
         }
     }
 }
@@ -433,12 +381,6 @@ pub struct UsageAssistantPaired {
     pub assistant: UsageAssistant,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
-pub struct UsageActivity {
-    pub install_age: UsageInstallAge,
-    pub days_active_last_30: UsageActiveDays,
-}
-
 /// Every value of each property enum, in the order the documentation lists them.
 pub trait UsageValues: Sized + Copy + Serialize + 'static {
     const ALL: &'static [Self];
@@ -464,8 +406,6 @@ usage_values! {
     UsageOs: Macos, Windows, Linux, Other;
     UsageArch: X86_64, Aarch64, Other;
     UsageAssistant: ClaudeDesktop, ClaudeCode, Codex, Cursor, VsCode, Windsurf, Other;
-    UsageInstallAge: FirstWeek, UpTo4Weeks, UpTo3Months, Over3Months;
-    UsageActiveDays: One, UpTo4, UpTo9, UpTo19, UpTo30;
     UsageSqlstateClass: Warning, ConnectionException, FeatureNotSupported, DataException,
         IntegrityConstraintViolation, InvalidTransactionState, InvalidAuthorization,
         InvalidCatalogName, InvalidSchemaName, TransactionRollback, SyntaxErrorOrAccessRule,
@@ -559,10 +499,6 @@ pub fn usage_catalog() -> UsageCatalog {
             row::<UsageEngine>("error_shown", "engine"),
             row::<UsageSqlstateClass>("error_shown", "sqlstate_class"),
             row::<UsageAssistant>("assistant_paired", "assistant"),
-            row::<UsageInstallAge>("active_week", "install_age"),
-            row::<UsageActiveDays>("active_week", "days_active_last_30"),
-            row::<UsageInstallAge>("active_month", "install_age"),
-            row::<UsageActiveDays>("active_month", "days_active_last_30"),
         ],
         address: USAGE_DOCS_ADDRESS,
     }
@@ -614,10 +550,6 @@ mod tests {
     #[test]
     fn the_catalog_names_every_property_of_every_event() {
         let catalog = usage_catalog_markdown();
-        let activity = UsageActivity {
-            install_age: UsageInstallAge::FirstWeek,
-            days_active_last_30: UsageActiveDays::One,
-        };
         let events = [
             UsageEvent::AppStarted(UsageAppStarted {
                 app_version: UsageAppVersion {
@@ -651,8 +583,6 @@ mod tests {
             UsageEvent::AssistantPaired(UsageAssistantPaired {
                 assistant: UsageAssistant::Other,
             }),
-            UsageEvent::ActiveWeek(activity),
-            UsageEvent::ActiveMonth(activity),
         ];
         let mut listed = 0;
         for event in events {
@@ -691,10 +621,6 @@ mod tests {
             UsageDurationRange::of(std::time::Duration::from_secs(3_600)),
             UsageDurationRange::Over1h
         );
-        assert_eq!(UsageInstallAge::of_days(6), UsageInstallAge::FirstWeek);
-        assert_eq!(UsageInstallAge::of_days(7), UsageInstallAge::UpTo4Weeks);
-        assert_eq!(UsageInstallAge::of_days(91), UsageInstallAge::Over3Months);
-        assert_eq!(UsageActiveDays::of(30), UsageActiveDays::UpTo30);
         assert_eq!(
             UsageSqlstateClass::of("42P01"),
             UsageSqlstateClass::SyntaxErrorOrAccessRule

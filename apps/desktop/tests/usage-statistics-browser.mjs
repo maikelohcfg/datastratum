@@ -30,10 +30,18 @@ function usageHost(start) {
   window.__pageHost.usage = (command, args) => {
     saved.calls.push({ command, args: args ?? null });
     save();
-    const view = () => ({ available: saved.available, decision: saved.decision, ask: saved.available && saved.decision === "undecided" && saved.ask });
+    // The ID follows the decision as the host's does: made on On, deleted on Off.
+    const view = () => ({ available: saved.available, decision: saved.decision, ask: saved.available && saved.decision === "undecided" && saved.ask, installationId: saved.id ?? null });
     if (command === "usage_statistics_state") return view();
     if (command === "usage_statistics_decide") {
+      if (args.share && saved.decision !== "on") saved.id = crypto.randomUUID();
+      if (!args.share) saved.id = null;
       saved.decision = args.share ? "on" : "off";
+      save();
+      return view();
+    }
+    if (command === "usage_statistics_reset") {
+      if (saved.decision === "on") saved.id = crypto.randomUUID();
       save();
       return view();
     }
@@ -91,12 +99,13 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       await dialog.waitFor();
       // Continue takes the focus when the question opens.
       assert(await dialog.getByRole("button", { name: "Continue" }).evaluate(el => el === document.activeElement));
-      await dialog.getByText("DataStratum shares anonymous usage statistics so we can see which engines and features matter. You can turn this off now, or later under Privacy.").waitFor();
+      await dialog.getByText("DataStratum shares usage statistics so we can see which engines and features matter. They carry a random ID, not your name or your data. You can turn this off now, or later under Privacy.").waitFor();
+      assert.equal(await page.getByText(/anonymous/i).count(), 0, "a stable ID is not anonymous");
       const sentList = dialog.getByRole("region", { name: "Sent", exact: true });
       const neverList = dialog.getByRole("region", { name: "Never sent" });
-      assert.deepEqual(await sentList.getByRole("listitem").allTextContents(), ["App version and operating system", "Database engine and major version", "Which features are opened", "Operation size and time, in ranges", "Error classes"]);
-      assert.deepEqual(await neverList.getByRole("listitem").allTextContents(), ["SQL or query text", "Server, database, table or column names", "Hosts, user names, file paths", "Row data or error messages", "Any ID for you or this computer"]);
-      const share = dialog.getByRole("switch", { name: "Share anonymous usage statistics" });
+      assert.deepEqual(await sentList.getByRole("listitem").allTextContents(), ["A random ID for this installation, which you can reset", "App version and operating system", "Country, worked out by PostHog from your connection", "Database engine and major version", "Which features are opened", "Operation size and time, in ranges", "Error classes"]);
+      assert.deepEqual(await neverList.getByRole("listitem").allTextContents(), ["SQL or query text", "Server, database, table or column names", "Hosts, user names, file paths", "Row data or error messages", "Your name, email, or any ID taken from this computer"]);
+      const share = dialog.getByRole("switch", { name: "Share usage statistics" });
       assert(await share.isChecked());
       await dialog.getByText("Nothing is sent until you choose Continue.").waitFor();
       // Side by side at the default width.
@@ -122,7 +131,18 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       // Privacy: the same switch, the status and what this launch sent, read from the host.
       await page.getByRole("button", { name: "Privacy", exact: true }).click();
       const privacy = page.getByRole("dialog", { name: "Privacy" });
-      await privacy.getByText("On. Sent to PostHog in the United States, with no IP address or location kept.").waitFor();
+      await privacy.getByText("On. Sent to PostHog in the United States under the random ID below. PostHog keeps your country, not your IP address.").waitFor();
+      // The ID, in the monospace font, as the host holds it; Reset ID replaces it.
+      const idText = privacy.getByLabel("Installation ID");
+      const firstId = await page.evaluate(() => window.usageHost.id);
+      assert.match(firstId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      assert.equal(await idText.textContent(), firstId);
+      assert.equal(await idText.evaluate(el => getComputedStyle(el).fontFamily), await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--mono").trim()));
+      await privacy.getByRole("button", { name: "Reset ID" }).click();
+      await page.waitForFunction(old => window.usageHost.id !== old, firstId);
+      const resetId = await page.evaluate(() => window.usageHost.id);
+      await privacy.getByText(resetId, { exact: true }).waitFor();
+      assert.equal((await calls(page, "usage_statistics_reset")).length, 1);
       const listed = privacy.getByRole("region", { name: "Sent in this launch" }).getByRole("listitem");
       assert.equal(await listed.count(), 2);
       assert.match(await listed.nth(0).textContent(), /^app_startedapp_version: 0\.1\.0, os: macos, os_major_version: 15, arch: aarch64$/);
@@ -130,11 +150,14 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       await privacy.getByText("1 event is waiting to be sent.").waitFor();
       await verifyCatalog(page, privacy, "Read what DataStratum collects", catalog);
       await privacy.getByRole("region", { name: "Sent in this launch" }).waitFor();
-      const privacySwitch = privacy.getByRole("switch", { name: "Share anonymous usage statistics" });
+      const privacySwitch = privacy.getByRole("switch", { name: "Share usage statistics" });
       assert(await privacySwitch.isChecked());
       await privacySwitch.uncheck();
-      await privacy.getByText("Off. DataStratum makes no connection to PostHog. Anything not yet sent was discarded.").waitFor();
+      await privacy.getByText("Off. DataStratum makes no connection to PostHog. The ID was deleted and anything not yet sent was discarded.").waitFor();
       await privacy.getByText("Nothing has been sent in this launch.").waitFor();
+      assert.equal(await privacy.getByLabel("Installation ID").count(), 0, "no ID while off");
+      assert.equal(await privacy.getByRole("button", { name: "Reset ID" }).count(), 0);
+      assert.equal(await page.evaluate(() => window.usageHost.id), null);
       assert.deepEqual((await calls(page, "usage_statistics_decide")).map(call => call.args), [{ share: true }, { share: false }]);
       await privacy.getByRole("button", { name: "Done" }).click();
       await privacy.waitFor({ state: "detached" });
@@ -153,14 +176,15 @@ export async function verifyUsageStatistics(browser, origin, watch) {
     const { context, page } = await open(browser, origin, watch, undecided, { scheme: "dark" });
     try {
       const dialog = page.getByRole("dialog", { name: "Usage statistics" });
-      await dialog.getByRole("switch", { name: "Share anonymous usage statistics" }).uncheck();
+      await dialog.getByRole("switch", { name: "Share usage statistics" }).uncheck();
       await dialog.getByRole("button", { name: "Continue" }).click();
       await dialog.waitFor({ state: "detached" });
       assert.deepEqual((await calls(page, "usage_statistics_decide")).map(call => call.args), [{ share: false }]);
       await page.getByRole("button", { name: "Privacy", exact: true }).click();
       const privacy = page.getByRole("dialog", { name: "Privacy" });
-      await privacy.getByText("Off. DataStratum makes no connection to PostHog. Anything not yet sent was discarded.").waitFor();
+      await privacy.getByText("Off. DataStratum makes no connection to PostHog. The ID was deleted and anything not yet sent was discarded.").waitFor();
       assert(!(await privacy.getByRole("switch").isChecked()));
+      assert.equal(await privacy.getByLabel("Installation ID").count(), 0);
       // Off sends nothing, so the page never asks for a list it would show as empty anyway.
       await privacy.getByText("Nothing has been sent in this launch.").waitFor();
     } finally {
@@ -179,6 +203,7 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       assert.equal((await calls(page, "usage_statistics_decide")).length, 0);
       await page.getByRole("button", { name: "Privacy", exact: true }).click();
       await page.getByRole("dialog", { name: "Privacy" }).getByText(/^Not decided\. Nothing is sent/).waitFor();
+      assert.equal(await page.getByRole("dialog", { name: "Privacy" }).getByLabel("Installation ID").count(), 0, "no ID while undecided");
       await page.getByRole("dialog", { name: "Privacy" }).getByRole("button", { name: "Done" }).click();
       await page.reload();
       await page.getByRole("dialog", { name: "Usage statistics" }).waitFor();
@@ -220,5 +245,5 @@ export async function verifyUsageStatistics(browser, origin, watch) {
       await context.close();
     }
   }
-  console.log("Usage statistics passed the first-launch question (on, off, dismissed, one window), the Privacy switch, status and sent list, the catalog of every event and value, and an inert build.");
+  console.log("Usage statistics passed the first-launch question (on, off, dismissed, one window), the Privacy switch, status, installation ID, Reset ID and sent list, the catalog of every event and value, and an inert build.");
 }

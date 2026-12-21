@@ -2,9 +2,9 @@
 
 use super::*;
 use datastratum_core::{
-    UsageActiveDays, UsageActivity, UsageAssistant, UsageAssistantPaired, UsageConnectionOpened,
-    UsageDurationRange, UsageErrorShown, UsageInstallAge, UsageOperationFinished,
-    UsageOperationKind, UsageOutcome, UsageRowRange, UsageSqlstateClass,
+    UsageAssistant, UsageAssistantPaired, UsageConnectionOpened, UsageDurationRange,
+    UsageErrorShown, UsageOperationFinished, UsageOperationKind, UsageOutcome, UsageRowRange,
+    UsageSqlstateClass,
 };
 use serde_json::json;
 use std::net::SocketAddr;
@@ -12,12 +12,9 @@ use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 const KEY: &str = "phc_test_key_for_loopback";
-
-fn monday() -> time::Date {
-    time::Date::from_calendar_date(2026, time::Month::December, 21).unwrap()
-}
 
 /// What the stand-in does with each connection.
 #[derive(Clone, Copy)]
@@ -116,7 +113,7 @@ fn usage(
     address: SocketAddr,
     decision: Option<bool>,
 ) -> UsageStatistics {
-    let usage = UsageStatistics::new(directory, key, Endpoint::Loopback(address), monday);
+    let usage = UsageStatistics::new(directory, key, Endpoint::Loopback(address));
     if let Some(share) = decision {
         usage.decide(share, "main").unwrap();
     }
@@ -174,9 +171,11 @@ async fn a_build_without_a_key_never_asks_stores_or_connects() {
             available: false,
             decision: UsageDecision::Off,
             ask: false,
+            installation_id: None,
         }
     );
     assert!(usage.decide(true, "main").is_err());
+    assert!(usage.reset("main").is_err());
     usage.record(connection(UsageEngine::Postgresql));
     assert!(usage.take().is_none());
     tokio::time::timeout(Duration::from_millis(200), usage.run())
@@ -203,12 +202,7 @@ fn the_first_launch_question_goes_to_one_window_once() {
     assert!(!decided.ask);
     assert_eq!(decided.decision, UsageDecision::Off);
     // The next launch reads the decision and does not ask.
-    let next = UsageStatistics::new(
-        directory.path(),
-        Some(KEY),
-        Endpoint::Loopback(address),
-        monday,
-    );
+    let next = UsageStatistics::new(directory.path(), Some(KEY), Endpoint::Loopback(address));
     assert!(!next.view("main").ask);
     assert_eq!(next.view("main").decision, UsageDecision::Off);
 }
@@ -227,10 +221,6 @@ fn an_undecided_launch_asks_again_at_the_next_launch() {
 #[test]
 fn each_event_sends_exactly_its_pinned_json() {
     let id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
-    let activity = UsageActivity {
-        install_age: UsageInstallAge::UpTo3Months,
-        days_active_last_30: UsageActiveDays::UpTo9,
-    };
     let events = [
         UsageEvent::AppStarted(UsageAppStarted {
             app_version: UsageAppVersion::parse("0.1.0-preview.2").unwrap(),
@@ -251,13 +241,10 @@ fn each_event_sends_exactly_its_pinned_json() {
         UsageEvent::AssistantPaired(UsageAssistantPaired {
             assistant: UsageAssistant::ClaudeCode,
         }),
-        UsageEvent::ActiveWeek(activity),
-        UsageEvent::ActiveMonth(activity),
     ];
     let flags = |properties: serde_json::Value| {
         let mut properties = properties;
         properties["$process_person_profile"] = json!(false);
-        properties["$geoip_disable"] = json!(true);
         properties
     };
     let id_text = "01234567-89ab-cdef-0123-456789abcdef";
@@ -277,10 +264,6 @@ fn each_event_sends_exactly_its_pinned_json() {
                 "engine": "postgresql", "sqlstate_class": "42"}))},
             {"event": "assistant_paired", "distinct_id": id_text, "properties": flags(json!({
                 "assistant": "claude_code"}))},
-            {"event": "active_week", "distinct_id": id_text, "properties": flags(json!({
-                "install_age": "1_to_3_months", "days_active_last_30": "5_to_9"}))},
-            {"event": "active_month", "distinct_id": id_text, "properties": flags(json!({
-                "install_age": "1_to_3_months", "days_active_last_30": "5_to_9"}))},
         ]
     });
     let body = send::body(KEY, id, &events);
@@ -292,12 +275,68 @@ fn each_event_sends_exactly_its_pinned_json() {
         assert_eq!(keys, ["distinct_id", "event", "properties"]);
         for key in event["properties"].as_object().unwrap().keys() {
             assert!(
-                !key.starts_with('$')
-                    || key == "$process_person_profile"
-                    || key == "$geoip_disable",
+                !key.starts_with('$') || key == "$process_person_profile",
                 "{key}"
             );
         }
+    }
+}
+
+/// The PostHog flags, each one named constant: no person profile, and no `$geoip_disable`,
+/// so PostHog keeps the country it works out from the request (the owner's choice). A
+/// change to either is a one-line, visible diff here.
+#[test]
+fn the_posthog_flags_are_pinned() {
+    assert!(!send::PROCESS_PERSON_PROFILE);
+    assert_eq!(send::GEOIP_DISABLE, None);
+    let body = send::body(KEY, Uuid::from_u128(1), &[connection(UsageEngine::Redis)]);
+    let properties = body["batch"][0]["properties"].as_object().unwrap();
+    assert_eq!(properties["$process_person_profile"], json!(false));
+    assert!(!properties.contains_key("$geoip_disable"), "{properties:?}");
+}
+
+/// Every event of every kind, for checks that cover all of them.
+fn every_event() -> Vec<UsageEvent> {
+    vec![
+        app_started(),
+        connection(UsageEngine::Postgresql),
+        UsageEvent::FeatureOpened(UsageFeatureOpened {
+            feature: UsageFeature::TableData,
+            engine: UsageEngine::Duckdb,
+        }),
+        operation(),
+        UsageEvent::ErrorShown(UsageErrorShown {
+            engine: UsageEngine::Postgresql,
+            sqlstate_class: UsageSqlstateClass::of("23505"),
+        }),
+        UsageEvent::AssistantPaired(UsageAssistantPaired {
+            assistant: UsageAssistant::Other,
+        }),
+    ]
+}
+
+/// The installation ID appears in a request only as each event's `distinct_id`: in no
+/// property, in no other field, and in none of its other spellings.
+#[test]
+fn the_installation_id_appears_in_the_body_only_as_distinct_id() {
+    let id = Uuid::new_v4();
+    let events = every_event();
+    let mut body = send::body(KEY, id, &events);
+    let spellings = [
+        id.hyphenated().to_string(),
+        id.simple().to_string(),
+        id.hyphenated().to_string().to_uppercase(),
+        id.simple().to_string().to_uppercase(),
+    ];
+    let text = body.to_string();
+    assert_eq!(text.matches(spellings[0].as_str()).count(), events.len());
+    for event in body["batch"].as_array_mut().unwrap() {
+        assert_eq!(event["distinct_id"], json!(spellings[0]));
+        event.as_object_mut().unwrap().remove("distinct_id");
+    }
+    let rest = body.to_string();
+    for spelling in &spellings {
+        assert!(!rest.contains(spelling.as_str()), "{spelling} in {rest}");
     }
 }
 
@@ -322,15 +361,7 @@ async fn a_batch_reaches_the_stand_in_and_is_listed_as_sent() {
         .iter()
         .map(|event| event["event"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        names,
-        [
-            "app_started",
-            "active_week",
-            "active_month",
-            "connection_opened"
-        ]
-    );
+    assert_eq!(names, ["app_started", "connection_opened"]);
     let distinct = body["batch"][0]["distinct_id"].as_str().unwrap();
     assert!(
         body["batch"]
@@ -340,11 +371,98 @@ async fn a_batch_reaches_the_stand_in_and_is_listed_as_sent() {
             .all(|event| event["distinct_id"] == distinct)
     );
     let listed = usage.sent();
-    assert_eq!(listed.sent.len(), 4);
+    assert_eq!(listed.sent.len(), 2);
     assert_eq!(listed.waiting, 0);
-    // The random id is never written to the state file.
-    let file = std::fs::read_to_string(stored::path(directory.path())).unwrap();
-    assert!(!file.contains(distinct));
+    // The installation ID is the one in the state file and in the Privacy dialog, and the
+    // list of sent events does not carry it.
+    assert_eq!(id_in_file(directory.path()).as_deref(), Some(distinct));
+    assert_eq!(
+        usage.view("main").installation_id.as_deref(),
+        Some(distinct)
+    );
+    assert!(!serde_json::to_string(&listed).unwrap().contains(distinct));
+}
+
+/// The state file's ID, read as written.
+fn id_in_file(directory: &Path) -> Option<String> {
+    let bytes = std::fs::read(stored::path(directory)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    value["id"].as_str().map(str::to_owned)
+}
+
+/// The ID through the host: absent while undecided and off and without a key, made on On,
+/// deleted on Off, replaced on reset, and never the same after Off and On.
+#[tokio::test]
+async fn the_installation_id_follows_the_decision() {
+    let server = stand_in(Server::Accept).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = usage(directory.path(), Some(KEY), server.address, None);
+    assert_eq!(id_in_file(directory.path()), None);
+    assert_eq!(usage.view("main").installation_id, None);
+    assert!(usage.reset("main").unwrap().installation_id.is_none());
+    usage.decide(false, "main").unwrap();
+    assert_eq!(id_in_file(directory.path()), None);
+    assert_eq!(usage.view("main").installation_id, None);
+
+    let on = usage.decide(true, "main").unwrap().installation_id.unwrap();
+    assert_eq!(id_in_file(directory.path()).as_ref(), Some(&on));
+    assert_eq!(Uuid::parse_str(&on).unwrap().get_version_num(), 4);
+    let reset = usage.reset("main").unwrap().installation_id.unwrap();
+    assert_ne!(reset, on);
+    assert_eq!(id_in_file(directory.path()).as_ref(), Some(&reset));
+    // The next launch reads the same ID.
+    let next = UsageStatistics::new(
+        directory.path(),
+        Some(KEY),
+        Endpoint::Loopback(server.address),
+    );
+    assert_eq!(next.view("main").installation_id.as_ref(), Some(&reset));
+
+    let off = usage.decide(false, "main").unwrap();
+    assert_eq!(off.installation_id, None);
+    assert_eq!(id_in_file(directory.path()), None);
+    let again = usage.decide(true, "main").unwrap().installation_id.unwrap();
+    assert!(again != on && again != reset);
+    assert_eq!(connections(&server), 0, "nothing here runs the sender");
+}
+
+/// Reset sends nothing queued under the old ID with the new one, drops a request in
+/// flight, and the next batch is under the new ID alone, with its own launch event.
+#[tokio::test]
+async fn a_reset_never_mixes_two_ids_in_one_batch() {
+    let silent = stand_in(Server::Silent).await;
+    let directory = tempfile::tempdir().unwrap();
+    let usage = std::sync::Arc::new(usage(
+        directory.path(),
+        Some(KEY),
+        silent.address,
+        Some(true),
+    ));
+    usage.record(operation());
+    let flushing = tokio::spawn({
+        let usage = usage.clone();
+        async move { usage.flush().await }
+    });
+    while connections(&silent) == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    usage.record(connection(UsageEngine::Mysql));
+    usage.reset("main").unwrap();
+    tokio::time::timeout(Duration::from_secs(1), flushing)
+        .await
+        .expect("reset ends the request in flight")
+        .unwrap();
+    let queued = usage.lock().queue.clone();
+    let names: Vec<_> = queued.iter().map(UsageEvent::name).collect();
+    assert_eq!(names, ["app_started"], "the old ID's events were discarded");
+    let (body, _) = usage.take().unwrap();
+    let new_id = usage.view("main").installation_id.unwrap();
+    for event in body["batch"].as_array().unwrap() {
+        assert_eq!(event["distinct_id"], json!(new_id));
+    }
+    // The same connection counts again under the new ID.
+    usage.record(connection(UsageEngine::Mysql));
+    assert_eq!(usage.lock().queue.len(), 1);
 }
 
 #[test]
@@ -353,6 +471,7 @@ fn connections_features_and_errors_count_once_per_launch() {
     let address = "127.0.0.1:9".parse().unwrap();
     let usage = usage(directory.path(), Some(KEY), address, Some(true));
     let base = usage.lock().queue.len();
+    assert_eq!(base, 1, "app_started");
     usage.record(connection(UsageEngine::Postgresql));
     usage.record(connection(UsageEngine::Postgresql));
     usage.record(connection(UsageEngine::Mysql));

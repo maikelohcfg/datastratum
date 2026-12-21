@@ -114,6 +114,7 @@
             "allow-usage-statistics-decide",
             "allow-usage-statistics-sent",
             "allow-usage-statistics-catalog",
+            "allow-usage-statistics-reset",
             "allow-plugin-choose",
             "allow-plugin-install",
             "allow-plugin-list",

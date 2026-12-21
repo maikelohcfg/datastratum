@@ -241,6 +241,7 @@ fn main() {
         "usage_statistics_decide",
         "usage_statistics_sent",
         "usage_statistics_catalog",
+        "usage_statistics_reset",
         "plugin_choose",
         "plugin_install",
         "plugin_list",

@@ -5,7 +5,7 @@ DataStratum 0.1.0 is a technical preview. It is not production-ready, there is n
 ## Principles that do not change
 
 - Core features work without an account, a hosted service or AI. DataStratum connects directly from your machine to the databases you choose.
-- No telemetry beyond the anonymous [usage statistics](docs/usage-statistics.md) that release builds send after the person chooses, which can be turned off at any time and are never sent by builds from source. Update checks, if added, will be optional.
+- No telemetry beyond the [usage statistics](docs/usage-statistics.md) that release builds send after the person chooses: engines, features and operation ranges under a random, resettable installation ID, with the country PostHog works out from the connection. They can be turned off at any time, carry no hardware or personal identifier and are never sent by builds from source. Update checks, if added, will be optional.
 - Credentials are entered in a native window and stay in Rust and the operating system's credential store, or in memory for one session. They are not passed to the interface, AI providers, MCP clients or shared workspace files, and the app has no logging that could record them.
 - The person running DataStratum decides about credentials, trust, database changes and anything disclosed to an AI provider or external client. Nothing writes to a database, resolves a credential or shares data without that explicit decision. A single decision covers later actions only where the operator set it up that way: an enabled scheduled job, whose steps only read, or an MCP grant set to release results automatically.
 - No silent destructive operations, no automatic retries of writes, no hidden truncation and no reported success that did not happen. Native types and error codes are preserved.
@@ -62,7 +62,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 These are not planned. Some may be reconsidered after 1.0 if there is demand and a maintainer to own them.
 
 - A hosted service, account system, cloud sync or collaboration server.
-- Telemetry beyond the documented anonymous [usage statistics](docs/usage-statistics.md): no crash reports, session recordings, identified users or data about databases' contents.
+- Telemetry beyond the documented [usage statistics](docs/usage-statistics.md): no crash reports, session recordings, person profiles, hardware or personal identifiers, location finer than country, or data about databases' contents.
 - A central plugin marketplace.
 - Running scheduled jobs when the desktop app is closed (the CLI runs jobs only when you start it).
 - A full BI dashboard designer, stored-procedure debugging, conceptual or logical data modeling, and transparent federation across databases.

@@ -568,6 +568,7 @@ fn main() {
             usage_statistics::usage_statistics_decide,
             usage_statistics::usage_statistics_sent,
             usage_statistics::usage_statistics_catalog,
+            usage_statistics::usage_statistics_reset,
             plugins::plugin_choose,
             plugins::plugin_install,
             plugins::plugin_list,

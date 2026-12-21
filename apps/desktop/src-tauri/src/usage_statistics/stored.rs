@@ -1,30 +1,34 @@
-//! The decision and the local activity dates, kept in `usage-statistics.json` in the private
-//! state directory. The dates never leave this file: only the ranges derived from them are
-//! sent.
+//! The decision and the installation ID, kept in `usage-statistics.json` in the private
+//! state directory. The ID exists only while the decision is on: it is made from the
+//! operating system's random source when sharing is turned on, replaced on reset and
+//! deleted when sharing is turned off. Nothing about this computer or person goes into it.
 
-use datastratum_core::{UsageActiveDays, UsageActivity, UsageDecision, UsageInstallAge};
+use datastratum_core::UsageDecision;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use time::Date;
+use uuid::Uuid;
 
 pub(super) const FILE: &str = "usage-statistics.json";
-const VERSION: u8 = 1;
-/// Days kept for the 30-day count, the first launch date apart.
-const ACTIVE_WINDOW: i64 = 30;
+const VERSION: u8 = 2;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stored {
     version: u8,
-    pub decision: UsageDecision,
-    /// The first day a build with usage statistics ran here, for the install-age range,
-    /// as a Julian day number.
-    first_seen: Option<i32>,
-    /// Days started with usage statistics on, within the last 30, as Julian day numbers.
-    active_days: Vec<i32>,
-    /// The ISO week (`year`, `week`) and calendar month (`year`, `month`) already sent.
-    sent_week: Option<(i32, u8)>,
-    sent_month: Option<(i32, u8)>,
+    decision: UsageDecision,
+    /// The random installation ID, present exactly while the decision is on.
+    id: Option<Uuid>,
+}
+
+/// Debug output never shows the ID, so a log line or a failed assertion cannot carry it.
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stored")
+            .field("version", &self.version)
+            .field("decision", &self.decision)
+            .field("id", &self.id.map(|_| "<installation id>"))
+            .finish()
+    }
 }
 
 impl Default for Stored {
@@ -32,31 +36,41 @@ impl Default for Stored {
         Self {
             version: VERSION,
             decision: UsageDecision::Undecided,
-            first_seen: None,
-            active_days: Vec::new(),
-            sent_week: None,
-            sent_month: None,
+            id: None,
         }
     }
 }
 
-/// What a day brought: the activity events still due for this week and this month.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Due {
-    pub week: Option<UsageActivity>,
-    pub month: Option<UsageActivity>,
+/// The operating system's random source could not be read; nothing changed.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NoRandom;
+
+/// A new installation ID: a version 4 UUID whose 122 random bits come straight from the
+/// operating system's random source, never from anything about this computer or person.
+fn new_id() -> Result<Uuid, NoRandom> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| NoRandom)?;
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
 }
 
 impl Stored {
-    /// Reads the file. A missing, unreadable or unknown file is undecided, so the
-    /// first-launch question returns rather than anything being sent.
+    /// Reads the file. A missing, unreadable or unknown file, or one whose ID does not
+    /// match its decision, is undecided, so the first-launch question returns rather than
+    /// anything being sent.
     pub fn load(path: &Path) -> Self {
         std::fs::read(path)
             .ok()
-            .filter(|bytes| bytes.len() <= 16 * 1024)
+            .filter(|bytes| bytes.len() <= 4 * 1024)
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
-            .filter(|stored| stored.version == VERSION && stored.active_days.len() <= 64)
+            .filter(|stored| stored.version == VERSION && stored.consistent())
             .unwrap_or_default()
+    }
+
+    fn consistent(&self) -> bool {
+        match self.decision {
+            UsageDecision::On => self.id.is_some_and(|id| id.get_version_num() == 4),
+            UsageDecision::Undecided | UsageDecision::Off => self.id.is_none(),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -71,54 +85,37 @@ impl Stored {
         Ok(())
     }
 
-    /// The first launch of a build with usage statistics: remember the day.
-    pub fn first_seen(&mut self, today: Date) -> bool {
-        let today = today.to_julian_day();
-        if self.first_seen.is_some_and(|day| day <= today) {
-            return false;
-        }
-        self.first_seen = Some(today);
-        true
+    pub fn decision(&self) -> UsageDecision {
+        self.decision
     }
 
-    /// Turning statistics off forgets the activity days and which periods were sent.
-    pub fn decide(&mut self, decision: UsageDecision) {
-        self.decision = decision;
+    pub fn id(&self) -> Option<Uuid> {
+        self.id
+    }
+
+    /// Records the decision. Turning on makes a new ID unless one is in use; anything
+    /// else deletes it. Returns whether a new ID was made.
+    pub fn decide(&mut self, decision: UsageDecision) -> Result<bool, NoRandom> {
         if decision != UsageDecision::On {
-            self.active_days.clear();
-            self.sent_week = None;
-            self.sent_month = None;
+            self.decision = decision;
+            self.id = None;
+            return Ok(false);
         }
+        if self.decision == UsageDecision::On && self.id.is_some() {
+            return Ok(false);
+        }
+        self.id = Some(new_id()?);
+        self.decision = decision;
+        Ok(true)
     }
 
-    /// Records `today` as active and returns the weekly and monthly events not yet sent
-    /// for its week and month. Only called while statistics are on. The caller saves.
-    pub fn active(&mut self, today: Date) -> Due {
-        self.first_seen(today);
-        let julian = today.to_julian_day();
-        self.active_days
-            .retain(|day| i64::from(julian - *day) < ACTIVE_WINDOW && *day <= julian);
-        if !self.active_days.contains(&julian) {
-            self.active_days.push(julian);
+    /// Replaces the ID with a new, unrelated one. Only while on.
+    pub fn reset(&mut self) -> Result<bool, NoRandom> {
+        if self.decision != UsageDecision::On {
+            return Ok(false);
         }
-        self.active_days.sort_unstable();
-        let first = self.first_seen.unwrap_or(julian);
-        let activity = UsageActivity {
-            install_age: UsageInstallAge::of_days(i64::from(julian - first)),
-            days_active_last_30: UsageActiveDays::of(self.active_days.len()),
-        };
-        let (year, week, _) = today.to_iso_week_date();
-        let month = (today.year(), u8::from(today.month()));
-        let mut due = Due::default();
-        if self.sent_week != Some((year, week)) {
-            self.sent_week = Some((year, week));
-            due.week = Some(activity);
-        }
-        if self.sent_month != Some(month) {
-            self.sent_month = Some(month);
-            due.month = Some(activity);
-        }
-        due
+        self.id = Some(new_id()?);
+        Ok(true)
     }
 }
 
@@ -129,10 +126,21 @@ pub(super) fn path(directory: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::{Duration, Month};
 
-    fn day(year: i32, month: Month, day: u8) -> Date {
-        Date::from_calendar_date(year, month, day).unwrap()
+    /// The file's ID as written, read without going through `Stored`.
+    fn id_in_file(file: &Path) -> Option<String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        value["id"].as_str().map(str::to_owned)
+    }
+
+    #[test]
+    fn debug_output_never_shows_the_id() {
+        let mut stored = Stored::default();
+        stored.decide(UsageDecision::On).unwrap();
+        let id = stored.id().unwrap().to_string();
+        let shown = format!("{stored:?}");
+        assert!(!shown.contains(&id) && shown.contains("<installation id>"));
     }
 
     #[test]
@@ -140,20 +148,30 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = path(directory.path());
         assert_eq!(Stored::load(&file), Stored::default());
-        std::fs::write(&file, br#"{"version":1,"decision":"on","extra":1}"#).unwrap();
-        assert_eq!(Stored::load(&file).decision, UsageDecision::Undecided);
-        std::fs::write(&file, b"not json").unwrap();
-        assert_eq!(Stored::load(&file).decision, UsageDecision::Undecided);
+        for foreign in [
+            r#"{"version":2,"decision":"on","id":null}"#,
+            r#"{"version":2,"decision":"off","id":"6f1c2a52-6a77-4b7e-9d0e-2f7c1b9d3a10"}"#,
+            // A time-based ID is refused: only random version 4 IDs are kept.
+            r#"{"version":2,"decision":"on","id":"6f1c2a52-6a77-1b7e-9d0e-2f7c1b9d3a10"}"#,
+            r#"{"version":2,"decision":"on","id":"6f1c2a52-6a77-4b7e-9d0e-2f7c1b9d3a10","extra":1}"#,
+            r#"{"version":1,"decision":"on","first_seen":null,"active_days":[],"sent_week":null,"sent_month":null}"#,
+            "not json",
+        ] {
+            std::fs::write(&file, foreign).unwrap();
+            assert_eq!(Stored::load(&file), Stored::default(), "{foreign}");
+        }
     }
 
     #[test]
-    fn the_decision_survives_a_restart_in_a_private_file() {
+    fn the_decision_and_id_survive_a_restart_in_a_private_file() {
         let directory = tempfile::tempdir().unwrap();
         let file = path(directory.path());
         let mut stored = Stored::default();
-        stored.decide(UsageDecision::Off);
+        stored.decide(UsageDecision::On).unwrap();
         stored.save(&file).unwrap();
-        assert_eq!(Stored::load(&file).decision, UsageDecision::Off);
+        let loaded = Stored::load(&file);
+        assert_eq!(loaded, stored);
+        assert_eq!(loaded.id().unwrap().get_version_num(), 4);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -162,66 +180,55 @@ mod tests {
         }
     }
 
+    /// The ID's whole life, as the file shows it: absent while undecided and off, made on
+    /// On, kept while on, replaced on reset, deleted on Off, and new and unrelated after
+    /// Off and On again.
     #[test]
-    fn weekly_and_monthly_events_come_once_per_period_across_simulated_days() {
+    fn the_installation_id_exists_only_while_sharing_is_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = path(directory.path());
         let mut stored = Stored::default();
-        stored.decide(UsageDecision::On);
-        let start = day(2026, Month::December, 21); // Monday, ISO week 52
-        let first = stored.active(start);
-        let expected = UsageActivity {
-            install_age: UsageInstallAge::FirstWeek,
-            days_active_last_30: UsageActiveDays::One,
-        };
-        assert_eq!(first.week, Some(expected));
-        assert_eq!(first.month, Some(expected));
-        // A second launch the same day, and later the same week and month: nothing due.
-        assert_eq!(stored.active(start), Due::default());
-        assert_eq!(stored.active(start + Duration::days(3)), Due::default());
-        // Monday of the next week is in January: both are due again.
-        let next = stored.active(day(2026, Month::December, 28));
-        assert!(next.week.is_some());
-        assert_eq!(next.month, None);
-        let january = stored.active(day(2027, Month::January, 2));
-        assert_eq!(
-            january.week, None,
-            "2 January 2027 is still ISO week 53 of 2026"
-        );
-        assert_eq!(
-            january.month.unwrap(),
-            UsageActivity {
-                install_age: UsageInstallAge::UpTo4Weeks,
-                days_active_last_30: UsageActiveDays::UpTo4,
-            }
-        );
-        // Months later, only the days within the last 30 count.
-        let later = stored.active(day(2027, Month::April, 1));
-        assert_eq!(
-            later.week.unwrap(),
-            UsageActivity {
-                install_age: UsageInstallAge::Over3Months,
-                days_active_last_30: UsageActiveDays::One,
-            }
-        );
-    }
+        stored.save(&file).unwrap();
+        assert_eq!(id_in_file(&file), None, "undecided");
+        assert!(!stored.reset().unwrap(), "no reset while undecided");
+        stored.decide(UsageDecision::Off).unwrap();
+        stored.save(&file).unwrap();
+        assert_eq!(id_in_file(&file), None, "off");
+        assert!(!stored.reset().unwrap(), "no reset while off");
 
-    #[test]
-    fn turning_off_forgets_the_activity_days_but_not_the_first_day() {
-        let mut stored = Stored::default();
-        stored.decide(UsageDecision::On);
-        let start = day(2026, Month::December, 1);
-        stored.active(start);
-        stored.active(start + Duration::days(1));
-        stored.decide(UsageDecision::Off);
-        assert!(stored.active_days.is_empty());
-        assert_eq!(stored.sent_week, None);
-        stored.decide(UsageDecision::On);
-        let again = stored.active(start + Duration::days(10));
-        assert_eq!(
-            again.week.unwrap(),
-            UsageActivity {
-                install_age: UsageInstallAge::UpTo4Weeks,
-                days_active_last_30: UsageActiveDays::One,
-            }
+        assert!(stored.decide(UsageDecision::On).unwrap());
+        stored.save(&file).unwrap();
+        let first = id_in_file(&file).expect("made on On");
+        assert!(
+            !stored.decide(UsageDecision::On).unwrap(),
+            "on again keeps the ID"
         );
+        stored.save(&file).unwrap();
+        assert_eq!(id_in_file(&file).as_ref(), Some(&first));
+
+        assert!(stored.reset().unwrap());
+        stored.save(&file).unwrap();
+        let reset = id_in_file(&file).expect("replaced on reset");
+        assert_ne!(reset, first);
+
+        stored.decide(UsageDecision::Off).unwrap();
+        stored.save(&file).unwrap();
+        assert_eq!(id_in_file(&file), None, "deleted on Off");
+        let bytes = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !bytes.contains(&first) && !bytes.contains(&reset),
+            "{bytes}"
+        );
+
+        let mut seen = vec![first, reset];
+        for _ in 0..8 {
+            stored.decide(UsageDecision::On).unwrap();
+            stored.save(&file).unwrap();
+            let again = id_in_file(&file).unwrap();
+            assert!(!seen.contains(&again), "an ID came back after Off and On");
+            assert_eq!(Uuid::parse_str(&again).unwrap().get_version_num(), 4);
+            seen.push(again);
+            stored.decide(UsageDecision::Off).unwrap();
+        }
     }
 }
