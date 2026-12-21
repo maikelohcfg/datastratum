@@ -21,8 +21,9 @@
 //!   answer to the open ticket is carried out. A later **Keep** does nothing, and a later
 //!   stop is refused and stops nothing.
 //! - **Stop and quit** names the runs listed when it was asked. A run among them that
-//!   ended meanwhile is not recorded as interrupted; a run that started after it is not
-//!   stopped, and the exit is asked about again.
+//!   ended meanwhile is not recorded as interrupted. No new run starts while the question
+//!   is open; `exit_now` still leaves any run it did not name running, and the exit is
+//!   then asked about again.
 //! - A native question that cannot be shown counts as **Keep running**.
 use super::{WorkbenchWindows, changes::ANSWER_WAIT, close_alert, exit_question};
 use datastratum_core::{ScheduleCloseQuestion, ScheduleShutdownMode};
@@ -310,8 +311,8 @@ fn answer_native<R: Runtime>(app: &AppHandle<R>, ticket: Uuid, stop: bool) {
         return;
     }
     // Only the runs it named, and only those still in progress: `exit_now` records a run
-    // that already ended as nothing. A run that started after the question keeps the exit
-    // held, and is asked about again.
+    // that already ended as nothing. A run it did not name keeps the exit held, and is
+    // asked about again.
     app.state::<crate::schedules::Schedules>().exit_now(&runs);
     windows.release_exit(&host);
     exit_question::quit(app);
