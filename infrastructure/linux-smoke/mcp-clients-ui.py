@@ -189,18 +189,17 @@ class Surface(transfer.TransferSurface):
         finally:
             client.close()
         self.stop()
+        # The companion starts without the desktop (ADR 0025) and refuses a
+        # protected call with authorization_required, reporting the desktop as
+        # unavailable.
         closed = ExternalClient(config)
         try:
-            reply = closed.start()
-            if "result" in reply:
-                closed.send("notifications/initialized", {}, True)
-                failure = closed.describe(["id"])
-                assert (
-                    failure["isError"]
-                    and failure["content"][0]["text"] == "application_not_running"
-                )
-            else:
-                assert reply["error"]["message"] == "application_not_running"
+            assert "result" in closed.start()
+            closed.send("notifications/initialized", {}, True)
+            failure = closed.describe(["id"])
+            assert failure["isError"]
+            assert failure["structuredContent"]["code"] == "authorization_required"
+            assert failure["structuredContent"]["authorization"] == "unavailable"
         finally:
             closed.close()
 

@@ -15,6 +15,11 @@ import time
 spec = importlib.util.spec_from_file_location("surface", "/input/profile-ui.py")
 ui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ui)
+spec = importlib.util.spec_from_file_location(
+    "installed_sidecars", "/input/installed_sidecars.py"
+)
+sidecars = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sidecars)
 
 
 def main():
@@ -50,36 +55,7 @@ def main():
             )
             if "not found" in libs:
                 raise RuntimeError(f"Missing runtime dependency for {binary}")
-    hello = {
-        "jsonrpc": "2.0",
-        "method": "initialize",
-        "id": 1,
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "clientInfo": {"name": "Release test", "version": "1"},
-            "capabilities": {},
-        },
-    }
-    with subprocess.Popen(
-        [companion, "serve", "--transport", "stdio", "--state-dir", str(state)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ) as child:
-        child.stdin.write(json.dumps(hello) + "\n")
-        child.stdin.flush()
-        reply = json.loads(child.stdout.readline())
-        child.stdin.close()
-        if (
-            child.wait(timeout=10) != 1
-            or reply.get("error", {}).get("message") != "application_not_running"
-            or child.stderr.read()
-        ):
-            raise RuntimeError(
-                "The bundled STDIO companion did not report the closed desktop"
-            )
-    info["closedDesktopMcp"] = "application_not_running"
+    info["closedDesktopMcp"] = sidecars.closed_desktop(companion, state)
     registrations = ui.enable_accessibility()
     test_exe = desktop
     trace = state / "startup.trace"
