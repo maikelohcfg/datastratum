@@ -998,9 +998,10 @@ fn the_assistant_revokes_are_carried_out_from_a_replaced_page_and_answer_nothing
 /// sends no forget of remembered access. That rests on facts pinned here through the
 /// commands: `mcp_access_forget` refuses an approval while it is in use, while
 /// `mcp_clients_revoke` removes the revoked client's remembered access whether or not an
-/// approval is in use, and whether the conversation is connected or not. A revoke whose store
-/// write fails has ended the conversation already, and the host finishes it at its next
-/// registry call.
+/// approval is in use, and whether the conversation is connected or not. It also pins what a
+/// failed revoke leaves: one that failed while saving has ended the conversation, and the
+/// host finishes it at its next registry call; one that never started leaves the
+/// conversation as it was, and nothing retries it.
 #[test]
 fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_access() {
     use crate::mcp_clients::durable::{Member, REVIEW, Registration, Target};
@@ -1166,12 +1167,30 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
     assert_eq!(forget(&client, &approval), Err(REVIEW.into()));
     assert!(matches!(open(&keyed(32, 78)), Ok(Pairing::Unpaired)));
 
-    // A revoke whose store write fails answers the store's fixed text. It has ended the
-    // conversation's session and grant already. While the store keeps failing, every registry
-    // call is refused, so the approval can be neither listed, restored nor resumed by a
-    // reconnect with the saved key.
+    // A revoke fails in one of two places, and the two leave different things.
+    // (a) It fails while saving the end of the conversation: the sessions and grant have
+    //     ended already, and the host finishes it at its next registry call.
+    // (b) It never starts, because an earlier store write that every registry call retries
+    //     first fails again: the conversation is left as it was, and nothing retries it.
+    // Both are driven here with the audit insert blocked. The registry is read directly,
+    // without the retries every registry call makes first, to see what each left.
+    let peek = |client: &str, id: &str| {
+        let mut inner = clients.inner.lock().unwrap();
+        let r = inner.as_mut().unwrap();
+        let c = &r.clients[client];
+        (
+            c.view.status.clone(),
+            c.view.connected,
+            r.sessions.values().any(|owner| owner == client),
+            r.access.shares.contains_key(id),
+            r.remembered.values().any(|item| item.client == client),
+        )
+    };
     let (blocked, held) = remembering(&keyed(33, 79));
+    let (untouched, kept_live) = remembering(&keyed(38, 81));
     assert_eq!(state(&blocked, &held), Ok((Some(true), true, true, true)));
+    assert_eq!(state(&untouched, &kept_live), Ok((Some(true), true, true, true)));
+    let live_status = status(&untouched);
     let db = rusqlite::Connection::open(desktop.private.path().join("external-mcp/grants.sqlite"))
         .unwrap();
     db.execute_batch(
@@ -1179,15 +1198,36 @@ fn forget_refuses_an_approval_in_use_and_a_client_revoke_removes_its_remembered_
          BEGIN SELECT RAISE(ABORT, 'fixture audit unavailable'); END;",
     )
     .unwrap();
+    // (a) The revoke answers the store's fixed text, after it has ended the session and the
+    // grant. The remembered access is left until the host finishes the revoke.
     assert_eq!(revoke(&blocked), Err(PRIVATE.into()));
+    assert_eq!(
+        peek(&blocked, &held),
+        ("retiring".into(), false, false, false, true)
+    );
+    // (b) The next revoke never starts: the host first retries finishing (a), which fails
+    // again, so this conversation keeps its session, its grant and its remembered access.
+    assert_eq!(revoke(&untouched), Err(PRIVATE.into()));
+    assert_eq!(
+        peek(&untouched, &kept_live),
+        (live_status.clone(), true, true, true, true)
+    );
+    // While the store keeps failing, every registry call is refused: nothing is listed,
+    // restored or resumed by a reconnect with the saved key.
     assert_eq!(state(&blocked, &held), Err(PRIVATE.into()));
     assert!(open(&keyed(34, 79)).is_err());
-    // Once the store works again, the next registry call finishes the revoke first: nothing
-    // of the conversation's access is left, and a reconnect has to pair again.
+    // Once the store works again, the next registry call finishes (a): nothing of its access
+    // is left, and a reconnect has to pair again. Nothing retried (b): it is still paired,
+    // with its grant and remembered access, until it is revoked again.
     db.execute_batch("DROP TRIGGER block_receipt").unwrap();
     assert_eq!(state(&blocked, &held), Ok((None, false, false, false)));
     assert_eq!(status(&blocked), "revoked");
     assert!(matches!(open(&keyed(35, 79)), Ok(Pairing::Unpaired)));
+    assert_eq!(state(&untouched, &kept_live), Ok((Some(true), true, true, true)));
+    assert_eq!(status(&untouched), live_status);
+    assert_eq!(revoke(&untouched), Ok(()));
+    assert_eq!(state(&untouched, &kept_live), Ok((None, false, false, false)));
+    assert_eq!(status(&untouched), "revoked");
 
     // A conversation that disconnected keeps its remembered access, no longer in use, for a
     // reconnect with its saved key. Revoking it is carried out as well, and nothing of it is
