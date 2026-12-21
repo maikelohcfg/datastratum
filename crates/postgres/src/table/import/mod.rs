@@ -87,11 +87,17 @@ impl Target {
                 key.quoted_name(),
                 key.bind_text(1)
             );
+            // The Parse is sent outside the session's operations, so it gets their bound
+            // here: unanswered, the session is retired with a cancel request.
+            let wait = session.statement_wait;
             let client = session.client.as_ref().ok_or(crate::Error::SessionClosed)?;
-            let statement = client
-                .prepare(&sql)
-                .await
-                .map_err(|e| session.error(e, false))?;
+            let statement = match tokio::time::timeout(wait, client.prepare(&sql)).await {
+                Ok(parsed) => parsed.map_err(|e| session.error(e, false))?,
+                Err(_) => {
+                    session.settle(true);
+                    return Err(crate::Error::Deadline.into());
+                }
+            };
             if statement.columns().first().and_then(|c| c.table_oid()) != Some(self.table.oid) {
                 return Err(TableError::Changed);
             }

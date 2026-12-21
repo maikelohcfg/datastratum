@@ -211,6 +211,9 @@ pub struct Session {
     /// Set while a read-only transaction of a Data tab read is open: an operation abandoned
     /// in it also gets a cancel request before its settle.
     pub(crate) cancel_abandoned: bool,
+    /// How long [`Operation::run`] waits for a statement's answer before it asks the
+    /// server to cancel it; see [`STATEMENT_WAIT`] and [`Self::bound_statements`].
+    statement_wait: Duration,
 }
 
 // The upstream Connection future logs unsanitized asynchronous notices at
@@ -338,6 +341,7 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
+            statement_wait: STATEMENT_WAIT,
         })
     }
 
@@ -407,6 +411,7 @@ impl Session {
             ending: None,
             restricted_origin: None,
             cancel_abandoned: false,
+            statement_wait: STATEMENT_WAIT,
         })
     }
 
@@ -435,6 +440,13 @@ impl Session {
             token: client.cancel_token(),
             transport: self.transport.clone(),
         })
+    }
+
+    /// Bound each statement that [`Operation::run`] sends on this session by `wait`
+    /// instead of [`STATEMENT_WAIT`], and return the bound it replaces. A statement that
+    /// goes unanswered for `wait` is cancelled on the server and its session retired.
+    pub fn bound_statements(&mut self, wait: Duration) -> Duration {
+        std::mem::replace(&mut self.statement_wait, wait)
     }
 
     pub fn operation(&mut self) -> Result<Operation<'_>, Error> {
@@ -729,6 +741,8 @@ impl Session {
 
 /// How long closing a session waits for the server to confirm a ROLLBACK.
 pub const ROLLBACK_WAIT: Duration = Duration::from_secs(2);
+/// How long [`Operation::run`] waits for a statement's answer by default.
+pub const STATEMENT_WAIT: Duration = Duration::from_secs(120);
 
 impl Drop for Session {
     fn drop(&mut self) {
@@ -946,7 +960,8 @@ impl Operation<'_> {
         F: FnMut(Event) -> Fut,
         Fut: Future<Output = Result<(), Error>>,
     {
-        self.run_with_deadline(sql, params, limits, Duration::from_secs(120), sink)
+        let wait = self.session.statement_wait;
+        self.run_with_deadline(sql, params, limits, wait, sink)
             .await
     }
 

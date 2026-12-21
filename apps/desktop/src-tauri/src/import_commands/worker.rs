@@ -9,7 +9,8 @@ use store::Lease;
 type Checked<T> = std::result::Result<T, Problem>;
 
 /// The connection, target, plan and row reader of a job, or `None` when
-/// `stopped` completed while the reader waited for the file's header.
+/// `stopped` completed while the target was inspected or the reader waited for the
+/// file's header.
 async fn prepare(
     service: &Imports,
     source: &TableExportSource,
@@ -34,9 +35,16 @@ async fn prepare(
     if let (Some(slot), Some(cancel)) = (connected, live.session.backend_cancel()) {
         let _ = slot.set(cancel);
     }
-    let target = Target::inspect(&mut live.session, &source.table)
-        .await
-        .map_err(target_problem)?;
+    tokio::pin!(stopped);
+    // Cancel is watched while the target is inspected. The inspection is bounded on its
+    // own; a stopped one is dropped with the session, which is retired.
+    let target = tokio::select! {
+        biased;
+        () = &mut stopped => return Ok(None),
+        inspected = Target::inspect(&mut live.session, &source.table) => {
+            inspected.map_err(target_problem)?
+        }
+    };
     if target.fingerprint() != record.target {
         return Err(problem(
             "The reviewed PostgreSQL table, role or endpoint changed.",
@@ -118,6 +126,31 @@ impl Guard<'_> {
     }
 }
 
+/// What a job that stopped while still queued records: cancelled when Cancel was asked
+/// for, and otherwise rejected, because its state could not be read.
+async fn stopped_while_queued(
+    ledger: &Ledger,
+    record: &Record,
+    id: Uuid,
+    during: &str,
+) -> (ImportPhase, Option<Problem>) {
+    let scope = record.scope.clone();
+    let cancelled = ledger
+        .call(move |s| Ok(s.record(&scope, id)?.job.phase == ImportPhase::Cancelling))
+        .await
+        .unwrap_or(false);
+    if cancelled {
+        (ImportPhase::Cancelled, None)
+    } else {
+        (
+            ImportPhase::Rejected,
+            Some(problem(&format!(
+                "The import state could not be read while {during}. No rows were sent."
+            ))),
+        )
+    }
+}
+
 async fn execute(
     service: &Imports,
     id: Uuid,
@@ -136,25 +169,16 @@ async fn execute(
     )
     .await?
     else {
-        let scope = record.scope.clone();
-        let cancelled = ledger
-            .call(move |s| Ok(s.record(&scope, id)?.job.phase == ImportPhase::Cancelling))
-            .await
-            .unwrap_or(false);
-        return Ok(if cancelled {
-            (ImportPhase::Cancelled, None)
-        } else {
-            (
-                ImportPhase::Rejected,
-                Some(problem(
-                    "The import state could not be read while the file was opening. No rows were sent.",
-                )),
-            )
-        });
+        return Ok(stopped_while_queued(ledger, record, id, "the file was opening").await);
     };
-    let original = Original::capture(&mut live.session)
-        .await
-        .map_err(decode_problem)?;
+    // Identifying the session is bounded on its own, and Cancel is watched while it waits.
+    let original = tokio::select! {
+        biased;
+        () = cancelled_while_queued(ledger, id) => {
+            return Ok(stopped_while_queued(ledger, record, id, "the session was identified").await);
+        }
+        identified = Original::capture(&mut live.session) => identified.map_err(decode_problem)?,
+    };
     if !ledger
         .call(move |s| s.preparing(id, original))
         .await
