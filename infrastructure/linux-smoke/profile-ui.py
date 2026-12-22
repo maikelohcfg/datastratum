@@ -123,6 +123,84 @@ def text_runs(node, depth=0):
     return "".join(children) or text or node.get_name() or ""
 
 
+EXPLAINED_STATES = (("focused", Atspi.StateType.FOCUSED), ("enabled", Atspi.StateType.ENABLED),
+                    ("editable", Atspi.StateType.EDITABLE), ("expanded", Atspi.StateType.EXPANDED),
+                    ("selected", Atspi.StateType.SELECTED), ("checked", Atspi.StateType.CHECKED),
+                    ("showing", Atspi.StateType.SHOWING))
+CONTAINER_ROLES = ("dialog", "alert", "file chooser", "menu", "popup menu", "list box")
+
+
+def explain_timeout(description, root, *, limit=40, scan=6000):
+    """Print, on a timeout only, the nodes that help fix the next run from its log.
+
+    `root` is a callable that returns the node to search from. Prints names, roles,
+    states and action names only: never text content, descriptions or values, and
+    no name for a password field. It never raises.
+    """
+    def words(text):
+        return {word for word in "".join(c if c.isalnum() or c == "_" else " " for c in text.lower()).split()
+                if len(word) >= 3}
+
+    def line(node):
+        try:
+            role = node.get_role_name()
+            name = "" if role == "password text" else (node.get_name() or "")
+            states = node.get_state_set()
+            if states.contains(Atspi.StateType.EDITABLE) and name:
+                # WebKitGTK appends a field's value to its name, after the label.
+                # Keep the label's first words and the element id, not the value.
+                identifier = (node.get_attributes() or {}).get("id")
+                name = " ".join(name.split()[:3]) + " …(cut)" + (f" id={identifier}" if identifier else "")
+            flags = ",".join(label for label, state in EXPLAINED_STATES if states.contains(state))
+            actions = [node.get_action_name(i) for i in range(node.get_n_actions())]
+            return f"  {role} {name[:80]!r} [{flags}]" + (f" actions={actions}" if actions else "")
+        except Exception:
+            return "  (node retired)"
+
+    try:
+        source = root()
+        wanted = words(description)
+        focused, containers, related, seen = [], [], [], 0
+        for node in accessible_nodes(source):
+            seen += 1
+            if seen > scan:
+                break
+            try:
+                states = node.get_state_set()
+                if states.contains(Atspi.StateType.FOCUSED):
+                    focused.append(node)
+                if node.get_role_name() in CONTAINER_ROLES:
+                    containers.append(node)
+                if wanted & words(node.get_name() or "") and node.get_role_name() != "password text":
+                    related.append(node)
+            except Exception:
+                continue
+        # The nearest container holds a focused node; otherwise take the last one found.
+        nearest = None
+        for container in reversed(containers):
+            try:
+                inside = list(accessible_nodes(container))
+            except Exception:
+                continue
+            if nearest is None:
+                nearest = (container, inside)
+            if any(node in inside for node in focused):
+                nearest = (container, inside)
+                break
+        out = [f"[profile UI] timed out waiting for {description}; scanned {seen} nodes"]
+        out.append(f" focused ({len(focused)}):")
+        out.extend(line(node) for node in focused[:5])
+        if nearest:
+            container, inside = nearest
+            out.append(f" nearest {container.get_role_name()} ({len(inside)} nodes):")
+            out.extend(line(node) for node in inside[:20])
+        out.append(f" names sharing a word with the wait ({len(related)}):")
+        out.extend(line(node) for node in related[:20])
+        print("\n".join(out[:limit]), file=sys.stderr, flush=True)
+    except Exception as error:
+        print(f"[profile UI] could not describe the timeout: {type(error).__name__}", file=sys.stderr, flush=True)
+
+
 def state_database(name):
     return sqlite3.connect((Path(os.environ["DATASTRATUM_STATE_DIR"]) / name).as_uri() + "?mode=ro", uri=True)
 
@@ -251,6 +329,8 @@ class Surface:
                 except GLib.Error:
                     pass
             time.sleep(.12)
+        explain_timeout(description, lambda: root if root is not None
+                        else self.application if self.application is not None else Atspi.get_desktop(0))
         raise RuntimeError(f"Timed out waiting for {description}")
 
     def label(self, name, root=None):
