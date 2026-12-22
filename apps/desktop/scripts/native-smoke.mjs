@@ -1,5 +1,7 @@
-import { spawn } from "node:child_process";
-import { resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
 
 const [binary, ...args] = process.argv.slice(2);
 const connected = ["--fixture", "--connect-env"].includes(args[0]);
@@ -14,8 +16,56 @@ const timeoutMs = 45_000;
 const child = spawn(resolve(binary), ["--smoke-test", ...args], { stdio: "inherit" });
 const timeout = setTimeout(() => {
   console.error("Timed out waiting for the native WebView and React readiness handshake.");
+  diagnose(child.pid);
   child.kill("SIGKILL");
 }, timeoutMs);
+
+/**
+ * Before the kill: what the stuck app is doing, so one CI run tells a page that never
+ * asked from a host that never answered or an exit that hung. Best effort and bounded
+ * (about 20 s at most); a missing tool prints nothing. The app's own milestones are on
+ * stderr above.
+ */
+function diagnose(pid) {
+  if (!pid) return;
+  const run = (command, argv, ms) => spawnSync(command, argv, { encoding: "utf8", timeout: ms, maxBuffer: 32 << 20 });
+  const processes = (argv) => {
+    // The app, its children and any WebKit helper (launchd starts the macOS ones).
+    const listed = run("ps", argv, 5_000).stdout ?? "";
+    const rows = listed.split("\n").map(line => line.trim().split(/\s+/)).filter(row => row.length >= 5);
+    // Elapsed time is [[days-]hours:]minutes:seconds; a helper started before the app is not its own.
+    const seconds = (elapsed) => elapsed.split(/[-:]/).map(Number).reverse().reduce((sum, n, at) => sum + n * [1, 60, 3600, 86400][at], 0);
+    const app = rows.find(row => row[0] === String(pid));
+    const lines = rows.filter(row => row === app || row[1] === String(pid)
+      || (/WebKit/i.test(row.at(-1)) && (!app || seconds(row[3]) <= seconds(app[3]))))
+      .map(row => [...row.slice(0, -1), basename(row.at(-1))].join(" "));
+    console.error(`Processes (pid ppid state elapsed${process.platform === "linux" ? " wchan" : ""} name):\n${lines.join("\n") || "none found"}`);
+  };
+  if (process.platform === "darwin") {
+    const folder = mkdtempSync(join(tmpdir(), "ds-smoke-sample-"));
+    try {
+      const file = join(folder, "sample.txt");
+      run("sample", [String(pid), "2", "-mayDie", "-file", file], 15_000);
+      const report = readFileSync(file, "utf8").split("\n");
+      const graph = report.indexOf("Call graph:");
+      const threads = report.slice(graph + 1).findIndex(line => !line.startsWith("    "));
+      const calls = report.slice(graph + 1, graph + 1 + (threads < 0 ? report.length : threads));
+      const heads = calls.map((line, at) => [line, at]).filter(([line]) => /^ {4}\d+ Thread_/.test(line));
+      const main = heads.length ? calls.slice(0, heads[1]?.[1] ?? calls.length) : [];
+      const top = report.slice(report.findIndex(line => line.startsWith("Sort by top of stack")));
+      console.error(["Main thread, sampled for 2 s:", ...main.slice(0, 120),
+        "Other threads:", ...heads.slice(1).map(([line]) => line),
+        ...top.slice(0, top.findIndex((line, at) => at > 0 && !line.trim()) + 1 || 40)].join("\n"));
+    } catch {
+      console.error("The app could not be sampled.");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+    processes(["-A", "-o", "pid=,ppid=,stat=,etime=,comm="]);
+  } else if (process.platform === "linux") {
+    processes(["-e", "-o", "pid=,ppid=,stat=,etime=,wchan:32=,comm="]);
+  }
+}
 
 child.once("error", (error) => {
   clearTimeout(timeout);

@@ -96,6 +96,7 @@ mod schedules;
 mod server_explorer_ipc_tests;
 #[cfg(all(test, feature = "fixtures"))]
 mod silent_proxy;
+mod smoke;
 #[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
@@ -144,6 +145,7 @@ async fn shell_ready(
     if !mode.smoke_test {
         return Ok(());
     }
+    smoke::milestone("shell_ready received");
     let session = session_id.as_deref().unwrap_or_default();
     let object = first_object.as_deref().unwrap_or_default();
     let ready = if !mode.connected_smoke {
@@ -152,7 +154,10 @@ async fn shell_ready(
         workspaces.confirms_rendered_object(session, object).await
     };
     if ready {
+        smoke::milestone("shell_ready accepted; exit requested");
         app.exit(SMOKE_READY_EXIT_CODE);
+    } else {
+        smoke::milestone("shell_ready refused: the rendered object was not confirmed");
     }
     Ok(())
 }
@@ -317,6 +322,7 @@ fn main() {
     }
     let mut context = desktop_context();
     if smoke_test {
+        smoke::enable();
         for window in &mut context.config_mut().app.windows {
             window.visible = false;
             window.incognito = true;
@@ -347,6 +353,7 @@ fn main() {
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &main)?,
             )
             .build()?;
+            smoke::milestone("window built");
             application_menu::install(app)?;
             let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
                 .map(std::path::PathBuf::from)
@@ -422,7 +429,10 @@ fn main() {
         .on_page_load(|webview, payload| {
             // Started comes once the new document has replaced the old one.
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                smoke::milestone("page load started");
                 workbench_windows::page_loaded(webview.app_handle(), webview.label());
+            } else {
+                smoke::milestone("page load finished");
             }
         })
         .on_window_event(|window, event| {
@@ -909,6 +919,12 @@ fn main() {
         .build(context)
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
+            if let tauri::RunEvent::Ready = event {
+                smoke::milestone("event loop ready");
+            }
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                smoke::milestone("exit request received");
+            }
             // Review drafts before asking the scheduler to stop accepting work.
             // Approving the review reissues the normal close, including the job check.
             match &event {
@@ -918,6 +934,7 @@ fn main() {
                     ..
                 } if workbench_windows::changes::hold(app, Some(label)) => api.prevent_close(),
                 tauri::RunEvent::ExitRequested { api, .. } if workbench_windows::exit_held(app) => {
+                    smoke::milestone("exit request held");
                     api.prevent_exit();
                 }
                 tauri::RunEvent::WindowEvent {
@@ -946,13 +963,16 @@ fn main() {
                     window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
             }
             if let tauri::RunEvent::Exit = event {
+                smoke::milestone("exit entered");
                 // The last usage batch goes while the rest of the exit runs.
                 let usage = usage_statistics::exit_started();
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
                 // Stop running reads, backups and restores, then close every workspace.
                 workbench_windows::exiting(app);
+                smoke::milestone("work stopped and workspaces closed");
                 usage_statistics::exit_finished(usage);
+                smoke::milestone("exit finished");
             }
         });
 }

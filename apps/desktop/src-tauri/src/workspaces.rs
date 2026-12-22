@@ -932,6 +932,7 @@ pub(crate) fn workspaces_list(
     workspaces: tauri::State<'_, Workspaces>,
     owner: crate::workbench_windows::WindowOwner,
 ) -> WorkspaceList {
+    crate::smoke::milestone("workspaces listed");
     workspaces.list_for(owner.label())
 }
 
