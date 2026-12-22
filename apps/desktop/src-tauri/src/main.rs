@@ -330,7 +330,11 @@ fn main() {
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A smoke launch on macOS never takes the place of the person's active application.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!smoke_test);
+    builder
         .manage(LaunchMode {
             smoke_test,
             connected_smoke: smoke_test && connection.is_some(),
@@ -919,6 +923,15 @@ fn main() {
             profile_commands::profile_reconcile
         ]))
         .build(context)
+        .map(|#[allow(unused_mut)] mut application| {
+            // Nor does it show in the Dock or the menu bar: set before the event loop
+            // starts, so it applies from launch.
+            #[cfg(target_os = "macos")]
+            if smoke_test {
+                application.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+            application
+        })
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
             if let tauri::RunEvent::Ready = event {
