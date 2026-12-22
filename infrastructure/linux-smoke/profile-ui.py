@@ -2,6 +2,7 @@
 
 import ctypes
 from ctypes.util import find_library
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -133,9 +134,15 @@ CONTAINER_ROLES = ("dialog", "alert", "file chooser", "menu", "popup menu", "lis
 def explain_timeout(description, root, *, limit=40, scan=6000):
     """Print, on a timeout only, the nodes that help fix the next run from its log.
 
-    `root` is a callable that returns the node to search from. Prints names, roles,
-    states and action names only: never text content, descriptions or values, and
-    no name for a password field. It never raises.
+    `root` is a callable that returns the node to search from. Each printed node is
+    one line: its role, its accessible name, its focused, enabled, editable,
+    expanded, selected, checked and showing states, and its action names. An
+    editable node or a password field gets its role, states, actions and element
+    id, and no name, since WebKitGTK puts a field's value in its name. Nothing
+    else is printed: no text content, description, value or attribute but the id.
+    The search visits at most `scan` nodes, and the walks inside containers at
+    most `scan` more between them; at most `limit` lines are printed.
+    It never raises.
     """
     def words(text):
         return {word for word in "".join(c if c.isalnum() or c == "_" else " " for c in text.lower()).split()
@@ -144,16 +151,17 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
     def line(node):
         try:
             role = node.get_role_name()
-            name = "" if role == "password text" else (node.get_name() or "")
             states = node.get_state_set()
-            if states.contains(Atspi.StateType.EDITABLE) and name:
-                # WebKitGTK appends a field's value to its name, after the label.
-                # Keep the label's first words and the element id, not the value.
+            if role == "password text" or states.contains(Atspi.StateType.EDITABLE):
+                # WebKitGTK appends a field's value to its name, so print no name
+                # at all for a field: only the element id identifies it.
                 identifier = (node.get_attributes() or {}).get("id")
-                name = " ".join(name.split()[:3]) + " …(cut)" + (f" id={identifier}" if identifier else "")
+                shown = "(field" + (f" id={identifier!r}" if identifier else "") + ")"
+            else:
+                shown = repr((node.get_name() or "")[:80])
             flags = ",".join(label for label, state in EXPLAINED_STATES if states.contains(state))
             actions = [node.get_action_name(i) for i in range(node.get_n_actions())]
-            return f"  {role} {name[:80]!r} [{flags}]" + (f" actions={actions}" if actions else "")
+            return f"  {role} {shown} [{flags}]" + (f" actions={actions}" if actions else "")
         except Exception:
             return "  (node retired)"
 
@@ -161,10 +169,8 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
         source = root()
         wanted = words(description)
         focused, containers, related, seen = [], [], [], 0
-        for node in accessible_nodes(source):
+        for node in islice(accessible_nodes(source), scan):
             seen += 1
-            if seen > scan:
-                break
             try:
                 states = node.get_state_set()
                 if states.contains(Atspi.StateType.FOCUSED):
@@ -176,18 +182,22 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
             except Exception:
                 continue
         # The nearest container holds a focused node; otherwise take the last one found.
-        nearest = None
+        # These walks share one budget of `scan` nodes, so the whole dump stays bounded.
+        nearest, spent = None, 0
         for container in reversed(containers):
+            if spent >= scan:
+                break
             try:
-                inside = list(accessible_nodes(container))
+                inside = list(islice(accessible_nodes(container), scan - spent))
             except Exception:
                 continue
+            spent += len(inside)
             if nearest is None:
                 nearest = (container, inside)
             if any(node in inside for node in focused):
                 nearest = (container, inside)
                 break
-        out = [f"[profile UI] timed out waiting for {description}; scanned {seen} nodes"]
+        out = [f"[profile UI] timed out waiting for {description}; searched {seen} nodes, {spent} in containers"]
         out.append(f" focused ({len(focused)}):")
         out.extend(line(node) for node in focused[:5])
         if nearest:
