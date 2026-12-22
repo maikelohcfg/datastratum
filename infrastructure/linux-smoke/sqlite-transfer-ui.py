@@ -21,6 +21,8 @@ Atspi = profile.Atspi
 
 TABLES = [f"orders_{number:02d}" for number in range(1, 21)]
 NEW_ROWS = [(2, "Mérida", b"\x00\xff"), (9007199254740993, "Order", b"")]
+# The review bar says this exactly while either side has no connection and database.
+CHOOSE_ENDPOINTS = "Choose the connection to read from and the connection to write to."
 
 
 def seed(path, source):
@@ -64,6 +66,11 @@ class Transfer(local.LocalFile):
         # connection only lists its one database, main; choosing that database is
         # what binds the side to the file.
         self.select(side + " connection", *keys)
+        # Choosing a connection leaves the side without an endpoint until its database
+        # is chosen. On a side that is already bound the database list is enabled before
+        # the change, so wait for the change before that list takes focus. Elsewhere the
+        # list is still disabled, and the request is already shown before the keys.
+        self.label(CHOOSE_ENDPOINTS)
         self.select(side + " database", "End")
 
     def focused(self, name):
@@ -72,8 +79,11 @@ class Transfer(local.LocalFile):
 
     def check_exclusion(self):
         # WebKit can expose the status as the mapping button's description
-        # without exposing a separate text node for the visible status.
-        self.wait("excluded last table", lambda node: node.get_name() == f"main.{TABLES[-1]} Hide mapping"
+        # without exposing a separate text node for the visible status. The table
+        # list is drawn again, collapsed, after a connection is chosen, so the
+        # button can read Edit mapping as well as Hide mapping; both carry it.
+        names = (f"main.{TABLES[-1]} Hide mapping", f"main.{TABLES[-1]} Edit mapping")
+        self.wait("excluded last table", lambda node: node.get_name() in names
                   and "Excluded from transfer" in (node.get_description() or ""))
 
     def run_transfer(self, screenshots):
@@ -125,7 +135,7 @@ class Transfer(local.LocalFile):
         # Choosing the same file again restores it without a notice, since no review exists
         # yet; the plan's exclusion must still be there.
         self.select("Destination connection", "Home")
-        self.label("Choose the connection to read from and the connection to write to.")
+        self.label(CHOOSE_ENDPOINTS)
         self.endpoint("Destination", "End")
         self.check_exclusion()
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")
