@@ -1,5 +1,6 @@
 """Exercise the saved PostgreSQL profile through the packaged Debian UI and GTK secure control."""
 
+from contextlib import contextmanager
 import ctypes
 from ctypes.util import find_library
 from itertools import islice
@@ -28,11 +29,41 @@ PRIVATE_SOURCE = ("-- Revisión de órdenes 📦\n"
 PRIVATE_EDIT = PRIVATE_SOURCE + "\n-- unfinished private-draft-edit-72\nSELECT "
 PRIVATE_RESUMED = PRIVATE_EDIT.replace("📦", "nº 17") + "sample_id FROM public.desktop_tls_sample WHERE "
 WAIT = 40
+# How long a deferred expectation waits once what it needs is there.
+SOFT_WAIT = 5
 START = time.monotonic()
 
 
 def progress(label):
     print(f"[profile UI +{time.monotonic() - START:.1f}s] {label}", flush=True)
+
+
+class WaitTimeout(RuntimeError):
+    """A wait ran out of time; any other error from a wait stays fatal."""
+
+
+class DeferredFailures(AssertionError):
+    """Expectations deferred by Surface.expect_soon, reported when the script ends."""
+
+
+@contextmanager
+def deferred_failures(surface):
+    """Run a script so that every deferred failure ends it red.
+
+    A normal end with deferred failures raises DeferredFailures listing them. Any
+    other error prints the list first and is raised unchanged.
+    """
+    try:
+        yield
+    except DeferredFailures:
+        raise
+    except BaseException:
+        if surface.deferred_list():
+            print("[profile UI] deferred failures before this error:\n  " + "\n  ".join(surface.deferred_list()),
+                  file=sys.stderr, flush=True)
+        raise
+    if surface.deferred_list():
+        raise DeferredFailures("Deferred failures:\n  " + "\n  ".join(surface.deferred_list()))
 
 
 def keyring_call(path, interface, method, parameters):
@@ -348,8 +379,32 @@ class Surface:
         self.process = None
         self.application = None
 
-    def wait(self, description, predicate, root=None, hints=()):
-        deadline = time.monotonic() + WAIT
+    def deferred_list(self):
+        return self.__dict__.setdefault("deferred", [])
+
+    def expect_soon(self, description, present, expected, root=None, hints=()):
+        """Wait for `present` as usual, then give `expected` SOFT_WAIT seconds on it.
+
+        Use it only for a property whose WebKitGTK exposure is unproven, such as
+        focus on a heading. If `present` never comes the error is fatal. If only
+        `expected` is missing, the timeout dump is printed and the failure is
+        recorded; deferred_failures() fails the script when it ends.
+        """
+        node = self.wait(description, present, root, hints)
+        try:
+            return self.wait(description + " (deferred)", lambda n: present(n) and expected(n), root, hints, SOFT_WAIT)
+        except WaitTimeout:
+            self.deferred_list().append(description)
+            progress("Deferred failure: " + description)
+            return node
+
+    def succeed(self, label):
+        """Print a script's success line, unless a failure was deferred."""
+        if not self.deferred_list():
+            progress(label)
+
+    def wait(self, description, predicate, root=None, hints=(), timeout=None):
+        deadline = time.monotonic() + (WAIT if timeout is None else timeout)
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
                 raise RuntimeError(f"The desktop exited while waiting for {description}")
@@ -365,7 +420,7 @@ class Surface:
             time.sleep(.12)
         explain_timeout(description, lambda: root if root is not None
                         else self.application if self.application is not None else Atspi.get_desktop(0), hints)
-        raise RuntimeError(f"Timed out waiting for {description}")
+        raise WaitTimeout(f"Timed out waiting for {description}")
 
     def label(self, name, root=None):
         return self.wait(name, lambda n: visible_text(n, name), root)

@@ -27,6 +27,10 @@ CHOOSE_ENDPOINTS = "Choose the connection to read from and the connection to wri
 EXCLUDED = "Excluded from transfer"
 
 
+def focused(node):
+    return node.get_state_set().contains(Atspi.StateType.FOCUSED)
+
+
 def seed(path, source):
     rows = [(1, "Source", None), *NEW_ROWS] if source else [(1, "Keep", None)]
     with closing(sqlite3.connect(path)) as db:
@@ -162,8 +166,10 @@ class Transfer(local.LocalFile):
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")
 
         self.key_action("Review transfer")
-        self.wait("review focus", lambda node: node.get_name() == "Review ready"
-                  and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        # The app focuses the review heading; WebKitGTK has not yet been seen to
+        # report FOCUSED on a heading with tabindex -1, so that part is deferred.
+        self.expect_soon("focus on the Review ready heading",
+                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Review ready", focused)
         self.summary("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
         stage("review")
         self.action("Close transfer data")
@@ -182,13 +188,13 @@ class Transfer(local.LocalFile):
                            and node.get_name() in ("Verified", "Failed", "Partial", "Stopped", "Outcome unknown"))
         if result.get_name() != "Verified":
             raise AssertionError(f"Unexpected transfer outcome {result.get_name()}")
-        self.wait("focus on the transfer result", lambda node: node.get_role_name() == "heading"
-                  and node.get_name() == "Verified" and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        self.expect_soon("focus on the Verified heading",
+                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Verified", focused)
         stage("receipt")
         expected = {table: before[table] + (NEW_ROWS if table != TABLES[-1] else []) for table in TABLES}
         if read(target) != expected or read(source) != original:
             raise AssertionError("Independent readback did not match the reviewed plan")
-        profile.progress("Confirmed 38 inserts, 19 preserved rows, one skipped table and an unchanged source")
+        self.succeed("Confirmed 38 inserts, 19 preserved rows, one skipped table and an unchanged source")
 
 
 def main():
@@ -209,7 +215,8 @@ def main():
         listener = profile.enable_accessibility()
         app = Transfer(args.binary.resolve(strict=True), root)
         try:
-            app.run_transfer(args.screenshots)
+            with profile.deferred_failures(app):
+                app.run_transfer(args.screenshots)
         finally:
             app.stop()
             app.keyboard.close()
