@@ -37,6 +37,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = ROOT / "examples/workspaces/ecommerce-jobs"
@@ -96,7 +97,9 @@ def bounded(command, name, logs, timeout, env=None, cwd=None):
     it kills only the direct child and then waits, without a limit, for the pipes to
     close, and the processes initdb and pg_ctl start inherit them. The files live in
     the work folder and go with it. Returns (failure, stdout, stderr), where failure
-    is None for exit code 0.
+    is None for exit code 0 and starts with "timed out" after a timeout. Ending the
+    tree by `process.pid` is safe: until it is waited for, the Popen holds the
+    process, so Windows cannot give that id to another one.
     """
     number = next(RUNS)
     paths = [logs / f"{number:02}-{name}.{kind}" for kind in ("out", "err")]
@@ -118,6 +121,31 @@ def bounded(command, name, logs, timeout, env=None, cwd=None):
             failure = f"timed out after {timeout} s; its process tree was ended"
     said = [path.read_text(encoding="utf-8", errors="replace") for path in paths]
     return failure, *said
+
+
+def running(pid):
+    """Return (image name, start time in epoch seconds, command line) of process `pid`, or None."""
+    if os.name == "nt":
+        script = ("$p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $env:DS_PID); "
+                  "if ($p) { $p.Name; ([DateTimeOffset]$p.CreationDate).ToUnixTimeSeconds(); $p.CommandLine }")
+        lines = subprocess.check_output(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env=dict(os.environ, DS_PID=str(pid)), stdin=subprocess.DEVNULL, text=True, encoding="oem",
+            errors="replace", timeout=QUERY_TIMEOUT).splitlines()
+        if len(lines) < 3:
+            return None
+        return lines[0].strip(), int(lines[1]), "\n".join(lines[2:])
+    # The offline self-test: ps gives the elapsed time as [[dd-]hh:]mm:ss, and a stand-in server is a script.
+    done = subprocess.run(["ps", "-o", "etime=", "-o", "args=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, encoding="utf-8", timeout=QUERY_TIMEOUT)
+    if done.returncode != 0 or not done.stdout.strip():
+        return None
+    elapsed, command = done.stdout.strip().split(None, 1)
+    days, _, clock = elapsed.rpartition("-")
+    seconds = int(days or 0) * 86400 + sum(int(x) * 60 ** i for i, x in enumerate(reversed(clock.split(":"))))
+    words = command.split()
+    image = next((Path(w).name for w in words[:2] if w.endswith("postgres.exe")), Path(words[0]).name)
+    return image, time.time() - seconds, command
 
 
 def fail(name, failure, out, err):
@@ -186,6 +214,7 @@ class Postgres:
     def __init__(self, work):
         self.bin, self.work, self.port = postgres_bin(), work, free_port()
         self.data, self.logs = work / "data", work / "logs"
+        self.started = None  # when pg_ctl start was called, to recognise our server later
         # Not trust: while the check runs any local account could then connect as the
         # superuser, and COPY ... TO PROGRAM would run its commands as this account.
         self.password = secrets.token_hex(24)
@@ -235,7 +264,13 @@ class Postgres:
             self.tool("initdb", "-D", self.data, "-U", "postgres", "-E", "UTF8", "--no-locale",
                       "--auth=scram-sha-256", f"--pwfile={secret}")
         finally:
-            secret.unlink()
+            try:
+                secret.unlink()
+            except OSError as error:
+                # A process that outlived initdb can hold it. Keep initdb's own error; the work
+                # folder's cleanup tries again, and the check fails if the folder stays.
+                print(f"Could not remove the superuser password file yet: {error.strerror}", file=sys.stderr,
+                      flush=True)
         (self.data / "pg_hba.conf").write_text(
             "host all postgres 127.0.0.1/32 scram-sha-256\n"
             "hostssl cli_fixture cli_workflow 127.0.0.1/32 scram-sha-256\n", encoding="utf-8")
@@ -244,6 +279,7 @@ class Postgres:
                 "password_encryption": "scram-sha-256"}
         with (self.data / "postgresql.conf").open("a", encoding="utf-8") as out:
             out.writelines(f"{key} = '{value}'\n" for key, value in conf.items())
+        self.started = time.time()
         try:
             self.tool("pg_ctl", "-D", self.data, "-l", self.work / "postgres.log", "-w", "-t", START_TIMEOUT,
                       "start", timeout=START_TIMEOUT + 30)
@@ -256,23 +292,53 @@ class Postgres:
         return self
 
     def stop(self):
-        """Stop the server. If pg_ctl cannot, end the server's process tree and fail."""
+        """Stop the server; if pg_ctl cannot, fail, ending the server only when it is provably ours."""
         pid_file = self.data / "postmaster.pid"
         if not pid_file.is_file():
             return  # It never started, or it has stopped.
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PG")}
+        # pg_ctl's own wait is longer than our limit, so that a slow stop ends as our timeout.
         failure, out, err = bounded([str(self.bin / "pg_ctl.exe"), "-D", str(self.data), "-m", "fast", "-w",
-                                     "-t", str(START_TIMEOUT), "stop"], "pg_ctl", self.logs, TOOL_TIMEOUT, env=env)
+                                     "-t", str(TOOL_TIMEOUT + 60), "stop"], "pg_ctl", self.logs, TOOL_TIMEOUT,
+                                    env=env)
         if failure is None:
             return
         print(scrub(f"pg_ctl stop {failure}\n--- stdout\n{out}\n--- stderr\n{err}"), file=sys.stderr, flush=True)
+        problem = f"PostgreSQL did not stop (pg_ctl stop {failure})"
+        if not failure.startswith("timed out"):
+            # After a crash postmaster.pid is stale, and Windows soon reuses its process id.
+            raise RuntimeError(f"{problem}; nothing else was ended")
         try:
             server = int(pid_file.read_text(encoding="utf-8").split()[0])
         except (OSError, IndexError, ValueError):
-            raise RuntimeError(f"PostgreSQL did not stop (pg_ctl stop {failure}) and its process id is unknown; "
-                               f"the server may still run") from None
+            raise RuntimeError(f"{problem}; its process id is unknown, so the server may still run") from None
+        why_not = self.not_ours(server)
+        if why_not:
+            raise RuntimeError(f"{problem}; process {server} was left alone: {why_not}")
         end_tree(server)
-        raise RuntimeError(f"PostgreSQL did not stop (pg_ctl stop {failure}); the server's process tree was ended")
+        raise RuntimeError(f"{problem}; the server's process tree was ended")
+
+    def not_ours(self, pid):
+        """Return why process `pid` is not the server this check started, or None if it is.
+
+        Its id comes from a file, not from a process we hold, so before it is ended it
+        must be postgres.exe, started after our pg_ctl start, with our data folder on
+        its command line (pg_ctl passes -D, with forward slashes on Windows).
+        """
+        found = running(pid)
+        if found is None:
+            return "no process has that id"
+        image, started, command = found
+
+        def form(text):
+            return text.replace("\\", "/").casefold()
+        if image.casefold() != "postgres.exe":
+            return f"it is {image}"
+        if self.started is None or started < self.started - 2:
+            return "it started before this check started its server"
+        if form(str(self.data)) not in form(command):
+            return "its command line names another data folder"
+        return None
 
     def stop_after(self, error):
         """Stop the server while `error` is on its way out, without replacing it."""
@@ -380,6 +446,11 @@ def main():
     finally:
         # A server or file that is still open must not replace the real error with a cleanup error.
         shutil.rmtree(work, ignore_errors=True)
+        stayed = work.exists()
+        if stayed:  # It holds raw tool output, which can include the role's password.
+            print(scrub(f"Could not remove {work}; delete it by hand"), file=sys.stderr, flush=True)
+    if stayed:
+        raise RuntimeError("The work folder could not be removed")
     assert digests(WORKSPACE) == before, "The shared workspace changed"
     record["workspaceUnchanged"] = len(before)
     # The SID and the SDDL strings are printed as they are: they identify, but are not secret.

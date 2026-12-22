@@ -225,17 +225,52 @@ names = {p["name"]: p for p in json.loads(raw)["packages"]}
 assert names["emoji-crate"]["licenseDeclared"] == "MIT OR Apache-2.0" and "emoji-parse" in names, names
 PY
 
+# --- Windows portability helpers ---------------------------------------------
+# bounded() must stop a command at its limit and end its whole process tree, also
+# when a child of the command still holds its output open. Off Windows its POSIX
+# branch, a process group, stands in for taskkill /T.
+strict - "$root" "$sandbox" <<'PY' || fail "bounded() waited past its limit or left a process behind"
+import importlib.util, subprocess, sys, time
+from pathlib import Path
+root, sandbox = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("portability", root / "scripts/release/windows_portability.py")
+portability = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(portability)
+logs = sandbox / "portability-logs"
+logs.mkdir()
+child = sandbox / "child.pid"
+began = time.monotonic()
+failure, out, _ = portability.bounded(
+    ["sh", "-c", '(echo started; sleep 300) & echo $! > "$1"; sleep 300', "sh", str(child)], "tree", logs, 2)
+took = time.monotonic() - began
+assert failure.startswith("timed out after 2 s"), failure
+assert out == "started\n", repr(out)
+assert took < 30, f"bounded() returned after {took:.0f} s"
+pid = child.read_text(encoding="utf-8").strip()
+for _ in range(50):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True,
+                           encoding="utf-8").stdout.strip()
+    if not state or state.startswith("Z"):  # gone, or ended and not yet reaped
+        break
+    time.sleep(0.1)
+else:
+    sys.exit(f"the child that held the output still runs: {state}")
+PY
+
 # Every Python script a Windows job runs, and every module from scripts/ that
 # one of them loads: a static check that each text-mode file or subprocess call
 # names its encoding, since the self-tests above exercise only part of them.
-# It sees open() and io.open(); Path.open() with a literal mode; read_text() and
-# write_text(); tempfile's NamedTemporaryFile, TemporaryFile and
-# SpooledTemporaryFile with a text mode; os.popen(); and subprocess calls with
-# text= or universal_newlines=, also through `import subprocess as x` and
-# `from subprocess import run`. encoding=None counts as no encoding. It does not
-# see: a mode or text= passed through **kwargs or a variable, a call inside a
+# It sees open(), io.open() and os.fdopen() in text mode, where a mode in a
+# variable counts as text; Path.open() with a literal text mode; gzip, bz2 and
+# lzma .open() with a literal "t" mode; read_text() and write_text(); tempfile's
+# NamedTemporaryFile, TemporaryFile and SpooledTemporaryFile with a text mode;
+# os.popen(); and subprocess calls with text= or universal_newlines=, also
+# through `import subprocess as x` and `from subprocess import run`.
+# encoding=None counts as no encoding. It does not see: a mode or text= passed
+# through **kwargs; Path.open() or a compressed .open() with a mode in a variable
+# (Path.open(mode) cannot be told from archive.open(member)); a call inside a
 # wrapper function whose callers pass text=True (check-postgres-tls.py's run()
-# adds the encoding itself), or print() to a redirected stdout. A call whose
+# adds the encoding itself); or print() to a redirected stdout. A call whose
 # lines carry "# encoding: locale" decodes in the locale on purpose, with the
 # reason in a comment.
 "$python" - "$root" <<'PY' || fail "a script that runs on Windows omits an encoding"
@@ -245,7 +280,8 @@ root = Path(sys.argv[1])
 FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/check-postgres-tls.py",
          "scripts/release/notices.py", "scripts/release/installed_sidecars.py", "scripts/release/version.py",
          "scripts/release/windows_portability.py", "scripts/release/msix.py"]
-ARCHIVES = {"tarfile", "zipfile", "gzip", "bz2", "lzma", "webbrowser", "os"}
+ARCHIVES = {"tarfile", "zipfile", "webbrowser", "os"}
+COMPRESSED = {"gzip", "bz2", "lzma"}  # .open() is binary unless the mode has "t"
 TEMPORARY = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"}
 SUBPROCESS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
 
@@ -283,9 +319,14 @@ for name in FILES:
         attr = f.attr if isinstance(f, ast.Attribute) else None
         receiver = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
         called = f.id if isinstance(f, ast.Name) else None
-        if called == "open" or called in io_open or (receiver == "io" and attr == "open"):
+        if called == "open" or called in io_open or (receiver in ("io", "os") and attr in ("open", "fdopen")
+                                                    and not (receiver == "os" and attr == "open")):
             if text_mode(node.args[1] if len(node.args) > 1 else keywords.get("mode")):
-                why = "open() in text mode without an explicit encoding"
+                why = f"{(receiver + '.') if receiver else ''}{attr or called}() in text mode without an explicit encoding"
+        elif receiver in COMPRESSED and attr == "open":
+            mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "t" in mode.value:
+                why = f"{receiver}.open() in text mode without an explicit encoding"
         elif attr == "open":
             literal = not node.args or (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
             # Path.open(mode); archive.open(member) and tarfile.open(fileobj=...) are binary.
