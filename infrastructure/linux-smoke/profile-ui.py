@@ -131,15 +131,19 @@ EXPLAINED_STATES = (("focused", Atspi.StateType.FOCUSED), ("enabled", Atspi.Stat
 CONTAINER_ROLES = ("dialog", "alert", "file chooser", "menu", "popup menu", "list box")
 
 
-def explain_timeout(description, root, *, limit=40, scan=6000):
+def explain_timeout(description, root, hints=(), *, limit=40, scan=6000):
     """Print, on a timeout only, the nodes that help fix the next run from its log.
 
-    `root` is a callable that returns the node to search from. Each printed node is
-    one line: its role, its accessible name, its focused, enabled, editable,
-    expanded, selected, checked and showing states, and its action names. An
-    editable node or a password field gets its role, states, actions and element
-    id, and no name, since WebKitGTK puts a field's value in its name. Nothing
-    else is printed: no text content, description, value or attribute but the id.
+    `root` is a callable that returns the node to search from. `hints` are names
+    the wait expects, for a wait whose description shares no word with them; the
+    nodes whose names share a word with a hint are listed first, each with its
+    parent. Each printed node is one line: its role, its accessible name, its
+    focused, enabled, editable, expanded, selected, checked and showing states,
+    "described" when it has a description (never the description itself), and
+    its action names. An editable node or a password field gets its role, states,
+    actions and element id, and no name, since WebKitGTK puts a field's value in
+    its name. Nothing else is printed: no text content, description, value or
+    attribute but the id.
     The search visits at most `scan` nodes, and the walks inside containers at
     most `scan` more between them; at most `limit` lines are printed.
     It never raises.
@@ -148,27 +152,36 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
         return {word for word in "".join(c if c.isalnum() or c == "_" else " " for c in text.lower()).split()
                 if len(word) >= 3}
 
-    def line(node):
+    def brief(node):
+        role = node.get_role_name()
+        states = node.get_state_set()
+        if role == "password text" or states.contains(Atspi.StateType.EDITABLE):
+            # WebKitGTK appends a field's value to its name, so print no name
+            # at all for a field: only the element id identifies it.
+            identifier = (node.get_attributes() or {}).get("id")
+            return role + " (field" + (f" id={identifier!r}" if identifier else "") + ")"
+        return f"{role} {(node.get_name() or '')[:80]!r}"
+
+    def line(node, parent=False):
         try:
             role = node.get_role_name()
             states = node.get_state_set()
-            if role == "password text" or states.contains(Atspi.StateType.EDITABLE):
-                # WebKitGTK appends a field's value to its name, so print no name
-                # at all for a field: only the element id identifies it.
-                identifier = (node.get_attributes() or {}).get("id")
-                shown = "(field" + (f" id={identifier!r}" if identifier else "") + ")"
-            else:
-                shown = repr((node.get_name() or "")[:80])
-            flags = ",".join(label for label, state in EXPLAINED_STATES if states.contains(state))
+            shown = brief(node)[len(role) + 1:]
+            flags = [label for label, state in EXPLAINED_STATES if states.contains(state)]
+            if node.get_description():
+                flags.append("described")
             actions = [node.get_action_name(i) for i in range(node.get_n_actions())]
-            return f"  {role} {shown} [{flags}]" + (f" actions={actions}" if actions else "")
+            text = f"  {role} {shown} [{','.join(flags)}]" + (f" actions={actions}" if actions else "")
+            above = node.get_parent() if parent else None
+            return text + (f" in {brief(above)}" if above is not None else "")
         except Exception:
             return "  (node retired)"
 
     try:
         source = root()
         wanted = words(description)
-        focused, containers, related, seen = [], [], [], 0
+        expected = set().union(*(words(hint) for hint in hints))
+        focused, containers, hinted, related, seen = [], [], [], [], 0
         for node in islice(accessible_nodes(source), scan):
             seen += 1
             try:
@@ -177,11 +190,18 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
                     focused.append(node)
                 if node.get_role_name() in CONTAINER_ROLES:
                     containers.append(node)
-                if wanted & words(node.get_name() or "") and node.get_role_name() != "password text":
+                if node.get_role_name() == "password text":
+                    continue
+                named = words(node.get_name() or "")
+                if expected & named:
+                    hinted.append(node)
+                elif wanted & named:
                     related.append(node)
             except Exception:
                 continue
-        # The nearest container holds a focused node; otherwise take the last one found.
+        # The nearest container holds a focused node, or else a node named like a hint;
+        # otherwise take the last one found.
+        targets = focused or hinted[:5]
         # These walks share one budget of `scan` nodes, so the whole dump stays bounded.
         nearest, spent = None, 0
         for container in reversed(containers):
@@ -194,18 +214,22 @@ def explain_timeout(description, root, *, limit=40, scan=6000):
             spent += len(inside)
             if nearest is None:
                 nearest = (container, inside)
-            if any(node in inside for node in focused):
+            if any(node in inside for node in targets):
                 nearest = (container, inside)
                 break
         out = [f"[profile UI] timed out waiting for {description}; searched {seen} nodes, {spent} in containers"]
+        # Sections stay under `limit` together: 1 + 5 + 13 + 13 + 8 lines at most.
         out.append(f" focused ({len(focused)}):")
-        out.extend(line(node) for node in focused[:5])
+        out.extend(line(node) for node in focused[:4])
         if nearest:
             container, inside = nearest
             out.append(f" nearest {container.get_role_name()} ({len(inside)} nodes):")
-            out.extend(line(node) for node in inside[:20])
+            out.extend(line(node) for node in inside[:12])
+        if hints:
+            out.append(f" names sharing a word with what the wait expects ({len(hinted)}), with their parents:")
+            out.extend(line(node, parent=True) for node in hinted[:12])
         out.append(f" names sharing a word with the wait ({len(related)}):")
-        out.extend(line(node) for node in related[:20])
+        out.extend(line(node) for node in related[:7])
         print("\n".join(out[:limit]), file=sys.stderr, flush=True)
     except Exception as error:
         print(f"[profile UI] could not describe the timeout: {type(error).__name__}", file=sys.stderr, flush=True)
@@ -324,7 +348,7 @@ class Surface:
         self.process = None
         self.application = None
 
-    def wait(self, description, predicate, root=None):
+    def wait(self, description, predicate, root=None, hints=()):
         deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -340,7 +364,7 @@ class Surface:
                     pass
             time.sleep(.12)
         explain_timeout(description, lambda: root if root is not None
-                        else self.application if self.application is not None else Atspi.get_desktop(0))
+                        else self.application if self.application is not None else Atspi.get_desktop(0), hints)
         raise RuntimeError(f"Timed out waiting for {description}")
 
     def label(self, name, root=None):

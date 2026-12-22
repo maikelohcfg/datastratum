@@ -19,6 +19,10 @@ spec = importlib.util.spec_from_file_location("profile", Path(__file__).with_nam
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 Atspi = profile.Atspi
+# What the app asks when the last workbench window closes with unfinished work.
+QUIT_TITLE = "Quit DataStratum?"
+LAST_WINDOW = "Closing the last window quits DataStratum."
+QUIT_ACTION = "Discard and quit"
 
 
 class SampleShop(profile.Surface):
@@ -155,9 +159,16 @@ class SampleShop(profile.Surface):
                   and Atspi.Text.get_text(node, 0, 512) == "Pending")
         self.check_file("Shipped")
         self.request_close()
-        self.label("Close this window?")
+        # Closing the last workbench window quits DataStratum, so the question is asked
+        # as a quit (window-close-review.tsx; ask_natively in changes.rs words the
+        # native fallback the same way).
+        dialog = self.wait("quit question", lambda node: node.get_role_name() in ("dialog", "alert")
+                           and node.get_name() == QUIT_TITLE, hints=("Quit", "Discard"))
+        # The dialog describes itself with its body; read it as text, or as that description.
+        self.wait("last window sentence", lambda node: profile.visible_text(node, LAST_WINDOW)
+                  or LAST_WINDOW in (node.get_description() or ""), dialog, hints=("Quit", "Discard"))
         self.check_file("Shipped")
-        self.action("Discard and close")
+        self.action(QUIT_ACTION, dialog)
         if self.process.wait(timeout=15) != 0 or self.database.parent.exists():
             raise AssertionError("Discard did not close the workbench and clean up the sample")
         profile.progress("Confirmed window close review, focus restoration and discard")

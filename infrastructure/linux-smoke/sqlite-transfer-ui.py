@@ -23,6 +23,8 @@ TABLES = [f"orders_{number:02d}" for number in range(1, 21)]
 NEW_ROWS = [(2, "Mérida", b"\x00\xff"), (9007199254740993, "Order", b"")]
 # The review bar says this exactly while either side has no connection and database.
 CHOOSE_ENDPOINTS = "Choose the connection to read from and the connection to write to."
+# The status of a table the plan skips, in its row and the mapping button's description.
+EXCLUDED = "Excluded from transfer"
 
 
 def seed(path, source):
@@ -78,13 +80,32 @@ class Transfer(local.LocalFile):
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
 
     def check_exclusion(self):
-        # WebKit can expose the status as the mapping button's description
-        # without exposing a separate text node for the visible status. The table
-        # list is drawn again, collapsed, after a connection is chosen, so the
-        # button can read Edit mapping as well as Hide mapping; both carry it.
+        # The last table's row, the list item holding its mapping button, must say
+        # the table is excluded. The button reads Hide mapping while its editor is
+        # open and Edit mapping once the list is drawn again, collapsed, after a
+        # connection is chosen. WebKitGTK names the list item from the row's visible
+        # text, "— Skipped Excluded from transfer"; the button's description and
+        # the row's text nodes are read too, in case a version exposes those instead.
         names = (f"main.{TABLES[-1]} Hide mapping", f"main.{TABLES[-1]} Edit mapping")
-        self.wait("excluded last table", lambda node: node.get_name() in names
-                  and "Excluded from transfer" in (node.get_description() or ""))
+
+        def excluded(node):
+            if node.get_role_name() != "list item":
+                return False
+            inside = list(profile.accessible_nodes(node))[1:]
+            buttons = [item for item in inside if item.get_name() in names]
+            if len(buttons) != 1:
+                return False
+            return (EXCLUDED in (node.get_name() or "")
+                    or EXCLUDED in (buttons[0].get_description() or "")
+                    or any(item is not buttons[0] and profile.visible_text(item, EXCLUDED) for item in inside))
+        self.wait(f"row of main.{TABLES[-1]} saying {EXCLUDED}", excluded, hints=(TABLES[-1], "Excluded"))
+
+    def summary(self, text):
+        # The review heading is described by the summary paragraph, so either the
+        # paragraph's text or the heading's description shows it.
+        self.wait(text, lambda node: profile.visible_text(node, text)
+                  or (node.get_role_name() == "heading" and text in (node.get_description() or "")),
+                  hints=("reviewed", "Review ready"))
 
     def run_transfer(self, screenshots):
         def stage(name):
@@ -143,7 +164,7 @@ class Transfer(local.LocalFile):
         self.key_action("Review transfer")
         self.wait("review focus", lambda node: node.get_name() == "Review ready"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-        self.label("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
+        self.summary("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
         stage("review")
         self.action("Close transfer data")
         self.wait("safe close option", lambda node: node.get_name() == "Keep tab open"
