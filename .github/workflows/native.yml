@@ -234,12 +234,14 @@ jobs:
         shell: pwsh
         run: |
           # The three suites are independent: run them all, then fail if any failed.
+          # --no-fail-fast runs every test binary of a package, not just those
+          # before the first failure.
           $failed = 0
-          cargo test --release --locked -p datastratum-profiles -p datastratum-plugin-host
+          cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked -p datastratum-duckdb import_decodes_the_reviewed_snapshot
+          cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop tunnel::
+          cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           exit $failed
       - name: Check every installer carries the licence and notice files
