@@ -77,18 +77,27 @@ def main():
 
     class DistroSurface(ui.Surface):
         def disconnected(self):
-            target = self.wait(
-                "execution target", lambda n: n.get_name() == "Execution target"
+            # The window shell's home screen has shown no execution target bar while
+            # nothing is connected since 6afd0438 (workbench.tsx renders TargetBar only
+            # when !home || !shared). The disconnected home says Disconnected in its
+            # session status bar and offers Create a connection, which is what the
+            # Ubuntu runs of the AT-SPI scripts read. The hints make a timeout show
+            # whether the web document and the home screen are there at all.
+            hints = ("DataStratum", "Session status", "Create connection", "Try sample")
+            self.wait(
+                "Disconnected",
+                lambda n: ui.visible_text(n, "Disconnected"),
+                hints=hints,
             )
-
-            def state_label(node):
-                if node.get_name() == "Disconnected":
-                    return True
-                return "Text" in node.get_interfaces() and "Disconnected" in (
-                    ui.Atspi.Text.get_text(node, 0, 512) or ""
-                )
-
-            self.wait("Disconnected", state_label, target)
+            self.wait(
+                "Create a connection",
+                lambda n: (
+                    n.get_name() == "Create a connection"
+                    and n.get_role_name() in ("button", "push button")
+                    and n.get_state_set().contains(ui.Atspi.StateType.ENABLED)
+                ),
+                hints=hints,
+            )
 
     surface = DistroSurface(test_exe)
     try:
