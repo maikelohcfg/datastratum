@@ -323,6 +323,7 @@ fn main() {
     let mut context = desktop_context();
     if smoke_test {
         smoke::enable();
+        smoke::milestone("launch started");
         for window in &mut context.config_mut().app.windows {
             window.visible = false;
             window.incognito = true;
@@ -338,6 +339,7 @@ fn main() {
         // finds the page numbers (`page_loaded`); it depends on nothing.
         .manage(workbench_windows::WorkbenchWindows::default())
         .setup(move |app| {
+            smoke::milestone("setup started");
             // The main window is built here rather than from the configuration, so it gets the
             // same navigation and new-window guards as workbench windows.
             let main = app

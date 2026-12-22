@@ -14,10 +14,20 @@ if (!binary || (args.length && !(connected && args.length === 1) && !mongo)) {
 const smokeReadyCode = 42;
 const timeoutMs = 45_000;
 const child = spawn(resolve(binary), ["--smoke-test", ...args], { stdio: "inherit" });
+// Once the timeout fires the smoke has failed, even if the app signals readiness while it
+// is being diagnosed: the exit handler then reports the failure, never the success line.
+let timedOut = false;
 const timeout = setTimeout(() => {
+  timedOut = true;
+  process.exitCode = 1;
   console.error("Timed out waiting for the native WebView and React readiness handshake.");
-  diagnose(child.pid);
-  child.kill("SIGKILL");
+  try {
+    diagnose(child.pid);
+  } catch {
+    console.error("The diagnosis failed.");
+  } finally {
+    child.kill("SIGKILL");
+  }
 }, timeoutMs);
 
 /**
@@ -32,7 +42,10 @@ function diagnose(pid) {
   const processes = (argv) => {
     // The app, its children and any WebKit helper (launchd starts the macOS ones).
     const listed = run("ps", argv, 5_000).stdout ?? "";
-    const rows = listed.split("\n").map(line => line.trim().split(/\s+/)).filter(row => row.length >= 5);
+    // The last column is the command, which on macOS is a full path and may hold spaces.
+    const fields = process.platform === "linux" ? 5 : 4;
+    const rows = listed.split("\n").map(line => line.trim().split(/\s+/)).filter(row => row.length > fields)
+      .map(row => [...row.slice(0, fields), row.slice(fields).join(" ")]);
     // Elapsed time is [[days-]hours:]minutes:seconds; a helper started before the app is not its own.
     const seconds = (elapsed) => elapsed.split(/[-:]/).map(Number).reverse().reduce((sum, n, at) => sum + n * [1, 60, 3600, 86400][at], 0);
     const app = rows.find(row => row[0] === String(pid));
@@ -75,12 +88,12 @@ child.once("error", (error) => {
 
 child.once("exit", (code, signal) => {
   clearTimeout(timeout);
-  if (code === smokeReadyCode) {
+  if (code === smokeReadyCode && !timedOut) {
     if (mongo) console.log("The workbench displayed a real MongoDB collection and confirmed its native session.");
     else if (connected) console.log("The workbench displayed a real PostgreSQL object and confirmed its native session.");
     else console.log("The packaged WebView mounted React and signalled the Rust host.");
     return;
   }
-  console.error(`Native smoke failed (exit ${code}, signal ${signal}).`);
+  console.error(`Native smoke failed (exit ${code}, signal ${signal}${timedOut ? ", after the timeout" : ""}).`);
   process.exitCode = 1;
 });

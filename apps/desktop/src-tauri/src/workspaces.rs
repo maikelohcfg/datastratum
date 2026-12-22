@@ -932,8 +932,9 @@ pub(crate) fn workspaces_list(
     workspaces: tauri::State<'_, Workspaces>,
     owner: crate::workbench_windows::WindowOwner,
 ) -> WorkspaceList {
+    let list = workspaces.list_for(owner.label());
     crate::smoke::milestone("workspaces listed");
-    workspaces.list_for(owner.label())
+    list
 }
 
 /// Open an empty workspace for another connection.

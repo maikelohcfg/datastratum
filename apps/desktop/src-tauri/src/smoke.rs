@@ -20,25 +20,45 @@ pub(crate) fn milestone(step: &'static str) {
 
 #[cfg(test)]
 mod tests {
-    /// Every milestone is a literal, so none can carry a path, a label or data.
+    use std::path::Path;
+
+    fn sources(folder: &Path, found: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                found.push((path.display().to_string(), source));
+            }
+        }
+    }
+
+    /// Every milestone in the desktop's sources is a literal, so none can carry a path, a
+    /// label or data.
     #[test]
     fn every_milestone_is_a_literal() {
-        let sources = [
-            include_str!("main.rs"),
-            include_str!("workbench_windows/page.rs"),
-            include_str!("workspaces.rs"),
-        ];
+        let mut found = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
         let mut calls = 0;
-        for source in sources {
-            for (at, _) in source.match_indices("smoke::milestone(") {
-                let argument = &source[at + "smoke::milestone(".len()..];
-                assert!(argument.starts_with('"'), "{}", &argument[..40]);
+        for (file, source) in &found {
+            // This test names the call itself.
+            if file.ends_with("smoke.rs") {
+                continue;
+            }
+            for (at, _) in source.match_indices("milestone(") {
+                let argument = &source[at + "milestone(".len()..];
+                let context = &argument[..argument.len().min(60)];
+                assert!(argument.starts_with('"'), "{file}: {context}");
                 let end = argument[1..].find('"').unwrap() + 1;
-                assert!(argument[end + 1..].starts_with(')'), "{}", &argument[..40]);
-                assert!(!argument[1..end].contains('{'), "{}", &argument[..end]);
+                assert!(argument[end + 1..].starts_with(')'), "{file}: {context}");
+                assert!(!argument[1..end].contains('{'), "{file}: {context}");
                 calls += 1;
             }
         }
-        assert!(calls >= 10, "{calls}");
+        assert!(calls >= 14, "{calls}");
     }
 }
