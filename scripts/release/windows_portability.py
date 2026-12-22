@@ -157,6 +157,7 @@ def powershell(script, name, **variables):
     home = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0"
     env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
     env.update(variables, PSModulePath=str(home / "Modules"))
+    env.setdefault("SYSTEMROOT", str(home.parents[2]))  # Windows programs need it; os.environ keys are upper case
     return query([str(home / "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
                  name, env)
 
@@ -213,6 +214,30 @@ def dacl(descriptor):
     if not match:
         raise AssertionError(f"No DACL in {descriptor}")
     return match.group(1), re.findall(r"\(([^)]*)\)", match.group(2))
+
+
+def assert_private(name, descriptor, sid):
+    """Assert that a file the CLI created is protected and owned and accessible by `sid` alone."""
+    # The CLI writes O:<user>D:P(A;;FA;;;<user>) (crates/workspace/src/windows_acl/private_file.rs).
+    # SDDL abbreviates the built-in Administrator (RID 500) as LA, which an elevated runner
+    # account can be; any other elevated account keeps its own SID, as the CLI names it.
+    owner = {sid, "LA"} if sid.endswith("-500") else {sid}
+    flags, aces = dacl(descriptor)
+    expected = f"D:P(A;;FA;;;{sid}) or D:PAI(A;;FA;;;{sid}), with nothing inherited from {USERS[1:]}"
+    assert "P" in flags, f"{name} inherits its folder's permissions\n  expected {expected}\n  saw {descriptor}"
+    assert len(aces) == 1 and aces[0].rsplit(";", 1)[0] == "A;;FA;;" and aces[0].rsplit(";", 1)[1] in owner, \
+        f"{name} is not owner-only\n  expected {expected}\n  saw {descriptor}"
+    # An elevated administrator's default owner is BUILTIN\Administrators (O:BA), so
+    # without the CLI's explicit owner the file would belong to every administrator.
+    assert owner_of(descriptor) in owner, \
+        f"{name} has the wrong owner\n  expected O:{' or O:'.join(sorted(owner))}\n" \
+        f"  saw O:{owner_of(descriptor)} in {descriptor}"
+
+
+def owner_of(descriptor):
+    """Return the O: part of an SDDL string: a SID, or an abbreviation such as BA or LA."""
+    match = re.match(r"O:(.*?)(?=G:|D:|S:|$)", descriptor)
+    return match.group(1) if match else None
 
 
 def current_sid():
@@ -358,7 +383,8 @@ class Postgres:
         try:
             found = running(pid)
         except (RuntimeError, ValueError) as error:
-            return f"it could not be identified ({error})"
+            # Only the type: a ValueError can quote another process's command line.
+            return f"it could not be identified ({type(error).__name__})"
         if found is None:
             return "no process has that id"
         image, started, command = found
@@ -474,17 +500,9 @@ def main():
             with (shared / "orders.csv").open(encoding="utf-8", newline="") as source:
                 assert sorted(r["amount"] for r in csv.DictReader(source)) == ["1.0000", "35.0700"]
             record["created"] = {}
-            # The CLI writes O:<user>D:P(A;;FA;;;<user>) (crates/workspace/src/windows_acl/private_file.rs).
-            # SDDL abbreviates the built-in Administrator (RID 500) as LA, which an elevated runner
-            # account can be; any other elevated account keeps its own SID, as the CLI names it.
-            owner = {sid, "LA"} if sid.endswith("-500") else {sid}
             for name in outputs:
                 descriptor = sddl(shared / name)
-                flags, aces = dacl(descriptor)
-                expected = f"D:P(A;;FA;;;{sid}) or D:PAI(A;;FA;;;{sid}), with nothing inherited from {USERS[1:]}"
-                assert "P" in flags, f"{name} inherits its folder's permissions\n  expected {expected}\n  saw {descriptor}"
-                assert len(aces) == 1 and aces[0].rsplit(";", 1)[0] == "A;;FA;;" and aces[0].rsplit(";", 1)[1] in owner, \
-                    f"{name} is not owner-only\n  expected {expected}\n  saw {descriptor}"
+                assert_private(name, descriptor, sid)
                 record["created"][name] = dict(
                     sddl=descriptor, sha256=hashlib.sha256((shared / name).read_bytes()).hexdigest())
 
