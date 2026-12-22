@@ -30,7 +30,7 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-Git checks out every text file with LF line endings on every system, as `.gitattributes` sets: tests embed and hash repository files byte for byte. A Windows clone made before that setting keeps its CRLF copies until they are written again. Commit or stash your changes, then run `git rm --cached -r -q .` and `git reset --hard` once. `git reset --hard` discards uncommitted changes.
+Git checks out every text file with LF line endings on every system, as `.gitattributes` sets: tests embed and hash repository files byte for byte. A fresh clone needs nothing more. A Windows clone made before that setting keeps its CRLF copies until they are written again. The next step discards uncommitted changes to tracked files (untracked files are kept), so commit or stash your changes first. Then run `git rm --cached -r -q .` and `git reset --hard` once.
 
 `pnpm tauri dev` starts the frontend development server itself. The checks below build the frontend separately with `pnpm desktop:build`.
 
