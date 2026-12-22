@@ -22,6 +22,7 @@ mod duckdb_editor_ipc_tests;
 #[cfg(test)]
 mod duckdb_source_ipc_tests;
 mod editor_commands;
+mod exit_wait;
 mod export_commands;
 mod export_picker;
 mod export_worker;
@@ -979,6 +980,10 @@ fn main() {
             }
             if let tauri::RunEvent::Exit = event {
                 smoke::milestone("exit entered");
+                // Before anything waits: no page request starts anything new from here on,
+                // and the process ends even if a wait never does.
+                workbench_windows::exit_began(app);
+                exit_wait::watchdog();
                 // The last usage batch goes while the rest of the exit runs.
                 let usage = usage_statistics::exit_started();
                 smoke::milestone("exit: usage flush started");

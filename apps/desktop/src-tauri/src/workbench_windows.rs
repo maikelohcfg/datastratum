@@ -23,6 +23,7 @@ pub(crate) mod page;
 pub(crate) mod schedule_exit;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
+const QUITTING: &str = "DataStratum is quitting.";
 
 /// A pending setup request for a newly created window whose profile needs attention.
 #[derive(Default)]
@@ -33,6 +34,8 @@ pub(crate) struct WorkbenchWindows {
     pages: page::Pages,
     /// The exit's own question is open.
     exit_asking: std::sync::atomic::AtomicBool,
+    /// The exit began: every request from a page is refused (`exit_began`).
+    exit_began: std::sync::atomic::AtomicBool,
     /// The scheduled-run close question, page or native.
     schedule_questions: Mutex<schedule_exit::Questions>,
     #[cfg(test)]
@@ -95,7 +98,19 @@ pub(crate) fn authorize<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if !is_workbench(invoke.message.webview_ref()) {
+        let webview = invoke.message.webview_ref();
+        if webview
+            .try_state::<WorkbenchWindows>()
+            .is_some_and(|windows| {
+                windows
+                    .exit_began
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
+        {
+            invoke.resolver.reject(QUITTING);
+            return true;
+        }
+        if !is_workbench(webview) {
             invoke.resolver.reject(REFUSED);
             return true;
         }
@@ -405,6 +420,18 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     });
 }
 
+/// The exit began: refuse every request a page sends from now on, before anything is
+/// stopped or closed. The exit's waits keep the main run loop turning on macOS
+/// (`exit_wait`), which hands WebKit the answers of work that was already running; a
+/// request it would also take in then must not start anything new.
+pub(crate) fn exit_began<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(windows) = app.try_state::<WorkbenchWindows>() {
+        windows
+            .exit_began
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// The app is exiting: stop what is running, then close every workspace. Data tab stops
 /// (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB and MongoDB reads) and backup and restore
 /// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
@@ -441,7 +468,7 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
             milestone("exit: the runtime's timers fire");
         });
     }
-    tauri::async_runtime::block_on(async {
+    crate::exit_wait::block_on(async {
         milestone("exit: waiting for work to end");
         let imports = async {
             if let Some(ended) = imports {
