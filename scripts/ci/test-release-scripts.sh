@@ -225,6 +225,54 @@ names = {p["name"]: p for p in json.loads(raw)["packages"]}
 assert names["emoji-crate"]["licenseDeclared"] == "MIT OR Apache-2.0" and "emoji-parse" in names, names
 PY
 
+# Every Python script a Windows job runs, and what it loads: a static check that
+# each text-mode open(), read_text(), write_text() and subprocess call names its
+# encoding, since the self-tests above exercise only part of them. A call whose
+# lines carry "# encoding: locale" decodes in the locale on purpose, with the
+# reason in a comment.
+"$python" - "$root" <<'PY' || fail "a script that runs on Windows omits an encoding"
+import ast, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/release/notices.py",
+         "scripts/release/installed_sidecars.py", "scripts/release/windows_portability.py", "scripts/release/msix.py"]
+MODULES = {"tarfile", "zipfile", "gzip", "bz2", "lzma", "io", "os", "webbrowser"}
+bad = []
+for name in FILES:
+    source = (root / name).read_text(encoding="utf-8")
+    lines = source.splitlines()
+    for node in ast.walk(ast.parse(source, name)):
+        if not isinstance(node, ast.Call):
+            continue
+        keywords = {k.arg: k.value for k in node.keywords}
+        if "encoding" in keywords:
+            continue
+        def text_mode(mode):
+            return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value)
+        f, why = node.func, None
+        if isinstance(f, ast.Name) and f.id == "open":
+            if text_mode(node.args[1] if len(node.args) > 1 else keywords.get("mode")):
+                why = "open() in text mode"
+        elif isinstance(f, ast.Attribute) and f.attr == "open":
+            literal = not node.args or (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
+            receiver = f.value.id if isinstance(f.value, ast.Name) else None
+            # Path.open(mode); archive.open(member) and tarfile.open(fileobj=...) are binary.
+            if receiver not in MODULES and "fileobj" not in keywords and literal \
+                    and text_mode(node.args[0] if node.args else keywords.get("mode")):
+                why = ".open() in text mode"
+        elif isinstance(f, ast.Attribute) and f.attr in ("read_text", "write_text"):
+            why = f.attr + "()"
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "subprocess":
+            for key in ("text", "universal_newlines"):
+                value = keywords.get(key)
+                if value is not None and not (isinstance(value, ast.Constant) and value.value in (False, None)):
+                    why = f"subprocess.{f.attr}({key}=...)"
+        if why and not any("# encoding: locale" in lines[i - 1] for i in range(node.lineno, node.end_lineno + 1)):
+            bad.append(f"{name}:{node.lineno}: {why} without an explicit encoding")
+if bad:
+    sys.exit("\n".join(bad))
+PY
+
 # --- MSIX ------------------------------------------------------------------
 msix() { strict "$root/scripts/release/msix.py" "$@"; }
 publisher='CN=12345678-ABCD-4EF0-9876-0123456789AB'

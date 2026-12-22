@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -38,6 +39,22 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = ROOT / "examples/workspaces/ecommerce-jobs"
 USERS = "*S-1-5-32-545"  # BUILTIN\Users, independent of the OS display language
+# Generated values that must never reach the log, such as the CLI role's password.
+MASKED = []
+# Bounds for each PostgreSQL tool and CLI call, so that no step can wait for ever.
+TOOL_TIMEOUT = 120
+START_TIMEOUT = 60
+
+
+def scrub(text):
+    """Remove the account's folder name and generated secrets from text that is printed."""
+    text = re.sub(r"(?i)([A-Z]:[\\/]Users[\\/])[^\\/\s'\"]+", r"\1<user>", text)
+    account = os.environ.get("USERNAME", "")
+    if len(account) >= 3:  # initdb also names the account outside a path
+        text = re.sub(re.escape(account), "<user>", text, flags=re.IGNORECASE)
+    for value in MASKED:
+        text = text.replace(value, "[redacted]")
+    return text
 
 
 def load_tls():
@@ -57,7 +74,8 @@ def sddl(path):
     env = dict(os.environ, DS_ACL_PATH=str(path))
     return subprocess.check_output(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:DS_ACL_PATH).Sddl"],
-        env=env, text=True).strip()
+        # PowerShell writes to a pipe in the console's OEM code page; an SDDL string is ASCII.
+        env=env, text=True, encoding="oem", errors="replace").strip()
 
 
 def dacl(descriptor):
@@ -69,7 +87,10 @@ def dacl(descriptor):
 
 
 def current_sid():
-    line = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True).strip()
+    # whoami prints DOMAIN\user in the console's OEM code page. Only the SID is used,
+    # and it is ASCII, so an account name that does not decode cannot fail the check.
+    line = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True,
+                                   encoding="oem", errors="replace").strip()
     return next(csv.reader([line]))[1]
 
 
@@ -96,9 +117,35 @@ class Postgres:
         self.bin, self.work, self.port = postgres_bin(), work, free_port()
         self.data = work / "data"
 
-    def tool(self, name, *args, **kwargs):
-        return subprocess.run([str(self.bin / (name + ".exe")), *map(str, args)], check=True,
-                              capture_output=True, text=True, **kwargs).stdout
+    def tool(self, name, *args, timeout=TOOL_TIMEOUT, capture=True):
+        """Run one PostgreSQL tool with a time limit and print what it said if it fails.
+
+        The runner sets PGDATA, PGUSER and PGPASSWORD for its own server, so the
+        tools see no PG* variable. psql writes the database's UTF-8; the other
+        tools write ASCII messages here. `capture=False` is for `pg_ctl start`: on
+        Windows the server inherits pg_ctl's handles through cmd, so a captured
+        pipe would never close and the call would wait for ever.
+        """
+        command = [str(self.bin / (name + ".exe")), *map(str, args)]
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PG")}
+        output = subprocess.PIPE if capture else subprocess.DEVNULL
+        try:
+            return subprocess.run(command, check=True, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                  env=env, encoding="utf-8", errors="replace", timeout=timeout).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            outcome = f"timed out after {timeout} s" if isinstance(error, subprocess.TimeoutExpired) \
+                else f"exited with {error.returncode}"
+            said = [text if isinstance(text, str) else (text or b"").decode("utf-8", "replace")
+                    for text in (error.stdout, error.stderr)]
+            print(scrub(f"{name} {outcome}\n--- stdout\n{said[0]}\n--- stderr\n{said[1]}"), file=sys.stderr, flush=True)
+            # The command line can hold a generated password: name the tool, not its arguments.
+            raise RuntimeError(f"PostgreSQL {name} {outcome}") from None
+
+    def log(self):
+        path = self.work / "postgres.log"
+        if path.is_file():
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
+            print(scrub("--- postgres.log (last lines)\n" + "\n".join(lines)), file=sys.stderr, flush=True)
 
     def sql(self, statement, database="postgres"):
         return self.tool("psql", "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", self.port,
@@ -110,18 +157,34 @@ class Postgres:
         load_tls().certificates(self.work, assets)
         self.tool("initdb", "-D", self.data, "-U", "postgres", "-E", "UTF8", "--no-locale", "--auth=trust")
         (self.data / "pg_hba.conf").write_text(
-            "host all postgres 127.0.0.1/32 trust\nhostssl cli_fixture cli_workflow 127.0.0.1/32 scram-sha-256\n")
+            "host all postgres 127.0.0.1/32 trust\nhostssl cli_fixture cli_workflow 127.0.0.1/32 scram-sha-256\n",
+            encoding="utf-8")
         conf = {"listen_addresses": "127.0.0.1", "port": self.port, "ssl": "on",
                 "ssl_cert_file": (assets / "server.crt").as_posix(), "ssl_key_file": (assets / "server.key").as_posix(),
                 "password_encryption": "scram-sha-256"}
-        with (self.data / "postgresql.conf").open("a") as out:
+        with (self.data / "postgresql.conf").open("a", encoding="utf-8") as out:
             out.writelines(f"{key} = '{value}'\n" for key, value in conf.items())
-        self.tool("pg_ctl", "-D", self.data, "-l", self.work / "postgres.log", "-w", "-t", "60", "start")
+        try:
+            self.tool("pg_ctl", "-D", self.data, "-l", self.work / "postgres.log", "-w", "-t", START_TIMEOUT,
+                      "start", timeout=START_TIMEOUT + 30, capture=False)
+        except RuntimeError:
+            self.log()
+            self.stop()  # A server that started late would otherwise outlive the check.
+            raise
         return self
 
+    def stop(self):
+        try:
+            subprocess.run([str(self.bin / "pg_ctl.exe"), "-D", str(self.data), "-m", "fast", "-w", "stop"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=TOOL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            print(f"pg_ctl stop timed out after {TOOL_TIMEOUT} s", file=sys.stderr, flush=True)
+
     def __exit__(self, *exc):
-        subprocess.run([str(self.bin / "pg_ctl.exe"), "-D", str(self.data), "-m", "fast", "-w", "stop"],
-                       capture_output=True)
+        if exc[0] is not None:
+            self.log()
+        self.stop()
 
 
 def main():
@@ -135,11 +198,19 @@ def main():
         sys.exit(f"{cli} is missing")
     before = digests(WORKSPACE)
     sid = current_sid()
-    record = dict(cli=str(cli), user=sid)
-    with tempfile.TemporaryDirectory(prefix="ds-portability-") as tmp:
-        work = Path(tmp)
+    record = dict(cli=scrub(str(cli)), user=sid)
+    # Not tempfile.mkdtemp: since Python 3.12.4 (CVE-2024-4030) its 0o700 folder on Windows
+    # grants only SYSTEM, Administrators and the folder's owner, and an elevated account's
+    # new objects are owned by the Administrators group. initdb drops that group when an
+    # administrator runs it, so it could not create its data folder there. A plain mkdir
+    # inherits the user's Temp ACL, which grants the user. resolve() gives the long path,
+    # not the 8.3 short name (C:\Users\RUNNER~1\...) that the temporary folder can have.
+    work = Path(tempfile.gettempdir()).resolve() / f"ds-portability-{secrets.token_hex(8)}"
+    work.mkdir()
+    try:
         with Postgres(work) as db:
             password = secrets.token_hex(24)
+            MASKED.append(password)
             db.sql("CREATE DATABASE cli_fixture")
             db.sql(f"CREATE ROLE cli_workflow LOGIN PASSWORD '{password}'")
             db.sql("""CREATE TABLE orders(id bigint PRIMARY KEY, amount numeric(24,4), note text,
@@ -154,12 +225,14 @@ def main():
 
             def call(*argv):
                 done = subprocess.run([str(cli), "--state-dir", str(work / "state"), *map(str, argv)], cwd=work,
-                                      env=env, capture_output=True, timeout=180)
+                                      env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
                 if done.returncode != 0:
-                    raise AssertionError(f"datastratum {argv[0]} failed: {done.stderr.decode(errors='replace')[:2000]}")
+                    said = scrub(done.stderr.decode(errors="replace"))[:2000]
+                    raise AssertionError(f"datastratum {argv[0]} failed: {said}")
                 return json.loads(done.stdout)
 
-            record["cliVersion"] = subprocess.check_output([str(cli), "--version"], text=True, encoding="utf-8").strip()
+            record["cliVersion"] = subprocess.check_output([str(cli), "--version"], text=True, encoding="utf-8",
+                                                           timeout=TOOL_TIMEOUT).strip()
             # 1. Open the shared workspace and run its saved query.
             job = call("job", "inspect", "--workspace", WORKSPACE, "--job", "daily-development-backup")
             assert job["job"] == "daily-development-backup", job
@@ -174,7 +247,7 @@ def main():
             subprocess.run(["icacls", str(shared), "/grant", f"{USERS}:(OI)(CI)(RX)"], check=True,
                            capture_output=True)
             probe = shared / "ordinary.txt"
-            probe.write_text("created without DataStratum\n")
+            probe.write_text("created without DataStratum\n", encoding="utf-8")
             inherited = [a for a in dacl(sddl(probe))[1] if "ID" in a.split(";")[1] and a.split(";")[5] == "BU"]
             assert inherited, f"The disposable folder did not pass Users read to a new file: {sddl(probe)}"
             record["folder"] = dict(sddl=sddl(shared), ordinaryFile=sddl(probe))
@@ -204,6 +277,9 @@ def main():
             # 4. Nothing else was left in the shared folder.
             left = sorted(p.name for p in shared.iterdir())
             assert left == sorted([probe.name, *outputs]), f"Unexpected files remain: {left}"
+    finally:
+        # A server or file that is still open must not replace the real error with a cleanup error.
+        shutil.rmtree(work, ignore_errors=True)
     assert digests(WORKSPACE) == before, "The shared workspace changed"
     record["workspaceUnchanged"] = len(before)
     print(json.dumps(record, indent=2))

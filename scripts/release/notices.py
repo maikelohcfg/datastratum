@@ -55,7 +55,8 @@ def deb(path):
 
 def rpm(path):
     if shutil.which("bsdtar"):
-        listing = subprocess.check_output(["bsdtar", "-tvf", str(path)], text=True)
+        # bsdtar prints member names in the locale's encoding, which is the right decoding here.
+        listing = subprocess.check_output(["bsdtar", "-tvf", str(path)], text=True)  # encoding: locale
     else:
         cpio = subprocess.run(["rpm2cpio", str(path)], check=True, capture_output=True).stdout
         listing = subprocess.check_output(["cpio", "-itv", "--quiet"], input=cpio).decode()
