@@ -123,15 +123,50 @@ def bounded(command, name, logs, timeout, env=None, cwd=None):
     return failure, *said
 
 
+def query(command, name, env=None):
+    """Run a short Windows query (whoami, icacls, Windows PowerShell) and return its output.
+
+    These start no processes of their own, so pipes and Python's timeout are enough.
+    Their console output is in the OEM code page. A failure prints the scrubbed
+    output, as for the PostgreSQL tools, and names the program, not its arguments.
+    """
+    try:
+        return subprocess.run(command, check=True, stdin=subprocess.DEVNULL, capture_output=True, env=env,
+                              encoding="oem", errors="replace", timeout=QUERY_TIMEOUT).stdout
+    except subprocess.CalledProcessError as error:
+        fail(name, f"exited with {error.returncode}", error.stdout or "", error.stderr or "")
+    except subprocess.TimeoutExpired as error:
+        said = [text.decode("oem", "replace") if isinstance(text, bytes) else (text or "")
+                for text in (error.stdout, error.stderr)]
+        fail(name, f"timed out after {QUERY_TIMEOUT} s", *said)
+
+
+def powershell(script, name, **variables):
+    """Run a Windows PowerShell 5.1 script, independent of the shell that started Python.
+
+    A workflow step that runs under pwsh (PowerShell 7) puts PowerShell 7's module
+    folders first in PSModulePath. A powershell.exe started below it inherits that
+    value, autoloads PowerShell 7's Microsoft.PowerShell.Security for Get-Acl and
+    cannot load it (seen in run 51122402241). So the child gets Windows PowerShell
+    by its full path and PSModulePath set to $PSHOME\\Modules alone, which holds
+    every module used here: Microsoft.PowerShell.Security (Get-Acl) and CimCmdlets
+    (Get-CimInstance). Windows keeps environment names without regard to case, so
+    every spelling of PSModulePath is removed before the one value is set. Values
+    reach the script through environment variables, never through its text.
+    """
+    home = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0"
+    env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+    env.update(variables, PSModulePath=str(home / "Modules"))
+    return query([str(home / "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                 name, env)
+
+
 def running(pid):
     """Return (image name, start time in epoch seconds, command line) of process `pid`, or None."""
     if os.name == "nt":
         script = ("$p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $env:DS_PID); "
                   "if ($p) { $p.Name; ([DateTimeOffset]$p.CreationDate).ToUnixTimeSeconds(); $p.CommandLine }")
-        lines = subprocess.check_output(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-            env=dict(os.environ, DS_PID=str(pid)), stdin=subprocess.DEVNULL, text=True, encoding="oem",
-            errors="replace", timeout=QUERY_TIMEOUT).splitlines()
+        lines = powershell(script, "Get-CimInstance", DS_PID=str(pid)).splitlines()
         if len(lines) < 3:
             return None
         return lines[0].strip(), int(lines[1]), "\n".join(lines[2:])
@@ -168,12 +203,8 @@ def digests(folder):
 
 
 def sddl(path):
-    env = dict(os.environ, DS_ACL_PATH=str(path))
-    return subprocess.check_output(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:DS_ACL_PATH).Sddl"],
-        # PowerShell writes to a pipe in the console's OEM code page; an SDDL string is ASCII.
-        env=env, stdin=subprocess.DEVNULL, text=True, encoding="oem", errors="replace",
-        timeout=QUERY_TIMEOUT).strip()
+    # An SDDL string is ASCII, so the OEM code page decodes it whatever the console's language.
+    return powershell("(Get-Acl -LiteralPath $env:DS_ACL_PATH).Sddl", "Get-Acl", DS_ACL_PATH=str(path)).strip()
 
 
 def dacl(descriptor):
@@ -187,8 +218,7 @@ def dacl(descriptor):
 def current_sid():
     # whoami prints DOMAIN\user in the console's OEM code page. Only the SID is used,
     # and it is ASCII, so an account name that does not decode cannot fail the check.
-    line = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], stdin=subprocess.DEVNULL, text=True,
-                                   encoding="oem", errors="replace", timeout=QUERY_TIMEOUT).strip()
+    line = query(["whoami", "/user", "/fo", "csv", "/nh"], "whoami").strip()
     return next(csv.reader([line]))[1]
 
 
@@ -325,7 +355,10 @@ class Postgres:
         must be postgres.exe, started after our pg_ctl start, with our data folder on
         its command line (pg_ctl passes -D, with forward slashes on Windows).
         """
-        found = running(pid)
+        try:
+            found = running(pid)
+        except (RuntimeError, ValueError) as error:
+            return f"it could not be identified ({error})"
         if found is None:
             return "no process has that id"
         image, started, command = found
@@ -395,54 +428,71 @@ def main():
                 command = [str(cli), *(["--state-dir", str(work / "state")] if state else []), *map(str, argv)]
                 failure, out, err = bounded(command, "datastratum", db.logs, 180, env=env, cwd=work)
                 if failure:
-                    raise AssertionError(f"datastratum {argv[0]} {failure}: {scrub(err)[:2000]}")
+                    raise AssertionError(scrub(f"datastratum {' '.join(map(str, argv[:2]))} {failure}\n"
+                                               f"--- stdout\n{out[:2000]}\n--- stderr\n{err[:4000]}"))
                 return out
+
+            def answer(*argv):
+                out = call(*argv)
+                try:
+                    return json.loads(out)
+                except ValueError:
+                    raise AssertionError(scrub(f"datastratum {' '.join(map(str, argv[:2]))} printed no JSON:\n"
+                                               f"{out[:2000]}")) from None
 
             record["cliVersion"] = call("--version", state=False).strip()
             # 1. Open the shared workspace and run its saved query.
-            job = json.loads(call("job", "inspect", "--workspace", WORKSPACE, "--job", "daily-development-backup"))
+            job = answer("job", "inspect", "--workspace", WORKSPACE, "--job", "daily-development-backup")
             assert job["job"] == "daily-development-backup", job
             (saved,) = (WORKSPACE / "queries").glob("*.sql")
-            monthly = json.loads(call("query", "--file", saved))
+            monthly = answer("query", "--file", saved)
             assert monthly["columns"][1]["name"] == "revenue" and monthly["rows"][0][1]["value"] == "36.0700", monthly
             record["workspace"] = dict(job=job["job"], fingerprint=job.get("fingerprint"), savedQuery=saved.name)
 
             # 2. A folder whose inheritable ACL grants Users read, as a shared checkout would.
             shared = work / "shared"
             shared.mkdir()
-            subprocess.run(["icacls", str(shared), "/grant", f"{USERS}:(OI)(CI)(RX)"], check=True,
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=QUERY_TIMEOUT)
+            query(["icacls", str(shared), "/grant", f"{USERS}:(OI)(CI)(RX)"], "icacls")
             probe = shared / "ordinary.txt"
             probe.write_text("created without DataStratum\n", encoding="utf-8")
-            inherited = [a for a in dacl(sddl(probe))[1] if "ID" in a.split(";")[1] and a.split(";")[5] == "BU"]
-            assert inherited, f"The disposable folder did not pass Users read to a new file: {sddl(probe)}"
             record["folder"] = dict(sddl=sddl(shared), ordinaryFile=sddl(probe))
+            # Our own explicit grant makes the inheritance, so the runner's Temp ACL cannot change it.
+            inherited = [a for a in dacl(record["folder"]["ordinaryFile"])[1]
+                         if len(a.split(";")) == 6 and "ID" in a.split(";")[1] and a.split(";")[5] == "BU"]
+            assert inherited, ("The disposable folder did not pass Users read to a new file: expected an "
+                               f"(A;ID;...;;;BU) entry\n  folder: {record['folder']['sddl']}\n"
+                               f"  file:   {record['folder']['ordinaryFile']}")
 
             # 3. Files the installed CLI creates there must not inherit that grant.
             outputs = {}
             for name in ("orders.csv", "orders.parquet"):
-                result = json.loads(call("export", "--table", "orders", "--output", shared / name))
+                result = answer("export", "--table", "orders", "--output", shared / name)
                 assert int(result["rows"]) == 2 and int(result["bytes"]) == (shared / name).stat().st_size, result
                 outputs[name] = result
-            outputs["snapshot.json"] = json.loads(call("snapshot", "--output", shared / "snapshot.json"))
+            outputs["snapshot.json"] = answer("snapshot", "--output", shared / "snapshot.json")
             assert (shared / "orders.parquet").read_bytes()[:4] == b"PAR1"
             with (shared / "orders.csv").open(encoding="utf-8", newline="") as source:
                 assert sorted(r["amount"] for r in csv.DictReader(source)) == ["1.0000", "35.0700"]
             record["created"] = {}
+            # The CLI writes O:<user>D:P(A;;FA;;;<user>) (crates/workspace/src/windows_acl/private_file.rs).
+            # SDDL abbreviates the built-in Administrator (RID 500) as LA, which an elevated runner
+            # account can be; any other elevated account keeps its own SID, as the CLI names it.
+            owner = {sid, "LA"} if sid.endswith("-500") else {sid}
             for name in outputs:
                 descriptor = sddl(shared / name)
                 flags, aces = dacl(descriptor)
-                assert "P" in flags, f"{name} inherits its folder's permissions: {descriptor}"
-                # SDDL abbreviates a few well-known accounts, such as the built-in Administrator.
-                owner = {sid, "LA"} if sid.endswith("-500") else {sid}
+                expected = f"D:P(A;;FA;;;{sid}) or D:PAI(A;;FA;;;{sid}), with nothing inherited from {USERS[1:]}"
+                assert "P" in flags, f"{name} inherits its folder's permissions\n  expected {expected}\n  saw {descriptor}"
                 assert len(aces) == 1 and aces[0].rsplit(";", 1)[0] == "A;;FA;;" and aces[0].rsplit(";", 1)[1] in owner, \
-                    f"{name} is not owner-only: {descriptor}"
+                    f"{name} is not owner-only\n  expected {expected}\n  saw {descriptor}"
                 record["created"][name] = dict(
                     sddl=descriptor, sha256=hashlib.sha256((shared / name).read_bytes()).hexdigest())
 
             # 4. Nothing else was left in the shared folder.
             left = sorted(p.name for p in shared.iterdir())
-            assert left == sorted([probe.name, *outputs]), f"Unexpected files remain: {left}"
+            assert left == sorted([probe.name, *outputs]), \
+                f"Unexpected files remain: {sorted(set(left) - {probe.name, *outputs})}; missing: " \
+                f"{sorted({probe.name, *outputs} - set(left))}"
     finally:
         # A server or file that is still open must not replace the real error with a cleanup error.
         shutil.rmtree(work, ignore_errors=True)
@@ -451,7 +501,9 @@ def main():
             print(scrub(f"Could not remove {work}; delete it by hand"), file=sys.stderr, flush=True)
     if stayed:
         raise RuntimeError("The work folder could not be removed")
-    assert digests(WORKSPACE) == before, "The shared workspace changed"
+    after = digests(WORKSPACE)
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    assert not changed, f"The shared workspace changed: {changed}"
     record["workspaceUnchanged"] = len(before)
     # The SID and the SDDL strings are printed as they are: they identify, but are not secret.
     print(scrub(json.dumps(record, indent=2)))
