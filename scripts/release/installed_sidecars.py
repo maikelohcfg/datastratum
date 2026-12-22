@@ -10,7 +10,8 @@ import threading
 
 
 def output(*argv, **kwargs):
-    return subprocess.check_output(argv, text=True, **kwargs).strip()
+    # The CLI writes UTF-8; Windows would otherwise decode it with the locale code page.
+    return subprocess.check_output(argv, text=True, encoding="utf-8", **kwargs).strip()
 
 
 def closed_desktop(companion, state, env=None):

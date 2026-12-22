@@ -17,7 +17,18 @@ ROOT_CRATES = {"datastratum-desktop", "datastratum-cli", "datastratum-mcp-bridge
 
 
 def command(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True)
+    # Cargo and git write UTF-8. Without an encoding, Python decodes with the
+    # locale's code page, which is cp1252 on Windows runners.
+    return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf-8")
+
+
+def read(path):
+    return path.read_text(encoding="utf-8")
+
+
+def write(path, text):
+    # The evidence is hashed, compared and published: keep LF on every platform.
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def sha(path):
@@ -72,7 +83,7 @@ def native(triple):
     roots = [key for key, p in packages.items() if p["name"] in ROOT_CRATES]
     checks = {
         (p["name"], p["version"]): p["checksum"]
-        for p in tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
+        for p in tomllib.loads(read(ROOT / "Cargo.lock"))["package"]
         if "checksum" in p
     }
     todo, known, records, edges = deque(roots), set(), [], set()
@@ -128,7 +139,7 @@ def renderer():
     )
     while todo:
         parent, folder = todo.popleft()
-        manifest = json.loads((folder / "package.json").read_text())
+        manifest = json.loads(read(folder / "package.json"))
         # Standard Node resolution walks the caller's module directory and its ancestors.
         for name in set(manifest.get("dependencies", {})) | set(
             manifest.get("peerDependencies", {})
@@ -152,7 +163,7 @@ def renderer():
                     f"Install locked renderer dependencies before inventory: {name}"
                 )
             candidate = candidate.resolve()
-            dep = json.loads((candidate / "package.json").read_text())
+            dep = json.loads(read(candidate / "package.json"))
             idx = identifier("npm", f"{name}@{dep['version']}")
             if parent:
                 edges.add((parent, "DEPENDS_ON", idx))
@@ -199,7 +210,7 @@ def main():
     artifact = package(
         "SPDXRef-Installer",
         path.name,
-        json.loads((ROOT / "package.json").read_text())["version"],
+        json.loads(read(ROOT / "package.json"))["version"],
         "Apache-2.0",
         "NOASSERTION",
     )
@@ -252,8 +263,8 @@ def main():
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     out = args.output_dir
-    (out / (path.name + ".spdx.json")).write_text(json.dumps(document, indent=2) + "\n")
-    (out / (path.name + ".sha256")).write_text(f"{digest}  {path.name}\n")
+    write(out / (path.name + ".spdx.json"), json.dumps(document, indent=2) + "\n")
+    write(out / (path.name + ".sha256"), f"{digest}  {path.name}\n")
     print(
         f"{path.name}  {digest}  {len(crates)} native packages  {len(modules)} npm packages"
     )

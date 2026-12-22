@@ -159,7 +159,7 @@ def main():
                     raise AssertionError(f"datastratum {argv[0]} failed: {done.stderr.decode(errors='replace')[:2000]}")
                 return json.loads(done.stdout)
 
-            record["cliVersion"] = subprocess.check_output([str(cli), "--version"], text=True).strip()
+            record["cliVersion"] = subprocess.check_output([str(cli), "--version"], text=True, encoding="utf-8").strip()
             # 1. Open the shared workspace and run its saved query.
             job = call("job", "inspect", "--workspace", WORKSPACE, "--job", "daily-development-backup")
             assert job["job"] == "daily-development-backup", job
@@ -187,7 +187,7 @@ def main():
                 outputs[name] = result
             outputs["snapshot.json"] = call("snapshot", "--output", shared / "snapshot.json")
             assert (shared / "orders.parquet").read_bytes()[:4] == b"PAR1"
-            with (shared / "orders.csv").open(newline="") as source:
+            with (shared / "orders.csv").open(encoding="utf-8", newline="") as source:
                 assert sorted(r["amount"] for r in csv.DictReader(source)) == ["1.0000", "35.0700"]
             record["created"] = {}
             for name in outputs:

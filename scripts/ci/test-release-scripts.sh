@@ -178,8 +178,55 @@ if bad:
     sys.exit("\n".join(bad))
 PY
 
+# --- Package evidence -------------------------------------------------------
+# Windows decodes text without an explicit encoding with its code page (cp1252),
+# which has no character for byte 0x81: "😁" is F0 9F 98 81 in UTF-8. Run the
+# inventory on a synthetic tree whose cargo, crate and npm metadata carry it, and
+# turn every omitted encoding into an error so this fails on Linux and macOS too.
+strict() { "$python" -X warn_default_encoding -W error::EncodingWarning "$@"; }
+ev="$sandbox/evidence"
+mkdir -p "$ev/scripts" "$ev/bin" "$ev/apps/desktop/node_modules/emoji-parse" "$ev/out"
+cp "$root/scripts/package-evidence.py" "$root/scripts/prepare_duckdb.py" "$ev/scripts/"
+"$python" - "$ev" <<'PY'
+import json, sys
+from pathlib import Path
+ev = Path(sys.argv[1])
+pkg = lambda name, source=None: dict(id=f"{name} 1.0.0", name=name, version="1.0.0", source=source,
+                                     license="MIT/Apache-2.0", authors=["Zoë Łukasz 😁 <z@example.org>"],
+                                     description="Parses 😁 and 日本語 metadata")
+meta = dict(packages=[pkg("datastratum-desktop"), pkg("emoji-crate", "registry+https://github.com/rust-lang/crates.io-index")],
+            resolve=dict(nodes=[dict(id="datastratum-desktop 1.0.0", deps=[dict(pkg="emoji-crate 1.0.0", dep_kinds=[dict(kind=None)])]),
+                                dict(id="emoji-crate 1.0.0", deps=[])]))
+(ev / "metadata.json").write_bytes(json.dumps(meta, ensure_ascii=False).encode("utf-8"))
+(ev / "Cargo.lock").write_bytes('version = 4\n\n[[package]]\nname = "emoji-crate"\nversion = "1.0.0"\n'
+    'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{}"\n# Zoë 😁\n'.format("ab" * 32).encode("utf-8"))
+(ev / "package.json").write_bytes(b'{"version": "0.1.0"}')
+(ev / "apps/desktop/package.json").write_bytes(b'{"dependencies": {"emoji-parse": "1.0.0"}}')
+(ev / "apps/desktop/node_modules/emoji-parse/package.json").write_bytes(
+    json.dumps(dict(name="emoji-parse", version="1.0.0", license="MIT", author="Zoë 😁"), ensure_ascii=False).encode("utf-8"))
+PY
+printf '#!/bin/sh\ncat "%s/metadata.json"\n' "$ev" > "$ev/bin/cargo"
+printf '#!/bin/sh\necho 0123456789abcdef0123456789abcdef01234567\n' > "$ev/bin/git"
+chmod +x "$ev/bin/cargo" "$ev/bin/git"
+printf 'installer\n' > "$ev/DataStratum_0.1.0_x64-setup.exe"
+PATH="$ev/bin:$PATH" strict "$ev/scripts/package-evidence.py" "$ev/DataStratum_0.1.0_x64-setup.exe" \
+  --target x86_64-pc-windows-msvc --source-revision 0123456789abcdef0123456789abcdef01234567 --output-dir "$ev/out" > /dev/null \
+  || fail "package evidence with non-cp1252 metadata"
+"$python" - "$ev/out" <<'PY' || fail "package evidence output"
+import hashlib, json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+name = "DataStratum_0.1.0_x64-setup.exe"
+digest = hashlib.sha256(b"installer\n").hexdigest()
+assert (out / (name + ".sha256")).read_bytes() == f"{digest}  {name}\n".encode(), "checksum line must be exact, with LF"
+raw = (out / (name + ".spdx.json")).read_bytes()
+assert b"\r" not in raw and raw.endswith(b"}\n"), "SPDX must use LF"
+names = {p["name"]: p for p in json.loads(raw)["packages"]}
+assert names["emoji-crate"]["licenseDeclared"] == "MIT OR Apache-2.0" and "emoji-parse" in names, names
+PY
+
 # --- MSIX ------------------------------------------------------------------
-msix() { "$python" "$root/scripts/release/msix.py" "$@"; }
+msix() { strict "$root/scripts/release/msix.py" "$@"; }
 publisher='CN=12345678-ABCD-4EF0-9876-0123456789AB'
 msix store-version 1.1.0.0 > /dev/null
 for bad in 0.1.0.0 1.1.0.1 1.1.0 65536.0.0.0 01.1.0.0 '1.1.0.0;id' ''; do refuse msix store-version "$bad"; done
