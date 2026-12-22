@@ -1,6 +1,9 @@
 //! The exit's own guarantee: an exit never stops running work that no approved question
 //! named. These tests drive the native hooks directly on Tauri's mock runtime.
-use super::{MAIN_WINDOW, changes, changes::last_window, destroyed, exit_held, exit_question};
+use super::{
+    MAIN_WINDOW, changes, changes::last_window, destroyed, exit_began, exit_held, exit_question,
+    quit_held,
+};
 use crate::backup_commands::Backups;
 use crate::workspaces::Workspaces;
 use std::path::Path;
@@ -572,4 +575,39 @@ fn keep_running_leaves_usage_statistics_sending() {
     assert_eq!(sent, ["connection_opened"]);
     assert_eq!(usage.connections(), 2);
     assert_eq!(usage.waiting(), 0);
+}
+
+/// A second quit from AppKit (Dock Quit, logout) once the exit has begun is held without
+/// asking anything, even with work running that would otherwise be asked about. Before the
+/// exit began, the same request is answered as before.
+#[test]
+fn a_quit_after_the_exit_began_is_held_and_asks_nothing() {
+    for running in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = desktop(directory.path());
+        let handle = app.handle();
+        let _job = running.then(|| app.state::<Backups>().running_in(MAIN_WINDOW));
+        close_all(&app);
+        exit_began(handle);
+        assert!(quit_held(handle), "running {running}: the quit is held");
+        assert!(
+            exit_question::shown(handle).is_empty(),
+            "running {running}: asked"
+        );
+        assert!(
+            changes::shown(handle).is_empty(),
+            "running {running}: asked"
+        );
+    }
+    // The negative controls: without `exit_began`, nothing running passes and a running
+    // backup is asked about once.
+    for running in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let app = desktop(directory.path());
+        let handle = app.handle();
+        let _job = running.then(|| app.state::<Backups>().running_in(MAIN_WINDOW));
+        close_all(&app);
+        assert_eq!(quit_held(handle), running);
+        assert_eq!(exit_question::shown(handle).len(), usize::from(running));
+    }
 }

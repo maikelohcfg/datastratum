@@ -99,14 +99,7 @@ pub(crate) fn authorize<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
         let webview = invoke.message.webview_ref();
-        if webview
-            .try_state::<WorkbenchWindows>()
-            .is_some_and(|windows| {
-                windows
-                    .exit_began
-                    .load(std::sync::atomic::Ordering::Acquire)
-            })
-        {
+        if exit_has_begun(webview.app_handle()) {
             invoke.resolver.reject(QUITTING);
             return true;
         }
@@ -596,7 +589,24 @@ pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     false
 }
 
-/// Route AppKit's own quit requests through `exit_held`. They otherwise end
+/// Whether the exit has begun (`exit_began`).
+fn exit_has_begun<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<WorkbenchWindows>().is_some_and(|windows| {
+        windows
+            .exit_began
+            .load(std::sync::atomic::Ordering::Acquire)
+    })
+}
+
+/// AppKit's answer to a quit request: held once the exit has begun, otherwise `exit_held`.
+/// While the exit waits, its turning run loop could deliver a second quit (Dock Quit,
+/// logout); letting it terminate would enter the windowing library's exit again while the
+/// first one holds its handler. The first quit passes here before `exit_began` is set.
+pub(crate) fn quit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
+    exit_has_begun(app) || exit_held(app)
+}
+
+/// Route AppKit's own quit requests through `quit_held`. They otherwise end
 /// the app without an exit request.
 #[cfg(target_os = "macos")]
 pub(crate) fn guard_quit(app: &AppHandle) {
@@ -608,7 +618,7 @@ pub(crate) fn guard_quit(app: &AppHandle) {
     extern "C" fn held() -> bool {
         // A failed check keeps the app open; closing windows still works.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            APP.get().is_some_and(exit_held)
+            APP.get().is_some_and(quit_held)
         }))
         .unwrap_or(true)
     }
