@@ -21,6 +21,14 @@ Atspi = profile.Atspi
 
 TABLES = [f"orders_{number:02d}" for number in range(1, 21)]
 NEW_ROWS = [(2, "Mérida", b"\x00\xff"), (9007199254740993, "Order", b"")]
+# The review bar says this exactly while either side has no connection and database.
+CHOOSE_ENDPOINTS = "Choose the connection to read from and the connection to write to."
+# The status of a table the plan skips, in its row and the mapping button's description.
+EXCLUDED = "Excluded from transfer"
+
+
+def focused(node):
+    return node.get_state_set().contains(Atspi.StateType.FOCUSED)
 
 
 def seed(path, source):
@@ -50,22 +58,58 @@ class Transfer(local.LocalFile):
         self.wait("receipt for " + path.name, lambda node: node.get_role_name() == "heading" and node.get_name() == path.name)
 
     def select(self, label, *keys):
+        # A database list stays disabled until its connection is chosen.
         control = self.wait(label, lambda node: node.get_role_name() in ("combo box", "list box")
-                            and (node.get_name() or "").startswith(label))
+                            and (node.get_name() or "").startswith(label)
+                            and node.get_state_set().contains(Atspi.StateType.ENABLED))
         if not control.grab_focus():
             raise RuntimeError(f"Could not focus {label}")
         for key in keys:
             self.keyboard.keys(key)
+
+    def endpoint(self, side, *keys):
+        # Each side has a connection list and a database list. Choosing a file's
+        # connection only lists its one database, main; choosing that database is
+        # what binds the side to the file.
+        self.select(side + " connection", *keys)
+        # Choosing a connection leaves the side without an endpoint until its database
+        # is chosen. On a side that is already bound the database list is enabled before
+        # the change, so wait for the change before that list takes focus. Elsewhere the
+        # list is still disabled, and the request is already shown before the keys.
+        self.label(CHOOSE_ENDPOINTS)
+        self.select(side + " database", "End")
 
     def focused(self, name):
         self.wait("focus on " + name, lambda node: (node.get_name() or "").startswith(name)
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
 
     def check_exclusion(self):
-        # WebKit can expose the status as the mapping button's description
-        # without exposing a separate text node for the visible status.
-        self.wait("excluded last table", lambda node: node.get_name() == f"main.{TABLES[-1]} Hide mapping"
-                  and "Excluded from transfer" in (node.get_description() or ""))
+        # The last table's row, the list item holding its mapping button, must say
+        # the table is excluded. The button reads Hide mapping while its editor is
+        # open and Edit mapping once the list is drawn again, collapsed, after a
+        # connection is chosen. WebKitGTK names the list item from the row's visible
+        # text, "— Skipped Excluded from transfer"; the button's description and
+        # the row's text nodes are read too, in case a version exposes those instead.
+        names = (f"main.{TABLES[-1]} Hide mapping", f"main.{TABLES[-1]} Edit mapping")
+
+        def excluded(node):
+            if node.get_role_name() != "list item":
+                return False
+            inside = list(profile.accessible_nodes(node))[1:]
+            buttons = [item for item in inside if item.get_name() in names]
+            if len(buttons) != 1:
+                return False
+            return (EXCLUDED in (node.get_name() or "")
+                    or EXCLUDED in (buttons[0].get_description() or "")
+                    or any(item is not buttons[0] and profile.visible_text(item, EXCLUDED) for item in inside))
+        self.wait(f"row of main.{TABLES[-1]} saying {EXCLUDED}", excluded, hints=(TABLES[-1], "Excluded"))
+
+    def summary(self, text):
+        # The review heading is described by the summary paragraph, so either the
+        # paragraph's text or the heading's description shows it.
+        self.wait(text, lambda node: profile.visible_text(node, text)
+                  or (node.get_role_name() == "heading" and text in (node.get_description() or "")),
+                  hints=("reviewed", "Review ready"))
 
     def run_transfer(self, screenshots):
         def stage(name):
@@ -86,9 +130,9 @@ class Transfer(local.LocalFile):
         self.open_database(target, writable=True)
         profile.progress("Opened a read-only source and a writable destination")
         self.action("Transfer data…")
-        self.select("Source connection", "Home", "Down")
+        self.endpoint("Source", "Home", "Down")
         self.label("Select matching")
-        self.select("Destination connection", "End")
+        self.endpoint("Destination", "End")
         self.key_action("Select matching")
         self.label("20 selected")
         self.focused("Select matching")
@@ -106,21 +150,27 @@ class Transfer(local.LocalFile):
         self.action(f"main.{TABLES[-1]} Edit mapping")
         self.select("Destination action", "End")
         self.check_exclusion()
-        self.select("Source connection", "End")
+        # The question about replacing the plan comes when the new source's database is chosen.
+        self.endpoint("Source", "End")
         self.wait("safe source change", lambda node: node.get_name() == "Keep current work"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.keyboard.keys("Escape")
         self.check_exclusion()
+        # With no destination the review bar asks for one and Review transfer is disabled.
+        # Choosing the same file again restores it without a notice, since no review exists
+        # yet; the plan's exclusion must still be there.
         self.select("Destination connection", "Home")
-        self.label("Destination cleared. Your exclusions and write modes are saved in this draft.")
-        self.select("Destination connection", "End")
-        self.label("Destination restored. Review the plan again before approving.")
+        self.label(CHOOSE_ENDPOINTS)
+        self.endpoint("Destination", "End")
+        self.check_exclusion()
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")
 
         self.key_action("Review transfer")
-        self.wait("review focus", lambda node: node.get_name() == "Review ready"
-                  and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-        self.label("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
+        # The app focuses the review heading; WebKitGTK has not yet been seen to
+        # report FOCUSED on a heading with tabindex -1, so that part is deferred.
+        self.expect_soon("focus on the Review ready heading",
+                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Review ready", focused)
+        self.summary("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
         stage("review")
         self.action("Close transfer data")
         self.wait("safe close option", lambda node: node.get_name() == "Keep tab open"
@@ -138,13 +188,13 @@ class Transfer(local.LocalFile):
                            and node.get_name() in ("Verified", "Failed", "Partial", "Stopped", "Outcome unknown"))
         if result.get_name() != "Verified":
             raise AssertionError(f"Unexpected transfer outcome {result.get_name()}")
-        self.wait("focus on the transfer result", lambda node: node.get_role_name() == "heading"
-                  and node.get_name() == "Verified" and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+        self.expect_soon("focus on the Verified heading",
+                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Verified", focused)
         stage("receipt")
         expected = {table: before[table] + (NEW_ROWS if table != TABLES[-1] else []) for table in TABLES}
         if read(target) != expected or read(source) != original:
             raise AssertionError("Independent readback did not match the reviewed plan")
-        profile.progress("Confirmed 38 inserts, 19 preserved rows, one skipped table and an unchanged source")
+        self.succeed("Confirmed 38 inserts, 19 preserved rows, one skipped table and an unchanged source")
 
 
 def main():
@@ -165,7 +215,8 @@ def main():
         listener = profile.enable_accessibility()
         app = Transfer(args.binary.resolve(strict=True), root)
         try:
-            app.run_transfer(args.screenshots)
+            with profile.deferred_failures(app):
+                app.run_transfer(args.screenshots)
         finally:
             app.stop()
             app.keyboard.close()

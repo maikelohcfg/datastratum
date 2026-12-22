@@ -157,7 +157,22 @@ fn crashed_writer_becomes_reclaimable_and_live_writer_remains_protected() {
     );
     drop(holder);
     let mut next = ProfileStore::open(&file).unwrap();
-    assert_eq!(next.pending_native_cleanup(10).unwrap(), [reference]);
+    // The writer has exited. Unix releases its lock with the process; Windows
+    // releases a terminated process's file locks some time later, so look again
+    // for a bounded time there. On Unix the first look must already see it.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut looks = 0;
+    let pending = loop {
+        looks += 1;
+        let pending = next.pending_native_cleanup(10).unwrap();
+        if !pending.is_empty() || Instant::now() >= deadline {
+            break pending;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(pending, [reference]);
+    #[cfg(unix)]
+    assert_eq!(looks, 1);
     assert!(matches!(
         next.save(None, settings(), Some(reference)),
         Err(Error::CredentialInUse)

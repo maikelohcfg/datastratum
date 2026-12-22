@@ -70,6 +70,10 @@ def main():
         cmd += mount(package, package_in, True) + mount(
             SCRIPTS / "distro_guest.py", "/input/distro_guest.py", True
         )
+        # The guest runs the same closed-desktop companion check as macOS and Windows.
+        cmd += mount(
+            SCRIPTS / "installed_sidecars.py", "/input/installed_sidecars.py", True
+        )
         cmd += mount(
             ROOT / "infrastructure/linux-smoke/profile-ui.py",
             "/input/profile-ui.py",

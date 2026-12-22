@@ -22,6 +22,7 @@ mod duckdb_editor_ipc_tests;
 #[cfg(test)]
 mod duckdb_source_ipc_tests;
 mod editor_commands;
+mod exit_wait;
 mod export_commands;
 mod export_picker;
 mod export_worker;
@@ -96,6 +97,7 @@ mod schedules;
 mod server_explorer_ipc_tests;
 #[cfg(all(test, feature = "fixtures"))]
 mod silent_proxy;
+mod smoke;
 #[cfg(test)]
 mod sqlite_catalog_ipc_tests;
 #[cfg(test)]
@@ -144,6 +146,7 @@ async fn shell_ready(
     if !mode.smoke_test {
         return Ok(());
     }
+    smoke::milestone("shell_ready received");
     let session = session_id.as_deref().unwrap_or_default();
     let object = first_object.as_deref().unwrap_or_default();
     let ready = if !mode.connected_smoke {
@@ -152,7 +155,10 @@ async fn shell_ready(
         workspaces.confirms_rendered_object(session, object).await
     };
     if ready {
+        smoke::milestone("shell_ready accepted; exit requested");
         app.exit(SMOKE_READY_EXIT_CODE);
+    } else {
+        smoke::milestone("shell_ready refused: the rendered object was not confirmed");
     }
     Ok(())
 }
@@ -317,13 +323,22 @@ fn main() {
     }
     let mut context = desktop_context();
     if smoke_test {
+        smoke::enable();
+        smoke::milestone("launch started");
         for window in &mut context.config_mut().app.windows {
             window.visible = false;
             window.incognito = true;
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A smoke launch on macOS never takes the place of the person's active application.
+    // Its window is then never key and may be covered, and macOS may throttle the timers
+    // of such a window's page: timing-dependent behaviour can differ from a normal launch,
+    // which a smoke launch does not exercise.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!smoke_test);
+    builder
         .manage(LaunchMode {
             smoke_test,
             connected_smoke: smoke_test && connection.is_some(),
@@ -332,6 +347,7 @@ fn main() {
         // finds the page numbers (`page_loaded`); it depends on nothing.
         .manage(workbench_windows::WorkbenchWindows::default())
         .setup(move |app| {
+            smoke::milestone("setup started");
             // The main window is built here rather than from the configuration, so it gets the
             // same navigation and new-window guards as workbench windows.
             let main = app
@@ -347,6 +363,7 @@ fn main() {
                 tauri::WebviewWindowBuilder::from_config(app.handle(), &main)?,
             )
             .build()?;
+            smoke::milestone("window built");
             application_menu::install(app)?;
             let directory = std::env::var_os("DATASTRATUM_STATE_DIR")
                 .map(std::path::PathBuf::from)
@@ -422,7 +439,10 @@ fn main() {
         .on_page_load(|webview, payload| {
             // Started comes once the new document has replaced the old one.
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                smoke::milestone("page load started");
                 workbench_windows::page_loaded(webview.app_handle(), webview.label());
+            } else {
+                smoke::milestone("page load finished");
             }
         })
         .on_window_event(|window, event| {
@@ -907,8 +927,23 @@ fn main() {
             profile_commands::profile_reconcile
         ]))
         .build(context)
+        .map(|#[allow(unused_mut)] mut application| {
+            // Nor does it show in the Dock or the menu bar: set before the event loop
+            // starts, so it applies from launch.
+            #[cfg(target_os = "macos")]
+            if smoke_test {
+                application.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+            application
+        })
         .expect("DataStratum could not start its native shell")
         .run(|app, event| {
+            if let tauri::RunEvent::Ready = event {
+                smoke::milestone("event loop ready");
+            }
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                smoke::milestone("exit request received");
+            }
             // Review drafts before asking the scheduler to stop accepting work.
             // Approving the review reissues the normal close, including the job check.
             match &event {
@@ -918,6 +953,7 @@ fn main() {
                     ..
                 } if workbench_windows::changes::hold(app, Some(label)) => api.prevent_close(),
                 tauri::RunEvent::ExitRequested { api, .. } if workbench_windows::exit_held(app) => {
+                    smoke::milestone("exit request held");
                     api.prevent_exit();
                 }
                 tauri::RunEvent::WindowEvent {
@@ -946,13 +982,22 @@ fn main() {
                     window.with_webview(|view| unsafe { ds_install_editor_history(view.inner()) });
             }
             if let tauri::RunEvent::Exit = event {
+                smoke::milestone("exit entered");
+                // Before anything waits: no page request starts anything new from here on,
+                // and the process ends even if a wait never does.
+                workbench_windows::exit_began(app);
+                exit_wait::watchdog();
                 // The last usage batch goes while the rest of the exit runs.
                 let usage = usage_statistics::exit_started();
+                smoke::milestone("exit: usage flush started");
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
+                smoke::milestone("exit: Codex processes stopped");
                 // Stop running reads, backups and restores, then close every workspace.
                 workbench_windows::exiting(app);
+                smoke::milestone("work stopped and workspaces closed");
                 usage_statistics::exit_finished(usage);
+                smoke::milestone("exit finished");
             }
         });
 }

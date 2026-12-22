@@ -178,8 +178,184 @@ if bad:
     sys.exit("\n".join(bad))
 PY
 
+# --- Package evidence -------------------------------------------------------
+# Windows decodes text without an explicit encoding with its code page (cp1252),
+# which has no character for byte 0x81: "😁" is F0 9F 98 81 in UTF-8. Run the
+# inventory on a synthetic tree whose cargo, crate and npm metadata carry it, and
+# turn every omitted encoding into an error so this fails on Linux and macOS too.
+strict() { "$python" -X warn_default_encoding -W error::EncodingWarning "$@"; }
+ev="$sandbox/evidence"
+mkdir -p "$ev/scripts" "$ev/bin" "$ev/apps/desktop/node_modules/emoji-parse" "$ev/out"
+cp "$root/scripts/package-evidence.py" "$root/scripts/prepare_duckdb.py" "$ev/scripts/"
+"$python" - "$ev" <<'PY'
+import json, sys
+from pathlib import Path
+ev = Path(sys.argv[1])
+pkg = lambda name, source=None: dict(id=f"{name} 1.0.0", name=name, version="1.0.0", source=source,
+                                     license="MIT/Apache-2.0", authors=["Zoë Łukasz 😁 <z@example.org>"],
+                                     description="Parses 😁 and 日本語 metadata")
+meta = dict(packages=[pkg("datastratum-desktop"), pkg("emoji-crate", "registry+https://github.com/rust-lang/crates.io-index")],
+            resolve=dict(nodes=[dict(id="datastratum-desktop 1.0.0", deps=[dict(pkg="emoji-crate 1.0.0", dep_kinds=[dict(kind=None)])]),
+                                dict(id="emoji-crate 1.0.0", deps=[])]))
+(ev / "metadata.json").write_bytes(json.dumps(meta, ensure_ascii=False).encode("utf-8"))
+(ev / "Cargo.lock").write_bytes('version = 4\n\n[[package]]\nname = "emoji-crate"\nversion = "1.0.0"\n'
+    'source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "{}"\n# Zoë 😁\n'.format("ab" * 32).encode("utf-8"))
+(ev / "package.json").write_bytes(b'{"version": "0.1.0"}')
+(ev / "apps/desktop/package.json").write_bytes(b'{"dependencies": {"emoji-parse": "1.0.0"}}')
+(ev / "apps/desktop/node_modules/emoji-parse/package.json").write_bytes(
+    json.dumps(dict(name="emoji-parse", version="1.0.0", license="MIT", author="Zoë 😁"), ensure_ascii=False).encode("utf-8"))
+PY
+printf '#!/bin/sh\ncat "%s/metadata.json"\n' "$ev" > "$ev/bin/cargo"
+printf '#!/bin/sh\necho 0123456789abcdef0123456789abcdef01234567\n' > "$ev/bin/git"
+chmod +x "$ev/bin/cargo" "$ev/bin/git"
+printf 'installer\n' > "$ev/DataStratum_0.1.0_x64-setup.exe"
+PATH="$ev/bin:$PATH" strict "$ev/scripts/package-evidence.py" "$ev/DataStratum_0.1.0_x64-setup.exe" \
+  --target x86_64-pc-windows-msvc --source-revision 0123456789abcdef0123456789abcdef01234567 --output-dir "$ev/out" > /dev/null \
+  || fail "package evidence with non-cp1252 metadata"
+"$python" - "$ev/out" <<'PY' || fail "package evidence output"
+import hashlib, json, sys
+from pathlib import Path
+out = Path(sys.argv[1])
+name = "DataStratum_0.1.0_x64-setup.exe"
+digest = hashlib.sha256(b"installer\n").hexdigest()
+assert (out / (name + ".sha256")).read_bytes() == f"{digest}  {name}\n".encode(), "checksum line must be exact, with LF"
+raw = (out / (name + ".spdx.json")).read_bytes()
+assert b"\r" not in raw and raw.endswith(b"}\n"), "SPDX must use LF"
+names = {p["name"]: p for p in json.loads(raw)["packages"]}
+assert names["emoji-crate"]["licenseDeclared"] == "MIT OR Apache-2.0" and "emoji-parse" in names, names
+PY
+
+# --- Windows portability helpers ---------------------------------------------
+# bounded() must stop a command at its limit and end its whole process tree, also
+# when a child of the command still holds its output open. Off Windows its POSIX
+# branch, a process group, stands in for taskkill /T.
+strict - "$root" "$sandbox" <<'PY' || fail "bounded() waited past its limit or left a process behind"
+import importlib.util, subprocess, sys, time
+from pathlib import Path
+root, sandbox = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("portability", root / "scripts/release/windows_portability.py")
+portability = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(portability)
+logs = sandbox / "portability-logs"
+logs.mkdir()
+child = sandbox / "child.pid"
+began = time.monotonic()
+failure, out, _ = portability.bounded(
+    ["sh", "-c", '(echo started; sleep 300) & echo $! > "$1"; sleep 300', "sh", str(child)], "tree", logs, 2)
+took = time.monotonic() - began
+assert failure.startswith("timed out after 2 s"), failure
+assert out == "started\n", repr(out)
+assert took < 30, f"bounded() returned after {took:.0f} s"
+pid = child.read_text(encoding="utf-8").strip()
+for _ in range(50):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True,
+                           encoding="utf-8").stdout.strip()
+    if not state or state.startswith("Z"):  # gone, or ended and not yet reaped
+        break
+    time.sleep(0.1)
+else:
+    sys.exit(f"the child that held the output still runs: {state}")
+PY
+
+# Every Python script a Windows job runs, and every module from scripts/ that
+# one of them loads: a static check that each text-mode file or subprocess call
+# names its encoding, since the self-tests above exercise only part of them.
+# It sees open(), io.open() and os.fdopen() in text mode, where a mode in a
+# variable counts as text; Path.open() with a literal text mode; gzip, bz2 and
+# lzma .open() with a literal "t" mode; read_text() and write_text(); tempfile's
+# NamedTemporaryFile, TemporaryFile and SpooledTemporaryFile with a text mode;
+# os.popen(); and subprocess calls with text= or universal_newlines=, also
+# through `import subprocess as x` and `from subprocess import run`.
+# encoding=None counts as no encoding. It does not see: a mode or text= passed
+# through **kwargs; Path.open() or a compressed .open() with a mode in a variable
+# (Path.open(mode) cannot be told from archive.open(member)); a call inside a
+# wrapper function whose callers pass text=True (check-postgres-tls.py's run()
+# adds the encoding itself); or print() to a redirected stdout. A call whose
+# lines carry "# encoding: locale" decodes in the locale on purpose, with the
+# reason in a comment.
+"$python" - "$root" <<'PY' || fail "a script that runs on Windows omits an encoding"
+import ast, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/check-postgres-tls.py",
+         "scripts/release/notices.py", "scripts/release/installed_sidecars.py", "scripts/release/version.py",
+         "scripts/release/windows_portability.py", "scripts/release/msix.py"]
+ARCHIVES = {"tarfile", "zipfile", "webbrowser", "os"}
+COMPRESSED = {"gzip", "bz2", "lzma"}  # .open() is binary unless the mode has "t"
+TEMPORARY = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"}
+SUBPROCESS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+
+
+def text_mode(mode, default_text=True):
+    if mode is None:
+        return default_text
+    return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value)
+
+
+bad = []
+for name in FILES:
+    source = (root / name).read_text(encoding="utf-8")
+    lines = source.splitlines()
+    tree = ast.parse(source, name)
+    # Names bound to the subprocess module or to its functions, the tempfile classes and io.open.
+    modules, functions, temporary, io_open = {"subprocess"}, {}, set(TEMPORARY), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname for a in node.names if a.name == "subprocess" and a.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            functions.update({a.asname or a.name: a.name for a in node.names if a.name in SUBPROCESS})
+        elif isinstance(node, ast.ImportFrom) and node.module == "tempfile":
+            temporary |= {a.asname or a.name for a in node.names if a.name in TEMPORARY}
+        elif isinstance(node, ast.ImportFrom) and node.module == "io":
+            io_open |= {a.asname or a.name for a in node.names if a.name == "open"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        keywords = {k.arg: k.value for k in node.keywords if k.arg}
+        encoding = keywords.get("encoding")
+        if encoding is not None and not (isinstance(encoding, ast.Constant) and encoding.value is None):
+            continue
+        f, why = node.func, None
+        attr = f.attr if isinstance(f, ast.Attribute) else None
+        receiver = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
+        called = f.id if isinstance(f, ast.Name) else None
+        if called == "open" or called in io_open or (receiver in ("io", "os") and attr in ("open", "fdopen")
+                                                    and not (receiver == "os" and attr == "open")):
+            if text_mode(node.args[1] if len(node.args) > 1 else keywords.get("mode")):
+                why = f"{(receiver + '.') if receiver else ''}{attr or called}() in text mode without an explicit encoding"
+        elif receiver in COMPRESSED and attr == "open":
+            mode = node.args[1] if len(node.args) > 1 else keywords.get("mode")
+            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "t" in mode.value:
+                why = f"{receiver}.open() in text mode without an explicit encoding"
+        elif attr == "open":
+            literal = not node.args or (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
+            # Path.open(mode); archive.open(member) and tarfile.open(fileobj=...) are binary.
+            if receiver not in ARCHIVES and receiver not in modules and "fileobj" not in keywords and literal \
+                    and text_mode(node.args[0] if node.args else keywords.get("mode")):
+                why = ".open() in text mode without an explicit encoding"
+        elif attr in ("read_text", "write_text"):
+            why = attr + "() without an explicit encoding"
+        elif called in temporary or (receiver == "tempfile" and attr in TEMPORARY):
+            if text_mode(node.args[0] if node.args else keywords.get("mode"), default_text=False):
+                why = "a temporary file in text mode without an explicit encoding"
+        elif receiver == "os" and attr == "popen":
+            why = "os.popen() decodes in the locale and takes no encoding; use subprocess"
+        elif (receiver in modules and attr in SUBPROCESS) or called in functions:
+            program = attr if receiver in modules else functions[called]
+            if program in ("getoutput", "getstatusoutput"):
+                why = f"subprocess.{program}() decodes in the locale and takes no encoding"
+            for key in ("text", "universal_newlines"):
+                value = keywords.get(key)
+                if value is not None and not (isinstance(value, ast.Constant) and value.value in (False, None)):
+                    why = f"subprocess.{program}({key}=...) without an explicit encoding"
+        if why and not any("# encoding: locale" in lines[i - 1] for i in range(node.lineno, node.end_lineno + 1)):
+            bad.append(f"{name}:{node.lineno}: {why}")
+if bad:
+    sys.exit("\n".join(bad))
+PY
+
 # --- MSIX ------------------------------------------------------------------
-msix() { "$python" "$root/scripts/release/msix.py" "$@"; }
+msix() { strict "$root/scripts/release/msix.py" "$@"; }
 publisher='CN=12345678-ABCD-4EF0-9876-0123456789AB'
 msix store-version 1.1.0.0 > /dev/null
 for bad in 0.1.0.0 1.1.0.1 1.1.0 65536.0.0.0 01.1.0.0 '1.1.0.0;id' ''; do refuse msix store-version "$bad"; done

@@ -234,14 +234,16 @@ def pack(args):
         layout = Path(temporary) / "layout"
         layout.mkdir()
         stage(args.installed, args.assets, layout)
-        (layout / "AppxManifest.xml").write_text(text, encoding="utf-8")
+        (layout / "AppxManifest.xml").write_text(text, encoding="utf-8", newline="\n")
         # makeappx validates the manifest against its schemas and checks the
         # files it references.
         subprocess.run([str(makeappx), "pack", "/d", str(layout), "/p", str(args.output), "/o"], check=True)
     with args.output.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    args.output.with_name(args.output.name + ".sha256").write_text(f"{digest}  {args.output.name}\n")
-    (args.output.with_name(args.output.name + ".AppxManifest.xml")).write_text(text, encoding="utf-8")
+    # Published next to the package: LF on every platform, like the other .sha256 files.
+    args.output.with_name(args.output.name + ".sha256").write_text(f"{digest}  {args.output.name}\n",
+                                                                   encoding="ascii", newline="\n")
+    (args.output.with_name(args.output.name + ".AppxManifest.xml")).write_text(text, encoding="utf-8", newline="\n")
     print(f"{digest}  {args.output.name}")
 
 
@@ -293,11 +295,12 @@ def validate(path, schemas):
             part = folder / f"namespace-{index}.xsd"
             part.write_text(
                 f'<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="{namespace}" '
-                f'elementFormDefault="qualified">{"".join(includes)}</xs:schema>'
+                f'elementFormDefault="qualified">{"".join(includes)}</xs:schema>', encoding="utf-8"
             )
             imports.append(f'<xs:import namespace="{namespace}" schemaLocation="{part.name}"/>')
         wrapper = folder / "manifest.xsd"
-        wrapper.write_text('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">' + "".join(imports) + "</xs:schema>")
+        wrapper.write_text('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">' + "".join(imports) + "</xs:schema>",
+                           encoding="utf-8")
         schema = xmlschema.XMLSchema10(str(wrapper))
         errors = [f"{error.reason} at {error.path}" for error in schema.iter_errors(str(path))]
     if errors:
@@ -337,7 +340,7 @@ def main(argv=None):
             args.output.write_text(
                 manifest(args.store_version, args.identity_name, args.publisher, args.publisher_display_name,
                          args.virtualization),
-                encoding="utf-8",
+                encoding="utf-8", newline="\n",
             )
         elif args.command == "pack":
             pack(args)

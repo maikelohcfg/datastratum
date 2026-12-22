@@ -1,9 +1,12 @@
 //! How the MCP server reaches the desktop: the desktop's private socket for a STDIO
 //! bridge process, or, inside the desktop, a socket pair served by the desktop's own
 //! broker for an assistant trusted through the loopback endpoint (ADR 0027).
-use crate::{Broker, Endpoint, Trusted, crypto, local::ClientSocket};
+#[cfg(unix)]
+use crate::crypto;
+use crate::{Broker, Endpoint, Trusted, local::ClientSocket};
 use std::{io, sync::Arc};
 
+#[cfg(unix)]
 type Connect = dyn Fn() -> io::Result<ClientSocket> + Send + Sync;
 
 #[derive(Clone)]
@@ -53,6 +56,16 @@ impl Link {
             });
             Ok(client)
         }))))
+    }
+
+    /// Windows has no trusted link: ADR 0027 keeps assistant sign-in unavailable there, so
+    /// the endpoint never starts and any request for a link fails.
+    #[cfg(not(unix))]
+    pub fn trusted<B: Broker>(_broker: Arc<B>, _trusted: Trusted) -> io::Result<Self> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "assistant sign-in is not available on this platform",
+        ))
     }
 }
 

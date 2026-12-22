@@ -1,4 +1,7 @@
-* text=auto
+# Every text file is checked out with LF on every system, as it is stored.
+# Tests embed, hash and compare repository files byte for byte, and the
+# installers ship some of them, so a Windows checkout must not differ.
+* text=auto eol=lf
 *.sh text eol=lf
 *.png binary
 *.ico binary

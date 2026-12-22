@@ -19,6 +19,7 @@ You need:
 - Rust through [rustup](https://rustup.rs/). The repository pins the toolchain in `rust-toolchain.toml`, and rustup installs it on first use.
 - Node 24.21.0 and pnpm 9.15.0.
 - The [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system: the C++ build tools and WebView2 on Windows, the Xcode command-line tools on macOS, or WebKitGTK 4.1 and the native development packages on Linux.
+- On Linux, the GTK 3 and OpenSSL development files and `pkg-config` (`libgtk-3-dev`, `libssl-dev` and `pkg-config` on Ubuntu or Debian), even to build the Rust workspace without the desktop: `datastratum-mcp-bridge` draws its local pairing window with GTK 3.
 - Python 3 (3.11 or later for release qualification scripts) and Docker with Compose for the database fixtures.
 - For Linux installers, GNU `readelf` from `binutils`. The [Linux packaging step](scripts/linux-package.mjs) uses it to read the oldest glibc the binaries need and declare it as a package dependency.
 
@@ -28,6 +29,8 @@ From the repository root:
 pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
+
+Git checks out every text file with LF line endings on every system, as `.gitattributes` sets: tests embed and hash repository files byte for byte. A fresh clone needs nothing more. A Windows clone made before that setting keeps its CRLF copies until they are written again. The next step discards uncommitted changes to tracked files (untracked files are kept), so commit or stash your changes first. Then run `git rm --cached -r -q .` and `git reset --hard` once.
 
 `pnpm tauri dev` starts the frontend development server itself. The checks below build the frontend separately with `pnpm desktop:build`.
 

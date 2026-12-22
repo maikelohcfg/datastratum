@@ -30,11 +30,13 @@ DATABASE_HOST = "postgres.datastratum.test"
 
 
 def run(*args, **kwargs):
+    if kwargs.get("text"):
+        kwargs.setdefault("encoding", "utf-8")
     return subprocess.run(args, check=True, **kwargs)
 
 
 def output(*args):
-    return run(*args, cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    return run(*args, cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
 def pinned_image(profile, service, repository):
@@ -56,7 +58,9 @@ def certificates(root, assets):
                 "-out", f"{stem}.crt")
     openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={DATABASE_HOST}",
             "-keyout", str(assets / "server.key"), "-out", "server.csr")
-    (root / "extensions").write_text(f"subjectAltName=DNS:{DATABASE_HOST},DNS:localhost,DNS:postgres-dev\nextendedKeyUsage=serverAuth\n")
+    (root / "extensions").write_text(
+        f"subjectAltName=DNS:{DATABASE_HOST},DNS:localhost,DNS:postgres-dev\nextendedKeyUsage=serverAuth\n",
+        encoding="utf-8")
     openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
             "-CAcreateserial", "-days", "2", "-sha256", "-extfile", "extensions",
             "-out", str(assets / "server.crt"))
@@ -82,7 +86,8 @@ def published_port(instance, port):
 def wait_container(instance, *command):
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline:
-        result = subprocess.run(["docker", "exec", instance, *command], capture_output=True, text=True)
+        result = subprocess.run(["docker", "exec", instance, *command], capture_output=True, text=True,
+                                encoding="utf-8")
         if result.returncode == 0:
             return result.stdout.strip()
         time.sleep(0.5)
@@ -425,7 +430,7 @@ def verify_ssh(root, network, env, profiles=False):
     with bastion(image, network, public_key) as original:
         port = published_port(original, 2222)
         trusted = host_key(original)
-        known_hosts.write_text(f"[127.0.0.1]:{port} {trusted}\n")
+        known_hosts.write_text(f"[127.0.0.1]:{port} {trusted}\n", encoding="utf-8")
         ssh = ["ssh", "-F", os.devnull, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                "-o", "IdentityAgent=none", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
                "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ExitOnForwardFailure=yes",
@@ -448,7 +453,7 @@ def verify_ssh(root, network, env, profiles=False):
         if host_key(replacement) == trusted:
             raise RuntimeError("Replacement fixture unexpectedly reused the trusted host key")
         check = subprocess.run([*ssh, "dsfixture@127.0.0.1", "true"], capture_output=True,
-                               text=True, timeout=15, env=dict(os.environ, LC_ALL="C"))
+                               text=True, encoding="utf-8", timeout=15, env=dict(os.environ, LC_ALL="C"))
         if check.returncode != 255 or "Host key verification failed" not in check.stderr:
             raise RuntimeError("SSH did not reject the replacement specifically for its host key")
         if profiles:
@@ -520,7 +525,7 @@ def main():
         assets.mkdir()
         certificates(root, assets)
         password = secrets.token_urlsafe(32)
-        (assets / "password").write_text(password + "\n")
+        (assets / "password").write_text(password + "\n", encoding="utf-8")
         (assets / "password").chmod(0o600)
         startup = """
 set -eu
@@ -533,7 +538,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/run/ds-tls/server
         if args.linux_deb or args.linux_scale_deb:
             # The local socket provisions the fixture. Every TCP login must negotiate TLS.
             (assets / "pg_hba.conf").write_text(
-                "local all all trust\nhostssl all all all scram-sha-256\n")
+                "local all all trust\nhostssl all all all scram-sha-256\n", encoding="utf-8")
             startup = startup.rstrip() + " -c hba_file=/fixture/pg_hba.conf -c log_connections=on\n"
         name = "datastratum-tls-" + uuid.uuid4().hex
         network = output("docker", "network", "create", "--label", "org.datastratum.test=postgres-tls", name)

@@ -181,6 +181,28 @@ fn each_page_is_given_its_number_once() {
     assert!(second.as_u64().unwrap() > first.as_u64().unwrap());
 }
 
+/// Once the exit began, every request is refused, before the page gate: the exit's waits
+/// keep the main run loop turning (`exit_wait`), and what it takes in must not start
+/// anything new.
+#[test]
+fn once_the_exit_began_every_request_is_refused() {
+    let d = desktop();
+    let page = d.load(MAIN_WINDOW);
+    // Negative control: the current page's request is carried out before the exit.
+    let listed = invoke_as(&d.main, Some(&page), "workspaces_list", json!({})).unwrap();
+    assert_eq!(listed["keys"].as_array().unwrap().len(), 1);
+    crate::workbench_windows::exit_began(d.app.handle());
+    let quitting = json!(super::super::QUITTING);
+    assert_eq!(
+        invoke_as(&d.main, Some(&page), "workspaces_list", json!({})),
+        Err(quitting.clone())
+    );
+    assert_eq!(
+        invoke_as(&d.main, None, "workbench_page", json!({})),
+        Err(quitting)
+    );
+}
+
 #[test]
 fn only_the_current_page_number_is_admitted() {
     let d = desktop();

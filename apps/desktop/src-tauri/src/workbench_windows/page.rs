@@ -215,12 +215,16 @@ pub(crate) fn workbench_page(
     windows: State<'_, WorkbenchWindows>,
     caller: WindowOwner,
 ) -> Result<u64, String> {
-    windows.pages.give(caller.label()).inspect_err(|_| {
+    let given = windows.pages.give(caller.label()).inspect_err(|_| {
         eprintln!(
             "workbench_page was refused for window {}: its page already has its number or has not started.",
             caller.label()
         );
-    })
+    });
+    if given.is_ok() {
+        crate::smoke::milestone("workbench_page answered");
+    }
+    given
 }
 
 /// The page that sent a command, for a check made when the command registers what it

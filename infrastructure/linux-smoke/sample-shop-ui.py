@@ -19,6 +19,10 @@ spec = importlib.util.spec_from_file_location("profile", Path(__file__).with_nam
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 Atspi = profile.Atspi
+# What the app asks when the last workbench window closes with unfinished work.
+QUIT_TITLE = "Quit DataStratum?"
+LAST_WINDOW = "Closing the last window quits DataStratum."
+QUIT_ACTION = "Discard and quit"
 
 
 class SampleShop(profile.Surface):
@@ -47,6 +51,45 @@ class SampleShop(profile.Surface):
     def order_status(self, number, status):
         label = f"status, row {number}, {status} · TEXT"
         return self.wait(label, lambda node: node.get_name() == label)
+
+    def choose_filter_column(self, number, column, others):
+        # The picker is a button with aria-haspopup="listbox". WebKitGTK exposes it
+        # as a push button or a combo box, and names its action "press" or "select"
+        # depending on the version, so open it from the keyboard as a person would.
+        name = f"Filter column {number}"
+        choices = name + " choices"
+        self.key_action(name)
+
+        def listing(present, absent):
+            # The popup's option list, named "<picker> choices". The search box points
+            # at the active option with aria-activedescendant, so WebKitGTK may report
+            # focus on that option and not on the box: rely on the list, not on focus.
+            def matches(node):
+                if not (node.get_name() or "").startswith(choices):
+                    return False
+                shown = [item.get_name() or profile.text_runs(item)
+                         for item in list(profile.accessible_nodes(node))[1:]]
+                return (all(any(text.startswith(want) for text in shown) for want in present)
+                        and not any(text.startswith(other) for text in shown for other in absent))
+            return matches
+
+        # The popup is open once its list shows every column.
+        self.wait(choices + " listing " + ", ".join((column, *others)), listing((column, *others), ()))
+        # The component puts the document focus in the search box as the popup opens,
+        # so the keys go there whatever AT-SPI reports as focused.
+        self.keyboard.enter(ctypes.create_string_buffer(column.encode("utf-8")))
+        self.wait(choices + " narrowed to " + column, listing((column,), others))
+        # Enter chooses the only match, closes the popup and focuses the picker again.
+        self.keyboard.keys("Return")
+
+        def chosen(node):
+            if node.get_name() != name or not node.get_state_set().contains(Atspi.StateType.FOCUSED):
+                return False
+            # The popup is the picker's sibling, so it would be under the same parent.
+            parent = node.get_parent()
+            return parent is not None and not any((item.get_name() or "").startswith(choices)
+                                                  for item in profile.accessible_nodes(parent))
+        self.wait(name + " closed on " + column, chosen)
 
     def check_file(self, expected):
         # Use a separate read-only connection. An open cell edit must leave
@@ -116,9 +159,16 @@ class SampleShop(profile.Surface):
                   and Atspi.Text.get_text(node, 0, 512) == "Pending")
         self.check_file("Shipped")
         self.request_close()
-        self.label("Close this window?")
+        # Closing the last workbench window quits DataStratum, so the question is asked
+        # as a quit (window-close-review.tsx; ask_natively in changes.rs words the
+        # native fallback the same way).
+        dialog = self.wait("quit question", lambda node: node.get_role_name() in ("dialog", "alert")
+                           and node.get_name() == QUIT_TITLE, hints=("Quit", "Discard"))
+        # The dialog describes itself with its body; read it as text, or as that description.
+        self.wait("last window sentence", lambda node: profile.visible_text(node, LAST_WINDOW)
+                  or LAST_WINDOW in (node.get_description() or ""), dialog, hints=("Quit", "Discard"))
         self.check_file("Shipped")
-        self.action("Discard and close")
+        self.action(QUIT_ACTION, dialog)
         if self.process.wait(timeout=15) != 0 or self.database.parent.exists():
             raise AssertionError("Discard did not close the workbench and clean up the sample")
         profile.progress("Confirmed window close review, focus restoration and discard")
@@ -174,9 +224,7 @@ class SampleShop(profile.Surface):
         self.action("Filter rows")
         self.wait("focused filter column", lambda node: node.get_name().startswith("Filter column 1")
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
-        self.action("Filter column 1")
-        self.field("Search filter column 1", None, "status")
-        self.keyboard.keys("Return")
+        self.choose_filter_column(1, "status", ("id", "customer_id", "ordered_on"))
         self.field("Filter value 1", None, "Shipped")
         self.action("Apply filter")
         self.wait("two shipped orders", lambda node: node.get_name() == "id, row 2, 103 · INTEGER")

@@ -117,91 +117,164 @@ jobs:
         run: |
           rustc --version --verbose
           pnpm tauri info
+      # bash on every runner, as in release.yml. Under the Windows default,
+      # pwsh, "$BUNDLES" is a PowerShell variable rather than the environment
+      # variable, and pnpm's PowerShell shim drops the "--" that keeps
+      # --locked for Cargo, so the Tauri CLI rejects it.
       - name: Build the native package
+        id: build
+        shell: bash
         env:
           BUNDLES: ${{ matrix.bundles }}
         run: pnpm tauri build --ci --bundles "$BUNDLES" -- --locked
+      # Every check after the build runs even when an earlier check failed, so
+      # one run reports every failure on each system. Each one runs on
+      #   !cancelled() && steps.<what it needs>.outcome == 'success'
+      # where what it needs is the build, or the step that produced its input
+      # (the extracted Debian package, the fixtures, the Windows install). A
+      # failed check still fails the job: nothing here uses continue-on-error,
+      # except the portability step that says why. The inventory and the
+      # retained package keep the default condition, so they only record a
+      # package whose checks all passed.
       - name: Exercise workbench navigation and profile interactions in Chromium
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           pnpm --filter @datastratum/desktop exec playwright-core install --with-deps chromium --only-shell
           pnpm desktop:test
       - name: Run the standard Linux desktop host tests
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: &linux-test-profile
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
         run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop
-      - name: Test first use and a 20-table transfer in the Debian package
-        if: runner.os == 'Linux'
-        env:
+      - name: Extract the Debian package
+        id: deb
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: dpkg-deb --extract target/release/bundle/deb/*.deb "$RUNNER_TEMP/datastratum-deb"
+      - name: Launch the Debian package
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        env: &debian-interface
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
-        run: |
-          executable="$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
-          dpkg-deb --extract target/release/bundle/deb/*.deb "$RUNNER_TEMP/datastratum-deb"
-          xvfb-run -a pnpm desktop:smoke "$executable"
-          xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sample-shop-ui.py "$executable" --check-close
-          xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sqlite-transfer-ui.py "$executable"
+        run: xvfb-run -a pnpm desktop:smoke "$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
+      - name: Walk through the sample shop and its close check in the Debian package
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        env: *debian-interface
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sample-shop-ui.py "$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop" --check-close
+      - name: Test first use and a 20-table transfer in the Debian package
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
+        env: *debian-interface
+        run: xvfb-run -a dbus-run-session -- /usr/bin/python3 infrastructure/linux-smoke/sqlite-transfer-ui.py "$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
       - name: Test native PostgreSQL profiles over TLS and SSH
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.deb.outcome == 'success' }}
         env: *linux-test-profile
-        run: |
-          executable="$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
-          xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --ssh-backup --desktop "$executable"
-          xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
-      - name: Verify PostgreSQL Data tab ownership on disposable local fixtures
-        if: runner.os == 'Linux'
+        run: xvfb-run -a python3 scripts/check-postgres-tls.py --ssh --profiles --ssh-backup --desktop "$RUNNER_TEMP/datastratum-deb/usr/bin/datastratum-desktop"
+      - name: Exercise the GTK protected credential dialog
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: *linux-test-profile
+        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
+      - name: Start and seed the disposable local fixtures
+        id: fixtures
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: |
           python3 scripts/fixtures/manage.py init
           python3 scripts/fixtures/manage.py up --profile core
           python3 scripts/fixtures/manage.py seed --size small
-          python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_tests -- --ignored
-          python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::builder_tests -- --ignored
-          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_lifecycle_tests -- --ignored --test-threads=1
-          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop export_commands::cancellation_fixture -- --ignored
-      - name: Launch the application from the disk image
-        if: runner.os == 'macOS'
+      - name: Verify PostgreSQL Data tab ownership on disposable local fixtures
+        if: ${{ !cancelled() && steps.fixtures.outcome == 'success' }}
+        env: *linux-test-profile
         run: |
-          python3 scripts/release/macos_bundle.py target/release/bundle/dmg/*.dmg --arch "$(uname -m)" --output target/release-candidate/macos-execution.json
+          # The four suites are independent: run them all, then fail if any failed.
+          failed=0
+          python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_tests -- --ignored || failed=1
+          python3 scripts/fixtures/manage.py exec --target development --role reader -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::builder_tests -- --ignored || failed=1
+          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop workbench::table_lifecycle_tests -- --ignored --test-threads=1 || failed=1
+          python3 scripts/fixtures/manage.py exec --target development --role owner -- cargo test --locked -p datastratum-desktop --features fixtures --bin datastratum-desktop export_commands::cancellation_fixture -- --ignored || failed=1
+          exit "$failed"
+      - name: Launch the application from the disk image
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        run: python3 scripts/release/macos_bundle.py target/release/bundle/dmg/*.dmg --arch "$(uname -m)" --output target/release-candidate/macos-execution.json
+      # With one runtime worker, an exit that waits while the page's answers need the main
+      # run loop hangs (20 of 20 local launches before 99c832a0). A regression ends with the
+      # app's exit watchdog (70) or native-smoke's exit timeout, which samples it first.
+      - name: Launch the application from the disk image with one runtime worker
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        env:
+          TOKIO_WORKER_THREADS: "1"
+        run: |
+          python3 - target/release/bundle/dmg/*.dmg <<'PY'
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from mac_mongo_acceptance import package_executable
+          with package_executable(Path(sys.argv[1]).resolve(strict=True)) as desktop, tempfile.TemporaryDirectory() as tmp:
+              state = Path(tmp) / "app"
+              state.mkdir(mode=0o700)
+              env = dict(os.environ, DATASTRATUM_STATE_DIR=str(state))
+              subprocess.run(["node", "apps/desktop/scripts/native-smoke.mjs", desktop], env=env, check=True, timeout=110)
+          PY
+      - name: Exercise the macOS credential sheet
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
           xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa apps/desktop/src-tauri/src/native_entry/tests/appkit.m -o "$RUNNER_TEMP/credential-sheet"
           "$RUNNER_TEMP/credential-sheet"
       - name: Verify the Fedora package on the same x64 Linux runner
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
           package=(target/release/bundle/rpm/*.rpm)
           sha256sum "${package[0]}"
           docker build --platform linux/amd64 -t datastratum-release-fedora:qa -f scripts/release/Dockerfile.fedora scripts/release
           python3 scripts/release/distro.py fedora "${package[0]}"
-      - name: Install and launch the Windows package
-        if: runner.os == 'Windows'
+      - name: Install the Windows package
+        id: install
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         shell: pwsh
         run: |
           $installer = Get-Item target/release/bundle/nsis/*.exe
           $destination = Join-Path $env:RUNNER_TEMP 'datastratum-nsis'
           $install = Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
-          pnpm desktop:smoke (Join-Path $destination 'datastratum-desktop.exe')
-          python scripts/release/installed_sidecars.py $destination
+      # pwsh reports only the last command's exit code, so each of these
+      # steps runs one command or checks each one.
+      - name: Launch the installed Windows package
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: pnpm desktop:smoke (Join-Path $env:RUNNER_TEMP 'datastratum-nsis' 'datastratum-desktop.exe')
+      - name: Check the installed CLI and the closed-desktop companion
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: pwsh
+        run: python scripts/release/installed_sidecars.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
       - name: Exercise the Windows protected credential dialog
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         shell: pwsh
         run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
       - name: Verify Windows profile permissions, output publication, and SSH ownership
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          cargo test --release --locked -p datastratum-profiles -p datastratum-plugin-host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked -p datastratum-duckdb import_decodes_the_reviewed_snapshot
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop tunnel::
+          # The three suites are independent: run them all, then fail if any failed.
+          # --no-fail-fast runs every test binary of a package, not just those
+          # before the first failure.
+          $failed = 0
+          cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          exit $failed
       - name: Check every installer carries the licence and notice files
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           shopt -s nullglob
-          python scripts/release/notices.py target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe}
+          # Windows runners provide python; Linux and macOS runners provide python3.
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
+          "$python" scripts/release/notices.py target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe}
+      # Only after every check above passed (the default condition): a failed
+      # run inventories and retains nothing, so no artifact of this name ever
+      # holds a package that failed a check.
       - name: Inventory the tested installers
         shell: bash
         run: |
@@ -210,8 +283,10 @@ jobs:
           shopt -s nullglob
           installers=(target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe})
           test "${#installers[@]}" -gt 0
+          python=python3
+          if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           for installer in "${installers[@]}"; do
-            python scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
+            "$python" scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
           done
       - name: Retain the tested package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -228,8 +303,11 @@ jobs:
       # it reports without failing the job until it has passed on a Windows
       # runner. Then remove continue-on-error.
       - name: Open the shared workspace, check created-file ACLs and export with the installed CLI
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         continue-on-error: true
+        # Report-only and 1 to 2 minutes when it works: a stuck PostgreSQL tool must not
+        # hold the job to its limit, where a cancelled job fails whatever this step says.
+        timeout-minutes: 15
         shell: pwsh
         run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
 

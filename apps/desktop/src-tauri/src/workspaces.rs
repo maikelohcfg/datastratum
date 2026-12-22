@@ -616,16 +616,20 @@ impl Workspaces {
 
     /// Close every workspace concurrently when the desktop exits, waiting a bounded time.
     pub(crate) async fn close_all(&self) {
+        use crate::smoke::milestone;
         self.owners.lock().expect("workspace owners").clear();
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
+        milestone("exit: workspace registry emptied");
         for workspace in &all {
             self.disconnected(workspace.key());
         }
-        Self::wait_for_closes(
-            all.into_iter()
-                .map(|workspace| workspace.begin_close(|_| {}, Vec::new())),
-        )
-        .await;
+        milestone("exit: assistant access to the workspaces closed");
+        let closes: Vec<_> = all
+            .into_iter()
+            .map(|workspace| workspace.begin_close(|_| {}, Vec::new()))
+            .collect();
+        milestone("exit: workspace closes started");
+        Self::wait_for_closes(closes).await;
     }
 
     /// Revoke renderer access synchronously when the native window is destroyed.
@@ -932,7 +936,9 @@ pub(crate) fn workspaces_list(
     workspaces: tauri::State<'_, Workspaces>,
     owner: crate::workbench_windows::WindowOwner,
 ) -> WorkspaceList {
-    workspaces.list_for(owner.label())
+    let list = workspaces.list_for(owner.label());
+    crate::smoke::milestone("workspaces listed");
+    list
 }
 
 /// Open an empty workspace for another connection.

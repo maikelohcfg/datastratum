@@ -23,6 +23,7 @@ pub(crate) mod page;
 pub(crate) mod schedule_exit;
 
 const REFUSED: &str = "Use an open DataStratum workbench window.";
+const QUITTING: &str = "DataStratum is quitting.";
 
 /// A pending setup request for a newly created window whose profile needs attention.
 #[derive(Default)]
@@ -33,6 +34,8 @@ pub(crate) struct WorkbenchWindows {
     pages: page::Pages,
     /// The exit's own question is open.
     exit_asking: std::sync::atomic::AtomicBool,
+    /// The exit began: every request from a page is refused (`exit_began`).
+    exit_began: std::sync::atomic::AtomicBool,
     /// The scheduled-run close question, page or native.
     schedule_questions: Mutex<schedule_exit::Questions>,
     #[cfg(test)]
@@ -95,7 +98,12 @@ pub(crate) fn authorize<R: Runtime>(
     handler: impl Fn(Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
-        if !is_workbench(invoke.message.webview_ref()) {
+        let webview = invoke.message.webview_ref();
+        if exit_has_begun(webview.app_handle()) {
+            invoke.resolver.reject(QUITTING);
+            return true;
+        }
+        if !is_workbench(webview) {
             invoke.resolver.reject(REFUSED);
             return true;
         }
@@ -405,6 +413,18 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
     });
 }
 
+/// The exit began: refuse every request a page sends from now on, before anything is
+/// stopped or closed. The exit's waits keep the main run loop turning on macOS
+/// (`exit_wait`), which hands WebKit the answers of work that was already running; a
+/// request it would also take in then must not start anything new.
+pub(crate) fn exit_began<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(windows) = app.try_state::<WorkbenchWindows>() {
+        windows
+            .exit_began
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// The app is exiting: stop what is running, then close every workspace. Data tab stops
 /// (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB and MongoDB reads) and backup and restore
 /// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
@@ -414,23 +434,40 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// imports are cancelled through their journal at the same time, and waited for up to
 /// `import_commands::EXIT_WAIT`, so an import whose COMMIT was sent can settle.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
+    use crate::smoke::milestone;
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
+    milestone("exit: Data tab reads told to stop");
     let reads = workspaces.release_reads();
+    milestone("exit: DuckDB and MongoDB reads told to stop");
     let utilities = app
         .try_state::<crate::backup_commands::Backups>()
         .map(|backups| backups.stop_for_exit());
+    milestone("exit: backups and restores told to stop");
     let exports = app
         .try_state::<crate::export_commands::Exports>()
         .map(|exports| exports.stop_for_exit());
+    milestone("exit: exports listed");
     let imports = app
         .try_state::<crate::import_commands::Imports>()
         .map(|imports| imports.stop_for_exit());
-    tauri::async_runtime::block_on(async {
+    milestone("exit: imports listed");
+    if crate::smoke::enabled() {
+        // The wait below needs a free runtime worker for its timeouts and the closes it
+        // spawns. A hang that prints neither probe had every worker stuck.
+        tauri::async_runtime::spawn(async {
+            milestone("exit: a runtime worker ran a new task");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            milestone("exit: the runtime's timers fire");
+        });
+    }
+    crate::exit_wait::block_on(async {
+        milestone("exit: waiting for work to end");
         let imports = async {
             if let Some(ended) = imports {
                 let _ = tokio::time::timeout(crate::import_commands::EXIT_WAIT, ended).await;
             }
+            milestone("exit: imports ended or timed out");
         };
         let utilities = async {
             let ended = async {
@@ -447,9 +484,17 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
                 tokio::join!(backups, exports)
             };
             let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
+            milestone("exit: backups and exports ended or timed out");
         };
-        let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
-        let _ = tokio::join!(workspaces.close_all(), utilities, reads, imports);
+        let reads = async {
+            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads).await;
+            milestone("exit: reads released or timed out");
+        };
+        let close = async {
+            workspaces.close_all().await;
+            milestone("exit: workspaces closed or timed out");
+        };
+        tokio::join!(close, utilities, reads, imports);
     });
 }
 
@@ -544,7 +589,24 @@ pub(crate) fn exit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
     false
 }
 
-/// Route AppKit's own quit requests through `exit_held`. They otherwise end
+/// Whether the exit has begun (`exit_began`).
+fn exit_has_begun<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<WorkbenchWindows>().is_some_and(|windows| {
+        windows
+            .exit_began
+            .load(std::sync::atomic::Ordering::Acquire)
+    })
+}
+
+/// AppKit's answer to a quit request: held once the exit has begun, otherwise `exit_held`.
+/// While the exit waits, its turning run loop could deliver a second quit (Dock Quit,
+/// logout); letting it terminate would enter the windowing library's exit again while the
+/// first one holds its handler. The first quit passes here before `exit_began` is set.
+pub(crate) fn quit_held<R: Runtime>(app: &AppHandle<R>) -> bool {
+    exit_has_begun(app) || exit_held(app)
+}
+
+/// Route AppKit's own quit requests through `quit_held`. They otherwise end
 /// the app without an exit request.
 #[cfg(target_os = "macos")]
 pub(crate) fn guard_quit(app: &AppHandle) {
@@ -556,7 +618,7 @@ pub(crate) fn guard_quit(app: &AppHandle) {
     extern "C" fn held() -> bool {
         // A failed check keeps the app open; closing windows still works.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            APP.get().is_some_and(exit_held)
+            APP.get().is_some_and(quit_held)
         }))
         .unwrap_or(true)
     }
