@@ -71,9 +71,13 @@ function diagnose(pid) {
       let result = run("sample", argv, 20_000);
       if (!wrote()) {
         console.error(`sample wrote no report (${why(result)}).`);
-        // GitHub's macOS runners allow sudo without a password; a refused task port is the
-        // usual reason, and it fails at once. Never on another machine, never after a timeout.
-        if (process.env.GITHUB_ACTIONS === "true" && result.signal === null && !result.error) {
+        // GitHub's hosted macOS runners allow sudo without a password; a refused task port
+        // is the usual reason, and it fails at once. Never on another machine (GITHUB_ACTIONS
+        // alone can be set on a contributor's Mac, where a sudo timestamp would make this
+        // run as root), never after a timeout.
+        const hostedRunner = process.env.GITHUB_ACTIONS === "true"
+          && process.env.RUNNER_ENVIRONMENT === "github-hosted" && process.platform === "darwin";
+        if (hostedRunner && result.signal === null && !result.error) {
           result = run("sudo", ["-n", "sample", ...argv], 20_000);
           if (!wrote()) console.error(`sudo sample wrote no report (${why(result)}).`);
         }

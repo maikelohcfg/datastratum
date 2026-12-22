@@ -58,12 +58,12 @@ def main():
                 timeout=240,
             )
         # native-smoke waits 45 s, then diagnoses a stuck app for at most 50 s before it
-        # kills it: leave room for both.
+        # kills it: leave room for both and for start-up.
         subprocess.run(
             ["node", ROOT / "apps/desktop/scripts/native-smoke.mjs", desktop],
             env=env,
             check=True,
-            timeout=100,
+            timeout=110,
         )
         validation = subprocess.run(
             ["codesign", "--verify", "--deep", "--strict", contents.parent],
