@@ -12,6 +12,11 @@ pub(crate) fn enable() {
     let _ = STARTED.set(Instant::now());
 }
 
+/// Whether this is a `--smoke-test` launch.
+pub(crate) fn enabled() -> bool {
+    STARTED.get().is_some()
+}
+
 pub(crate) fn milestone(step: &'static str) {
     if let Some(started) = STARTED.get() {
         eprintln!("smoke: {} ms: {step}", started.elapsed().as_millis());

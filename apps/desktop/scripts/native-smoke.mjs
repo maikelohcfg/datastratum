@@ -33,8 +33,9 @@ const timeout = setTimeout(() => {
 /**
  * Before the kill: what the stuck app is doing, so one CI run tells a page that never
  * asked from a host that never answered or an exit that hung. Best effort and bounded
- * (about 20 s at most); a missing tool prints nothing. The app's own milestones are on
- * stderr above.
+ * (50 s at most: a sample, and its sudo retry if it was refused, at 20 s each, then
+ * two ps listings at 5 s each); a failed sample prints why. The app's own milestones
+ * are on stderr above.
  */
 function diagnose(pid) {
   if (!pid) return;
@@ -58,7 +59,33 @@ function diagnose(pid) {
     const folder = mkdtempSync(join(tmpdir(), "ds-smoke-sample-"));
     try {
       const file = join(folder, "sample.txt");
-      run("sample", [String(pid), "2", "-mayDie", "-file", file], 15_000);
+      // Say why a sample failed: its exit, its signal (a timeout ends it with SIGTERM) and
+      // the first line it wrote, with any folder names removed.
+      const why = (result) => {
+        const said = `${result.stderr ?? ""}\n${result.stdout ?? ""}`.split("\n")
+          .map(line => line.replace(/\/\S*\//g, "").trim()).find(Boolean);
+        return `exit ${result.status}, signal ${result.signal}${result.error ? `, ${result.error.code}` : ""}${said ? `: ${said}` : ""}`;
+      };
+      const wrote = () => { try { return readFileSync(file, "utf8").includes("Call graph:"); } catch { return false; } };
+      const argv = [String(pid), "2", "-mayDie", "-file", file];
+      let result = run("sample", argv, 20_000);
+      if (!wrote()) {
+        console.error(`sample wrote no report (${why(result)}).`);
+        // GitHub's macOS runners allow sudo without a password; a refused task port is the
+        // usual reason, and it fails at once. Never on another machine, never after a timeout.
+        if (process.env.GITHUB_ACTIONS === "true" && result.signal === null && !result.error) {
+          result = run("sudo", ["-n", "sample", ...argv], 20_000);
+          if (!wrote()) console.error(`sudo sample wrote no report (${why(result)}).`);
+        }
+      }
+      if (!wrote()) {
+        // Without a task port: each thread's CPU, state, priority and times, which needs no rights.
+        const rows = (run("ps", ["-M", "-p", String(pid)], 5_000).stdout ?? "").split("\n")
+          .map(line => line.match(/(\d+\.\d)\s+(\S+)\s+(\d+\S*)\s+(\d+:\d+\.\d+)\s+(\d+:\d+\.\d+)/))
+          .filter(Boolean).map(([, cpu, state, priority, system, user]) => `${cpu} ${state} ${priority} ${system} ${user}`);
+        console.error(`Threads (cpu state priority system user):\n${rows.join("\n") || "none listed"}`);
+        throw new Error("no sample");
+      }
       const report = readFileSync(file, "utf8").split("\n");
       const graph = report.indexOf("Call graph:");
       const threads = report.slice(graph + 1).findIndex(line => !line.startsWith("    "));
@@ -69,8 +96,8 @@ function diagnose(pid) {
       console.error(["Main thread, sampled for 2 s:", ...main.slice(0, 120),
         "Other threads:", ...heads.slice(1).map(([line]) => line),
         ...top.slice(0, top.findIndex((line, at) => at > 0 && !line.trim()) + 1 || 40)].join("\n"));
-    } catch {
-      console.error("The app could not be sampled.");
+    } catch (error) {
+      if (error?.message !== "no sample") console.error(`The sample could not be read: ${error?.code ?? error?.message}.`);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

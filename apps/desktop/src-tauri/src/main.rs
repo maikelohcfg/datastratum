@@ -968,8 +968,10 @@ fn main() {
                 smoke::milestone("exit entered");
                 // The last usage batch goes while the rest of the exit runs.
                 let usage = usage_statistics::exit_started();
+                smoke::milestone("exit: usage flush started");
                 // Stop every Codex app server and anything it started.
                 datastratum_ai_provider::terminate_codex_processes();
+                smoke::milestone("exit: Codex processes stopped");
                 // Stop running reads, backups and restores, then close every workspace.
                 workbench_windows::exiting(app);
                 smoke::milestone("work stopped and workspaces closed");

@@ -414,23 +414,40 @@ pub(crate) fn page_loaded<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// imports are cancelled through their journal at the same time, and waited for up to
 /// `import_commands::EXIT_WAIT`, so an import whose COMMIT was sent can settle.
 pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
+    use crate::smoke::milestone;
     let workspaces = app.state::<Workspaces>();
     workspaces.stop_table_reads();
+    milestone("exit: Data tab reads told to stop");
     let reads = workspaces.release_reads();
+    milestone("exit: DuckDB and MongoDB reads told to stop");
     let utilities = app
         .try_state::<crate::backup_commands::Backups>()
         .map(|backups| backups.stop_for_exit());
+    milestone("exit: backups and restores told to stop");
     let exports = app
         .try_state::<crate::export_commands::Exports>()
         .map(|exports| exports.stop_for_exit());
+    milestone("exit: exports listed");
     let imports = app
         .try_state::<crate::import_commands::Imports>()
         .map(|imports| imports.stop_for_exit());
+    milestone("exit: imports listed");
+    if crate::smoke::enabled() {
+        // The wait below needs a free runtime worker for its timeouts and the closes it
+        // spawns. A hang that prints neither probe had every worker stuck.
+        tauri::async_runtime::spawn(async {
+            milestone("exit: a runtime worker ran a new task");
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            milestone("exit: the runtime's timers fire");
+        });
+    }
     tauri::async_runtime::block_on(async {
+        milestone("exit: waiting for work to end");
         let imports = async {
             if let Some(ended) = imports {
                 let _ = tokio::time::timeout(crate::import_commands::EXIT_WAIT, ended).await;
             }
+            milestone("exit: imports ended or timed out");
         };
         let utilities = async {
             let ended = async {
@@ -447,9 +464,17 @@ pub(crate) fn exiting<R: Runtime>(app: &AppHandle<R>) {
                 tokio::join!(backups, exports)
             };
             let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, ended).await;
+            milestone("exit: backups and exports ended or timed out");
         };
-        let reads = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads);
-        let _ = tokio::join!(workspaces.close_all(), utilities, reads, imports);
+        let reads = async {
+            let _ = tokio::time::timeout(crate::workspaces::CLOSE_WAIT, reads).await;
+            milestone("exit: reads released or timed out");
+        };
+        let close = async {
+            workspaces.close_all().await;
+            milestone("exit: workspaces closed or timed out");
+        };
+        tokio::join!(close, utilities, reads, imports);
     });
 }
 
