@@ -193,6 +193,25 @@ jobs:
       - name: Launch the application from the disk image
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
         run: python3 scripts/release/macos_bundle.py target/release/bundle/dmg/*.dmg --arch "$(uname -m)" --output target/release-candidate/macos-execution.json
+      # With one runtime worker, an exit that waits while the page's answers need the main
+      # run loop hangs (20 of 20 local launches before 99c832a0). A regression ends with the
+      # app's exit watchdog (70) or native-smoke's exit timeout, which samples it first.
+      - name: Launch the application from the disk image with one runtime worker
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        env:
+          TOKIO_WORKER_THREADS: "1"
+        run: |
+          python3 - target/release/bundle/dmg/*.dmg <<'PY'
+          import os, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from mac_mongo_acceptance import package_executable
+          with package_executable(Path(sys.argv[1]).resolve(strict=True)) as desktop, tempfile.TemporaryDirectory() as tmp:
+              state = Path(tmp) / "app"
+              state.mkdir(mode=0o700)
+              env = dict(os.environ, DATASTRATUM_STATE_DIR=str(state))
+              subprocess.run(["node", "apps/desktop/scripts/native-smoke.mjs", desktop], env=env, check=True, timeout=110)
+          PY
       - name: Exercise the macOS credential sheet
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
         run: |

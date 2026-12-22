@@ -12,15 +12,25 @@ if (!binary || (args.length && !(connected && args.length === 1) && !mongo)) {
 }
 
 const smokeReadyCode = 42;
+// The app's own exit watchdog ends an exit that has not ended in 30 s with this code.
+const exitWatchdogCode = 70;
 const timeoutMs = 45_000;
-const child = spawn(resolve(binary), ["--smoke-test", ...args], { stdio: "inherit" });
-// Once the timeout fires the smoke has failed, even if the app signals readiness while it
+// A smoke exit has nothing running and ends in milliseconds. Diagnose one that has not
+// ended 10 s after it began, well before the app's watchdog would end it unsampled.
+const exitTimeoutMs = 10_000;
+// stderr passes through unchanged; it is read only for the exit's first milestone.
+const child = spawn(resolve(binary), ["--smoke-test", ...args], { stdio: ["inherit", "inherit", "pipe"] });
+// Once a timeout fires the smoke has failed, even if the app signals readiness while it
 // is being diagnosed: the exit handler then reports the failure, never the success line.
 let timedOut = false;
-const timeout = setTimeout(() => {
+let exitTimeout;
+const fail = (message) => {
+  if (timedOut) return;
   timedOut = true;
+  clearTimeout(timeout);
+  clearTimeout(exitTimeout);
   process.exitCode = 1;
-  console.error("Timed out waiting for the native WebView and React readiness handshake.");
+  console.error(message);
   try {
     diagnose(child.pid);
   } catch {
@@ -28,14 +38,27 @@ const timeout = setTimeout(() => {
   } finally {
     child.kill("SIGKILL");
   }
-}, timeoutMs);
+};
+const timeout = setTimeout(() => fail("Timed out waiting for the native WebView and React readiness handshake."), timeoutMs);
+let unread = "";
+child.stderr.on("data", (chunk) => {
+  process.stderr.write(chunk);
+  if (exitTimeout !== undefined) return;
+  const lines = (unread + chunk.toString("utf8")).split("\n");
+  unread = lines.pop().slice(-200);
+  if (lines.some(line => /^smoke: \d+ ms: exit entered\r?$/.test(line))) {
+    exitTimeout = setTimeout(() => fail(`The app's exit did not end within ${exitTimeoutMs / 1000} s of starting.`), exitTimeoutMs);
+  }
+});
 
 /**
  * Before the kill: what the stuck app is doing, so one CI run tells a page that never
  * asked from a host that never answered or an exit that hung. Best effort and bounded
  * (50 s at most: a sample, and its sudo retry if it was refused, at 20 s each, then
  * two ps listings at 5 s each); a failed sample prints why. The app's own milestones
- * are on stderr above.
+ * are on stderr above. For a hung exit it starts 10 s after the exit began; the app's
+ * watchdog ends the process 30 s after, which a refused sample and its sudo retry (each
+ * failing at once or sampling for 2 s) finish before.
  */
 function diagnose(pid) {
   if (!pid) return;
@@ -113,18 +136,21 @@ function diagnose(pid) {
 
 child.once("error", (error) => {
   clearTimeout(timeout);
+  clearTimeout(exitTimeout);
   console.error(error.message);
   process.exitCode = 1;
 });
 
 child.once("exit", (code, signal) => {
   clearTimeout(timeout);
+  clearTimeout(exitTimeout);
   if (code === smokeReadyCode && !timedOut) {
     if (mongo) console.log("The workbench displayed a real MongoDB collection and confirmed its native session.");
     else if (connected) console.log("The workbench displayed a real PostgreSQL object and confirmed its native session.");
     else console.log("The packaged WebView mounted React and signalled the Rust host.");
     return;
   }
+  if (code === exitWatchdogCode) console.error("The app's exit watchdog ended an exit that did not end in time.");
   console.error(`Native smoke failed (exit ${code}, signal ${signal}${timedOut ? ", after the timeout" : ""}).`);
   process.exitCode = 1;
 });

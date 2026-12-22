@@ -333,6 +333,9 @@ fn main() {
 
     let builder = tauri::Builder::default();
     // A smoke launch on macOS never takes the place of the person's active application.
+    // Its window is then never key and may be covered, and macOS may throttle the timers
+    // of such a window's page: timing-dependent behaviour can differ from a normal launch,
+    // which a smoke launch does not exercise.
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(!smoke_test);
     builder
