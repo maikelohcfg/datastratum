@@ -225,50 +225,90 @@ names = {p["name"]: p for p in json.loads(raw)["packages"]}
 assert names["emoji-crate"]["licenseDeclared"] == "MIT OR Apache-2.0" and "emoji-parse" in names, names
 PY
 
-# Every Python script a Windows job runs, and what it loads: a static check that
-# each text-mode open(), read_text(), write_text() and subprocess call names its
-# encoding, since the self-tests above exercise only part of them. A call whose
+# Every Python script a Windows job runs, and every module from scripts/ that
+# one of them loads: a static check that each text-mode file or subprocess call
+# names its encoding, since the self-tests above exercise only part of them.
+# It sees open() and io.open(); Path.open() with a literal mode; read_text() and
+# write_text(); tempfile's NamedTemporaryFile, TemporaryFile and
+# SpooledTemporaryFile with a text mode; os.popen(); and subprocess calls with
+# text= or universal_newlines=, also through `import subprocess as x` and
+# `from subprocess import run`. encoding=None counts as no encoding. It does not
+# see: a mode or text= passed through **kwargs or a variable, a call inside a
+# wrapper function whose callers pass text=True (check-postgres-tls.py's run()
+# adds the encoding itself), or print() to a redirected stdout. A call whose
 # lines carry "# encoding: locale" decodes in the locale on purpose, with the
 # reason in a comment.
 "$python" - "$root" <<'PY' || fail "a script that runs on Windows omits an encoding"
 import ast, sys
 from pathlib import Path
 root = Path(sys.argv[1])
-FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/release/notices.py",
-         "scripts/release/installed_sidecars.py", "scripts/release/windows_portability.py", "scripts/release/msix.py"]
-MODULES = {"tarfile", "zipfile", "gzip", "bz2", "lzma", "io", "os", "webbrowser"}
+FILES = ["scripts/package-evidence.py", "scripts/prepare_duckdb.py", "scripts/check-postgres-tls.py",
+         "scripts/release/notices.py", "scripts/release/installed_sidecars.py", "scripts/release/version.py",
+         "scripts/release/windows_portability.py", "scripts/release/msix.py"]
+ARCHIVES = {"tarfile", "zipfile", "gzip", "bz2", "lzma", "webbrowser", "os"}
+TEMPORARY = {"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"}
+SUBPROCESS = {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"}
+
+
+def text_mode(mode, default_text=True):
+    if mode is None:
+        return default_text
+    return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value)
+
+
 bad = []
 for name in FILES:
     source = (root / name).read_text(encoding="utf-8")
     lines = source.splitlines()
-    for node in ast.walk(ast.parse(source, name)):
+    tree = ast.parse(source, name)
+    # Names bound to the subprocess module or to its functions, the tempfile classes and io.open.
+    modules, functions, temporary, io_open = {"subprocess"}, {}, set(TEMPORARY), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname for a in node.names if a.name == "subprocess" and a.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            functions.update({a.asname or a.name: a.name for a in node.names if a.name in SUBPROCESS})
+        elif isinstance(node, ast.ImportFrom) and node.module == "tempfile":
+            temporary |= {a.asname or a.name for a in node.names if a.name in TEMPORARY}
+        elif isinstance(node, ast.ImportFrom) and node.module == "io":
+            io_open |= {a.asname or a.name for a in node.names if a.name == "open"}
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        keywords = {k.arg: k.value for k in node.keywords}
-        if "encoding" in keywords:
+        keywords = {k.arg: k.value for k in node.keywords if k.arg}
+        encoding = keywords.get("encoding")
+        if encoding is not None and not (isinstance(encoding, ast.Constant) and encoding.value is None):
             continue
-        def text_mode(mode):
-            return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and "b" in mode.value)
         f, why = node.func, None
-        if isinstance(f, ast.Name) and f.id == "open":
+        attr = f.attr if isinstance(f, ast.Attribute) else None
+        receiver = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
+        called = f.id if isinstance(f, ast.Name) else None
+        if called == "open" or called in io_open or (receiver == "io" and attr == "open"):
             if text_mode(node.args[1] if len(node.args) > 1 else keywords.get("mode")):
-                why = "open() in text mode"
-        elif isinstance(f, ast.Attribute) and f.attr == "open":
+                why = "open() in text mode without an explicit encoding"
+        elif attr == "open":
             literal = not node.args or (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str))
-            receiver = f.value.id if isinstance(f.value, ast.Name) else None
             # Path.open(mode); archive.open(member) and tarfile.open(fileobj=...) are binary.
-            if receiver not in MODULES and "fileobj" not in keywords and literal \
+            if receiver not in ARCHIVES and receiver not in modules and "fileobj" not in keywords and literal \
                     and text_mode(node.args[0] if node.args else keywords.get("mode")):
-                why = ".open() in text mode"
-        elif isinstance(f, ast.Attribute) and f.attr in ("read_text", "write_text"):
-            why = f.attr + "()"
-        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "subprocess":
+                why = ".open() in text mode without an explicit encoding"
+        elif attr in ("read_text", "write_text"):
+            why = attr + "() without an explicit encoding"
+        elif called in temporary or (receiver == "tempfile" and attr in TEMPORARY):
+            if text_mode(node.args[0] if node.args else keywords.get("mode"), default_text=False):
+                why = "a temporary file in text mode without an explicit encoding"
+        elif receiver == "os" and attr == "popen":
+            why = "os.popen() decodes in the locale and takes no encoding; use subprocess"
+        elif (receiver in modules and attr in SUBPROCESS) or called in functions:
+            program = attr if receiver in modules else functions[called]
+            if program in ("getoutput", "getstatusoutput"):
+                why = f"subprocess.{program}() decodes in the locale and takes no encoding"
             for key in ("text", "universal_newlines"):
                 value = keywords.get(key)
                 if value is not None and not (isinstance(value, ast.Constant) and value.value in (False, None)):
-                    why = f"subprocess.{f.attr}({key}=...)"
+                    why = f"subprocess.{program}({key}=...) without an explicit encoding"
         if why and not any("# encoding: locale" in lines[i - 1] for i in range(node.lineno, node.end_lineno + 1)):
-            bad.append(f"{name}:{node.lineno}: {why} without an explicit encoding")
+            bad.append(f"{name}:{node.lineno}: {why}")
 if bad:
     sys.exit("\n".join(bad))
 PY
