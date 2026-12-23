@@ -81,13 +81,13 @@ jobs:
         # a green pull request says nothing about Intel. It is built and checked
         # on every push to main, on manual runs, and in every release
         # (release.yml). Apple silicon (macos-15) still runs on every pull request.
-        # On pull requests the exclusion below removes the Intel entry before
-        # the job starts, so no skipped Intel job exists to be read as a pass.
-        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2025]
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-15-intel"}]' || '[]') }}
-        # Both Macs take these defaults. No entry names macos-15-intel, so an
-        # excluded Intel entry is not added back. The two entries after it
-        # replace the defaults for Linux and Windows.
+        # On pull requests the os list below has no Intel entry, so no Intel job
+        # exists, not even a skipped one that could be read as a pass.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04","macos-15","windows-2025"]' || '["ubuntu-24.04","macos-15","macos-15-intel","windows-2025"]') }}
+        # The first entry names no os, so it is added to every combination: both
+        # Macs keep these defaults. The next two overwrite them for Linux and
+        # Windows. No entry may name macos-15-intel: on a pull request it would
+        # become a new combination and bring the Intel job back.
         include:
           - bundles: app,dmg
             artifact: target/release/bundle/dmg/*.dmg
