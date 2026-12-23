@@ -22,7 +22,7 @@ function sqlBridge() {
   const digest = n => "sha256:" + String(n).padStart(64,"0");
   const durations = [15, 60, 480, "session"];
   const expiry = minutes => typeof minutes === "number" ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
-  const f = window.sqlFixture = {calls:[],order:[],state,n:0,reviews:{}, holdState:false, heldReads:[], heldStateReadsCompleted:0, afterRevoke:false, failReads:false,
+  const f = window.sqlFixture = {calls:[],order:[],state,n:0,reviews:{}, holdState:false, heldReads:[], heldStateReadsCompleted:0, afterRevoke:false, failReads:false, failReadsAfterRevoke:false,
     result(status,extra={}) {
       const g = state.grants.find(g=>g.status==="active" || g.status==="suspended");
       const id = "result-" + ++f.n;
@@ -116,8 +116,11 @@ function sqlBridge() {
         if (!g) throw "Grant ended";
         g.status = "revoked";
         for (const r of state.results) if (r.grantId === g.id && r.status === "pendingReview") {r.status = "withdrawn"; r.payloadJson = ""; r.result = null;}
-        // The revoke answers nothing; the page reads the state after it.
+        // The revoke answers nothing; the page reads the state after it. An armed
+        // failReadsAfterRevoke makes every read from here on fail, so no periodic read can
+        // fail before the revoke and take the grant's Revoke button away.
         f.afterRevoke = true;
+        if (f.failReadsAfterRevoke) { f.failReadsAfterRevoke = false; f.failReads = true; }
         return null;
       }
       case "mcp_sql_production": {
@@ -347,7 +350,9 @@ export async function verifyMcpSql(browser, origin, watch) {
     await grants.getByText("postgres", { exact: true }).waitFor();
     // The revoke is carried out but the state read after it fails: the panel says the
     // revoke was carried out, never that it failed, and shows no grant until a refresh.
-    await p.evaluate(() => { window.sqlFixture.failReads = true; });
+    // Reads start failing only once the fixture has handled the revoke: failing them before
+    // the click would let the panel's one-second read hide the Revoke button first.
+    await p.evaluate(() => { window.sqlFixture.failReadsAfterRevoke = true; });
     await b("Revoke SQL grant on Staging owner").click();
     await p.getByRole("dialog",{name:"Revoke SQL grant?"}).getByRole("button",{name:"Revoke SQL access"}).click();
     await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
@@ -358,6 +363,7 @@ export async function verifyMcpSql(browser, origin, watch) {
     const owner = await p.evaluate(() => window.sqlFixture.state.grants.find(g=>g.login==="postgres"));
     assert.equal((await calls("mcp_sql_revoke")).at(-1).grantId, owner.id);
     assert.equal(owner.status, "revoked");
+    assert(await p.evaluate(() => window.sqlFixture.failReads && !window.sqlFixture.failReadsAfterRevoke));
     await p.evaluate(() => { window.sqlFixture.failReads = false; });
     await b("Refresh SQL grants").click();
     await grants.getByText("postgres", { exact: true }).waitFor();
