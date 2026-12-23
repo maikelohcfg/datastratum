@@ -611,3 +611,50 @@ fn a_quit_after_the_exit_began_is_held_and_asks_nothing() {
         assert_eq!(exit_question::shown(handle).len(), usize::from(running));
     }
 }
+
+/// Asked with no window open, the quit question says what it does to a Run and export's
+/// statement, and its button says Stop only while it stops something: with only work it
+/// neither stops nor waits for, the button is Quit.
+#[test]
+fn the_no_window_question_names_statements_and_says_stop_only_when_it_stops() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    let exports = app.state::<crate::export_commands::Exports>();
+    let id = uuid::Uuid::new_v4();
+    let _export = exports.list(id, MAIN_WINDOW).unwrap();
+    let _statement = exports.statements.list(id, MAIN_WINDOW);
+    close_all(&app);
+    assert!(exit_held(handle));
+    let [[_, body, stop, _]] = exit_question::shown(handle).try_into().unwrap();
+    println!("a Run and export with no window open: {body} [{stop}]");
+    assert_eq!(stop, "Stop and quit");
+    assert_eq!(
+        body,
+        "No DataStratum window is open. Quitting stops the running export. Its file is not \
+         saved unless it is already being saved. Quitting asks the database to cancel the Run \
+         and export's statement. A write it completed before the cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back."
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = desktop(directory.path());
+    let handle = app.handle();
+    app.manage(crate::transfer_commands::Transfers::open(
+        &directory.path().join("transfers"),
+    ));
+    let _transfer = app
+        .state::<crate::transfer_commands::Transfers>()
+        .running
+        .list(uuid::Uuid::new_v4(), MAIN_WINDOW);
+    close_all(&app);
+    assert!(exit_held(handle));
+    let [[_, body, stop, keep]] = exit_question::shown(handle).try_into().unwrap();
+    println!("a transfer with no window open: {body} [{stop}]");
+    assert_eq!((stop.as_str(), keep.as_str()), ("Quit", "Keep running"));
+    assert!(
+        body.starts_with(
+            "No DataStratum window is open. Quitting does not stop the running transfer."
+        ),
+        "{body}"
+    );
+}

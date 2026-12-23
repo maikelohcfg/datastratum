@@ -429,7 +429,7 @@ pub(crate) fn exit_began<R: Runtime>(app: &AppHandle<R>) {
 /// (PostgreSQL, MySQL, MariaDB, SQLite, DuckDB and MongoDB reads) and backup and restore
 /// stops are sent first, so a held workspace state lock cannot delay them; the MySQL,
 /// MariaDB and SQLite Data tabs are then closed by a task on the runtime. The closes, the
-/// utilities' ends, the running table exports' cancels through their journal and the
+/// utilities' ends, the running exports' cancels through their journal and the
 /// MongoDB reads' stops on the server share one wait of `CLOSE_WAIT`. Running PostgreSQL
 /// imports are cancelled through their journal at the same time, and waited for up to
 /// `import_commands::EXIT_WAIT`, so an import whose COMMIT was sent can settle.
@@ -555,7 +555,7 @@ pub(crate) fn destroyed<R: Runtime>(app: &AppHandle<R>, label: &str) {
 /// jobs, and ask the matching question. Approving a question exits again
 /// through here.
 ///
-/// The exit never stops a running table export, backup, restore or import that no
+/// The exit never stops a running table or query export, backup, restore or import that no
 /// approved question named: an approved quit, or an approved close of the last workbench
 /// window, names the jobs running then, each by id. Any other exit with such work running
 /// is held and asked about: in a workbench window when one is open, otherwise natively.

@@ -663,6 +663,7 @@ pub(crate) async fn migration_apply_check(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
     reference_id: String,
     target_id: String,
     approval_id: String,
@@ -684,6 +685,7 @@ pub(crate) async fn migration_apply_start<R: tauri::Runtime>(
             destructive: destructive_steps,
             statement_bound,
         },
+        window.label(),
     )
     .await
 }

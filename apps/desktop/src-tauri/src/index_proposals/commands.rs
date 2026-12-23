@@ -151,6 +151,12 @@ pub(crate) async fn index_proposal_approve<R: Runtime>(
         .map_err(|_| "The desktop already has four index operations in progress.")?;
     let worker = proposals.workers.take(&proposal_id)?;
     let desktop_slot = workbench.jobs.admit()?;
+    // Listed before the approval is recorded and before the writer starts, until its
+    // outcome is recorded: quitting asks about it.
+    let listed = proposals.running.list(
+        Uuid::parse_str(&proposal_id).map_err(|_| STALE)?,
+        workbench.workspace().owner(),
+    );
     let view = source
         .with_authority(&workbench, &profiles, || {
             proposals.decide(
@@ -166,6 +172,7 @@ pub(crate) async fn index_proposal_approve<R: Runtime>(
         let _slot = slot;
         let _desktop_slot = desktop_slot;
         let _worker = worker;
+        let _listed = listed;
         run(&app, source, r).await;
     });
     Ok(view)

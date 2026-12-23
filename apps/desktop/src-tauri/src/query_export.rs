@@ -228,6 +228,11 @@ impl ExportingEditors {
         true
     }
 
+    /// Tests: the next export of `editor` sees the exit begin right after its admission.
+    #[cfg(test)]
+    pub(crate) fn exit_after_admission_for_test(editor: Uuid) {
+        test_hooks().exit_after_admission.push(editor);
+    }
     /// Let the release keep `editor`'s new runs, as before this check existed: the
     /// negative control of the tests that show the refusal.
     #[cfg(test)]
@@ -256,6 +261,9 @@ impl ExportingEditors {
 #[derive(Default)]
 struct TestHooks {
     keep_runs: Vec<Uuid>,
+    /// Editors whose next export sees the exit take its snapshot right after its
+    /// admission, with the exit's cancels never run, as when they came before the record.
+    exit_after_admission: Vec<Uuid>,
     gates: std::collections::HashMap<
         Uuid,
         (
@@ -534,8 +542,35 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
         transaction: matches!(captured, Capture::Run(_)).then_some(ExportTransaction::Unknown),
     };
     let permit = workbench.jobs.admit()?;
+    // Listed with the table exports, so closing and quitting ask about it and the exit
+    // cancels it through its journal and waits for it, as Cancel export does. Listed
+    // before it is recorded: either the exit's snapshot lists it, or it is refused here,
+    // unrecorded, before its statement is sent or its destination is opened. An exit that
+    // took its snapshot during the admission is seen by the check after it, which records
+    // the job as never started.
+    // A Run and export runs its own statement, which quitting cancels: the questions say
+    // so. Listed first, so that a question that names the export also names its statement.
+    let statement = matches!(captured, Capture::Run(_)).then(|| {
+        exports
+            .statements
+            .list(job_id, workbench.workspace().owner())
+    });
+    let running = exports.list(job_id, workbench.workspace().owner())?;
     let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
     grants.remove(&destination_token);
+    #[cfg(test)]
+    if let Ok(editor) = Uuid::parse_str(&job.source_tab_id) {
+        let mut hooks = test_hooks();
+        if let Some(at) = hooks.exit_after_admission.iter().position(|e| *e == editor) {
+            hooks.exit_after_admission.swap_remove(at);
+            drop(exports.stop_for_exit());
+        }
+    }
+    if let Admission::New(run) = &action
+        && exports.closed_meanwhile()
+    {
+        return Err(crate::export_commands::Exports::not_started(run));
+    }
     match action {
         Admission::Existing(prior) => Ok(*prior),
         Admission::New(run) => {
@@ -548,6 +583,8 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _held = held;
+                let _running = running;
+                let _statement = statement;
                 #[cfg(test)]
                 export_gate(gated).await;
                 let run = Arc::new(run);

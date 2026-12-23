@@ -102,6 +102,9 @@ pub(crate) struct IndexProposals {
     workers: worker::Workers,
     store: Mutex<Option<Store>>,
     slots: std::sync::Arc<tokio::sync::Semaphore>,
+    /// Approved index proposals being created, from their approval until their outcome is
+    /// recorded, with the window that approved each. Quitting asks about them.
+    pub(crate) running: crate::running_work::Registry,
     #[cfg(all(test, feature = "fixtures"))]
     faults: tests::Faults,
 }
@@ -113,6 +116,7 @@ impl IndexProposals {
             workers: Default::default(),
             store: Mutex::default(),
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            running: Default::default(),
             #[cfg(all(test, feature = "fixtures"))]
             faults: Default::default(),
         }

@@ -224,3 +224,62 @@ async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
 mod exit_bound;
 #[cfg(feature = "fixtures")]
 mod exit_fixture;
+
+/// The exit's gate on imports. An append listed before the exit's snapshot is asked about
+/// and cancelled by it. Once the snapshot is taken, an append reaching its admission is
+/// refused, which `start` does inside the ledger call before it records the append, and so
+/// before its worker connects or sends a batch.
+#[test]
+fn an_import_reaching_its_admission_after_the_exits_snapshot_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::open(dir.path());
+    let early = Uuid::new_v4();
+    let running = imports.list(early, "main", "scope").unwrap();
+    assert_eq!(imports.running_jobs(), vec![(early, "main".to_owned())]);
+    // A replayed admission of an append still running lists nothing of its own, so it
+    // cannot unlist that append when it ends.
+    drop(imports.list(early, "main", "scope").unwrap());
+    assert_eq!(imports.running_jobs(), vec![(early, "main".to_owned())]);
+    assert!(!imports.closed_meanwhile());
+    let ended = imports.stop_for_exit();
+    let refused = imports.list(Uuid::new_v4(), "main", "scope").err();
+    assert_eq!(refused.as_deref(), Some(NOT_STARTED));
+    assert!(imports.closed_meanwhile());
+    drop(running);
+    tauri::async_runtime::block_on(ended);
+    assert!(imports.running_jobs().is_empty());
+}
+
+/// An append that the exit overtook during its admission is recorded as cancelled with the
+/// refusal as its problem; a person's Cancel import records no problem.
+#[test]
+fn an_import_refused_during_its_admission_reads_differently_from_a_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let scope = "bound table";
+    let refused = record(scope);
+    let refused_id = super::id(&refused.job.id).unwrap();
+    let Admission::New(_lease, _) = ledger.admit(refused, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(not_started(&ledger, refused_id), NOT_STARTED);
+    let job = ledger.record(scope, refused_id).unwrap().job;
+    assert_eq!(job.phase, ImportPhase::Cancelled);
+    assert_eq!(job.problem.map(|p| p.message).as_deref(), Some(NOT_STARTED));
+
+    // One import per target at a time: the Cancel is of another table's import.
+    let other = "another table";
+    let cancelled = record(other);
+    let cancelled_id = super::id(&cancelled.job.id).unwrap();
+    let Admission::New(_other, _) = ledger.admit(cancelled, 0).unwrap() else {
+        panic!()
+    };
+    ledger.cancel(other, cancelled_id).unwrap();
+    let job = ledger
+        .finish(cancelled_id, ImportPhase::Cancelled, None)
+        .unwrap();
+    assert_eq!(
+        (job.phase, job.problem.is_none()),
+        (ImportPhase::Cancelled, true)
+    );
+}

@@ -53,6 +53,9 @@ pub(crate) struct Backups {
     store: Result<Arc<store::Store>>,
     instance: Uuid,
     running: Arc<Mutex<HashMap<Uuid, Arc<AtomicBool>>>>,
+    /// Set by the exit's `stop_for_exit` while it holds `running`'s lock, and read only
+    /// under that lock: a job is either listed before the exit's snapshot, or refused.
+    closed: Arc<AtomicBool>,
     /// Restores that recorded `commit_possible` and may send COMMIT. An exit never stops
     /// them, so that record and its recovery at the next start stay as they are. The
     /// record is written under this lock, and an exit takes it before it stops a job.
@@ -112,6 +115,7 @@ impl Backups {
             store: store::Store::open(dir).map(Arc::new),
             instance: Uuid::new_v4(),
             running: Default::default(),
+            closed: Default::default(),
             committing: Default::default(),
             windows: Default::default(),
             progress: Default::default(),
@@ -149,18 +153,22 @@ impl Backups {
     /// At exit, stop every running backup, and every restore that has not recorded that
     /// COMMIT may be sent, as **Stop** does: cancel on the server, then end the utility.
     /// The stops are set before this returns; the future resolves once those jobs have
-    /// ended and recorded their outcome. The caller bounds the wait.
+    /// ended and recorded their outcome. The caller bounds the wait. From here on no job
+    /// starts: one not yet listed is refused before it sends anything to its database.
     pub(crate) fn stop_for_exit(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
         let stopped: Vec<Uuid> = match self.committing.lock() {
             Ok(committing) => match self.running.lock() {
-                Ok(running) => running
-                    .iter()
-                    .filter(|(id, _)| !committing.contains(id))
-                    .map(|(id, stop)| {
-                        stop.store(true, Ordering::Release);
-                        *id
-                    })
-                    .collect(),
+                Ok(running) => {
+                    self.closed.store(true, Ordering::Release);
+                    running
+                        .iter()
+                        .filter(|(id, _)| !committing.contains(id))
+                        .map(|(id, stop)| {
+                            stop.store(true, Ordering::Release);
+                            *id
+                        })
+                        .collect()
+                }
                 Err(_) => Vec::new(),
             },
             Err(_) => Vec::new(),

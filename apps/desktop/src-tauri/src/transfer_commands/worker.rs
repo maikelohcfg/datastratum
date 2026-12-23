@@ -10,6 +10,7 @@ pub(super) fn start(
     id: Uuid,
     approval: &str,
     resume: bool,
+    owner: &str,
 ) -> Result<TransferStatus> {
     let mut drafts = app.drafts()?;
     let Some(d) = drafts.live.get(&id) else {
@@ -37,6 +38,9 @@ pub(super) fn start(
     s.sqlstate = None;
     s.conflict = None;
     s.proof = None;
+    // Listed before the receipt says Running and before the first chunk's write, until
+    // the worker ends: quitting asks about it.
+    let listed = app.running.list(id, owner);
     if resume {
         store.edit(id, |_, r| {
             if r.status.approval_id.as_deref() != Some(approval)
@@ -57,6 +61,7 @@ pub(super) fn start(
     let profiles = profiles.clone();
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
+        let _listed = listed;
         run(app, profiles, id, draft, lease, resume).await;
     });
     Ok(s)

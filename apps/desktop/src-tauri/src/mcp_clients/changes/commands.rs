@@ -335,6 +335,12 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
             source.guard.cell.key,
         ))
         .map_err(|_| store::PRIVATE)?;
+        // Listed from before its claim until its outcome is recorded: quitting asks
+        // about it, and the next start reports one cut off before or after its dispatch.
+        let listed = clients.running.list(
+            Uuid::parse_str(&job).map_err(|_| store::PRIVATE)?,
+            &g.window_owner,
+        );
         r.store
             .claim_job(&job, &approval_id, &cell, &data, &audit)?;
         g.view.job_id = Some(job.clone());
@@ -348,7 +354,7 @@ pub(crate) async fn mcp_change_decide<R: Runtime>(
                 writer_key,
                 job,
             },
-            (permit, desktop_slot),
+            (permit, desktop_slot, listed),
         )))
     };
     let work = if approve {

@@ -613,3 +613,15 @@ fn a_grant_bound_to_one_connection_never_resolves_to_another() {
 }
 
 mod review;
+
+/// The exit's `close_all` refuses a window registered after it: that window's workspace
+/// would be one that no close covers.
+#[test]
+fn a_window_registered_after_the_exits_close_is_refused() {
+    let workspaces = Workspaces::single(Workbench::new(None));
+    assert!(workspaces.register_window("before").is_ok());
+    tauri::async_runtime::block_on(workspaces.close_all());
+    let refused = workspaces.register_window("after").err();
+    assert_eq!(refused.as_deref(), Some("DataStratum is quitting."));
+    assert!(!workspaces.is_window("after"));
+}

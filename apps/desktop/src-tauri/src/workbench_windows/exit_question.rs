@@ -49,7 +49,7 @@ pub(super) fn scheduled_note(runs: usize) -> String {
 }
 
 fn show<R: Runtime>(app: &AppHandle<R>, asked: Asked, retry: bool) {
-    let counts = asked.work.as_ref().map(Work::counts).unwrap_or_default();
+    let stops = asked.work.as_ref().is_some_and(Work::stops) || !asked.runs.is_empty();
     let alert = Alert {
         title: "Quit DataStratum?",
         body: [
@@ -58,14 +58,23 @@ fn show<R: Runtime>(app: &AppHandle<R>, asked: Asked, retry: bool) {
             } else {
                 "No DataStratum window is open.".into()
             },
-            changes::background_note(true, counts),
+            asked
+                .work
+                .as_ref()
+                .map(|work| changes::stopped_note(true, work))
+                .unwrap_or_default(),
+            asked
+                .work
+                .as_ref()
+                .map(changes::unstopped_note)
+                .unwrap_or_default(),
             scheduled_note(asked.runs.len()),
         ]
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect::<Vec<String>>()
         .join(" "),
-        discard: "Stop and quit",
+        discard: changes::action(true, false, stops),
         keep: if retry { "Try again" } else { "Keep running" },
     };
     let answered = app.clone();

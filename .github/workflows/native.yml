@@ -170,10 +170,9 @@ jobs:
       #   !cancelled() && steps.<what it needs>.outcome == 'success'
       # where what it needs is the build, or the step that produced its input
       # (the extracted Debian package, the fixtures, the Windows install). A
-      # failed check still fails the job: nothing here uses continue-on-error,
-      # except the portability step that says why. The inventory and the
-      # retained package keep the default condition, so they only record a
-      # package whose checks all passed.
+      # failed check still fails the job: nothing here uses continue-on-error.
+      # The inventory and the retained package keep the default condition, so
+      # they only record a package whose checks all passed.
       - name: Exercise workbench navigation and profile interactions in Chromium
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: |
@@ -301,6 +300,16 @@ jobs:
           cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           exit $failed
+      # Release scenario 10 (portability) on the installed NSIS package. It passed on
+      # windows-2025 on 22 December 2026 at d07663ab and is now an ordinary check.
+      - name: Open the shared workspace, check created-file ACLs and export with the installed CLI
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        # 1 to 2 minutes when it works. A stuck PostgreSQL tool fails this step at
+        # 15 minutes instead of holding the job to its 120-minute limit, and the
+        # checks after it still run.
+        timeout-minutes: 15
+        shell: pwsh
+        run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
       - name: Check every installer carries the licence and notice files
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -337,17 +346,6 @@ jobs:
             target/release-candidate/*-execution.json
           if-no-files-found: error
           retention-days: 14
-      # Release scenario 10 (portability) on the installed NSIS package. New in this revision:
-      # it reports without failing the job until it has passed on a Windows
-      # runner. Then remove continue-on-error.
-      - name: Open the shared workspace, check created-file ACLs and export with the installed CLI
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        continue-on-error: true
-        # Report-only and 1 to 2 minutes when it works: a stuck PostgreSQL tool must not
-        # hold the job to its limit, where a cancelled job fails whatever this step says.
-        timeout-minutes: 15
-        shell: pwsh
-        run: python scripts/release/windows_portability.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
 
   result:
     name: Native desktop result
