@@ -78,9 +78,10 @@ jobs:
       fail-fast: false
       matrix:
         # The Intel Mac (macos-15-intel) is NOT built or checked on pull requests:
-        # a green pull request says nothing about Intel. It is built and checked
-        # on every push to main, on manual runs, and in every release
-        # (release.yml). Apple silicon (macos-15) still runs on every pull request.
+        # a green pull request says nothing about Intel. Pushes to main and
+        # manual runs build and launch it; releases (release.yml) build it and
+        # check its signature and notices, but do not launch it. Apple silicon
+        # (macos-15) still runs on every pull request.
         # On pull requests the os list below has no Intel entry, so no Intel job
         # exists, not even a skipped one that could be read as a pass.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04","macos-15","windows-2025"]' || '["ubuntu-24.04","macos-15","macos-15-intel","windows-2025"]') }}
@@ -372,7 +373,7 @@ jobs:
         run: |
           echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            echo "::notice::The Intel Mac (macos-15-intel) is not built on pull requests. Pushes to main, manual runs and releases build and check it."
+            echo "::notice::The Intel Mac (macos-15-intel) is not built on pull requests. Pushes to main and manual runs build and launch it; releases build it and check its signature and notices."
           fi
           # Checked here as well as in the script, so that an older script on
           # the base commit cannot pass skipped builds without a decision.
