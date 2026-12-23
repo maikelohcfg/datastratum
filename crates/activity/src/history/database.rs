@@ -1,12 +1,17 @@
 use crate::private_db::{OpenError, PrivateDatabase};
 use crate::{Error, Journal};
 use rusqlite::{Connection, params};
+use std::time::Duration;
 
 const DATABASE: PrivateDatabase = PrivateDatabase {
     file: "query-history.sqlite",
     application_id: 0x44534849, // DSHI
     version: 1,
     schema: SCHEMA,
+    // History is optional: its capture runs inside a query's audit admission, and
+    // the query runs without it, with a warning, when the file is busy. A longer
+    // wait would hold the run and every other journal task back.
+    busy: Duration::from_millis(350),
 };
 
 const SCHEMA: &str = "
