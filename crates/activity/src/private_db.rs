@@ -14,6 +14,11 @@ pub(super) struct PrivateDatabase {
     pub application_id: u32,
     pub version: u32,
     pub schema: &'static str,
+    /// How long an open or write waits for another connection's transaction, which
+    /// in a rollback journal includes the syncs of its commit. Every journal task of
+    /// a process waits behind this one (application::Activity runs them one at a
+    /// time), so a store that is only optional for its caller keeps it short.
+    pub busy: Duration,
 }
 
 #[derive(Debug, Error)]
@@ -122,7 +127,7 @@ impl PrivateDatabase {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let db = Connection::open_with_flags(&path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        db.busy_timeout(Duration::from_millis(350))?;
+        db.busy_timeout(self.busy)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
         )?;

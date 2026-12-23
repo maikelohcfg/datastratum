@@ -3,6 +3,7 @@ use crate::Journal;
 use crate::private_db::{OpenError, PrivateDatabase};
 use datastratum_core::{MAX_PRIVATE_DRAFT_BYTES, PrivateDraftDocument, PrivateDraftSummary};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use std::time::Duration;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -15,6 +16,10 @@ const DATABASE: PrivateDatabase = PrivateDatabase {
     file: "private-drafts.sqlite",
     application_id: 0x44534452, // DSDR
     version: 1,
+    // A draft is the operator's own text. A save waits for another process's
+    // commit as long as the audit journal does, instead of reporting the store
+    // unavailable and the save unknown while a slow disk finishes that commit.
+    busy: Duration::from_secs(3),
     schema: "
         CREATE TABLE draft (
             id TEXT PRIMARY KEY, connection TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
