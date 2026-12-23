@@ -29,8 +29,8 @@ jobs:
       # The runner image's name and version, for the cache key below. Cargo's
       # fingerprints do not cover the C compiler that build scripts use
       # (aws-lc-sys, ring, libsqlite3-sys), so a new image must not reuse
-      # objects the old one built. An unreadable value becomes "unknown",
-      # which keeps the key valid but cannot tell images apart.
+      # objects the old one built. An unreadable value becomes "unknown", and
+      # the run then uses no cache.
       - name: Name the runner image
         id: image
         shell: bash
@@ -40,7 +40,7 @@ jobs:
           if [ -n "$name" ] && [ -n "$version" ]; then
             echo "version=$name-$version" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::The runner reports no image name or version, so the Rust cache key cannot tell runner images apart."
+            echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
             echo "version=unknown" >> "$GITHUB_OUTPUT"
           fi
       # Dependencies only; workspace crates are rebuilt each run. The key adds
@@ -49,6 +49,7 @@ jobs:
       # installs during the run. Only main writes the cache, so a pull request
       # cannot plant content in it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.image.outputs.version != 'unknown' }}
         with:
           key: ${{ steps.image.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}

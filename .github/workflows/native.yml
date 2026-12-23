@@ -109,8 +109,7 @@ jobs:
       # fingerprints do not cover the C and C++ compilers that build scripts
       # use (aws-lc-sys, ring, libsqlite3-sys, objc2-exception-helper), so a
       # new image (Xcode, MSVC, gcc) must not reuse objects the old one built.
-      # An unreadable value becomes "unknown", which keeps the key valid but
-      # cannot tell images apart; the warning says so.
+      # An unreadable value becomes "unknown", and the run then uses no cache.
       - name: Name the runner image
         id: image
         shell: bash
@@ -120,7 +119,7 @@ jobs:
           if [ -n "$name" ] && [ -n "$version" ]; then
             echo "version=$name-$version" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::The runner reports no image name or version, so the Rust cache key cannot tell runner images apart."
+            echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
             echo "version=unknown" >> "$GITHUB_OUTPUT"
           fi
       # Compiled Rust dependencies, as in checks.yml: the workspace's own crates
@@ -132,6 +131,7 @@ jobs:
       # Only runs on main write the cache; pull requests restore main's and save
       # nothing. release.yml uses no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.image.outputs.version != 'unknown' }}
         with:
           key: ${{ matrix.os }}-${{ steps.image.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
