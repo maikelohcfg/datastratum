@@ -218,6 +218,33 @@ fn concurrent_first_creates_recover_one_copy_from_distinct_store_handles() {
 }
 
 #[test]
+fn a_save_waits_for_another_writer_instead_of_failing() {
+    // Another window's save holds the store while its commit syncs to a slow disk.
+    // The update waits for it and then saves; it is not reported as unavailable.
+    let f = Fixture::new();
+    let saved = f.create(1, "initial");
+    let holder = Connection::open(f.path("private-drafts.sqlite")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        holder.execute_batch("COMMIT").unwrap();
+    });
+    let updated = f
+        .journal
+        .draft_update(f.connection, 1, id(&saved), 1, "edited")
+        .unwrap();
+    release.join().unwrap();
+    assert_eq!(updated.version, 2);
+    assert_eq!(
+        f.journal
+            .draft_load(f.connection, 1, id(&saved))
+            .unwrap()
+            .source,
+        "edited"
+    );
+}
+
+#[test]
 fn concurrent_updates_and_delayed_creates_cannot_overwrite_or_resurrect() {
     let f = Fixture::new();
     let j = &f.journal;

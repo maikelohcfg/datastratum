@@ -122,7 +122,10 @@ impl PrivateDatabase {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let db = Connection::open_with_flags(&path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        db.busy_timeout(Duration::from_millis(350))?;
+        // Another window's save holds the store for its whole immediate transaction,
+        // including the syncs of a rollback-journal commit. Wait as long as the audit
+        // journal does: a shorter wait turns a slow disk into "unavailable".
+        db.busy_timeout(Duration::from_secs(3))?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;",
         )?;
