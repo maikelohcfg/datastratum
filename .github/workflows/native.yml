@@ -77,18 +77,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Intel Mac (macos-15-intel) is NOT built or checked on pull requests:
+        # a green pull request says nothing about Intel. It is built and checked
+        # on every push to main, on manual runs, and in every release
+        # (release.yml). Apple silicon (macos-15) still runs on every pull request.
+        # On pull requests the exclusion below removes the Intel entry before
+        # the job starts, so no skipped Intel job exists to be read as a pass.
+        os: [ubuntu-24.04, macos-15, macos-15-intel, windows-2025]
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-15-intel"}]' || '[]') }}
+        # Both Macs take these defaults. No entry names macos-15-intel, so an
+        # excluded Intel entry is not added back. The two entries after it
+        # replace the defaults for Linux and Windows.
         include:
+          - bundles: app,dmg
+            artifact: target/release/bundle/dmg/*.dmg
           - os: ubuntu-24.04
             bundles: deb,rpm
             artifact: |
               target/release/bundle/deb/*.deb
               target/release/bundle/rpm/*.rpm
-          - os: macos-15
-            bundles: app,dmg
-            artifact: target/release/bundle/dmg/*.dmg
-          - os: macos-15-intel
-            bundles: app,dmg
-            artifact: target/release/bundle/dmg/*.dmg
           - os: windows-2025
             bundles: nsis
             artifact: target/release/bundle/nsis/*.exe
@@ -343,6 +350,9 @@ jobs:
           PACKAGE: ${{ needs.package.result }}
         run: |
           echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::notice::The Intel Mac (macos-15-intel) is not built on pull requests. Pushes to main, manual runs and releases build and check it."
+          fi
           # Checked here as well as in the script, so that an older script on
           # the base commit cannot pass skipped builds without a decision.
           case "$DECISION" in
