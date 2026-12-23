@@ -129,8 +129,11 @@ impl Work {
     }
 
     /// An answer about `self` names `running`: every running job is one it was asked about.
+    /// A Run and export the answer named only as an export is not named: its question did
+    /// not say that quitting cancels its statement.
     fn covers(&self, running: &Work) -> bool {
         running.exports.is_subset(&self.exports)
+            && running.statements.is_subset(&self.statements)
             && running.backups.is_subset(&self.backups)
             && running.imports.is_subset(&self.imports)
             && running.unstopped.is_subset(&self.unstopped)
@@ -730,10 +733,10 @@ pub(crate) fn stopped_note(quit: bool, work: &Work) -> String {
     let statements = match (quit, work.statements.len()) {
         (false, _) | (_, 0) => "",
         (true, 1) => {
-            "Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect."
+            "Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back."
         }
         (true, _) => {
-            "Quitting asks the databases to cancel the Run and export statements. A write one completed before its cancel arrived keeps its effect."
+            "Quitting asks the databases to cancel the Run and export statements. A write one completed before its cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back."
         }
     };
     [background_note(quit, work.counts()), statements.to_owned()]
@@ -1063,6 +1066,28 @@ mod tests {
         assert_eq!((quit.work.backups.len(), quit.owners.len()), (0, 0));
     }
 
+    /// An answer that named a Run and export only as an export, because its question was
+    /// built before its statement was listed, does not name it: the exit asks again, so it
+    /// never cancels a statement the question did not mention.
+    #[test]
+    fn an_export_named_without_its_statement_is_asked_about_again() {
+        let id = Uuid::new_v4();
+        let named = Work {
+            exports: BTreeSet::from([id]),
+            ..Work::default()
+        };
+        let running = Work {
+            statements: BTreeSet::from([id]),
+            ..named.clone()
+        };
+        assert!(!named.covers(&running));
+        assert!(running.covers(&running));
+        assert!(
+            running.covers(&named),
+            "fewer running jobs than named still pass"
+        );
+    }
+
     /// Quitting names the running work it neither stops nor waits for, each kind in its
     /// own sentence: transfers, data movements, migration and designer applies, index
     /// proposals being created, and approved assistant changes being committed. With none running the question is as
@@ -1154,7 +1179,7 @@ mod tests {
         let [statement] = shown(app).try_into().unwrap();
         let note = format!(
             "{plain} Quitting asks the database to cancel the Run and export's statement. \
-             A write it completed before the cancel arrived keeps its effect."
+             A write it completed before the cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back."
         );
         assert_eq!(statement["stopped"], note.as_str());
         assert_eq!(statement["action"], "Stop and quit");
@@ -1170,7 +1195,7 @@ mod tests {
         let [statements] = shown(app).try_into().unwrap();
         let note = "Quitting stops the running exports. Their files are not saved unless they are already being saved. \
              Quitting asks the databases to cancel the Run and export statements. \
-             A write one completed before its cancel arrived keeps its effect.";
+             A write one completed before its cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back.";
         assert_eq!(statements["stopped"], note);
         // Closing a window other than the last lets them finish: no statement is cancelled.
         assert!(!stopped_note(false, &background(app, Some(MAIN_WINDOW)).work).contains("cancel"));

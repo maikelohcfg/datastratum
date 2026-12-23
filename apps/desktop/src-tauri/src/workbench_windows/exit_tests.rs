@@ -633,7 +633,7 @@ fn the_no_window_question_names_statements_and_says_stop_only_when_it_stops() {
         body,
         "No DataStratum window is open. Quitting stops the running export. Its file is not \
          saved unless it is already being saved. Quitting asks the database to cancel the Run \
-         and export's statement. A write it completed before the cancel arrived keeps its effect."
+         and export's statement. A write it completed before the cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back."
     );
 
     let directory = tempfile::tempdir().unwrap();

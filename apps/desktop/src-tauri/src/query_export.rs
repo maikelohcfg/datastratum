@@ -548,13 +548,14 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
     // unrecorded, before its statement is sent or its destination is opened. An exit that
     // took its snapshot during the admission is seen by the check after it, which records
     // the job as never started.
-    let running = exports.list(job_id, workbench.workspace().owner())?;
-    // A Run and export runs its own statement, which quitting cancels: the questions say so.
+    // A Run and export runs its own statement, which quitting cancels: the questions say
+    // so. Listed first, so that a question that names the export also names its statement.
     let statement = matches!(captured, Capture::Run(_)).then(|| {
         exports
             .statements
             .list(job_id, workbench.workspace().owner())
     });
+    let running = exports.list(job_id, workbench.workspace().owner())?;
     let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
     grants.remove(&destination_token);
     #[cfg(test)]

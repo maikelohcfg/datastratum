@@ -332,7 +332,7 @@ export async function verifyTableData(browser, origin, watch) {
     assert.equal(await unstoppedOnly.getByRole("button", { name: "Stop and quit", exact: true }).count(), 0);
     await unstoppedOnly.getByRole("button", { name: "Keep running", exact: true }).click();
     // A Run and export: quitting asks the database to cancel its statement too.
-    const statement = "Quitting stops the running export. Its file is not saved unless it is already being saved. Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect.";
+    const statement = "Quitting stops the running export. Its file is not saved unless it is already being saved. Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect if it was committed; one in a transaction that is still open is rolled back.";
     await page.evaluate(text => window.closeReview.trigger({ ticket: "statement-quit", quit: true, windows: 1, exports: 1, backups: 0, imports: 0, stopped: text, action: "Stop and quit", edits: false }), statement);
     const statementQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.equal(await statementQuit.locator("p").first().innerText(), statement);

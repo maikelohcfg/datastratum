@@ -285,7 +285,10 @@ export function ReceiptPanel({ job, connection }: { job: ImportJob; connection: 
     cancelling: "Waiting for PostgreSQL to confirm rollback.",
     committing: "Waiting for PostgreSQL to acknowledge the commit.",
     committed: "PostgreSQL acknowledged the transaction.",
-    cancelled: "PostgreSQL confirmed rollback. This job added zero rows.",
+    // Only an import refused as DataStratum quit is cancelled with a problem: it never started.
+    cancelled: job.problem
+      ? "Nothing was sent to PostgreSQL. This job added zero rows."
+      : "PostgreSQL confirmed rollback. This job added zero rows.",
     rolled_back: "PostgreSQL confirmed rollback. Earlier rows in this batch were rolled back.",
     rejected: "The reviewed append could not be applied.",
     commit_unknown:
