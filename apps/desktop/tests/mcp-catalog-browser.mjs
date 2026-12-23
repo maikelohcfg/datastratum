@@ -5,7 +5,7 @@ import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 function catalogFixture(){
   const dispatcher=window.__TAURI_INTERNALS__,base=dispatcher.invoke.bind(dispatcher);
   const client={id:"catalog-peer",label:"Codex CLI",keyFingerprint:"a".repeat(64),clientKeyFingerprint:null,status:"paired",connected:true,grant:null};
-  const local={client,grant:null,scope:null,review:null,mode:"",granted:[],handle:null,resume:null,order:[],failReads:false};
+  const local={client,grant:null,scope:null,review:null,mode:"",granted:[],handle:null,resume:null,order:[],failReads:false,failReadsAfterRevoke:false};
   window.catalogFixture=local;
   dispatcher.invoke=async(cmd,a={})=>{
     if(cmd==="mcp_clients_state")return structuredClone({pending:[],clients:[client],activity:[],message:"",configuration:null});
@@ -40,8 +40,12 @@ function catalogFixture(){
     }
     if(cmd==="mcp_catalog_revoke"){
       if(a.grantId!==local.grant?.id)throw Error("Wrong grant");
-      // The revoke answers nothing; the page reads the status after it.
-      local.grant.status="revoked";return null;
+      // The revoke answers nothing; the page reads the status after it. An armed
+      // failReadsAfterRevoke makes every read from here on fail, so no periodic read
+      // can fail before the revoke and take the active grant's button away.
+      local.grant.status="revoked";
+      if(local.failReadsAfterRevoke){local.failReadsAfterRevoke=false;local.failReads=true;}
+      return null;
     }
     throw Error(cmd);
   };
@@ -88,13 +92,16 @@ export async function verifyMcpCatalog(browser,origin,watch){
     assert.equal(await p.evaluate(()=>JSON.parse(window.catalogFixture.review.disclosureJson).list_objects.objects.length),1);
     // The revoke is carried out but the status read after it fails: the panel says the revoke
     // was carried out, never that it failed, and shows no active grant until a read succeeds.
-    await p.evaluate(()=>{window.catalogFixture.failReads=true;});
+    // Reads start failing only once the fixture has handled the revoke: failing them before
+    // the click would let the panel's one-second read remove the Revoke button first.
+    await p.evaluate(()=>{window.catalogFixture.failReadsAfterRevoke=true;});
     await b("Revoke grant…").click();await b("Revoke catalog access").click();
     await p.getByText("The revoke was carried out, but the list could not be refreshed. Refresh to see the current state.").waitFor();
     await h("Checking catalog grant").waitFor();
     assert.equal(await p.getByText("The receipt could not be confirmed",{exact:false}).count(),0);
     assert.equal(await b("Revoke grant…").count(),0);
     assert.equal(await p.evaluate(()=>window.catalogFixture.grant.status),"revoked");
+    assert(await p.evaluate(()=>window.catalogFixture.failReads && !window.catalogFixture.failReadsAfterRevoke));
     await b("Refresh catalog status").waitFor();
     // The panel also reads the status every second, so the next read shows the receipt.
     await p.evaluate(()=>{window.catalogFixture.failReads=false;});await h("Catalog grant revoked").waitFor();

@@ -77,18 +77,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The Intel Mac (macos-15-intel) is NOT built or checked on pull requests:
+        # a green pull request says nothing about Intel. Pushes to main and
+        # manual runs build and launch it; releases (release.yml) build it and
+        # check its signature and notices, but do not launch it. Apple silicon
+        # (macos-15) still runs on every pull request.
+        # On pull requests the os list below has no Intel entry, so no Intel job
+        # exists, not even a skipped one that could be read as a pass.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04","macos-15","windows-2025"]' || '["ubuntu-24.04","macos-15","macos-15-intel","windows-2025"]') }}
+        # The first entry names no os, so it is added to every combination: both
+        # Macs keep these defaults. The next two overwrite them for Linux and
+        # Windows. No entry may name macos-15-intel: on a pull request it would
+        # become a new combination and bring the Intel job back.
         include:
+          - bundles: app,dmg
+            artifact: target/release/bundle/dmg/*.dmg
           - os: ubuntu-24.04
             bundles: deb,rpm
             artifact: |
               target/release/bundle/deb/*.deb
               target/release/bundle/rpm/*.rpm
-          - os: macos-15
-            bundles: app,dmg
-            artifact: target/release/bundle/dmg/*.dmg
-          - os: macos-15-intel
-            bundles: app,dmg
-            artifact: target/release/bundle/dmg/*.dmg
           - os: windows-2025
             bundles: nsis
             artifact: target/release/bundle/nsis/*.exe
@@ -97,6 +105,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runner image's name and version, for the cache key below. Cargo's
+      # fingerprints do not cover the C and C++ compilers that build scripts
+      # use (aws-lc-sys, ring, libsqlite3-sys, objc2-exception-helper), so a
+      # new image (Xcode, MSVC, gcc) must not reuse objects the old one built.
+      # An unreadable value becomes "unknown", and the run then uses no cache.
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: |
+          name=$(printf '%s' "${ImageOS:-}" | tr -cd 'A-Za-z0-9._-')
+          version=$(printf '%s' "${ImageVersion:-}" | tr -cd 'A-Za-z0-9._-')
+          if [ -n "$name" ] && [ -n "$version" ]; then
+            echo "version=$name-$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
+            echo "version=unknown" >> "$GITHUB_OUTPUT"
+          fi
+      # Compiled Rust dependencies, as in checks.yml: the workspace's own crates
+      # and the packages are built and checked in every run, and Cargo rebuilds
+      # whatever its fingerprints do not match. The key adds the system and the
+      # runner image to the action's own key (rustc, lockfiles, CARGO/RUST/CC
+      # environment); a new image costs one round that builds the dependencies
+      # again. Not in the key: Linux packages that apt installs during the run.
+      # Only runs on main write the cache; pull requests restore main's and save
+      # nothing. release.yml uses no cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.image.outputs.version != 'unknown' }}
+        with:
+          key: ${{ matrix.os }}-${{ steps.image.outputs.version }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.21.0
@@ -334,6 +372,9 @@ jobs:
           PACKAGE: ${{ needs.package.result }}
         run: |
           echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::notice::The Intel Mac (macos-15-intel) is not built on pull requests. Pushes to main and manual runs build and launch it; releases build it and check its signature and notices."
+          fi
           # Checked here as well as in the script, so that an older script on
           # the base commit cannot pass skipped builds without a decision.
           case "$DECISION" in

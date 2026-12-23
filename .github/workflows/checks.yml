@@ -26,10 +26,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Dependencies only; workspace crates are rebuilt each run. Only main
-      # writes the cache, so a pull request cannot plant content in it.
+      # The runner image's name and version, for the cache key below. Cargo's
+      # fingerprints do not cover the C compiler that build scripts use
+      # (aws-lc-sys, ring, libsqlite3-sys), so a new image must not reuse
+      # objects the old one built. An unreadable value becomes "unknown", and
+      # the run then uses no cache.
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: |
+          name=$(printf '%s' "${ImageOS:-}" | tr -cd 'A-Za-z0-9._-')
+          version=$(printf '%s' "${ImageVersion:-}" | tr -cd 'A-Za-z0-9._-')
+          if [ -n "$name" ] && [ -n "$version" ]; then
+            echo "version=$name-$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
+            echo "version=unknown" >> "$GITHUB_OUTPUT"
+          fi
+      # Dependencies only; workspace crates are rebuilt each run. The key adds
+      # the runner image to the action's own key; a new image costs one round
+      # that builds the dependencies again. Not in the key: the packages apt
+      # installs during the run. Only main writes the cache, so a pull request
+      # cannot plant content in it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.image.outputs.version != 'unknown' }}
         with:
+          key: ${{ steps.image.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The workspace links system libraries even without the desktop crate:
       # datastratum-mcp-bridge draws its local pairing window with GTK 3 and
