@@ -288,7 +288,8 @@ fn ask_natively<R: Runtime>(app: &AppHandle<R>, host: &str, ticket: Uuid) {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" "),
-        discard: "Stop and quit",
+        // Quitting stops the runs it names; with none, the button only quits.
+        discard: super::changes::action(true, false, !runs.is_empty()),
         keep: "Keep running",
     };
     let answered = app.clone();

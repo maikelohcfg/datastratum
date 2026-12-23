@@ -1071,6 +1071,8 @@ fn the_exit_lists_and_cancels_a_running_query_export() {
         .map(|(id, owner)| (id.to_string(), owner))
         .collect();
     assert_eq!(listed, vec![(job.clone(), "main".to_owned())]);
+    // An export of a shown result runs no statement: the questions use the plain line.
+    assert!(exports.statements.jobs().is_empty());
     let ended = exports.stop_for_exit();
     resume.send(()).unwrap();
     tauri::async_runtime::block_on(ended);
@@ -1079,6 +1081,49 @@ fn the_exit_lists_and_cancels_a_running_query_export() {
     println!("a query export listed before the exit's snapshot ended {phase}");
     assert_eq!(phase, "cancelled");
     assert!(!path.exists(), "the cancelled export left its file");
+    w.desktop.close(&w.session).unwrap();
+}
+
+/// A Run and export runs its own statement: it is listed with the exports and also as a
+/// statement, until its worker ends, so the questions say quitting cancels its statement.
+#[test]
+fn a_run_and_export_is_listed_as_a_statement_until_it_ends() {
+    use crate::query_export::{ExportingEditors, settled_for_test, start_for_test};
+    use datastratum_core::{QueryExportRequest, QueryRunSource};
+    let w = Workspace::on(export_desktop(), "read_write");
+    let tab = w.open();
+    let shown = w.run(&tab, "SELECT n FROM edits");
+    let editor = Uuid::parse_str(tab.as_str().unwrap()).unwrap();
+    let (held, resume) = ExportingEditors::pause_export_for_test(editor);
+    let request = QueryExportRequest::Run {
+        source: QueryRunSource {
+            engine: QueryExportEngine::Sqlite,
+            session_id: w.session.as_str().unwrap().into(),
+            editor_id: tab.as_str().unwrap().into(),
+            previous_run_id: shown["batch"]["id"].as_str().map(Into::into),
+            sql: "SELECT n FROM edits".into(),
+            start: 0,
+            end: 0,
+            bindings: Vec::new(),
+            sequence: None,
+        },
+    };
+    let path = w.desktop.private.path().join("statement.csv");
+    let job = start_for_test(&w.desktop.main, &request, &path).unwrap();
+    tauri::async_runtime::block_on(held).unwrap();
+    let exports = w.desktop.app.state::<crate::export_commands::Exports>();
+    let id = Uuid::parse_str(&job).unwrap();
+    assert_eq!(exports.statements.jobs(), vec![(id, "main".to_owned())]);
+    assert_eq!(exports.running_jobs(), vec![(id, "main".to_owned())]);
+    resume.send(()).unwrap();
+    let phase = settled_for_test(&w.desktop.main, &job);
+    println!("a Run and export listed as a statement ended {phase}");
+    // Its worker task unlists it as it returns, just after recording the outcome.
+    let unlisted = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !exports.statements.jobs().is_empty() && std::time::Instant::now() < unlisted {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(exports.statements.jobs().is_empty());
     w.desktop.close(&w.session).unwrap();
 }
 

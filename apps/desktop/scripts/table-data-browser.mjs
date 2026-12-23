@@ -286,32 +286,32 @@ export async function verifyTableData(browser, origin, watch) {
     await page.getByRole("dialog", { name: "Close this window?", exact: true }).getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false }]);
     // A running table export: closing the window lets it finish; quitting stops it.
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-close", quit: false, windows: 1, exports: 1, edits: false }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-close", stopped: "An export started in this window keeps running and saves its file after the window closes.", action: "Close window", quit: false, windows: 1, exports: 1, edits: false }));
     const exportClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
     assert.equal(await exportClose.locator("p").first().innerText(), "An export started in this window keeps running and saves its file after the window closes.");
     await exportClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
     await exportClose.getByRole("button", { name: "Keep window open", exact: true }).click();
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "backup-close", quit: false, windows: 1, exports: 0, backups: 1, edits: false }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "backup-close", stopped: "A backup or restore started in this window keeps running after the window closes.", action: "Close window", quit: false, windows: 1, exports: 0, backups: 1, edits: false }));
     const backupClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
     assert.equal(await backupClose.locator("p").first().innerText(), "A backup or restore started in this window keeps running after the window closes.");
     await backupClose.getByRole("button", { name: "Keep window open", exact: true }).click();
     // A running import keeps going after its window closes; quitting cancels it.
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-close", quit: false, windows: 1, exports: 0, backups: 0, imports: 1, edits: false }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-close", stopped: "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection.", action: "Close window", quit: false, windows: 1, exports: 0, backups: 0, imports: 1, edits: false }));
     const importClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
     assert.equal(await importClose.locator("p").first().innerText(), "An import started in this window keeps running after the window closes. Its Cancel import is in a Data tab on the same table, from the same saved connection.");
     await importClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
     await importClose.getByRole("button", { name: "Keep window open", exact: true }).click();
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-last", quit: false, last: true, windows: 1, exports: 0, backups: 0, imports: 2, edits: false }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "import-last", stopped: "Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish.", action: "Stop and quit", quit: false, last: true, windows: 1, exports: 0, backups: 0, imports: 2, edits: false }));
     const importLast = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.equal(await importLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting cancels the running imports, and PostgreSQL rolls them back. An import already at its commit step is given up to 10 seconds to finish.");
     await importLast.getByRole("button", { name: "Keep running", exact: true }).click();
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", stopped: "Quitting stops the running exports. Their files are not saved unless they are already being saved. Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish.", action: "Discard and quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
     const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running exports\. Their files are not saved unless they are already being saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
     await exportQuit.getByRole("button", { name: "Discard and quit", exact: true }).waitFor();
     await exportQuit.getByRole("button", { name: "Keep editing", exact: true }).click();
     // Closing the last workbench window quits DataStratum, so it is asked as a quit.
-    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-last", quit: false, last: true, windows: 1, exports: 1, backups: 0, edits: false }));
+    await page.evaluate(() => window.closeReview.trigger({ ticket: "export-last", stopped: "Quitting stops the running export. Its file is not saved unless it is already being saved.", action: "Stop and quit", quit: false, last: true, windows: 1, exports: 1, backups: 0, edits: false }));
     const exportLast = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.equal(await exportLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting stops the running export. Its file is not saved unless it is already being saved.");
     await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
@@ -319,15 +319,30 @@ export async function verifyTableData(browser, origin, watch) {
     // Work that quitting neither stops nor waits for: DataStratum words it, and the page
     // shows it after the notes about the work quitting stops.
     const unstopped = "Quitting does not stop the running transfer. It ends with DataStratum, and at the next start it shows as paused, or with one chunk to verify if a chunk was being written.";
-    await page.evaluate(text => window.closeReview.trigger({ ticket: "unstopped-quit", quit: true, windows: 1, exports: 0, backups: 1, imports: 0, unstopped: text, edits: false }), unstopped);
+    await page.evaluate(text => window.closeReview.trigger({ ticket: "unstopped-quit", stopped: "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish.", action: "Stop and quit", quit: true, windows: 1, exports: 0, backups: 1, imports: 0, unstopped: text, edits: false }), unstopped);
     const unstoppedQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
     assert.equal(await unstoppedQuit.locator("p").first().innerText(), "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish. " + unstopped);
     await unstoppedQuit.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
     await unstoppedQuit.getByRole("button", { name: "Keep running", exact: true }).click();
+    // Only work that quitting does not stop: the button only quits.
+    await page.evaluate(text => window.closeReview.trigger({ ticket: "unstopped-only", quit: true, windows: 1, exports: 0, backups: 0, imports: 0, stopped: "", unstopped: text, action: "Quit", edits: false }), unstopped);
+    const unstoppedOnly = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.equal(await unstoppedOnly.locator("p").first().innerText(), unstopped);
+    await unstoppedOnly.getByRole("button", { name: "Quit", exact: true }).waitFor();
+    assert.equal(await unstoppedOnly.getByRole("button", { name: "Stop and quit", exact: true }).count(), 0);
+    await unstoppedOnly.getByRole("button", { name: "Keep running", exact: true }).click();
+    // A Run and export: quitting asks the database to cancel its statement too.
+    const statement = "Quitting stops the running export. Its file is not saved unless it is already being saved. Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect.";
+    await page.evaluate(text => window.closeReview.trigger({ ticket: "statement-quit", quit: true, windows: 1, exports: 1, backups: 0, imports: 0, stopped: text, action: "Stop and quit", edits: false }), statement);
+    const statementQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.equal(await statementQuit.locator("p").first().innerText(), statement);
+    await statementQuit.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
+    await statementQuit.getByRole("button", { name: "Keep running", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
       { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false },
       { ticket: "import-close", discard: false }, { ticket: "import-last", discard: false }, { ticket: "export-quit", discard: false },
-      { ticket: "export-last", discard: false }, { ticket: "unstopped-quit", discard: false }]);
+      { ticket: "export-last", discard: false }, { ticket: "unstopped-quit", discard: false },
+      { ticket: "unstopped-only", discard: false }, { ticket: "statement-quit", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");

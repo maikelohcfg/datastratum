@@ -549,6 +549,12 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
     // took its snapshot during the admission is seen by the check after it, which records
     // the job as never started.
     let running = exports.list(job_id, workbench.workspace().owner())?;
+    // A Run and export runs its own statement, which quitting cancels: the questions say so.
+    let statement = matches!(captured, Capture::Run(_)).then(|| {
+        exports
+            .statements
+            .list(job_id, workbench.workspace().owner())
+    });
     let action = store.admit(job_id, &signed, job.clone(), grant.destination.clone())?;
     grants.remove(&destination_token);
     #[cfg(test)]
@@ -577,6 +583,7 @@ pub(crate) async fn query_export_start<R: tauri::Runtime>(
                 let _permit = permit;
                 let _held = held;
                 let _running = running;
+                let _statement = statement;
                 #[cfg(test)]
                 export_gate(gated).await;
                 let run = Arc::new(run);

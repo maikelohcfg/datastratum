@@ -249,3 +249,37 @@ fn an_import_reaching_its_admission_after_the_exits_snapshot_is_refused() {
     tauri::async_runtime::block_on(ended);
     assert!(imports.running_jobs().is_empty());
 }
+
+/// An append that the exit overtook during its admission is recorded as cancelled with the
+/// refusal as its problem; a person's Cancel import records no problem.
+#[test]
+fn an_import_refused_during_its_admission_reads_differently_from_a_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(dir.path()).unwrap();
+    let scope = "bound table";
+    let refused = record(scope);
+    let refused_id = super::id(&refused.job.id).unwrap();
+    let Admission::New(_lease, _) = ledger.admit(refused, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(not_started(&ledger, refused_id), NOT_STARTED);
+    let job = ledger.record(scope, refused_id).unwrap().job;
+    assert_eq!(job.phase, ImportPhase::Cancelled);
+    assert_eq!(job.problem.map(|p| p.message).as_deref(), Some(NOT_STARTED));
+
+    // One import per target at a time: the Cancel is of another table's import.
+    let other = "another table";
+    let cancelled = record(other);
+    let cancelled_id = super::id(&cancelled.job.id).unwrap();
+    let Admission::New(_other, _) = ledger.admit(cancelled, 0).unwrap() else {
+        panic!()
+    };
+    ledger.cancel(other, cancelled_id).unwrap();
+    let job = ledger
+        .finish(cancelled_id, ImportPhase::Cancelled, None)
+        .unwrap();
+    assert_eq!(
+        (job.phase, job.problem.is_none()),
+        (ImportPhase::Cancelled, true)
+    );
+}

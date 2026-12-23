@@ -1,5 +1,5 @@
 //! The database writes that run outside the exit's stops: transfers, migration applies,
-//! PostgreSQL designer applies and the commits of approved assistant changes. Quitting
+//! PostgreSQL designer applies, index proposals and approved assistant changes. Quitting
 //! asks about them but does not stop or wait for them; each records its own outcome for
 //! the next start. A service lists each job here, with the window that started it, before
 //! its first write, and a [`Listed`] guard owned by the job unlists it when the job ends,

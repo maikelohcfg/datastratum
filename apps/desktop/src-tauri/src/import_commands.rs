@@ -205,6 +205,14 @@ pub struct Imports {
 const NOT_STARTED: &str =
     "DataStratum is quitting. The import was not started and nothing was sent to the target.";
 
+/// Record admitted append `id` as never started, because the exit began during its
+/// admission: cancelled, with the refusal as its problem, so that it reads differently
+/// from a person's Cancel import, which records no problem.
+fn not_started(ledger: &Ledger, id: Uuid) -> String {
+    let _ = ledger.finish(id, ImportPhase::Cancelled, Some(problem(NOT_STARTED)));
+    NOT_STARTED.into()
+}
+
 /// How long the exit waits for running imports to record their outcome: a cancel before
 /// COMMIT rolls back within `ROLLBACK_WAIT` twice, and a COMMIT that has been sent is
 /// given the rest. What has not ended by then is left to recovery at the next start: an
@@ -745,8 +753,7 @@ async fn start(
             let running = registry.list(id, &window, &record.scope)?;
             let admission = l.admit(record.clone(), ticket.generation)?;
             if matches!(admission, store::Admission::New(..)) && registry.closed_meanwhile() {
-                let _ = l.finish(id, ImportPhase::Cancelled, None);
-                return Err(NOT_STARTED.into());
+                return Err(not_started(l, id));
             }
             r.retain_file(id, selected.file.clone());
             Ok((

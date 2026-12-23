@@ -34,8 +34,13 @@ struct Review {
     backups: usize,
     /// Running PostgreSQL imports in the same scope.
     imports: usize,
+    /// What closing or quitting does to the running exports, backups and restores, and
+    /// imports. Built here for the page and the native questions alike.
+    stopped: String,
+    /// The question's button that closes or quits: built here for every copy.
+    action: &'static str,
     /// What quitting does to running work it neither stops nor waits for: transfers,
-    /// data movements, migration and designer applies and approved assistant changes.
+    /// data movements, migration and designer applies, index creations and assistant changes.
     /// Built here for the page and the native questions alike; empty for a window close.
     unstopped: String,
     /// The running jobs the question is about. An approval names these jobs, not a count:
@@ -89,6 +94,8 @@ pub(crate) struct Work {
     pub(crate) exports: BTreeSet<Uuid>,
     pub(crate) backups: BTreeSet<Uuid>,
     pub(crate) imports: BTreeSet<Uuid>,
+    /// The Run and export jobs among `exports`: quitting also cancels their statements.
+    pub(crate) statements: BTreeSet<Uuid>,
     /// Running work that quitting asks about but neither stops nor waits for, by kind.
     /// Only a quit's scope holds it: closing a window other than the last leaves it as is.
     pub(crate) unstopped: BTreeSet<(Unstopped, Uuid)>,
@@ -102,6 +109,7 @@ pub(crate) enum Unstopped {
     Movement,
     Migration,
     Designer,
+    Index,
     Change,
 }
 
@@ -136,8 +144,15 @@ impl Work {
             exports: ids(exports),
             backups: ids(backups),
             imports: BTreeSet::new(),
+            statements: BTreeSet::new(),
             unstopped: BTreeSet::new(),
         }
+    }
+
+    /// Whether quitting stops any of this work: a running export, backup, restore or
+    /// import. The question's button then says Stop and quit, and otherwise Quit.
+    pub(crate) fn stops(&self) -> bool {
+        self.counts() != (0, 0, 0)
     }
 }
 
@@ -262,6 +277,12 @@ impl Unfinished {
                 }
                 (review.windows, review.edits) = (windows, edits);
                 (review.exports, review.backups, review.imports) = background.work.counts();
+                review.stopped = stopped_note(review.quit || background.last, &background.work);
+                review.action = action(
+                    review.quit || background.last,
+                    edits,
+                    background.work.stops(),
+                );
                 review.unstopped = unstopped_note(&background.work);
                 review.work = background.work.clone();
                 review.last = background.last;
@@ -284,6 +305,12 @@ impl Unfinished {
             exports: background.work.exports.len(),
             backups: background.work.backups.len(),
             imports: background.work.imports.len(),
+            stopped: stopped_note(window.is_none() || background.last, &background.work),
+            action: action(
+                window.is_none() || background.last,
+                edits,
+                background.work.stops(),
+            ),
             unstopped: unstopped_note(&background.work),
             work: background.work.clone(),
             edits,
@@ -365,8 +392,10 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
             .map(|(id, _)| *id)
             .collect()
     };
+    let exports_in_scope: BTreeSet<Uuid> = in_scope(&exports);
     let work = Work {
-        exports: in_scope(&exports),
+        statements: statements(app, &exports_in_scope),
+        exports: exports_in_scope,
         backups: in_scope(&backups),
         imports: in_scope(&imports),
         // Closing a window other than the last does not end these jobs, and its question
@@ -434,7 +463,7 @@ fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs, Jobs) {
 }
 
 /// The kind, id and starting window of every running transfer, data movement, migration
-/// apply, designer apply and approved assistant change being committed: the work quitting
+/// apply, designer apply, index being created and approved assistant change being committed: the work quitting
 /// asks about but does not stop. Each service lists a job before its first write and
 /// unlists it when it ends.
 fn unstopped_jobs<R: Runtime>(app: &AppHandle<R>) -> Vec<(Unstopped, Uuid, String)> {
@@ -452,6 +481,9 @@ fn unstopped_jobs<R: Runtime>(app: &AppHandle<R>) -> Vec<(Unstopped, Uuid, Strin
         add(Unstopped::Migration, snapshots.migrations.jobs());
         add(Unstopped::Designer, snapshots.designs.jobs());
     }
+    if let Some(proposals) = app.try_state::<crate::index_proposals::IndexProposals>() {
+        add(Unstopped::Index, proposals.running.jobs());
+    }
     if let Some(clients) = app.try_state::<crate::mcp_clients::McpClients>() {
         add(Unstopped::Change, clients.running.jobs());
     }
@@ -463,8 +495,10 @@ fn unstopped_jobs<R: Runtime>(app: &AppHandle<R>) -> Vec<(Unstopped, Uuid, Strin
 fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
     let (exports, backups, imports) = running_jobs(app);
     let ids = |jobs: Jobs| jobs.into_iter().map(|(id, _)| id).collect();
+    let exports: BTreeSet<Uuid> = ids(exports);
     Work {
-        exports: ids(exports),
+        statements: statements(app, &exports),
+        exports,
         backups: ids(backups),
         imports: ids(imports),
         unstopped: unstopped_jobs(app)
@@ -663,6 +697,52 @@ pub(super) fn background_note(
         .join(" ")
 }
 
+/// The Run and export jobs among `exports`.
+fn statements<R: Runtime>(app: &AppHandle<R>, exports: &BTreeSet<Uuid>) -> BTreeSet<Uuid> {
+    app.try_state::<crate::export_commands::Exports>()
+        .map(|registry| {
+            registry
+                .statements
+                .jobs()
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| exports.contains(id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The button that closes or quits, in every copy of the question. Unfinished work is
+/// discarded; quitting says Stop only when it stops running work.
+pub(crate) fn action(quit: bool, edits: bool, stops: bool) -> &'static str {
+    match (quit, edits, stops) {
+        (true, true, _) => "Discard and quit",
+        (false, true, _) => "Discard and close",
+        (true, false, true) => "Stop and quit",
+        (true, false, false) => "Quit",
+        (false, false, _) => "Close window",
+    }
+}
+
+/// What closing (`quit` false) or quitting does to the running exports, backups and
+/// restores, and imports, and for a quit to the statements of the Run and export jobs.
+pub(crate) fn stopped_note(quit: bool, work: &Work) -> String {
+    let statements = match (quit, work.statements.len()) {
+        (false, _) | (_, 0) => "",
+        (true, 1) => {
+            "Quitting asks the database to cancel the Run and export's statement. A write it completed before the cancel arrived keeps its effect."
+        }
+        (true, _) => {
+            "Quitting asks the databases to cancel the Run and export statements. A write one completed before its cancel arrived keeps its effect."
+        }
+    };
+    [background_note(quit, work.counts()), statements.to_owned()]
+        .into_iter()
+        .filter(|note| !note.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// What quitting does to the running work it neither stops nor waits for, one sentence
 /// per kind, in the order the question lists them. The page shows this text as it is.
 pub(crate) fn unstopped_note(work: &Work) -> String {
@@ -691,6 +771,11 @@ pub(crate) fn unstopped_note(work: &Work) -> String {
             Unstopped::Designer,
             "Quitting does not stop the running designer change. It ends with DataStratum. PostgreSQL applies it entirely or not at all; if its commit was under way, it shows as unknown at the next start, to verify.",
             "Quitting does not stop the running designer changes. They end with DataStratum. PostgreSQL applies each entirely or not at all; one whose commit was under way shows as unknown at the next start, to verify.",
+        ),
+        note(
+            Unstopped::Index,
+            "Quitting does not stop the index being created. It ends with DataStratum. PostgreSQL creates it entirely or not at all; at the next start it shows as Precondition changed if it was not yet sent, or as Outcome unknown, to verify.",
+            "Quitting does not stop the indexes being created. They end with DataStratum. PostgreSQL creates each entirely or not at all; at the next start each shows as Precondition changed if it was not yet sent, or as Outcome unknown, to verify.",
         ),
         note(
             Unstopped::Change,
@@ -755,7 +840,8 @@ pub(crate) fn shown<R: Runtime>(app: &AppHandle<R>) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
+/// The native copy of a close or quit question, asked when its page does not confirm it.
+fn native_alert(review: &Review) -> close_alert::Alert {
     // Closing the last window quits, and is asked as a quit.
     let quit = review.quit || review.last;
     let scope = match (review.quit, review.windows) {
@@ -763,7 +849,7 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
         (true, 1) => "one window".to_owned(),
         (true, count) => format!("{count} windows"),
     };
-    let alert = close_alert::Alert {
+    close_alert::Alert {
         title: if quit {
             "Quit DataStratum?"
         } else {
@@ -784,27 +870,23 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             } else {
                 String::new()
             },
-            [
-                background_note(quit, (review.exports, review.backups, review.imports)),
-                review.unstopped.clone(),
-            ]
-            .into_iter()
-            .filter(|note| !note.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
+            [review.stopped.clone(), review.unstopped.clone()]
+                .into_iter()
+                .filter(|note| !note.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
         ),
-        discard: match (quit, review.edits) {
-            (true, true) => "Discard and quit",
-            (false, true) => "Discard and close",
-            (true, false) => "Stop and quit",
-            (false, false) => "Close window",
-        },
+        discard: review.action,
         keep: match (quit, review.edits) {
             (_, true) => "Keep editing",
             (true, false) => "Keep running",
             (false, false) => "Keep window open",
         },
-    };
+    }
+}
+
+fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
+    let alert = native_alert(&review);
     let (owner, ticket) = (review.owner, review.ticket);
     let answered = window.clone();
     close_alert::ask(
@@ -982,8 +1064,8 @@ mod tests {
     }
 
     /// Quitting names the running work it neither stops nor waits for, each kind in its
-    /// own sentence: transfers, data movements, migration and designer applies, and
-    /// approved assistant changes being committed. With none running the question is as
+    /// own sentence: transfers, data movements, migration and designer applies, index
+    /// proposals being created, and approved assistant changes being committed. With none running the question is as
     /// before; closing a window other than the last does not name them; and Keep running
     /// changes nothing, leaves them listed and does not begin the exit.
     #[test]
@@ -1004,6 +1086,7 @@ mod tests {
                 "snapshots",
             )))
             .manage(crate::mcp_clients::McpClients::new(dir("mcp")))
+            .manage(crate::index_proposals::IndexProposals::new(dir("indexes")))
             .manage(WorkbenchWindows::default())
             .build(crate::desktop_context())
             .unwrap();
@@ -1012,6 +1095,12 @@ mod tests {
             app.state::<WorkbenchWindows>()
                 .exit_began
                 .load(std::sync::atomic::Ordering::Acquire)
+        };
+        // The native copy of the open question, as it would be asked; nothing is shown.
+        let native = || {
+            let windows = app.state::<WorkbenchWindows>();
+            let changes = windows.changes.lock().unwrap();
+            native_alert(changes.reviews.last().expect("an open question"))
         };
         let keep = |review: &serde_json::Value| {
             let ticket = Uuid::parse_str(review["ticket"].as_str().unwrap()).unwrap();
@@ -1032,6 +1121,9 @@ mod tests {
             (before["backups"].clone(), before["unstopped"].clone()),
             (1.into(), "".into())
         );
+        // Quitting stops it: the button says so, in the page's copy and the native one.
+        assert_eq!(before["action"], "Stop and quit");
+        assert_eq!(native().discard, "Stop and quit");
         keep(&before);
         drop(backup);
         // A Run and export is listed with the exports (commit 2): the question names it
@@ -1046,14 +1138,51 @@ mod tests {
             (exporting["exports"].clone(), exporting["unstopped"].clone()),
             (1.into(), "".into())
         );
+        // An export of a shown result runs no statement of its own: the plain export line.
+        let plain = "Quitting stops the running export. Its file is not saved unless it is already being saved.";
+        assert_eq!(exporting["stopped"], plain);
         keep(&exporting);
         drop(export);
+        // A Run and export: quitting also asks the database to cancel its statement.
+        let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+        let exports = app.state::<crate::export_commands::Exports>();
+        let runs = [(
+            exports.list(one, MAIN_WINDOW).unwrap(),
+            exports.statements.list(one, MAIN_WINDOW),
+        )];
+        assert!(hold(app, None));
+        let [statement] = shown(app).try_into().unwrap();
+        let note = format!(
+            "{plain} Quitting asks the database to cancel the Run and export's statement. \
+             A write it completed before the cancel arrived keeps its effect."
+        );
+        assert_eq!(statement["stopped"], note.as_str());
+        assert_eq!(statement["action"], "Stop and quit");
+        let alert = native();
+        assert!(alert.body.ends_with(&note), "{}", alert.body);
+        println!("a Run and export: {note}");
+        keep(&statement);
+        let more = (
+            exports.list(two, MAIN_WINDOW).unwrap(),
+            exports.statements.list(two, MAIN_WINDOW),
+        );
+        assert!(hold(app, None));
+        let [statements] = shown(app).try_into().unwrap();
+        let note = "Quitting stops the running exports. Their files are not saved unless they are already being saved. \
+             Quitting asks the databases to cancel the Run and export statements. \
+             A write one completed before its cancel arrived keeps its effect.";
+        assert_eq!(statements["stopped"], note);
+        // Closing a window other than the last lets them finish: no statement is cancelled.
+        assert!(!stopped_note(false, &background(app, Some(MAIN_WINDOW)).work).contains("cancel"));
+        keep(&statements);
+        drop((runs, more));
 
         let movement = app.state::<crate::data_movement::DataMovement>();
         let snapshots = app.state::<crate::workbench::snapshots::Snapshots>();
         let transfers = app.state::<crate::transfer_commands::Transfers>();
         let clients = app.state::<crate::mcp_clients::McpClients>();
-        let kinds: [(&str, Start); 5] = [
+        let proposals = app.state::<crate::index_proposals::IndexProposals>();
+        let kinds: [(&str, Start); 6] = [
             (
                 "the running transfer",
                 Box::new(|| Box::new(transfers.running.list(Uuid::new_v4(), MAIN_WINDOW))),
@@ -1074,6 +1203,10 @@ mod tests {
                 Box::new(|| Box::new(snapshots.designs.list(Uuid::new_v4(), MAIN_WINDOW))),
             ),
             (
+                "the index being created",
+                Box::new(|| Box::new(proposals.running.list(Uuid::new_v4(), MAIN_WINDOW))),
+            ),
+            (
                 "the approved assistant change",
                 Box::new(|| Box::new(clients.running.list(Uuid::new_v4(), MAIN_WINDOW))),
             ),
@@ -1087,6 +1220,12 @@ mod tests {
             assert_eq!(review["quit"], true);
             let note = review["unstopped"].as_str().unwrap().to_owned();
             assert!(note.contains(named), "{named}: {note}");
+            // Quitting stops none of it: the button only quits, in both copies.
+            assert_eq!(
+                (review["action"].clone(), review["stopped"].clone()),
+                ("Quit".into(), "".into())
+            );
+            assert_eq!(native().discard, "Quit");
             assert_eq!(note.matches("Quitting does not").count(), 1, "{note}");
             assert_eq!(note, unstopped_note(&background(app, None).work));
             println!("{named}: {note}");
@@ -1125,7 +1264,7 @@ mod tests {
                 .clear();
         }
         let running: Vec<_> = kinds.iter().map(|(_, start)| start()).collect();
-        // All five at once: one sentence each, in the question's order.
+        // All six at once: one sentence each, in the question's order.
         assert!(hold(app, None));
         let [all] = shown(app).try_into().unwrap();
         let note = all["unstopped"].as_str().unwrap();

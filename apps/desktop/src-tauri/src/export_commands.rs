@@ -67,6 +67,9 @@ pub struct Exports {
     /// under that lock: an export is either listed before the exit's snapshot, or refused
     /// before it is recorded or creates a file.
     closed: std::sync::atomic::AtomicBool,
+    /// The Run and export jobs among `running`, whose own statement quitting cancels
+    /// with the export: the questions say so.
+    pub(crate) statements: crate::running_work::Registry,
 }
 
 /// An export admitted before the exit began but reaching its admission after the exit's
@@ -95,6 +98,7 @@ impl Exports {
             scopes: Mutex::default(),
             running: Arc::default(),
             closed: Default::default(),
+            statements: Default::default(),
         }
     }
     /// List export `id`, started in window `owner`, before it is recorded, or refuse it
