@@ -281,6 +281,9 @@ pub struct Workspaces {
     on_disconnect: std::sync::OnceLock<Box<dyn Fn(Uuid) + Send + Sync>>,
     /// Native registrations only. Lock before `entries` when taking both locks.
     owners: Arc<Mutex<HashSet<String>>>,
+    /// Set by the exit's `close_all` while it holds `owners`, and read only under that
+    /// lock: a window registered after it would own workspaces that no close covers.
+    exited: Arc<std::sync::atomic::AtomicBool>,
     entries: Arc<Mutex<Vec<Arc<Workspace>>>>,
     /// Outcomes of closes that finished after their `workspace_close` stopped waiting,
     /// kept until a later `workspace_close` for the same key reports them, for at most
@@ -306,6 +309,7 @@ impl Workspaces {
             }),
             shared,
             owners: Arc::new(Mutex::new(HashSet::from([MAIN_WINDOW.into()]))),
+            exited: Arc::default(),
             entries: Arc::default(),
             finished: Arc::default(),
             on_disconnect: Default::default(),
@@ -378,6 +382,9 @@ impl Workspaces {
     /// Register a native workbench and reserve its initial workspace before the page loads.
     pub(crate) fn register_window(&self, owner: &str) -> Result<Arc<Workspace>, String> {
         let mut owners = self.owners.lock().expect("workspace owners");
+        if self.exited.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("DataStratum is quitting.".into());
+        }
         if !owners.insert(owner.to_owned()) {
             return Err("That workbench window already exists.".into());
         }
@@ -617,7 +624,12 @@ impl Workspaces {
     /// Close every workspace concurrently when the desktop exits, waiting a bounded time.
     pub(crate) async fn close_all(&self) {
         use crate::smoke::milestone;
-        self.owners.lock().expect("workspace owners").clear();
+        {
+            let mut owners = self.owners.lock().expect("workspace owners");
+            self.exited
+                .store(true, std::sync::atomic::Ordering::Release);
+            owners.clear();
+        }
         let all = std::mem::take(&mut *self.entries.lock().expect("workspace registry"));
         milestone("exit: workspace registry emptied");
         for workspace in &all {

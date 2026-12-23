@@ -288,7 +288,7 @@ export async function verifyTableData(browser, origin, watch) {
     // A running table export: closing the window lets it finish; quitting stops it.
     await page.evaluate(() => window.closeReview.trigger({ ticket: "export-close", quit: false, windows: 1, exports: 1, edits: false }));
     const exportClose = page.getByRole("dialog", { name: "Close this window?", exact: true });
-    assert.equal(await exportClose.locator("p").first().innerText(), "A table export started in this window keeps running and saves its file after the window closes.");
+    assert.equal(await exportClose.locator("p").first().innerText(), "An export started in this window keeps running and saves its file after the window closes.");
     await exportClose.getByRole("button", { name: "Close window", exact: true }).waitFor();
     await exportClose.getByRole("button", { name: "Keep window open", exact: true }).click();
     await page.evaluate(() => window.closeReview.trigger({ ticket: "backup-close", quit: false, windows: 1, exports: 0, backups: 1, edits: false }));
@@ -307,13 +307,13 @@ export async function verifyTableData(browser, origin, watch) {
     await importLast.getByRole("button", { name: "Keep running", exact: true }).click();
     await page.evaluate(() => window.closeReview.trigger({ ticket: "export-quit", quit: true, windows: 1, exports: 2, backups: 1, edits: true }));
     const exportQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
-    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running table exports\. Their files are not saved unless they are already being saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
+    assert.match(await exportQuit.locator("p").first().innerText(), /unfinished work in one window\..* Quitting stops the running exports\. Their files are not saved unless they are already being saved\. Quitting stops a running backup, and a restore that has not reached its commit step\. A restore at its commit step is left to finish\.$/);
     await exportQuit.getByRole("button", { name: "Discard and quit", exact: true }).waitFor();
     await exportQuit.getByRole("button", { name: "Keep editing", exact: true }).click();
     // Closing the last workbench window quits DataStratum, so it is asked as a quit.
     await page.evaluate(() => window.closeReview.trigger({ ticket: "export-last", quit: false, last: true, windows: 1, exports: 1, backups: 0, edits: false }));
     const exportLast = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
-    assert.equal(await exportLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting stops the running table export. Its file is not saved unless it is already being saved.");
+    assert.equal(await exportLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting stops the running export. Its file is not saved unless it is already being saved.");
     await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
     await exportLast.getByRole("button", { name: "Keep running", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },

@@ -2,6 +2,12 @@ use super::*;
 use routes::Connection;
 use std::fs::File;
 
+/// A restore or backup admitted before the exit began but reaching its start after the
+/// exit's snapshot: nothing was sent to its database and its review is unchanged.
+pub(super) const NOT_STARTED_RESTORE: &str =
+    "DataStratum is quitting. The restore was not started and nothing was sent to the target.";
+pub(super) const NOT_STARTED_BACKUP: &str = "DataStratum is quitting. The backup was not started.";
+
 pub(super) async fn launch(
     app: &Backups,
     profiles: &Profiles,
@@ -61,20 +67,14 @@ pub(super) async fn launch(
             "Reading a consistent PostgreSQL snapshot and checking the custom archive before publication.",
         );
     }
+    // Listed before anything records it as started or sends a statement to the database:
+    // the last point at which a refusal still means nothing was written. A restore has
+    // only opened its connection to the target, read nothing from the archive into it and
+    // run no `pg_restore`; a backup has started no `pg_dump`. Returning drops the
+    // connection, and the ledger keeps the review as it was, never Unknown.
+    let (stop, entries) = app.list(id, window, restore)?;
     app.ledger()?.save(&mut r)?;
     let response = r.status.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    app.running
-        .lock()
-        .map_err(|_| "The backup service stopped.")?
-        .insert(id, stop.clone());
-    if let Ok(mut windows) = app.windows.lock() {
-        windows.insert(id, window.to_owned());
-    }
-    let entries = Entries {
-        backups: app.clone(),
-        id,
-    };
     let app = app.clone();
     let profiles = profiles.clone();
     let progress = app.progress.clone();
@@ -167,6 +167,43 @@ pub(super) async fn launch(
 
 /// A running job's entries, removed when its worker ends, also by a panic, so an
 /// ended job never keeps the close and quit question asking or the exit waiting.
+impl Backups {
+    /// List job `id`, started in `window`, under the lock the exit's `stop_for_exit` takes:
+    /// either the exit's snapshot lists it (asked about, stopped and waited for), or it is
+    /// refused here, once the exit has taken that snapshot.
+    pub(super) fn list(
+        &self,
+        id: Uuid,
+        window: &str,
+        restore: bool,
+    ) -> Result<(Arc<AtomicBool>, Entries)> {
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let mut running = self
+                .running
+                .lock()
+                .map_err(|_| "The backup service stopped.")?;
+            if self.closed.load(Ordering::Acquire) {
+                return Err(if restore {
+                    NOT_STARTED_RESTORE
+                } else {
+                    NOT_STARTED_BACKUP
+                }
+                .into());
+            }
+            running.insert(id, stop.clone());
+        }
+        let entries = Entries {
+            backups: self.clone(),
+            id,
+        };
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.insert(id, window.to_owned());
+        }
+        Ok((stop, entries))
+    }
+}
+
 pub(super) struct Entries {
     pub(super) backups: Backups,
     pub(super) id: Uuid,

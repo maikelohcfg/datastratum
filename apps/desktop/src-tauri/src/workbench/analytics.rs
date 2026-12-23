@@ -155,6 +155,11 @@ pub(crate) async fn analytics_open(
         return Err(busy());
     }
     let mut state = workbench.state.lock().await;
+    // The workspace's final close seals it under this lock: an analytics workspace opened
+    // after it would hold a DuckDB file that no close covers.
+    if workbench.sealed.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(stale());
+    }
     match &mut *state {
         State::Analytics(a)
             if !a.closing && a.open_id == request && a.restored == definition_id =>

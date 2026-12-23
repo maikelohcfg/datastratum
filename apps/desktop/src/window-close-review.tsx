@@ -5,7 +5,7 @@ import { invoke } from "./native";
 import { CloseReview } from "./workbench";
 import { useUnfinishedWork } from "./window-work";
 
-// `exports`, `backups`, `imports`: running table exports, backups and restores, and
+// `exports`, `backups`, `imports`: running table and query exports, backups and restores, and
 // PostgreSQL imports, in scope. `edits`: other unfinished work in scope.
 type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; imports?: number; edits?: boolean; last?: boolean };
 
@@ -13,9 +13,9 @@ type Review = { ticket: string; quit: boolean; windows: number; exports?: number
 function backgroundNote(quit: boolean, exports: number, backups: number, imports: number) {
   const notes = [];
   if (exports) notes.push(quit
-    ? (exports === 1 ? "Quitting stops the running table export. Its file is not saved unless it is already being saved." : "Quitting stops the running table exports. Their files are not saved unless they are already being saved.")
-    : (exports === 1 ? "A table export started in this window keeps running and saves its file after the window closes."
-      : "The table exports started in this window keep running and save their files after the window closes."));
+    ? (exports === 1 ? "Quitting stops the running export. Its file is not saved unless it is already being saved." : "Quitting stops the running exports. Their files are not saved unless they are already being saved.")
+    : (exports === 1 ? "An export started in this window keeps running and saves its file after the window closes."
+      : "The exports started in this window keep running and save their files after the window closes."));
   if (backups) notes.push(quit
     ? "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish."
     : (backups === 1 ? "A backup or restore started in this window keeps running after the window closes."

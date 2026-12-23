@@ -194,7 +194,16 @@ pub struct Imports {
     stops: Stops,
     /// Appends this process is running: the window that started each, and its scope.
     running: Arc<Mutex<HashMap<Uuid, (String, String)>>>,
+    /// Set by the exit's `stop_for_exit` while it holds `running`'s lock, and read only
+    /// under that lock: an append is either listed before the exit's snapshot, or refused
+    /// before it is recorded.
+    closed: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// An append admitted before the exit began but reaching its admission after the exit's
+/// snapshot: it was not recorded and nothing was sent to the target.
+const NOT_STARTED: &str =
+    "DataStratum is quitting. The import was not started and nothing was sent to the target.";
 
 /// How long the exit waits for running imports to record their outcome: a cancel before
 /// COMMIT rolls back within `ROLLBACK_WAIT` twice, and a COMMIT that has been sent is
@@ -204,11 +213,14 @@ pub struct Imports {
 pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Keeps an append in `Imports::running` until its worker has recorded its outcome.
-struct Running(Arc<Mutex<HashMap<Uuid, (String, String)>>>, Uuid);
+/// Holds no id when the append was already listed by the admission that started it.
+struct Running(Arc<Mutex<HashMap<Uuid, (String, String)>>>, Option<Uuid>);
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.0.lock() {
-            running.remove(&self.1);
+        if let Some(id) = self.1
+            && let Ok(mut running) = self.0.lock()
+        {
+            running.remove(&id);
         }
     }
 }
@@ -239,6 +251,7 @@ impl Imports {
             picker: Arc::new(tokio::sync::Semaphore::new(1)),
             stops: Default::default(),
             running: Arc::default(),
+            closed: Arc::default(),
         }
     }
     /// The id and starting window of each running append.
@@ -263,6 +276,8 @@ impl Imports {
         let jobs: Vec<(Uuid, String)> = running
             .lock()
             .map(|running| {
+                self.closed
+                    .store(true, std::sync::atomic::Ordering::Release);
                 running
                     .iter()
                     .map(|(id, (_, scope))| (*id, scope.clone()))
@@ -284,6 +299,27 @@ impl Imports {
             }
         }
     }
+    /// List append `id`, started in `window` on `scope`, before it is recorded, or refuse
+    /// it once the exit has taken its snapshot of running appends. The lock is held only
+    /// for the listing, so the exit never waits for an admission.
+    fn list(&self, id: Uuid, window: &str, scope: &str) -> Result<Running> {
+        let mut running = self.running.lock().map_err(|_| store::STORAGE)?;
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(NOT_STARTED.into());
+        }
+        let listed = (!running.contains_key(&id)).then(|| {
+            running.insert(id, (window.to_owned(), scope.to_owned()));
+            id
+        });
+        Ok(Running(Arc::clone(&self.running), listed))
+    }
+    /// After a new admission: whether the exit took its snapshot meanwhile. Its cancel
+    /// may then have come before the record it cancels, so the append must not start.
+    fn closed_meanwhile(&self) -> bool {
+        self.running.lock().map_or(true, |_| {
+            self.closed.load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
     /// Tests elsewhere: an append is running for `owner` until the guard is dropped.
     #[cfg(test)]
     pub(crate) fn running_in(&self, owner: &str) -> impl Drop + use<> {
@@ -292,7 +328,7 @@ impl Imports {
             .lock()
             .unwrap()
             .insert(id, (owner.to_owned(), String::new()));
-        Running(Arc::clone(&self.running), id)
+        Running(Arc::clone(&self.running), Some(id))
     }
     /// Register a read of `kind` for `owner` that [`Self::stop_reads`] can stop.
     fn reading(&self, owner: Owner, kind: Reading) -> Result<Arc<Stop>> {
@@ -700,18 +736,28 @@ async fn start(
                 mapping: ticket.mapping,
                 original: None,
             };
+            // Listed before it is recorded: either the exit's snapshot lists this append
+            // (asked about, cancelled and waited for), or it is refused here, unrecorded
+            // and before its worker connects or sends its first batch, the last point at
+            // which a refusal still means nothing was written. An exit that took its
+            // snapshot during the admission is seen by the check after it: the append is
+            // then recorded as cancelled, and its worker never starts.
+            let running = registry.list(id, &window, &record.scope)?;
             let admission = l.admit(record.clone(), ticket.generation)?;
+            if matches!(admission, store::Admission::New(..)) && registry.closed_meanwhile() {
+                let _ = l.finish(id, ImportPhase::Cancelled, None);
+                return Err(NOT_STARTED.into());
+            }
             r.retain_file(id, selected.file.clone());
-            Ok((admission, Some((source, selected.file, record, permit))))
+            Ok((
+                admission,
+                Some((source, selected.file, record, permit, running)),
+            ))
         })
         .await?;
     match admission {
         (store::Admission::Existing(job), _) => Ok(service.decorate(job)),
-        (store::Admission::New(lease, job), Some((source, file, record, permit))) => {
-            if let Ok(mut running) = service.running.lock() {
-                running.insert(id, (window, record.scope.clone()));
-            }
-            let running = Running(Arc::clone(&service.running), id);
+        (store::Admission::New(lease, job), Some((source, file, record, permit, running))) => {
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _running = running;

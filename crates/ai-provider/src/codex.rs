@@ -236,6 +236,9 @@ mod group {
 
     static LIVE: Mutex<Option<HashMap<u64, Raw>>> = Mutex::new(None);
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    /// Set by [`terminate_all`] under `LIVE`'s lock, and read only under it: a Codex
+    /// process started after the exit's sweep is ended instead of adopted.
+    static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     fn live<T>(f: impl FnOnce(&mut HashMap<u64, Raw>) -> T) -> T {
         let mut guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
@@ -275,7 +278,10 @@ mod group {
                 return None;
             };
             let token = NEXT.fetch_add(1, Ordering::Relaxed);
-            live(|m| m.insert(token, raw));
+            if !live(|m| !ENDED.load(Ordering::Acquire) && m.insert(token, raw).is_none()) {
+                kill(raw);
+                return None;
+            }
             Some(Self(Some(token)))
         }
 
@@ -297,11 +303,22 @@ mod group {
         }
     }
 
-    /// Stop every running Codex process group. Called when the application exits.
+    /// Stop every running Codex process group, and every one started later. Called when
+    /// the application exits.
     pub fn terminate_all() {
-        for (_, raw) in live(std::mem::take) {
+        let all = live(|m| {
+            ENDED.store(true, Ordering::Release);
+            std::mem::take(m)
+        });
+        for (_, raw) in all {
             kill(raw);
         }
+    }
+
+    /// Tests: undo [`terminate_all`]'s seal for the tests that run after it.
+    #[cfg(test)]
+    pub(super) fn reopen() {
+        live(|_| ENDED.store(false, Ordering::Release));
     }
 
     #[cfg(unix)]
@@ -1448,6 +1465,7 @@ mod tests {
         let _serial = PROCESSES.lock().await;
         let directory = Scratch(private_directory().unwrap());
         let (live, pid) = with_grandchild(directory.path()).await;
+        let _reopen = Reopen;
         terminate_codex_processes();
         assert!(
             gone(pid).await,
@@ -1455,5 +1473,44 @@ mod tests {
         );
         assert_eq!(live.group.id(), None);
         drop(live);
+    }
+
+    /// Tests: reopen the process groups after a test that ended them, even if it fails.
+    #[cfg(unix)]
+    struct Reopen;
+    #[cfg(unix)]
+    impl Drop for Reopen {
+        fn drop(&mut self) {
+            group::reopen();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_started_after_application_exit_is_ended_not_adopted() {
+        let _serial = PROCESSES.lock().await;
+        let _reopen = Reopen;
+        let directory = Scratch(private_directory().unwrap());
+        let marker = directory.path().join("started");
+        let binary = fake_codex(directory.path(), "");
+        // The stand-in records its PID before it reads anything.
+        let script = std::fs::read_to_string(&binary).unwrap().replacen(
+            "#!/bin/sh\n",
+            &format!("#!/bin/sh\necho $$ > '{}'\n", marker.display()),
+            1,
+        );
+        std::fs::write(&binary, script).unwrap();
+        terminate_codex_processes();
+        let Err(error) = Live::start(&binary, false).await else {
+            panic!("a Codex started after the exit was adopted");
+        };
+        assert_eq!(error.code(), unavailable().code());
+        if let Ok(pid) = std::fs::read_to_string(&marker) {
+            let pid: i32 = pid.trim().parse().unwrap();
+            assert!(
+                gone(pid).await,
+                "a Codex started after the exit kept running"
+            );
+        }
     }
 }

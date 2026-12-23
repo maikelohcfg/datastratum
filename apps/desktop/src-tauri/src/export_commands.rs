@@ -63,13 +63,25 @@ pub struct Exports {
     /// Table exports this process is running, with the window that started each.
     /// Closing and quitting ask about them; quitting cancels them.
     running: Arc<Mutex<HashMap<Uuid, String>>>,
+    /// Set by the exit's `stop_for_exit` while it holds `running`'s lock, and read only
+    /// under that lock: an export is either listed before the exit's snapshot, or refused
+    /// before it is recorded or creates a file.
+    closed: std::sync::atomic::AtomicBool,
 }
-/// Keeps a table export in `Exports::running` until its worker has recorded its outcome.
-struct Running(Arc<Mutex<HashMap<Uuid, String>>>, Uuid);
+
+/// An export admitted before the exit began but reaching its admission after the exit's
+/// snapshot: it was not recorded and created no file.
+pub(crate) const NOT_STARTED: &str =
+    "DataStratum is quitting. The export was not started and no file was created.";
+/// Keeps an export in `Exports::running` until its worker has recorded its outcome.
+/// Holds no id when the job was already listed by the admission that started it.
+pub(crate) struct Running(Arc<Mutex<HashMap<Uuid, String>>>, Option<Uuid>);
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Ok(mut running) = self.0.lock() {
-            running.remove(&self.1);
+        if let Some(id) = self.1
+            && let Ok(mut running) = self.0.lock()
+        {
+            running.remove(&id);
         }
     }
 }
@@ -82,9 +94,42 @@ impl Exports {
             editors: Default::default(),
             scopes: Mutex::default(),
             running: Arc::default(),
+            closed: Default::default(),
         }
     }
-    /// The id and starting window of each running table export.
+    /// List export `id`, started in window `owner`, before it is recorded, or refuse it
+    /// once the exit has taken its snapshot of running exports. The lock is held only for
+    /// the listing, so the exit never waits for an admission.
+    pub(crate) fn list(&self, id: Uuid, owner: &str) -> Result<Running, String> {
+        let mut running = self
+            .running
+            .lock()
+            .map_err(|_| "The export service stopped.")?;
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(NOT_STARTED.into());
+        }
+        let listed = (!running.contains_key(&id)).then(|| {
+            running.insert(id, owner.to_owned());
+            id
+        });
+        Ok(Running(Arc::clone(&self.running), listed))
+    }
+    /// After a new admission: whether the exit took its snapshot meanwhile. Its cancel
+    /// may then have come before the record it cancels, so the admission must not start:
+    /// [`Exports::not_started`] records it as such.
+    pub(crate) fn closed_meanwhile(&self) -> bool {
+        self.running.lock().map_or(true, |_| {
+            self.closed.load(std::sync::atomic::Ordering::Acquire)
+        })
+    }
+    /// Record admitted run `run` as never started, because the exit began during its
+    /// admission. It created no file, so the record ends failed with [`NOT_STARTED`], or
+    /// cancelled when the exit's cancel reached it first; never as unknown.
+    pub(crate) fn not_started(run: &datastratum_export_jobs::Run) -> String {
+        let _ = run.abort(NOT_STARTED.into());
+        NOT_STARTED.into()
+    }
+    /// The id and starting window of each running table and query export.
     pub(crate) fn running_jobs(&self) -> Vec<(Uuid, String)> {
         self.running
             .lock()
@@ -96,7 +141,7 @@ impl Exports {
             })
             .unwrap_or_default()
     }
-    /// Quitting: ask every running table export to stop, as Cancel export does, and
+    /// Quitting: ask every running table and query export to stop, as Cancel export does, and
     /// wait until their workers have recorded an outcome. Nothing blocks before the
     /// future is polled: the journal writes run on blocking threads. The caller bounds
     /// the wait; what has not ended by then is left to recovery at the next start.
@@ -105,7 +150,11 @@ impl Exports {
         let store = self.store.as_ref().ok().cloned();
         let jobs: Vec<Uuid> = running
             .lock()
-            .map(|running| running.keys().copied().collect())
+            .map(|running| {
+                self.closed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                running.keys().copied().collect()
+            })
             .unwrap_or_default();
         async move {
             let Some(store) = store else { return };
@@ -383,8 +432,18 @@ pub async fn export_start(
         transaction: None,
     };
     let permit = workbench.jobs.admit()?;
+    // Listed before it is recorded: either the exit's snapshot lists this export (asked
+    // about, cancelled and waited for), or it is refused here, unrecorded and before
+    // anything opens or writes its destination. An exit that took its snapshot during the
+    // admission is seen by the check after it, which records the job as never started.
+    let running = exports.list(job, workbench.workspace().owner())?;
     let admission = store.admit(job, &signature, record.clone(), grant.chosen.clone())?;
     grants.remove(&token);
+    if let Admission::New(run) = &admission
+        && exports.closed_meanwhile()
+    {
+        return Err(Exports::not_started(run));
+    }
     match admission {
         Admission::Existing(prior) => Ok(exports.display(*prior)),
         Admission::New(run) => {
@@ -395,11 +454,6 @@ pub async fn export_start(
                 scopes.push_back((record.id.clone(), scope(&source.table, &query, true)));
             }
             let run = Arc::new(run);
-            let owner = workbench.workspace().owner().to_owned();
-            if let Ok(mut running) = exports.running.lock() {
-                running.insert(job, owner);
-            }
-            let running = Running(Arc::clone(&exports.running), job);
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let _running = running;
@@ -480,4 +534,36 @@ pub async fn export_cleanup(
             .await
             .map_err(|_| "File cleanup stopped unexpectedly.")??,
     ))
+}
+
+#[cfg(test)]
+mod exit_gate_tests {
+    use super::*;
+
+    /// The exit's gate on table exports, which query exports share. An export listed
+    /// before the exit's snapshot is asked about and cancelled by it. Once the snapshot is
+    /// taken, an export reaching its admission is refused, which `export_start` does before
+    /// it records the job or opens its destination.
+    #[test]
+    fn an_export_reaching_its_admission_after_the_exits_snapshot_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let exports = Exports::open(dir.path());
+        let early = Uuid::new_v4();
+        let running = exports.list(early, "main").unwrap();
+        assert_eq!(exports.running_jobs(), vec![(early, "main".to_owned())]);
+        // A replayed admission of a job still running lists nothing of its own, so it
+        // cannot unlist that job when it ends.
+        drop(exports.list(early, "main").unwrap());
+        assert_eq!(exports.running_jobs(), vec![(early, "main".to_owned())]);
+        assert!(!exports.closed_meanwhile());
+        let ended = exports.stop_for_exit();
+        assert_eq!(
+            exports.list(Uuid::new_v4(), "main").err().as_deref(),
+            Some(NOT_STARTED)
+        );
+        assert!(exports.closed_meanwhile());
+        drop(running);
+        tauri::async_runtime::block_on(ended);
+        assert!(exports.running_jobs().is_empty());
+    }
 }

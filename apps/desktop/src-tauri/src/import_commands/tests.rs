@@ -224,3 +224,28 @@ async fn stop_ends_the_reads_of_its_own_tab_and_kind_only() {
 mod exit_bound;
 #[cfg(feature = "fixtures")]
 mod exit_fixture;
+
+/// The exit's gate on imports. An append listed before the exit's snapshot is asked about
+/// and cancelled by it. Once the snapshot is taken, an append reaching its admission is
+/// refused, which `start` does inside the ledger call before it records the append, and so
+/// before its worker connects or sends a batch.
+#[test]
+fn an_import_reaching_its_admission_after_the_exits_snapshot_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let imports = Imports::open(dir.path());
+    let early = Uuid::new_v4();
+    let running = imports.list(early, "main", "scope").unwrap();
+    assert_eq!(imports.running_jobs(), vec![(early, "main".to_owned())]);
+    // A replayed admission of an append still running lists nothing of its own, so it
+    // cannot unlist that append when it ends.
+    drop(imports.list(early, "main", "scope").unwrap());
+    assert_eq!(imports.running_jobs(), vec![(early, "main".to_owned())]);
+    assert!(!imports.closed_meanwhile());
+    let ended = imports.stop_for_exit();
+    let refused = imports.list(Uuid::new_v4(), "main", "scope").err();
+    assert_eq!(refused.as_deref(), Some(NOT_STARTED));
+    assert!(imports.closed_meanwhile());
+    drop(running);
+    tauri::async_runtime::block_on(ended);
+    assert!(imports.running_jobs().is_empty());
+}

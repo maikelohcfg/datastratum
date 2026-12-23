@@ -786,3 +786,31 @@ fn verification_on_a_silent_connection_ends_at_the_inspection_deadline() {
     assert!(store.read(id).unwrap().held);
     barrier(&root, "verified");
 }
+
+/// The exit's gate on backups and restores. A job listed before the exit's snapshot is
+/// stopped by it, and the exit waits for it to end. Once the snapshot is taken, a backup or
+/// restore reaching its listing is refused, which `launch` does before it records the
+/// start or runs `pg_dump` or `pg_restore`, so nothing has been sent to the database.
+#[test]
+fn a_backup_or_restore_reaching_its_start_after_the_exits_snapshot_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let backups = Backups::open(dir.path());
+    let early = Uuid::new_v4();
+    let (stop, entries) = backups.list(early, "main", true).unwrap();
+    assert_eq!(backups.running_jobs(), vec![(early, "main".to_owned())]);
+    let ended = backups.stop_for_exit();
+    assert!(
+        stop.load(Ordering::Acquire),
+        "the exit did not stop the restore listed before it"
+    );
+    drop(entries);
+    block_on(ended);
+    for (restore, refusal) in [
+        (false, worker::NOT_STARTED_BACKUP),
+        (true, worker::NOT_STARTED_RESTORE),
+    ] {
+        let refused = backups.list(Uuid::new_v4(), "main", restore).err();
+        assert_eq!(refused.as_deref(), Some(refusal));
+    }
+    assert!(backups.running_jobs().is_empty());
+}

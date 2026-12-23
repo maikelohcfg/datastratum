@@ -326,7 +326,7 @@ pub(crate) fn workbench_window_changes<R: Runtime>(
     Ok(())
 }
 
-/// The running table exports, backups and restores a close of `label`, or a quit,
+/// The running table and query exports, backups and restores a close of `label`, or a quit,
 /// asks about. A window asks about the work it started. Quitting asks about all of it,
 /// in the windows that started it, or in another open workbench window when theirs
 /// have closed.
@@ -378,7 +378,7 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
     }
 }
 
-/// The id and starting window of every running table export, of every running backup
+/// The id and starting window of every running table or query export, of every running backup
 /// and restore, and of every running import.
 type Jobs = Vec<(Uuid, String)>;
 fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs, Jobs) {
@@ -395,7 +395,7 @@ fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs, Jobs) {
     )
 }
 
-/// Every running table export, backup, restore and import, whichever window started it.
+/// Every running table or query export, backup, restore and import, whichever window started it.
 fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
     let (exports, backups, imports) = running_jobs(app);
     let ids = |jobs: Jobs| jobs.into_iter().map(|(id, _)| id).collect();
@@ -540,7 +540,7 @@ fn send<R: Runtime>(app: &AppHandle<R>, label: Option<&str>, mode: Mode) -> bool
     true
 }
 
-/// What closing or quitting does to running table exports, backups, restores and
+/// What closing or quitting does to running table and query exports, backups, restores and
 /// imports, as the page also says it.
 pub(super) fn background_note(
     quit: bool,
@@ -549,16 +549,16 @@ pub(super) fn background_note(
     let exports = match (quit, exports) {
         (_, 0) => "",
         (false, 1) => {
-            "A table export started in this window keeps running and saves its file after the window closes."
+            "An export started in this window keeps running and saves its file after the window closes."
         }
         (false, _) => {
-            "The table exports started in this window keep running and save their files after the window closes."
+            "The exports started in this window keep running and save their files after the window closes."
         }
         (true, 1) => {
-            "Quitting stops the running table export. Its file is not saved unless it is already being saved."
+            "Quitting stops the running export. Its file is not saved unless it is already being saved."
         }
         (true, _) => {
-            "Quitting stops the running table exports. Their files are not saved unless they are already being saved."
+            "Quitting stops the running exports. Their files are not saved unless they are already being saved."
         }
     };
     let backups = match (quit, backups) {
