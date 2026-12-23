@@ -79,7 +79,7 @@ pub(crate) async fn pg_designer_apply(
 ) -> Result<DesignerView> {
     let bound = source::bind(&workbench, &source).await?;
     let uuid = super::super::uuid(&review_id).map_err(|_| stale())?;
-    let (lease, mut prepared) = {
+    let (lease, listed, mut prepared) = {
         let mut slot = snapshots.designer.entries.lock().await;
         if let Some(r) = journal::read(&snapshots, bound.owner.clone(), review_id.clone())
             .await
@@ -99,6 +99,9 @@ pub(crate) async fn pg_designer_apply(
             .filter(|p| Instant::now() < p.expires)
             .ok_or_else(expired)?;
         let lease = journal::lock(&snapshots.designer, uuid).map_err(local)?;
+        // Listed before the journal says Applying and before its transaction starts, until
+        // this apply returns: quitting asks about it.
+        let listed = snapshots.designs.list(uuid, workbench.workspace().owner());
         let mut view = entry.view.clone();
         view.phase = Phase::Applying;
         journal::claim(
@@ -111,7 +114,7 @@ pub(crate) async fn pg_designer_apply(
         .await
         .map_err(local)?;
         slot.remove(position);
-        (lease, prepared)
+        (lease, listed, prepared)
     };
     let outcome = designer::apply(&mut prepared.writer.session, &prepared.plan, |hash| {
         dispatch_guard(&bound, &workbench, &source, &snapshots, &review_id, hash)
@@ -135,6 +138,7 @@ pub(crate) async fn pg_designer_apply(
     .await
     .map_err(local)?;
     drop(lease);
+    drop(listed);
     bound.current(&workbench, &source).await?;
     Ok(view)
 }

@@ -34,6 +34,10 @@ struct Review {
     backups: usize,
     /// Running PostgreSQL imports in the same scope.
     imports: usize,
+    /// What quitting does to running work it neither stops nor waits for: transfers,
+    /// data movements, migration and designer applies and approved assistant changes.
+    /// Built here for the page and the native questions alike; empty for a window close.
+    unstopped: String,
     /// The running jobs the question is about. An approval names these jobs, not a count:
     /// a job that started after it, even in place of one that ended, is asked about again.
     #[serde(skip)]
@@ -85,11 +89,30 @@ pub(crate) struct Work {
     pub(crate) exports: BTreeSet<Uuid>,
     pub(crate) backups: BTreeSet<Uuid>,
     pub(crate) imports: BTreeSet<Uuid>,
+    /// Running work that quitting asks about but neither stops nor waits for, by kind.
+    /// Only a quit's scope holds it: closing a window other than the last leaves it as is.
+    pub(crate) unstopped: BTreeSet<(Unstopped, Uuid)>,
+}
+
+/// A database write that runs outside the exit's stops. Quitting asks about it; the job
+/// then ends with the process and records its own outcome for the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Unstopped {
+    Transfer,
+    Movement,
+    Migration,
+    Designer,
+    Change,
 }
 
 impl Work {
     fn any(&self) -> bool {
-        self.counts() != (0, 0, 0)
+        self.counts() != (0, 0, 0) || !self.unstopped.is_empty()
+    }
+
+    /// How many running jobs of `kind` the question names.
+    fn unstopped_count(&self, kind: Unstopped) -> usize {
+        self.unstopped.iter().filter(|(k, _)| *k == kind).count()
     }
 
     /// Exports, backups and restores, and imports: what the questions say.
@@ -102,6 +125,7 @@ impl Work {
         running.exports.is_subset(&self.exports)
             && running.backups.is_subset(&self.backups)
             && running.imports.is_subset(&self.imports)
+            && running.unstopped.is_subset(&self.unstopped)
     }
 
     /// Tests: `exports` and `backups` jobs with new ids.
@@ -112,6 +136,7 @@ impl Work {
             exports: ids(exports),
             backups: ids(backups),
             imports: BTreeSet::new(),
+            unstopped: BTreeSet::new(),
         }
     }
 }
@@ -237,6 +262,7 @@ impl Unfinished {
                 }
                 (review.windows, review.edits) = (windows, edits);
                 (review.exports, review.backups, review.imports) = background.work.counts();
+                review.unstopped = unstopped_note(&background.work);
                 review.work = background.work.clone();
                 review.last = background.last;
                 if review.acknowledged {
@@ -258,6 +284,7 @@ impl Unfinished {
             exports: background.work.exports.len(),
             backups: background.work.backups.len(),
             imports: background.work.imports.len(),
+            unstopped: unstopped_note(&background.work),
             work: background.work.clone(),
             edits,
             last: background.last,
@@ -342,6 +369,16 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
         exports: in_scope(&exports),
         backups: in_scope(&backups),
         imports: in_scope(&imports),
+        // Closing a window other than the last does not end these jobs, and its question
+        // is unchanged; quitting, or closing the last window, asks about all of them.
+        unstopped: if label.is_none() {
+            unstopped_jobs(app)
+                .into_iter()
+                .map(|(kind, id, _)| (kind, id))
+                .collect()
+        } else {
+            BTreeSet::new()
+        },
     };
     let mut owners: BTreeSet<String> = match label {
         Some(label) => BTreeSet::from([label.to_owned()]),
@@ -350,6 +387,7 @@ fn background<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) -> Background
             .chain(backups)
             .chain(imports)
             .map(|(_, owner)| owner)
+            .chain(unstopped_jobs(app).into_iter().map(|(_, _, owner)| owner))
             .collect(),
     };
     owners.retain(|owner| super::registered(app, owner));
@@ -395,7 +433,33 @@ fn running_jobs<R: Runtime>(app: &AppHandle<R>) -> (Jobs, Jobs, Jobs) {
     )
 }
 
-/// Every running table or query export, backup, restore and import, whichever window started it.
+/// The kind, id and starting window of every running transfer, data movement, migration
+/// apply, designer apply and approved assistant change being committed: the work quitting
+/// asks about but does not stop. Each service lists a job before its first write and
+/// unlists it when it ends.
+fn unstopped_jobs<R: Runtime>(app: &AppHandle<R>) -> Vec<(Unstopped, Uuid, String)> {
+    let mut jobs = Vec::new();
+    let mut add = |kind, listed: Jobs| {
+        jobs.extend(listed.into_iter().map(|(id, owner)| (kind, id, owner)));
+    };
+    if let Some(transfers) = app.try_state::<crate::transfer_commands::Transfers>() {
+        add(Unstopped::Transfer, transfers.running.jobs());
+    }
+    if let Some(movement) = app.try_state::<crate::data_movement::DataMovement>() {
+        add(Unstopped::Movement, movement.running_jobs());
+    }
+    if let Some(snapshots) = app.try_state::<crate::workbench::snapshots::Snapshots>() {
+        add(Unstopped::Migration, snapshots.migrations.jobs());
+        add(Unstopped::Designer, snapshots.designs.jobs());
+    }
+    if let Some(clients) = app.try_state::<crate::mcp_clients::McpClients>() {
+        add(Unstopped::Change, clients.running.jobs());
+    }
+    jobs
+}
+
+/// Every running table or query export, backup, restore and import, whichever window
+/// started it, and every running job quitting asks about but does not stop.
 fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
     let (exports, backups, imports) = running_jobs(app);
     let ids = |jobs: Jobs| jobs.into_iter().map(|(id, _)| id).collect();
@@ -403,6 +467,10 @@ fn running<R: Runtime>(app: &AppHandle<R>) -> Work {
         exports: ids(exports),
         backups: ids(backups),
         imports: ids(imports),
+        unstopped: unstopped_jobs(app)
+            .into_iter()
+            .map(|(kind, id, _)| (kind, id))
+            .collect(),
     }
 }
 
@@ -595,6 +663,47 @@ pub(super) fn background_note(
         .join(" ")
 }
 
+/// What quitting does to the running work it neither stops nor waits for, one sentence
+/// per kind, in the order the question lists them. The page shows this text as it is.
+pub(crate) fn unstopped_note(work: &Work) -> String {
+    let note = |kind, one: &'static str, many: &'static str| match work.unstopped_count(kind) {
+        0 => "",
+        1 => one,
+        _ => many,
+    };
+    [
+        note(
+            Unstopped::Transfer,
+            "Quitting does not stop the running transfer. It ends with DataStratum, and at the next start it shows as paused, or with one chunk to verify if a chunk was being written.",
+            "Quitting does not stop the running transfers. They end with DataStratum, and at the next start each shows as paused, or with one chunk to verify if a chunk was being written.",
+        ),
+        note(
+            Unstopped::Movement,
+            "Quitting does not stop the running data movement. It ends with DataStratum, and at the next start its receipt shows its last confirmed progress, with a write whose outcome was not confirmed marked for checking.",
+            "Quitting does not stop the running data movements. They end with DataStratum, and at the next start each receipt shows its last confirmed progress, with a write whose outcome was not confirmed marked for checking.",
+        ),
+        note(
+            Unstopped::Migration,
+            "Quitting does not stop the running migration. It ends with DataStratum and may be left not applied, applied, or partly applied. At the next start DataStratum shows which is known and asks you to verify the target.",
+            "Quitting does not stop the running migrations. They end with DataStratum and may each be left not applied, applied, or partly applied. At the next start DataStratum shows which is known and asks you to verify each target.",
+        ),
+        note(
+            Unstopped::Designer,
+            "Quitting does not stop the running designer change. It ends with DataStratum. PostgreSQL applies it entirely or not at all; if its commit was under way, it shows as unknown at the next start, to verify.",
+            "Quitting does not stop the running designer changes. They end with DataStratum. PostgreSQL applies each entirely or not at all; one whose commit was under way shows as unknown at the next start, to verify.",
+        ),
+        note(
+            Unstopped::Change,
+            "Quitting does not wait for the approved assistant change being committed. If DataStratum ends before its outcome is recorded, the next start shows it as Request denied if it was not yet sent, or as Commit outcome unknown, to verify on a fresh session.",
+            "Quitting does not wait for the approved assistant changes being committed. If DataStratum ends before their outcomes are recorded, the next start shows each as Request denied if it was not yet sent, or as Commit outcome unknown, to verify on a fresh session.",
+        ),
+    ]
+    .into_iter()
+    .filter(|note| !note.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
 /// Tests: a window's page reports unfinished work, as `workbench_window_changes` does.
 #[cfg(test)]
 pub(crate) fn report_unfinished<R: Runtime>(app: &AppHandle<R>, label: &str, pending: bool) {
@@ -675,7 +784,14 @@ fn ask_natively<R: Runtime>(window: WebviewWindow<R>, review: Review) {
             } else {
                 String::new()
             },
-            background_note(quit, (review.exports, review.backups, review.imports)),
+            [
+                background_note(quit, (review.exports, review.backups, review.imports)),
+                review.unstopped.clone(),
+            ]
+            .into_iter()
+            .filter(|note| !note.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
         ),
         discard: match (quit, review.edits) {
             (true, true) => "Discard and quit",
@@ -863,6 +979,175 @@ mod tests {
         assert!(backups.running_jobs().is_empty());
         let quit = background(app, None);
         assert_eq!((quit.work.backups.len(), quit.owners.len()), (0, 0));
+    }
+
+    /// Quitting names the running work it neither stops nor waits for, each kind in its
+    /// own sentence: transfers, data movements, migration and designer applies, and
+    /// approved assistant changes being committed. With none running the question is as
+    /// before; closing a window other than the last does not name them; and Keep running
+    /// changes nothing, leaves them listed and does not begin the exit.
+    #[test]
+    fn quitting_names_running_work_that_it_does_not_stop() {
+        use crate::workbench_windows::MAIN_WINDOW;
+        use tauri::Manager;
+        let directory = tempfile::tempdir().unwrap();
+        let dir = |name: &str| directory.path().join(name);
+        let app = tauri::test::mock_builder()
+            .manage(crate::workspaces::Workspaces::single(
+                crate::workbench::Workbench::new(None),
+            ))
+            .manage(crate::backup_commands::Backups::open(&dir("backups")))
+            .manage(crate::export_commands::Exports::open(&dir("exports")))
+            .manage(crate::transfer_commands::Transfers::open(&dir("transfers")))
+            .manage(crate::data_movement::DataMovement::open(&dir("movement")))
+            .manage(crate::workbench::snapshots::Snapshots::open(&dir(
+                "snapshots",
+            )))
+            .manage(crate::mcp_clients::McpClients::new(dir("mcp")))
+            .manage(WorkbenchWindows::default())
+            .build(crate::desktop_context())
+            .unwrap();
+        let app = app.handle();
+        let began = || {
+            app.state::<WorkbenchWindows>()
+                .exit_began
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        let keep = |review: &serde_json::Value| {
+            let ticket = Uuid::parse_str(review["ticket"].as_str().unwrap()).unwrap();
+            let windows = app.state::<WorkbenchWindows>();
+            let mut changes = windows.changes.lock().unwrap();
+            let decision = changes.decide(MAIN_WINDOW, ticket, false);
+            assert!(matches!(decision, Ok(Decision::Keep)));
+        };
+
+        // Nothing running: nothing to ask. A running backup alone: the question as before.
+        assert!(!hold(app, None));
+        let backup = app
+            .state::<crate::backup_commands::Backups>()
+            .running_in(MAIN_WINDOW);
+        assert!(hold(app, None));
+        let [before] = shown(app).try_into().unwrap();
+        assert_eq!(
+            (before["backups"].clone(), before["unstopped"].clone()),
+            (1.into(), "".into())
+        );
+        keep(&before);
+        drop(backup);
+        // A Run and export is listed with the exports (commit 2): the question names it
+        // as a running export, which quitting cancels.
+        let export = app
+            .state::<crate::export_commands::Exports>()
+            .list(Uuid::new_v4(), MAIN_WINDOW)
+            .unwrap();
+        assert!(hold(app, None));
+        let [exporting] = shown(app).try_into().unwrap();
+        assert_eq!(
+            (exporting["exports"].clone(), exporting["unstopped"].clone()),
+            (1.into(), "".into())
+        );
+        keep(&exporting);
+        drop(export);
+
+        let movement = app.state::<crate::data_movement::DataMovement>();
+        let snapshots = app.state::<crate::workbench::snapshots::Snapshots>();
+        let transfers = app.state::<crate::transfer_commands::Transfers>();
+        let clients = app.state::<crate::mcp_clients::McpClients>();
+        let kinds: [(&str, Start); 5] = [
+            (
+                "the running transfer",
+                Box::new(|| Box::new(transfers.running.list(Uuid::new_v4(), MAIN_WINDOW))),
+            ),
+            (
+                "the running data movement",
+                Box::new(|| {
+                    let id = movement.running_in(MAIN_WINDOW);
+                    Box::new(Ended(movement.inner().clone(), id))
+                }),
+            ),
+            (
+                "the running migration",
+                Box::new(|| Box::new(snapshots.migrations.list(Uuid::new_v4(), MAIN_WINDOW))),
+            ),
+            (
+                "the running designer change",
+                Box::new(|| Box::new(snapshots.designs.list(Uuid::new_v4(), MAIN_WINDOW))),
+            ),
+            (
+                "the approved assistant change",
+                Box::new(|| Box::new(clients.running.list(Uuid::new_v4(), MAIN_WINDOW))),
+            ),
+        ];
+        for (named, start) in &kinds {
+            let job = start();
+            // A window that is not the last closes without naming it.
+            assert!(background(app, Some(MAIN_WINDOW)).work.unstopped.is_empty());
+            assert!(hold(app, None), "{named} is not asked about");
+            let [review] = shown(app).try_into().unwrap();
+            assert_eq!(review["quit"], true);
+            let note = review["unstopped"].as_str().unwrap().to_owned();
+            assert!(note.contains(named), "{named}: {note}");
+            assert_eq!(note.matches("Quitting does not").count(), 1, "{note}");
+            assert_eq!(note, unstopped_note(&background(app, None).work));
+            println!("{named}: {note}");
+            // Keep running: nothing changed, the job is still listed, the exit not begun.
+            keep(&review);
+            assert!(shown(app).is_empty());
+            assert!(!began());
+            assert_eq!(background(app, None).work.unstopped.len(), 1);
+            // Answered Stop and quit, it is named; one starting after that is asked again.
+            assert!(hold(app, None));
+            confirm_shown(app);
+            approve_shown(app);
+            assert!(!hold(app, None));
+            assert!(unnamed(app).is_none());
+            let late = start();
+            assert!(
+                unnamed(app).is_some(),
+                "{named} started after the answer is not asked about"
+            );
+            drop(late);
+            drop(job);
+            assert!(
+                background(app, None).work.unstopped.is_empty(),
+                "{named} still listed"
+            );
+            app.state::<WorkbenchWindows>()
+                .changes
+                .lock()
+                .unwrap()
+                .named = None;
+            app.state::<WorkbenchWindows>()
+                .changes
+                .lock()
+                .unwrap()
+                .reviews
+                .clear();
+        }
+        let running: Vec<_> = kinds.iter().map(|(_, start)| start()).collect();
+        // All five at once: one sentence each, in the question's order.
+        assert!(hold(app, None));
+        let [all] = shown(app).try_into().unwrap();
+        let note = all["unstopped"].as_str().unwrap();
+        let at: Vec<usize> = kinds
+            .iter()
+            .map(|(named, _)| note.find(named).unwrap())
+            .collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{note}");
+        assert!(!began());
+        drop(running);
+    }
+
+    /// Tests: start a running job of one kind; it ends when the returned value drops.
+    type Start<'a> = Box<dyn Fn() -> Box<dyn std::any::Any> + 'a>;
+
+    /// Tests: a data movement whose worker published its outcome when this drops.
+    struct Ended(crate::data_movement::DataMovement, Uuid);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.0
+                .end_for_test(self.1, datastratum_core::MovementPhase::Verified);
+        }
     }
 
     /// Open in New Window registers the new window's label, then connects, and only then

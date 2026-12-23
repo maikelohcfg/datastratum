@@ -114,6 +114,64 @@ pub(crate) struct DataMovement {
 }
 
 impl DataMovement {
+    /// The id and starting window of each data movement whose receipt still says it is
+    /// running. Quitting asks about them. A receipt leaves Running when its worker
+    /// publishes an outcome, or, if the worker ends without one, when its guard records
+    /// the outcome as unknown.
+    pub(crate) fn running_jobs(&self) -> Vec<(Uuid, String)> {
+        self.pool
+            .lock()
+            .map(|pool| {
+                pool.jobs
+                    .iter()
+                    .filter(|(_, job)| job.history.receipt.phase == MovementPhase::Running)
+                    .map(|(id, job)| (*id, job.owner.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    /// Tests elsewhere: a data movement running for `owner`, until [`Self::end_for_test`].
+    #[cfg(test)]
+    pub(crate) fn running_in(&self, owner: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        let history = MovementHistory {
+            started_at_ms: None,
+            mode: MovementMode::Copy,
+            source: "source".into(),
+            destination: "destination".into(),
+            receipt: MovementReceipt {
+                id: id.to_string(),
+                phase: MovementPhase::Running,
+                rows_committed: "0".into(),
+                rows_verified: "0".into(),
+                steps_committed: 0,
+                steps_verified: 0,
+                message: String::new(),
+                tables: None,
+                resumable: None,
+                verification_target: None,
+                destination_observation: None,
+            },
+            request: None,
+        };
+        self.pool.lock().unwrap().jobs.insert(
+            id,
+            Job {
+                owner: owner.to_owned(),
+                born: Instant::now(),
+                history,
+                stop: Arc::default(),
+            },
+        );
+        id
+    }
+    /// Tests elsewhere: the movement's worker published `phase`.
+    #[cfg(test)]
+    pub(crate) fn end_for_test(&self, id: Uuid, phase: MovementPhase) {
+        if let Some(job) = self.pool.lock().unwrap().jobs.get_mut(&id) {
+            job.history.receipt.phase = phase;
+        }
+    }
     pub fn open(directory: &Path) -> Self {
         Self {
             pool: Arc::default(),

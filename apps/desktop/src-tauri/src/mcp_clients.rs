@@ -202,6 +202,9 @@ pub(crate) struct McpClients {
     clock: Clock,
     readers: Semaphore,
     writers: Arc<Semaphore>,
+    /// Approved changes being committed, from their claim until their outcome is
+    /// recorded, with the window that approved each. Quitting asks about them.
+    pub(crate) running: crate::running_work::Registry,
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
     change_gate: Mutex<Option<comparison::FixturePause>>,
     #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
@@ -1063,6 +1066,7 @@ impl McpClients {
             clock: Clock::new(),
             readers: Semaphore::new(4),
             writers: Arc::new(Semaphore::new(4)),
+            running: Default::default(),
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]
             change_gate: Mutex::default(),
             #[cfg(all(test, feature = "fixtures", target_os = "macos"))]

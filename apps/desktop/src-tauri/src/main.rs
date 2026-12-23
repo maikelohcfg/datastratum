@@ -92,6 +92,7 @@ mod profile_fixture;
 mod profile_network;
 mod profiles;
 mod query_export;
+mod running_work;
 mod schedules;
 #[cfg(test)]
 mod server_explorer_ipc_tests;

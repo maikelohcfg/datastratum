@@ -19,6 +19,7 @@ pub(super) async fn start(
     profiles: &Profiles,
     key: Pair,
     approval: Approval,
+    owner: &str,
 ) -> Result<Status> {
     let Approval {
         id: approval,
@@ -72,6 +73,9 @@ pub(super) async fn start(
     let writer = prep.writer.as_ref().ok_or_else(stale)?.clone();
     let id = Uuid::new_v4();
     let lock = journal::WorkerLock::create(&snaps.apply.directory, "migration", id)?;
+    // Listed before the journal says Running and before its first statement, until the
+    // worker ends: quitting asks about it.
+    let listed = snaps.migrations.list(id, owner);
     let mut initial = prep.status.clone();
     initial.approval_id = None;
     initial.run_id = Some(id.to_string());
@@ -98,6 +102,7 @@ pub(super) async fn start(
     let profiles = profiles.clone();
     tauri::async_runtime::spawn(async move {
         let _permit = permit;
+        let _listed = listed;
         // A Cancel from a second desktop is journaled there. Wake the original
         // writer even when it is currently waiting on a PostgreSQL table lock.
         let monitor = tokio::spawn(watch_cancel(snaps.clone(), key.clone(), id, cancel));

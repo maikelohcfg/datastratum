@@ -231,6 +231,10 @@ pub(crate) struct Snapshots {
     tickets: Arc<Mutex<HashMap<Uuid, Ticket>>>,
     apply: apply::Runtime,
     designer: designer::Runtime,
+    /// Running migration applies and designer applies, with the window that started
+    /// each. Quitting asks about them.
+    pub(crate) migrations: crate::running_work::Registry,
+    pub(crate) designs: crate::running_work::Registry,
 }
 impl Snapshots {
     pub(crate) fn open(dir: &Path) -> Self {
@@ -241,6 +245,8 @@ impl Snapshots {
             tickets: Default::default(),
             apply: apply::Runtime::new(dir.to_path_buf()),
             designer: designer::Runtime::new(dir),
+            migrations: Default::default(),
+            designs: Default::default(),
         }
     }
     fn local(&self) -> Result<&store::Store> {

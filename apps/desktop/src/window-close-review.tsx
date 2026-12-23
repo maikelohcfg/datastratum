@@ -6,8 +6,9 @@ import { CloseReview } from "./workbench";
 import { useUnfinishedWork } from "./window-work";
 
 // `exports`, `backups`, `imports`: running table and query exports, backups and restores, and
-// PostgreSQL imports, in scope. `edits`: other unfinished work in scope.
-type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; imports?: number; edits?: boolean; last?: boolean };
+// PostgreSQL imports, in scope. `edits`: other unfinished work in scope. `unstopped`: what
+// quitting does to running work it neither stops nor waits for, as DataStratum words it.
+type Review = { ticket: string; quit: boolean; windows: number; exports?: number; backups?: number; imports?: number; unstopped?: string; edits?: boolean; last?: boolean };
 
 // The native fallback question says the same.
 function backgroundNote(quit: boolean, exports: number, backups: number, imports: number) {
@@ -106,7 +107,7 @@ export function WindowCloseReview() {
       ? `You have unfinished work in ${scope}. Unsaved queries, edits and plans will be lost. If you were saving data, check the database before trying again.`
       : "";
     return <CloseReview title={quit ? "Quit DataStratum?" : "Close this window?"}
-      body={[review.last ? "Closing the last window quits DataStratum." : "", work, backgroundNote(quit, review.exports ?? 0, review.backups ?? 0, review.imports ?? 0)].filter(Boolean).join(" ")}
+      body={[review.last ? "Closing the last window quits DataStratum." : "", work, backgroundNote(quit, review.exports ?? 0, review.backups ?? 0, review.imports ?? 0), review.unstopped ?? ""].filter(Boolean).join(" ")}
       action={edits ? (quit ? "Discard and quit" : "Discard and close") : (quit ? "Stop and quit" : "Close window")}
       keep={edits ? undefined : (quit ? "Keep running" : "Keep window open")}
       note={unconfirmed === review ? "DataStratum could not confirm that this question is on screen, so it may ask again in a system dialog." : undefined}

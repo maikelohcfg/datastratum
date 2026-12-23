@@ -316,10 +316,18 @@ export async function verifyTableData(browser, origin, watch) {
     assert.equal(await exportLast.locator("p").first().innerText(), "Closing the last window quits DataStratum. Quitting stops the running export. Its file is not saved unless it is already being saved.");
     await exportLast.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
     await exportLast.getByRole("button", { name: "Keep running", exact: true }).click();
+    // Work that quitting neither stops nor waits for: DataStratum words it, and the page
+    // shows it after the notes about the work quitting stops.
+    const unstopped = "Quitting does not stop the running transfer. It ends with DataStratum, and at the next start it shows as paused, or with one chunk to verify if a chunk was being written.";
+    await page.evaluate(text => window.closeReview.trigger({ ticket: "unstopped-quit", quit: true, windows: 1, exports: 0, backups: 1, imports: 0, unstopped: text, edits: false }), unstopped);
+    const unstoppedQuit = page.getByRole("dialog", { name: "Quit DataStratum?", exact: true });
+    assert.equal(await unstoppedQuit.locator("p").first().innerText(), "Quitting stops a running backup, and a restore that has not reached its commit step. A restore at its commit step is left to finish. " + unstopped);
+    await unstoppedQuit.getByRole("button", { name: "Stop and quit", exact: true }).waitFor();
+    await unstoppedQuit.getByRole("button", { name: "Keep running", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.closeReview.decisions()), [{ ticket: "open-cell", discard: false },
       { ticket: "export-close", discard: false }, { ticket: "backup-close", discard: false },
       { ticket: "import-close", discard: false }, { ticket: "import-last", discard: false }, { ticket: "export-quit", discard: false },
-      { ticket: "export-last", discard: false }]);
+      { ticket: "export-last", discard: false }, { ticket: "unstopped-quit", discard: false }]);
     assert.equal(await amount.inputValue(),"oops");
     await page.getByRole("button", { name: "Find a command", exact: true }).click();
     await page.getByRole("dialog", { name: "Command palette" }).getByRole("textbox").fill("Disconnect current session");

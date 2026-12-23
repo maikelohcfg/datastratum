@@ -101,6 +101,8 @@ pub(crate) struct Transfers {
     storage: std::result::Result<Arc<store::Store>, String>,
     drafts: Arc<Mutex<DraftPool>>,
     preparing: Arc<tokio::sync::Semaphore>,
+    /// Running transfers, with the window that started each. Quitting asks about them.
+    pub(crate) running: crate::running_work::Registry,
     #[cfg(test)]
     hooks: Arc<tests::Hooks>,
 }
@@ -110,6 +112,7 @@ impl Transfers {
             storage: store::Store::open(dir).map(Arc::new),
             drafts: Default::default(),
             preparing: Arc::new(tokio::sync::Semaphore::new(2)),
+            running: Default::default(),
             #[cfg(test)]
             hooks: Default::default(),
         }
@@ -630,6 +633,7 @@ pub(crate) async fn transfer_start(
         uuid(&id)?,
         &approval_id,
         false,
+        w.workspace().owner(),
     )
 }
 #[tauri::command]
@@ -647,6 +651,7 @@ pub(crate) async fn transfer_resume(
         uuid(&id)?,
         &approval_id,
         true,
+        w.workspace().owner(),
     )
 }
 #[tauri::command]

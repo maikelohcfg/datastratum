@@ -59,6 +59,11 @@ fn show<R: Runtime>(app: &AppHandle<R>, asked: Asked, retry: bool) {
                 "No DataStratum window is open.".into()
             },
             changes::background_note(true, counts),
+            asked
+                .work
+                .as_ref()
+                .map(changes::unstopped_note)
+                .unwrap_or_default(),
             scheduled_note(asked.runs.len()),
         ]
         .into_iter()
