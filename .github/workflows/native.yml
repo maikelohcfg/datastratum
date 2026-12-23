@@ -104,14 +104,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runner image's name and version, for the cache key below. Cargo's
+      # fingerprints do not cover the C and C++ compilers that build scripts
+      # use (aws-lc-sys, ring, libsqlite3-sys, objc2-exception-helper), so a
+      # new image (Xcode, MSVC, gcc) must not reuse objects the old one built.
+      # An unreadable value becomes "unknown", which keeps the key valid but
+      # cannot tell images apart; the warning says so.
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: |
+          name=$(printf '%s' "${ImageOS:-}" | tr -cd 'A-Za-z0-9._-')
+          version=$(printf '%s' "${ImageVersion:-}" | tr -cd 'A-Za-z0-9._-')
+          if [ -n "$name" ] && [ -n "$version" ]; then
+            echo "version=$name-$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The runner reports no image name or version, so the Rust cache key cannot tell runner images apart."
+            echo "version=unknown" >> "$GITHUB_OUTPUT"
+          fi
       # Compiled Rust dependencies, as in checks.yml: the workspace's own crates
       # and the packages are built and checked in every run, and Cargo rebuilds
-      # whatever its fingerprints do not match. Only runs on main write the
-      # cache; pull requests restore main's and save nothing. A stale or evicted
-      # cache makes a run slower, never different. release.yml uses no cache.
+      # whatever its fingerprints do not match. The key adds the system and the
+      # runner image to the action's own key (rustc, lockfiles, CARGO/RUST/CC
+      # environment); a new image costs one round that builds the dependencies
+      # again. Not in the key: Linux packages that apt installs during the run.
+      # Only runs on main write the cache; pull requests restore main's and save
+      # nothing. release.yml uses no cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ matrix.os }}
+          key: ${{ matrix.os }}-${{ steps.image.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
