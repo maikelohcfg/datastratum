@@ -71,7 +71,7 @@ jobs:
         run: cargo clippy --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native --all-targets --all-features -- -D warnings
       - name: Run unit checks and verify generated TypeScript
         run: |
-          cargo test --locked --workspace --exclude datastratum-desktop
+          cargo test --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native
           cargo run --locked -p datastratum-core --example bindings -- --check
           cargo run --locked -p datastratum-sqlserver --example bindings -- --check
       - name: Start disposable fixtures and verify seeds

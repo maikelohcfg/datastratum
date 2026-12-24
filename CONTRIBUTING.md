@@ -89,7 +89,7 @@ For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the 
 cargo fmt --all --check
 node --test scripts/linux-package.test.mjs
 cargo clippy --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native --all-targets --all-features -- -D warnings
-cargo test --locked --workspace --exclude datastratum-desktop
+cargo test --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native
 cargo run --locked -p datastratum-core --example bindings -- --check
 cargo run --locked -p datastratum-sqlserver --example bindings -- --check
 pnpm desktop:build

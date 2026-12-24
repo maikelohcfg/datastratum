@@ -15,7 +15,7 @@
 
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native --all-targets --all-features -- -D warnings`
-- [ ] `cargo test --locked --workspace --exclude datastratum-desktop`
+- [ ] `cargo test --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native`
 - [ ] Desktop host tests (`cargo test --locked -p datastratum-desktop --bin datastratum-desktop`)
 - [ ] Credential dialog and SSH tunnel tests (`cargo test --locked -p datastratum-desktop-native`)
 - [ ] `cargo run --locked -p datastratum-core --example bindings -- --check`
