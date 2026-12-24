@@ -173,7 +173,9 @@ jobs:
       # (the extracted Debian package, the fixtures, the Windows install). A
       # failed check still fails the job: nothing here uses continue-on-error.
       # The inventory and the retained package keep the default condition, so
-      # they only record a package whose checks all passed.
+      # they only record a package that passed every check in this job. The
+      # workbench tests in Chromium and the Windows Rust tests run in sibling
+      # jobs and are not waited for; their failure fails "Native desktop result".
       - name: Run the standard Linux desktop host tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: &linux-test-profile
@@ -297,9 +299,11 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then python=python; fi
           "$python" scripts/release/notices.py target/release/bundle/{deb/*.deb,rpm/*.rpm,dmg/*.dmg,nsis/*.exe}
       # Only after every check above passed (the default condition): a failed
-      # run inventories and retains nothing, so no artifact of this name ever
-      # holds a package that failed a check.
-      - name: Inventory the tested installers
+      # package job inventories and retains nothing, so no artifact of this
+      # name ever holds a package that failed one of this job's checks. The
+      # artifact does not wait for the sibling test jobs: use it only from a
+      # run whose "Native desktop result" passed.
+      - name: Inventory the installers this job checked
         shell: bash
         run: |
           target_triple=$(rustc -vV | awk '$1 == "host:" {print $2}')
@@ -312,7 +316,7 @@ jobs:
           for installer in "${installers[@]}"; do
             "$python" scripts/package-evidence.py "$installer" --target "$target_triple" --source-revision "$GITHUB_SHA" --output-dir target/release-candidate
           done
-      - name: Retain the tested package
+      - name: Retain the package this job checked
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: datastratum-${{ matrix.os }}-${{ github.sha }}
@@ -358,9 +362,7 @@ jobs:
   # The Windows Rust tests compile a test build of the desktop crate, which
   # takes about as long as the package build itself, so they run on a second
   # runner beside it instead of after it. They need the source and the built
-  # page (the desktop crate embeds it), not the package. Like the package
-  # build they use the release profile, so the test binary is optimised and
-  # uses the GUI subsystem as the shipped executable does. The packages above
+  # page (the desktop crate embeds it), not the package. The packages above
   # are retained without waiting for these tests, and a failure here fails
   # "Native desktop result".
   windows-tests:
@@ -406,6 +408,13 @@ jobs:
         id: frontend
         run: pnpm desktop:build
       # Each check runs even when the other failed, as in the package job.
+      # Both use the release profile on purpose, though nothing here reuses
+      # the package build. A release test binary differs from a dev one as
+      # the shipped executable does: main.rs gives it the GUI subsystem
+      # (windows_subsystem = "windows" without debug assertions), it has no
+      # debug assertions or overflow checks, and its code is optimised. The
+      # dev profile would compile in about 10 instead of 25 minutes but test
+      # a console-subsystem, unoptimised build.
       - name: Exercise the Windows protected credential dialog
         if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         shell: pwsh
