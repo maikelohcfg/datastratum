@@ -32,7 +32,7 @@ DataStratum 0.1.0 is a technical preview. These pages describe the code in this 
 | [Threat model](security/threat-model.md) | Each trust boundary and the control that protects it. |
 | [Architecture decisions](adr/README.md) | The recorded decisions and their reasons. |
 | [Driver development](driver-development.md) | How engines are implemented and how to add one. |
-| Crate notes | [PostgreSQL](../crates/postgres/README.md), [MySQL and MariaDB](../crates/mysql/README.md), [SQL Server](../crates/sqlserver/README.md), [SSH routes](../crates/ssh/README.md), [credentials](../crates/credentials/README.md), [AI providers](../crates/ai-provider/README.md), [MCP companion](../crates/mcp-bridge/README.md) |
+| Crate notes | [PostgreSQL](../crates/postgres/README.md), [MySQL and MariaDB](../crates/mysql/README.md), [SQL Server](../crates/sqlserver/README.md), [SSH routes](../crates/ssh/README.md), [desktop dialogs and tunnels](../crates/desktop-native/README.md), [credentials](../crates/credentials/README.md), [AI providers](../crates/ai-provider/README.md), [MCP companion](../crates/mcp-bridge/README.md) |
 
 ## Contribute
 

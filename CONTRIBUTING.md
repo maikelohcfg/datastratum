@@ -88,7 +88,7 @@ For documentation changes, run `python3 scripts/ci/check-doc-links.py` from the 
 ```sh
 cargo fmt --all --check
 node --test scripts/linux-package.test.mjs
-cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
+cargo clippy --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --exclude datastratum-desktop
 cargo run --locked -p datastratum-core --example bindings -- --check
 cargo run --locked -p datastratum-sqlserver --example bindings -- --check
@@ -99,7 +99,7 @@ The default workspace test suite checks both generated TypeScript contracts. The
 
 `pnpm desktop:build` type-checks and builds the React frontend. To exercise the workbench in a browser against a test bridge, run `pnpm desktop:test --list` to see the test groups, then `pnpm desktop:test <group> ...` for the flows you touched, or `pnpm desktop:test` for all of them. Set `CHROME_BIN` to use a local Chromium.
 
-The workspace commands above exclude the desktop host. If you change it, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` on your platform. The [native workflow](.github/workflows/native.yml) includes the default host suite on Linux and separate packaging and startup checks by platform. For workbench changes, try the [sample shop walkthrough](docs/getting-started.md) and follow the [desktop verification guide](docs/verification/desktop-usability.md) to check the native window, keyboard navigation and write boundaries.
+The workspace commands above exclude the desktop host and `datastratum-desktop-native` (its credential dialogs and SSH tunnels), which both link Tauri. If you change one, run `cargo test --locked -p datastratum-desktop --bin datastratum-desktop` or `cargo test --locked -p datastratum-desktop-native` on your platform. The [native workflow](.github/workflows/native.yml) includes both default suites on Linux and separate packaging and startup checks by platform. For workbench changes, try the [sample shop walkthrough](docs/getting-started.md) and follow the [desktop verification guide](docs/verification/desktop-usability.md) to check the native window, keyboard navigation and write boundaries.
 
 CI also checks dependencies with `cargo deny check advisories licenses sources`, `pnpm audit --audit-level high` and a frontend license check. If you add, remove or update a Rust dependency, run `python3 scripts/release/licenses.py` (it needs `cargo-about` 0.9.3) and commit the regenerated `licenses/THIRD-PARTY-RUST.txt`; CI fails while it is stale. `.github/workflows/native.yml` builds and launches installable packages on Linux, macOS and Windows. On a pull request it builds the Apple silicon Mac but not the Intel Mac. Pushes to `main` and manual runs build and launch both; releases build the Intel Mac and check its signature and notices.
 

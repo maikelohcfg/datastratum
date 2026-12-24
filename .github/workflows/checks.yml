@@ -59,7 +59,8 @@ jobs:
       # the system OpenSSL. SQLite is bundled, and the DuckDB runtime is
       # fetched by its own build script. No display or D-Bus session is
       # needed: the tests here never draw the pairing window or open the
-      # Secret Service.
+      # Secret Service. The two crates that link Tauri, and with it WebKitGTK,
+      # are left to native.yml: the desktop crate and datastratum-desktop-native.
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -67,7 +68,7 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all --check
       - name: Check core and native adapter code
-        run: cargo clippy --locked --workspace --exclude datastratum-desktop --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --exclude datastratum-desktop --exclude datastratum-desktop-native --all-targets --all-features -- -D warnings
       - name: Run unit checks and verify generated TypeScript
         run: |
           cargo test --locked --workspace --exclude datastratum-desktop

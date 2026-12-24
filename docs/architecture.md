@@ -59,7 +59,8 @@ Each engine crate depends on `core` and not on the others at runtime. The [drive
 
 | Crate | Owns | Executable |
 |---|---|---|
-| `apps/desktop/src-tauri` | The desktop host: Tauri commands, workbench session state, native credential dialogs, SSH tunnels, file pickers, scheduler, AI and MCP hosts | `datastratum-desktop` |
+| `apps/desktop/src-tauri` | The desktop host: Tauri commands, workbench session state, file pickers, scheduler, AI and MCP hosts | `datastratum-desktop` |
+| `crates/desktop-native` | The desktop's native credential dialogs (AppKit sheet, GTK dialog, Win32 dialog) and its pinned OpenSSH tunnels | none |
 | `apps/cli` | Headless commands (see [CLI](#cli)) | `datastratum` |
 | `crates/mcp-bridge` | The external MCP companion and its authenticated link to the desktop | `datastratum-mcp` |
 | `crates/assistant-endpoint` | The optional loopback HTTP address where assistants sign in: OAuth, token rotation, peer-owner check and session routing. It has no database access. | none |
@@ -172,7 +173,7 @@ Crates are extracted when a responsibility has at least two real uses, not creat
 - **Contracts are one crate.** `crates/core` plays the role of the planned `domain` and `contracts` crates.
 - **Sessions and execution live in the host and application crates.** There are no `connection-manager`, `session-manager`, `query-engine` or `metadata-engine` crates; that logic is in `crates/application` and the desktop's `workbench` module. Schema, migration, transfer, backup and administration code lives in the engine crate that implements it (mostly `crates/postgres`).
 - **The application layer is PostgreSQL-centric.** `crates/application` depends on `crates/postgres`; other engines are wired directly in the desktop host.
-- **SSH is not a separate crate.** Tunnels are owned by the desktop host (`apps/desktop/src-tauri/src/tunnel`), with PostgreSQL routing in `crates/postgres/src/ssh.rs`.
+- **The desktop's native pieces are one crate.** `crates/desktop-native` holds the credential dialogs and the SSH tunnels, which only the desktop host uses. It is the exception to the rule above: it exists so that their tests, the Windows ones above all, build without the whole desktop application. The route interface the drivers use is `crates/ssh`, with PostgreSQL routing in `crates/postgres/src/ssh.rs`.
 - **The MCP server is a crate, not an app.** The `datastratum-mcp` executable is built from `crates/mcp-bridge` instead of `apps/mcp-server`.
 - **No frontend packages yet.** The UI, editor, grid and chart code is in `apps/desktop/src`; `packages/contracts` is the only package.
 - **Tests sit with their code.** There is no top-level `tests/` tree. Each crate has its own tests, live database tests are marked `#[ignore]`, and the desktop, native and release checks are scripts under `scripts/` and `infrastructure/`. There is no shared cross-engine conformance harness.

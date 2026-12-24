@@ -181,7 +181,13 @@ jobs:
         env: &linux-test-profile
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop
+        run: |
+          # The credential dialogs and the SSH tunnels are their own crate.
+          # Both suites run even when the first fails.
+          failed=0
+          xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop || failed=1
+          xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop-native || failed=1
+          exit "$failed"
       - name: Extract the Debian package
         id: deb
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
@@ -206,7 +212,7 @@ jobs:
       - name: Exercise the GTK protected credential dialog
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: *linux-test-profile
-        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
+        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
       - name: Start and seed the disposable local fixtures
         id: fixtures
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
@@ -250,7 +256,7 @@ jobs:
       - name: Exercise the macOS credential sheet
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
         run: |
-          xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa apps/desktop/src-tauri/src/native_entry/tests/appkit.m -o "$RUNNER_TEMP/credential-sheet"
+          xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa crates/desktop-native/src/native_entry/tests/appkit.m -o "$RUNNER_TEMP/credential-sheet"
           "$RUNNER_TEMP/credential-sheet"
       - name: Verify the Fedora package on the same x64 Linux runner
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
@@ -359,20 +365,22 @@ jobs:
           pnpm --filter @datastratum/desktop exec playwright-core install --with-deps chromium --only-shell
           pnpm desktop:test
 
-  # The Windows Rust tests compile a test build of the desktop crate, which
-  # takes about as long as the package build itself, so they run on a second
-  # runner beside it instead of after it. They need the source and the built
-  # page (the desktop crate embeds it), not the package. The packages above
-  # are retained without waiting for these tests, and a failure here fails
-  # "Native desktop result".
+  # The Windows Rust tests need only the source: none of them is in the
+  # desktop crate (the credential dialog and the SSH tunnels are in
+  # datastratum-desktop-native), so this job builds no desktop crate and no
+  # page. It runs on a second runner beside the package build. The packages
+  # above are retained without waiting for these tests, and a failure here
+  # fails "Native desktop result".
   windows-tests:
     name: Rust tests on windows-2025
     needs: scope
     if: needs.scope.outputs.package == 'true'
     runs-on: windows-2025
-    timeout-minutes: 90
+    # About 6 to 9 minutes with the cache, 9 to 13 without it.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           persist-credentials: false
       # As in the package job: the image is part of the cache key.
@@ -388,39 +396,27 @@ jobs:
             echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
             echo "version=unknown" >> "$GITHUB_OUTPUT"
           fi
-      # This job's own cache entry (the action adds the job id to the key).
-      # Its dependencies are nearly the package job's: Tauri and its macros
-      # are built with Tauri's test feature, and the CLI's own are absent.
+      # This job's own cache entry (the action adds the job id to the key):
+      # Tauri with its default features and the dependencies of the four
+      # crates below, a subset of the package job's.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ steps.image.outputs.version != 'unknown' }}
         with:
           key: windows-2025-${{ steps.image.outputs.version }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.21.0
-          package-manager-cache: false
-      - name: Install pnpm
-        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
-      - name: Install locked frontend dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build the page that the desktop crate embeds
-        id: frontend
-        run: pnpm desktop:build
       # Each check runs even when the other failed, as in the package job.
-      # Both use the release profile on purpose, though nothing here reuses
-      # the package build. A release test binary differs from a dev one as
-      # the shipped executable does: main.rs gives it the GUI subsystem
-      # (windows_subsystem = "windows" without debug assertions), it has no
-      # debug assertions or overflow checks, and its code is optimised. The
-      # dev profile would compile in about 10 instead of 25 minutes but test
-      # a console-subsystem, unoptimised build.
+      # Both use the release profile, as the shipped executable does: no
+      # debug assertions or overflow checks, and optimised code. The dialog
+      # test binary links the same Common Controls 6 manifest as the
+      # application (crates/desktop-native/build.rs), so the dialog uses the
+      # same EDIT and BUTTON controls. Unlike the application, and unlike the
+      # desktop's own release test binary, it is a console program; none of
+      # these tests checks the subsystem.
       - name: Exercise the Windows protected credential dialog
-        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
         shell: pwsh
-        run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
+        run: cargo test --release --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
       - name: Verify Windows profile permissions, output publication, and SSH ownership
-        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: pwsh
         run: |
           # The three suites are independent: run them all, then fail if any failed.
@@ -431,7 +427,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
+          cargo test --release --locked --no-fail-fast -p datastratum-desktop-native --lib tunnel::
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           exit $failed
 
