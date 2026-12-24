@@ -1,0 +1,33 @@
+[package]
+name = "datastratum-desktop-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Native credential entry dialogs and OpenSSH tunnels for the DataStratum desktop"
+
+[dependencies]
+datastratum-core.workspace = true
+datastratum-credentials = { path = "../credentials" }
+datastratum-profiles = { path = "../profiles" }
+datastratum-ssh = { path = "../ssh" }
+tauri = { version = "=2.12.7", features = [] }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+datastratum-workspace = { path = "../workspace" }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+zeroize = "1"
+
+[build-dependencies]
+cc = "1"
