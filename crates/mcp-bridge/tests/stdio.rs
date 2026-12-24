@@ -1828,7 +1828,7 @@ async fn starting_conversations_and_discovery_never_ask_the_operator() {
 }
 
 /// The SDK decides this, not the bridge: 3.1.2 took null for no arguments and
-/// 3.13.0 refuses it. An SDK update that changes it again must fail here.
+/// 3.13.0 and 3.16.0 refuse it. An SDK update that changes it again must fail here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn null_arguments_are_refused_before_the_bridge() {
     let path = state_path();
