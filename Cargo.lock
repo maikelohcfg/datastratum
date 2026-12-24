@@ -1277,6 +1277,7 @@ dependencies = [
  "datastratum-assistant-endpoint",
  "datastratum-core",
  "datastratum-credentials",
+ "datastratum-desktop-native",
  "datastratum-duckdb",
  "datastratum-duckdb-native-sys",
  "datastratum-export",
@@ -1316,6 +1317,25 @@ dependencies = [
  "tokio-native-tls",
  "toml_edit 0.25.22+spec-1.1.0",
  "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "datastratum-desktop-native"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "datastratum-core",
+ "datastratum-credentials",
+ "datastratum-profiles",
+ "datastratum-ssh",
+ "datastratum-workspace",
+ "gtk",
+ "libc",
+ "tauri",
+ "tempfile",
+ "tokio",
  "windows-sys 0.61.2",
  "zeroize",
 ]

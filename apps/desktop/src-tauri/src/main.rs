@@ -75,7 +75,7 @@ mod mysql_sql_ipc_tests;
 mod mysql_table_exit_tests;
 #[cfg(test)]
 mod mysql_table_ipc_tests;
-mod native_entry;
+use datastratum_desktop_native::native_entry;
 mod plugins;
 #[cfg(all(test, feature = "fixtures"))]
 mod portable_integration;
@@ -110,7 +110,7 @@ mod sqlite_table_ipc_tests;
 mod sqlserver;
 mod table_commands;
 mod transfer_commands;
-mod tunnel;
+use datastratum_desktop_native::tunnel;
 mod usage_statistics;
 mod workbench;
 mod workbench_windows;

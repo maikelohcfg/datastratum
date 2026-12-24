@@ -32,6 +32,7 @@ datastratum-export = { path = "../../../crates/export" }
 datastratum-import = { path = "../../../crates/import", features = ["parquet"] }
 datastratum-export-jobs = { path = "../../../crates/export-jobs" }
 datastratum-credentials = { path = "../../../crates/credentials" }
+datastratum-desktop-native = { path = "../../../crates/desktop-native" }
 datastratum-mysql = { path = "../../../crates/mysql" }
 datastratum-keyvalue = { path = "../../../crates/keyvalue" }
 datastratum-profiles = { path = "../../../crates/profiles" }

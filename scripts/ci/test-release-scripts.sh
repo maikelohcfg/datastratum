@@ -523,7 +523,12 @@ rm "$base/scripts/ci/changed-scope.py"
 test "$(decision pull_request)" = package=true || fail "scope step, no script"
 # Result: the workflow's own guards, with the current script, an older one
 # that accepts anything, and none.
-outcome() { step native.yml "Report the package builds" "$base" SCOPE="$1" DECISION="$2" PACKAGE="$3"; }
+# outcome SCOPE DECISION PACKAGE [WALKTHROUGH WINDOWS_TESTS]: the two test jobs
+# that run beside the package builds end like them unless given.
+outcome() {
+  step native.yml "Report the package builds" "$base" SCOPE="$1" DECISION="$2" PACKAGE="$3" \
+    WALKTHROUGH="${4-$3}" WINDOWS_TESTS="${5-$3}"
+}
 for script in current permissive none; do
   case $script in
     current) cp "$changed" "$base/scripts/ci/changed-scope.py" ;;
@@ -533,9 +538,16 @@ for script in current permissive none; do
   outcome success true success || fail "result step ($script): built and passed"
   [ $script = none ] || outcome success false skipped || fail "result step ($script): documentation only"
   for refused in 'success||skipped' 'success|true|skipped' 'success|maybe|skipped' 'success||success' \
-      'success|true|failure' 'success|false|cancelled' 'failure|false|skipped' 'cancelled|true|success'; do
-    IFS='|' read -r s d p <<< "$refused"
-    if outcome "$s" "$d" "$p"; then fail "result step ($script) passed $refused"; fi
+      'success|true|failure' 'success|false|cancelled' 'failure|false|skipped' 'cancelled|true|success' \
+      'success|true|success|failure|success' 'success|true|success|success|failure' \
+      'success|true|success|cancelled|success' 'success|true|success|success|cancelled' \
+      'success|true|success|skipped|success' 'success|true|success|success|skipped' \
+      'success|true|success||success' 'success|true|success|success|' \
+      'success|false|skipped|success|skipped' 'success|false|skipped|skipped|failure'; do
+    IFS='|' read -r s d p w t <<< "$refused"
+    if [ "$(tr -cd '|' <<< "$refused")" = '||||' ]; then
+      if outcome "$s" "$d" "$p" "$w" "$t"; then fail "result step ($script) passed $refused"; fi
+    elif outcome "$s" "$d" "$p"; then fail "result step ($script) passed $refused"; fi
   done
 done
 
