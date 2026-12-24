@@ -3,9 +3,10 @@ name: Native desktop
 # Builds, installs and launches the packages on every platform. It runs for
 # pull requests and for pushes to main, but not twice for the same change, and
 # a newer push to a pull request cancels the older run. A change that touches
-# only Markdown or GitHub community files skips the package builds; the
-# "Native desktop result" job reports the outcome either way, so require that
-# job in branch protection rather than the individual platform jobs.
+# only Markdown or GitHub community files skips the package builds and the
+# tests that run beside them (the workbench in Chromium, the Windows Rust
+# tests); the "Native desktop result" job reports the outcome either way, so
+# require that job in branch protection rather than the individual jobs.
 on:
   push:
     branches: [main]
@@ -72,7 +73,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.package == 'true'
     runs-on: ${{ matrix.os }}
-    # Linux also runs Chromium, the desktop host suite and the live database checks.
+    # Linux also runs the desktop host suite and the live database checks.
     timeout-minutes: ${{ matrix.os == 'ubuntu-24.04' && 150 || 120 }}
     strategy:
       fail-fast: false
@@ -173,11 +174,6 @@ jobs:
       # failed check still fails the job: nothing here uses continue-on-error.
       # The inventory and the retained package keep the default condition, so
       # they only record a package whose checks all passed.
-      - name: Exercise workbench navigation and profile interactions in Chromium
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: |
-          pnpm --filter @datastratum/desktop exec playwright-core install --with-deps chromium --only-shell
-          pnpm desktop:test
       - name: Run the standard Linux desktop host tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: &linux-test-profile
@@ -281,25 +277,6 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh
         run: python scripts/release/installed_sidecars.py (Join-Path $env:RUNNER_TEMP 'datastratum-nsis')
-      - name: Exercise the Windows protected credential dialog
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
-        shell: pwsh
-        run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
-      - name: Verify Windows profile permissions, output publication, and SSH ownership
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          # The three suites are independent: run them all, then fail if any failed.
-          # --no-fail-fast runs every test binary of a package, not just those
-          # before the first failure.
-          $failed = 0
-          cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
-          if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
-          if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
-          if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          exit $failed
       # Release scenario 10 (portability) on the installed NSIS package. It passed on
       # windows-2025 on 22 December 2026 at d07663ab and is now an ordinary check.
       - name: Open the shared workspace, check created-file ACLs and export with the installed CLI
@@ -347,9 +324,111 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The workbench tests serve the built page with Vite's preview server and
+  # answer its native calls with a synthetic bridge, so they need no Rust
+  # build and run beside the package builds. The page is built from the same
+  # commit and lockfile with the same command that `pnpm tauri build` runs
+  # first. They test the page, not a package: the packages above are retained
+  # without waiting for them, and a failure here fails "Native desktop result".
+  walkthrough:
+    name: Workbench tests in Chromium
+    needs: scope
+    if: needs.scope.outputs.package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the frontend
+        run: pnpm desktop:build
+      - name: Exercise workbench navigation and profile interactions in Chromium
+        run: |
+          pnpm --filter @datastratum/desktop exec playwright-core install --with-deps chromium --only-shell
+          pnpm desktop:test
+
+  # The Windows Rust tests compile a test build of the desktop crate, which
+  # takes about as long as the package build itself, so they run on a second
+  # runner beside it instead of after it. They need the source and the built
+  # page (the desktop crate embeds it), not the package. Like the package
+  # build they use the release profile, so the test binary is optimised and
+  # uses the GUI subsystem as the shipped executable does. The packages above
+  # are retained without waiting for these tests, and a failure here fails
+  # "Native desktop result".
+  windows-tests:
+    name: Rust tests on windows-2025
+    needs: scope
+    if: needs.scope.outputs.package == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As in the package job: the image is part of the cache key.
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: |
+          name=$(printf '%s' "${ImageOS:-}" | tr -cd 'A-Za-z0-9._-')
+          version=$(printf '%s' "${ImageVersion:-}" | tr -cd 'A-Za-z0-9._-')
+          if [ -n "$name" ] && [ -n "$version" ]; then
+            echo "version=$name-$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The runner reports no image name or version, so this run uses no Rust cache."
+            echo "version=unknown" >> "$GITHUB_OUTPUT"
+          fi
+      # This job's own cache entry (the action adds the job id to the key).
+      # Its dependencies are nearly the package job's: Tauri and its macros
+      # are built with Tauri's test feature, and the CLI's own are absent.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.image.outputs.version != 'unknown' }}
+        with:
+          key: windows-2025-${{ steps.image.outputs.version }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install pnpm
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned; a hash needs corepack and packageManager
+      - name: Install locked frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build the page that the desktop crate embeds
+        id: frontend
+        run: pnpm desktop:build
+      # Each check runs even when the other failed, as in the package job.
+      - name: Exercise the Windows protected credential dialog
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        shell: pwsh
+        run: cargo test --release --locked -p datastratum-desktop --bin datastratum-desktop -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
+      - name: Verify Windows profile permissions, output publication, and SSH ownership
+        if: ${{ !cancelled() && steps.frontend.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          # The three suites are independent: run them all, then fail if any failed.
+          # --no-fail-fast runs every test binary of a package, not just those
+          # before the first failure.
+          $failed = 0
+          cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          cargo test --release --locked --no-fail-fast -p datastratum-desktop --bin datastratum-desktop tunnel::
+          if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          exit $failed
+
   result:
     name: Native desktop result
-    needs: [scope, package]
+    needs: [scope, package, walkthrough, windows-tests]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -368,8 +447,10 @@ jobs:
           SCOPE: ${{ needs.scope.result }}
           DECISION: ${{ needs.scope.outputs.package }}
           PACKAGE: ${{ needs.package.result }}
+          WALKTHROUGH: ${{ needs.walkthrough.result }}
+          WINDOWS_TESTS: ${{ needs.windows-tests.result }}
         run: |
-          echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE."
+          echo "Scope: $SCOPE, package=$DECISION. Package builds: $PACKAGE. Workbench tests in Chromium: $WALKTHROUGH. Rust tests on Windows: $WINDOWS_TESTS."
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "::notice::The Intel Mac (macos-15-intel) is not built on pull requests. Pushes to main and manual runs build and launch it; releases build it and check its signature and notices."
           fi
@@ -379,6 +460,15 @@ jobs:
             true | false) ;;
             *) echo "::error::The scope job gave no decision."; exit 1 ;;
           esac
+          # The workbench tests and the Windows Rust tests run on the same
+          # decision as the package builds, so all three end alike: all passed,
+          # or all were skipped. Any other mix (one failed, was cancelled or
+          # has no result) fails here, and the checks below judge the package
+          # builds' result as they did when these tests were part of them.
+          if [ "$WALKTHROUGH" != "$PACKAGE" ] || [ "$WINDOWS_TESTS" != "$PACKAGE" ]; then
+            echo "::error::Package builds $PACKAGE, workbench tests in Chromium ${WALKTHROUGH:-with no result}, Rust tests on Windows ${WINDOWS_TESTS:-with no result}."
+            exit 1
+          fi
           case "$SCOPE/$PACKAGE" in
             success/success | success/skipped) ;;
             *) echo "::error::Scope $SCOPE, package builds $PACKAGE."; exit 1 ;;
