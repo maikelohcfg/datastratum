@@ -181,13 +181,12 @@ jobs:
         env: &linux-test-profile
           CARGO_PROFILE_TEST_DEBUG: "0"
           CARGO_INCREMENTAL: "0"
-        run: |
-          # The credential dialogs and the SSH tunnels are their own crate.
-          # Both suites run even when the first fails.
-          failed=0
-          xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop --bin datastratum-desktop || failed=1
-          xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop-native || failed=1
-          exit "$failed"
+        # The credential dialogs and the SSH tunnels are their own crate. One
+        # command tests both: selected together, the two crates share one
+        # feature resolution, so the native crate reuses the desktop's build of
+        # Tauri and the workspace crates instead of building its own. The GTK
+        # step below selects the same pair for the same reason.
+        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop -p datastratum-desktop-native --bin datastratum-desktop --lib
       - name: Extract the Debian package
         id: deb
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
@@ -212,7 +211,7 @@ jobs:
       - name: Exercise the GTK protected credential dialog
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         env: *linux-test-profile
-        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
+        run: xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement
       - name: Start and seed the disposable local fixtures
         id: fixtures
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}

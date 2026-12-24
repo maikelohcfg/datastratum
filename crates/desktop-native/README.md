@@ -10,9 +10,9 @@ The dialog tests need a desktop, so they are ignored by default. CI runs them as
 | System | Test |
 | --- | --- |
 | Windows | `cargo test --release --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement` |
-| Linux | `xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement` |
+| Linux | `xvfb-run -a dbus-run-session -- cargo test --locked -p datastratum-desktop -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::gtk_owned_password_and_replacement` |
 | macOS | `xcrun clang -fobjc-arc -fblocks -Wall -Werror -framework Cocoa src/native_entry/tests/appkit.m`, then run the result |
 
-The other tests need no desktop: `cargo test --locked -p datastratum-desktop-native`. The crate links Tauri, and on Linux WebKitGTK, so the workspace checks in `checks.yml` exclude it as they exclude the desktop crate.
+The other tests need no desktop: `cargo test --locked -p datastratum-desktop-native`. On Linux CI selects the desktop crate as well (`--lib` still runs only this crate's tests): the pair shares one feature resolution, so this crate reuses the desktop's build of Tauri instead of compiling another. The crate links Tauri, and on Linux WebKitGTK, so the workspace checks in `checks.yml` exclude it as they exclude the desktop crate.
 
 On Windows the build script links the Common Controls 6 manifest that Tauri gives the application into this crate's test binary, so the Win32 dialog test uses the same controls as the application.
