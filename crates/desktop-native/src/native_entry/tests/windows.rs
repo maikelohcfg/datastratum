@@ -1,7 +1,10 @@
 // A Windows-only test of the dialog manager and the native EDIT. The timer
 // addresses only a popup owned by the hidden window created by this test.
 use super::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
+use windows_sys::Win32::UI::{
+    Controls::EM_GETPASSWORDCHAR,
+    Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled},
+};
 
 const SAMPLE: &str = "synthetic-🔐-fixture";
 struct Driver {
@@ -47,8 +50,12 @@ unsafe extern "system" fn drive(_: HWND, _: u32, _: usize, _: u32) {
                     unsafe { GetWindowLongPtrW(field, GWL_STYLE) } & ES_PASSWORD as isize != 0;
                 let disabled = unsafe { IsWindowEnabled(GetDlgItem(dialog, IDOK)) } == 0;
                 let empty = length(dialog) == 0;
+                // Common Controls 6 mask with a circle, user32's EDIT with '*':
+                // the test binary must have the application's manifest.
+                let masked =
+                    unsafe { SendMessageW(field, EM_GETPASSWORDCHAR, 0, 0) } != '*' as isize;
                 text(dialog, PASSWORD, SAMPLE);
-                protected && disabled && empty
+                protected && disabled && empty && masked
             }
             1 if d.replace => {
                 click(IDOK);
