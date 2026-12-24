@@ -1827,6 +1827,72 @@ async fn starting_conversations_and_discovery_never_ask_the_operator() {
     server.abort();
 }
 
+/// The SDK decides this, not the bridge: 3.1.2 took null for no arguments and
+/// 3.13.0 refuses it. An SDK update that changes it again must fail here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn null_arguments_are_refused_before_the_bridge() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let readiness = broker.peers.lock().unwrap().len();
+    let closed = broker.close_count.load(Ordering::SeqCst);
+    let mut client = Stdio::open_with(&path, &windows);
+    client.initialize(json!({})).await;
+    client.initialized().await;
+    for (id, name) in [(2, "get_session_context"), (3, "request_access")] {
+        client
+            .rpc("tools/call", json!({"name":name,"arguments":null}), id)
+            .await;
+        let reply = client.read().await;
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["error"]["code"], -32602, "{name}: {reply}");
+        assert!(reply["result"].is_null());
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The desktop saw no connection, so it has nothing to show or record.
+    assert_eq!(broker.peers.lock().unwrap().len(), readiness);
+    assert_eq!(broker.close_count.load(Ordering::SeqCst), closed);
+    assert_eq!(broker.request_count(), 0);
+    assert!(broker.assistant_calls.lock().unwrap().is_empty());
+    assert!(open_windows(&windows).is_empty());
+    // The refusal left no pairing state behind, and the session still works.
+    let context = client.tool("get_session_context", json!({})).await;
+    assert_eq!(authorization(&context), "not_requested");
+    assert_eq!(broker.request_count(), 0);
+    client.close().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn omitted_arguments_still_reach_the_bridge() {
+    let path = state_path();
+    let windows = window_dir();
+    let broker = Arc::new(Fixture::pairing());
+    let endpoint = Endpoint::for_state(&path).unwrap();
+    let server = tokio::spawn(serve(endpoint.clone(), broker.clone()));
+    wait_for_listener(&endpoint).await;
+    let readiness = broker.peers.lock().unwrap().len();
+    let mut client = Stdio::open_with(&path, &windows);
+    client.initialize(json!({})).await;
+    client.initialized().await;
+    for (id, name, status, requests) in [
+        (2, "get_session_context", "not_requested", 0),
+        (3, "request_access", "pending", 1),
+    ] {
+        client.rpc("tools/call", json!({"name":name}), id).await;
+        let reply = client.read().await;
+        assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
+        assert_eq!(authorization(&reply["result"]), status);
+        assert_eq!(broker.request_count(), requests);
+    }
+    assert_eq!(broker.peers.lock().unwrap().len(), readiness + 1);
+    client.close().await;
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_calls_share_one_request_and_approval_unlocks_the_same_process() {
     let path = state_path();
