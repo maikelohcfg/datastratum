@@ -375,8 +375,11 @@ jobs:
     needs: scope
     if: needs.scope.outputs.package == 'true'
     runs-on: windows-2025
-    # About 6 to 9 minutes with the cache, 9 to 13 without it.
-    timeout-minutes: 30
+    # About 6 to 9 minutes with the cache. Without it the job builds a subset
+    # of the desktop's dependency graph, which took about 16 minutes cold on
+    # this runner, so a cold run may take 20 to 30 minutes. A timeout on main
+    # would save no cache and leave every later run cold, hence the margin.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
