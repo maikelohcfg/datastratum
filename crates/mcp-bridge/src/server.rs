@@ -15,8 +15,8 @@ use tokio::{
 };
 const EXTENSION: &str = "io.datastratum/pairing";
 
-// The SDK's newline transport accepts arbitrary line lengths. Bound each logical message
-// before its decoder's read_until allocation, including incomplete lines from stalled clients.
+// The SDK's newline transport buffers up to 16 MiB per line by default. Bound each logical
+// message far below that before it buffers one, including incomplete lines from stalled clients.
 struct LimitedInput<R> {
     read: R,
     line: usize,
@@ -307,8 +307,8 @@ impl ServerHandler for Bridge {
             ProtocolVersion::V_2024_11_05,
         ])
     }
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
                 "datastratum-mcp",
                 env!("CARGO_PKG_VERSION"),
