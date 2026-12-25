@@ -109,7 +109,7 @@ Restoring DataStratum's data from a backup can restore trust that you revoked af
 - **The sign-in does not appear.** Check that **Trusted assistants** shows **Sign-in on**. A sign-in ends after five minutes: run the login command again.
 - **Sign-in stopped, the port is in use.** Another program holds the address. Stop the assistants that use it before you go on, because they may be talking to that program. Close the other program and choose **Try again**.
 - **A trusted assistant asks to sign in again.** Its trust ended, or it was for one session only. Run the login command again.
-- **Install configuration says a different entry already uses the name datastratum.** The assistant already has a `datastratum` entry that names another companion, for example after you moved between the installer from the Releases page and the Microsoft Store version. DataStratum neither replaces nor removes it. Edit or delete that entry in the assistant's settings or configuration file, then install the configuration again.
+- **Preview install or Preview removal says a different entry already uses the name datastratum.** The assistant already has a `datastratum` entry that names another companion, for example after you moved between the installer from the Releases page and the Microsoft Store version. DataStratum neither replaces nor removes it, so the preview offers no **Install configuration** or **Remove configuration** button. Edit or delete that entry in the assistant's settings or configuration file, then choose **Preview install** again.
 - **Remembered access does not return.** Open the original saved connection with the same login, check that access is not paused, and close other conversations of that assistant.
 
 ### After pairing
