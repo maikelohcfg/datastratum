@@ -24,13 +24,6 @@ yanked = "warn"
 # Each exception names why the advisory cannot affect the shipped binaries, and
 # the change that removes the exception.
 ignore = [
-  # rmcp 3.1.2 is pinned in crates/mcp-bridge with only the "server" and
-  # "transport-io" features (STDIO). The three advisories affect the OAuth
-  # client and the Streamable HTTP server and client transports, which are not
-  # compiled. Remove these entries when rmcp is upgraded to 3.9.0 or later.
-  { id = "RUSTSEC-2026-0457", reason = "rmcp OAuth client is not compiled; only server + transport-io features are enabled" },
-  { id = "RUSTSEC-2026-0461", reason = "rmcp Streamable HTTP server transport is not compiled; the MCP companion uses STDIO" },
-  { id = "RUSTSEC-2026-0462", reason = "rmcp Streamable HTTP clients are not compiled; the MCP companion uses STDIO" },
   # chrono is unmaintained with no successor release. It is used directly by
   # datastratum-export for Parquet timestamps and transitively by parquet and
   # arrow. Replacing it is a code change tracked for the export crate.
