@@ -12,6 +12,8 @@ DataStratum 0.1.0 is a technical preview. These pages describe the code in this 
 | [AI integrations](ai-integrations.md) | Connect an MCP client such as Codex or Claude Code, and choose what it may see and do. |
 | [Example workspaces](../examples/workspaces/README.md) | See how a portable workspace stores saved queries, connection references and jobs. |
 | [Formatter plugins](plugin-development/README.md) | Build a local plugin that formats a result page. |
+| [Privacy policy](../PRIVACY.md) | See what stays on your computer, what leaves it and how to turn usage statistics off. |
+| [Usage statistics](usage-statistics.md) | See every event and value a release build can send. |
 
 ## Check what works
 

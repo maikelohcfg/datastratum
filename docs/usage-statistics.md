@@ -1,6 +1,6 @@
 # Usage statistics
 
-Release builds of DataStratum share usage statistics so the project can see which engines and features matter. They carry a random ID for this installation, not your name or your data. This page lists everything that can be sent, where it goes, what PostHog keeps and how to turn it off or reset the ID.
+Release builds of DataStratum share usage statistics so the project can see which engines and features matter. They carry a random ID for this installation, not your name or your data. This page lists everything that can be sent, where it goes, what PostHog keeps and how to turn it off or reset the ID. The [privacy policy](../PRIVACY.md) covers the rest: what stays on your computer and what leaves it only when you choose.
 
 ## Your choice
 

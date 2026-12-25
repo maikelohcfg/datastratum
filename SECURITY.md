@@ -1,6 +1,6 @@
 # Security policy
 
-DataStratum handles database credentials, connects to live databases and can apply changes to them, so we take reports about it seriously. Thank you for helping keep its users safe.
+DataStratum handles database credentials, connects to live databases and can apply changes to them, so we take reports about it seriously. Thank you for helping keep its users safe. What DataStratum keeps on your computer and what it sends is in the [privacy policy](PRIVACY.md).
 
 ## Supported versions
 
