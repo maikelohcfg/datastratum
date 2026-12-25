@@ -53,7 +53,7 @@ If any platform fails, no release is created. Fix the cause on `main` and run it
 2. Qualify the downloaded installers with the gates in the [qualification guide](docs/verification/release-candidate.md), using `python3 scripts/release/qualify.py <check> --dmg|--deb PATH --sha256 HASH` so each receipt records the checksum it exercised. Record any accepted exception with the failed check, user impact, owner and decision.
 3. Read the notes. Add what this build has and has not been verified on, from the receipts.
 4. Publish the draft. GitHub creates the tag `v0.1.0` on the built commit at that moment. To start over instead, delete the draft and run the workflow again.
-5. After the first release, update the README through a pull request. It currently says "There is no published release yet" in the opening notice and "There are no downloads yet" under **Install and first launch**. **Known limitations** starts with "No published release and no signed installers". Point readers to the Releases page and keep the unsigned-installer guidance.
+5. After publishing, update through a pull request the places that name the latest release: the opening notice, **Install and first launch** and **Known limitations** in the README, the opening of the ROADMAP, the notice at the top of the CHANGELOG, [known limits](docs/verification/limits.md), the supported versions in SECURITY.md and the top of [release setup](docs/release-setup.md). In the CHANGELOG, move the entries under **Unreleased** that the built commit contains into a section for the version and its publication date. Say only what has been tried with the downloaded installers, and keep the unsigned-installer guidance until signing exists.
 
 ## 4. Microsoft Store
 

@@ -1,6 +1,6 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview and is not production-ready.** No release has been published; build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview and is not production-ready.** 0.1.0 is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file, and you can also build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, nobody has yet downloaded one and opened it on any system, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
