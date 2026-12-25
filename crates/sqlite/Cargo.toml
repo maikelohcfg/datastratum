@@ -15,7 +15,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-rusqlite = { version = "=0.41.1", features = ["blob", "bundled", "serialize", "hooks", "limits", "column_decltype"] }
+rusqlite = { version = "=0.44.0", features = ["blob", "bundled", "serialize", "hooks", "limits", "column_decltype"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

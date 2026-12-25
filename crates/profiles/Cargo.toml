@@ -13,7 +13,7 @@ description = "Local connection profiles, certificate authorities and pinned bas
 base64 = "0.23"
 datastratum-core.workspace = true
 datastratum-credentials = { path = "../credentials" }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustls-pki-types = "1"
 rustls-webpki = { version = "0.103", default-features = false }
 sha2 = "0.10"
