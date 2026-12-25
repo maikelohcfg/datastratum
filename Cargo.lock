@@ -1140,7 +1140,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "datastratum-activity"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "rusqlite",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-ai-provider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "http-body-util",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-application"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-activity",
  "datastratum-core",
@@ -1195,7 +1195,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-assistant-endpoint"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "cc",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cap-primitives",
  "clap",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1248,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-credentials"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "apple-native-keyring-store",
  "core-foundation-sys",
@@ -1266,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "cap-primitives",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-desktop-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "datastratum-core",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-duckdb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "datastratum-duckdb-native-sys",
@@ -1357,11 +1357,11 @@ dependencies = [
 
 [[package]]
 name = "datastratum-duckdb-native-sys"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "datastratum-engine-probes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "mongodb",
@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-export"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "csv",
@@ -1388,7 +1388,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-export-jobs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "caseless",
  "datastratum-core",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-import"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "datastratum-duckdb",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-keyvalue"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "datastratum-ssh",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-mcp-bridge"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "cc",
@@ -1447,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-mongodb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "mongodb",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-mysql"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "datastratum-postgres",
@@ -1477,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-plugin-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cap-primitives",
  "datastratum-core",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-postgres"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-profiles"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "datastratum-core",
@@ -1548,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-results"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "datastratum-postgres",
@@ -1560,7 +1560,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-sql-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "pgtk-sql",
@@ -1572,7 +1572,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-sqlite"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "datastratum-core",
  "libc",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-sqlserver"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "datastratum-core",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-ssh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "uuid",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "datastratum-workspace"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cap-primitives",
  "caseless",

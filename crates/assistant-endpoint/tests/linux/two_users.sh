@@ -11,10 +11,12 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/ae"
 cp -R "$ROOT/crates/assistant-endpoint/"{src,examples,tests,build.rs} "$WORK/ae/"
 cp "$ROOT/Cargo.lock" "$WORK/ae/"
-python3 -I - "$ROOT/crates/assistant-endpoint/Cargo.toml" "$WORK/ae/Cargo.toml" <<'PY'
-import re, sys
+python3 -I - "$ROOT/crates/assistant-endpoint/Cargo.toml" "$WORK/ae/Cargo.toml" "$ROOT/Cargo.toml" <<'PY'
+import re, sys, tomllib
 s = open(sys.argv[1]).read()
-for k, v in [("rust-version", '"1.96.1"'), ("version", '"0.1.0"'), ("edition", '"2024"'), ("license", '"Apache-2.0"')]:
+# The copied Cargo.lock records the crate at the workspace version.
+version = tomllib.load(open(sys.argv[3], "rb"))["workspace"]["package"]["version"]
+for k, v in [("rust-version", '"1.96.1"'), ("version", f'"{version}"'), ("edition", '"2024"'), ("license", '"Apache-2.0"')]:
     s = re.sub(rf"^{k}\.workspace = true$", f"{k} = {v}", s, flags=re.M)
 s = re.sub(r"^(authors|repository|publish)\.workspace = true\n", "", s, flags=re.M)
 s = s.replace("serde.workspace = true", 'serde = { version = "1", features = ["derive"] }')
