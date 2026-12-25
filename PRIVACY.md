@@ -20,10 +20,10 @@ DataStratum keeps its own data in a private folder for your user account, named 
 - **Query history.** It is off until you turn it on for a connection. It keeps templates of your queries with the literal values removed, for 1, 7 or 30 days, as you choose.
 - **Drafts.** SQL drafts are kept only when you choose to keep one.
 - **Interface settings.** The app's interface keeps some settings in the web view's own storage on this computer. These are the theme, the panel layout and widths, keyboard shortcuts, SQL time limits per saved connection, and the page size and column layout of each table, stored under hashed keys.
-  - **Diagram positions.** Diagram box positions are stored under the database name and either the saved connection's ID or the file path.
+  - **Diagram positions.** Diagram box positions are stored with each table's schema and name, under the database name and either the saved connection's ID or the file path.
   - **Assistant names.** To avoid repeating a notice, it keeps the names of assistants whose requests it has already announced.
   - **Open windows.** While a window is open, it also keeps a pending schema snapshot's session and schema name, and counters for paged reads.
-  - None of this is sent anywhere.
+  - None of this leaves your computer.
 - **Results.** Results are held by the app while your session is open, in memory and in private temporary files. They leave your computer only in the ways listed under [What leaves your computer only when you choose](#what-leaves-your-computer-only-when-you-choose).
 
 The choice about usage statistics and the installation ID are kept in `usage-statistics.json` in the same folder. This is described [below](#usage-statistics).
@@ -63,7 +63,7 @@ Release builds of DataStratum, from the Releases page and from the Microsoft Sto
 - When a connection opens: the database engine and the server's major version.
 - When a feature opens: which feature, and for which engine.
 - When an import, export, backup, restore or transfer finishes: its kind, the engine, whether it completed, was cancelled, failed or ended unknown, and its row count and duration in ranges.
-- When a PostgreSQL error is shown: its error class, the first two characters of the SQLSTATE code.
+- When a PostgreSQL error is shown: its class, as one of 18 named SQLSTATE classes, such as `23` for an integrity constraint violation or `42` for a syntax error or access rule violation, or `other` for any other code.
 - When an assistant is paired: which kind of assistant it is, such as Claude Code, Codex or Cursor, or "other".
 
 The [usage statistics page](docs/usage-statistics.md) lists every event and every value it can take. The app shows the same list under **Privacy**, built from the same list in the code.
