@@ -4,6 +4,7 @@ mod access;
 pub(crate) mod catalog;
 mod changes;
 mod commands;
+mod companion;
 mod comparison;
 mod durable;
 mod host;
@@ -1189,12 +1190,12 @@ impl McpClients {
     }
 }
 fn configuration(dir: &Path, bridge: Option<&Path>) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let name = format!("datastratum-mcp{}", std::env::consts::EXE_SUFFIX);
-    let companion = bridge
-        .map(PathBuf::from)
-        .unwrap_or(exe.parent()?.join(name));
-    if !companion.is_file() || !dir.is_absolute() {
+    let companion = match bridge {
+        Some(bridge) if bridge.is_file() => bridge.to_owned(),
+        Some(_) => return None,
+        None => companion::installed()?,
+    };
+    if !dir.is_absolute() {
         return None;
     }
     serde_json::to_string_pretty(&serde_json::json!({"mcpServers":{"datastratum":{"command":companion.to_str()?,"args":["serve","--transport","stdio","--state-dir",dir.to_str()?]}}})).ok()

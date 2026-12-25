@@ -60,7 +60,7 @@ Each engine crate depends on `core` and not on the others at runtime. The [drive
 | Crate | Owns | Executable |
 |---|---|---|
 | `apps/desktop/src-tauri` | The desktop host: Tauri commands, workbench session state, file pickers, scheduler, AI and MCP hosts | `datastratum-desktop` |
-| `crates/desktop-native` | The desktop's native credential dialogs (AppKit sheet, GTK dialog, Win32 dialog) and its pinned OpenSSH tunnels | none |
+| `crates/desktop-native` | The desktop's native credential dialogs (AppKit sheet, GTK dialog, Win32 dialog), its pinned OpenSSH tunnels and its Windows package identity | none |
 | `apps/cli` | Headless commands (see [CLI](#cli)) | `datastratum` |
 | `crates/mcp-bridge` | The external MCP companion and its authenticated link to the desktop | `datastratum-mcp` |
 | `crates/assistant-endpoint` | The optional loopback HTTP address where assistants sign in: OAuth, token rotation, peer-owner check and session routing. It has no database access. | none |
