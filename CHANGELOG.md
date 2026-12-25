@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+On Windows, an assistant configuration made by the Microsoft Store version of DataStratum now starts the companion through its `datastratum-mcp.exe` execution alias, so it keeps working after Store updates. Other installs are unchanged.
+
 An assistant that sends `"arguments": null` in a tool call now gets a protocol error, and DataStratum shows nothing: no request, no pairing and no activity entry. A tool call that leaves `arguments` out works as before. This was tested with the companion's own tests, not with a real assistant.
 
 ## 0.1.0 — 2026-12-24
