@@ -72,7 +72,7 @@ To exercise the saved-profile workflow in the actual Debian amd64 package, build
 
 ```sh
 python3 infrastructure/linux-smoke/check.py --arch amd64
-python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb --linux-profile-ui
+python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.1_amd64.deb --linux-profile-ui
 ```
 
 The smoke opens the app normally, creates a profile and enters the disposable reader’s password in the GTK protected control. It verifies Test, Save and Connect, opens the fixture table and runs the SQL workspace through its three execution scopes, formatting and Undo. The session-only run checks that the credential expires after restart. A separate desktop with a fresh GNOME keyring saves a device credential and reconnects after restart. PostgreSQL independently records the authenticated TLS sessions. [Focused Linux checks](../../infrastructure/linux-smoke/README.md)

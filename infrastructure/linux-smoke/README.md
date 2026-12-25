@@ -15,7 +15,7 @@ The same compilation packages a Fedora RPM under `target/linux-x86_64/bundle/rpm
 After an amd64 package build, run this from the checkout. It reuses the cached Debian image and the specified DEB.
 
 ```sh
-python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.0_amd64.deb
+python3 scripts/check-postgres-tls.py --linux-deb target/linux-x86_64/bundle/deb/DataStratum_0.1.1_amd64.deb
 ```
 
 To reuse a PostgreSQL TLS test binary already compiled from the revision under review, pass `--verified-tls-test /path/to/verified_tls-<hash>` or set `DS_VERIFIED_TLS_TEST` to that executable. The fixture verifies the named test exists and runs it against the new TLS server. The default builds the test with Cargo.
