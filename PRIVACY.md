@@ -19,6 +19,11 @@ DataStratum keeps its own data in a private folder for your user account, named 
 - **Activity.** The activity journal (`activity.sqlite`) records which operations ran, when, and how many rows they changed. It stores no SQL text and no values.
 - **Query history.** It is off until you turn it on for a connection. It keeps templates of your queries with the literal values removed, for 1, 7 or 30 days, as you choose.
 - **Drafts.** SQL drafts are kept only when you choose to keep one.
+- **Interface settings.** The app's interface keeps some settings in the web view's own storage on this computer. These are the theme, the panel layout and widths, keyboard shortcuts, SQL time limits per saved connection, and the page size and column layout of each table, stored under hashed keys.
+  - **Diagram positions.** Diagram box positions are stored under the database name and either the saved connection's ID or the file path.
+  - **Assistant names.** To avoid repeating a notice, it keeps the names of assistants whose requests it has already announced.
+  - **Open windows.** While a window is open, it also keeps a pending schema snapshot's session and schema name, and counters for paged reads.
+  - None of this is sent anywhere.
 - **Results.** Results are held by the app while your session is open, in memory and in private temporary files. They leave your computer only in the ways listed under [What leaves your computer only when you choose](#what-leaves-your-computer-only-when-you-choose).
 
 The choice about usage statistics and the installation ID are kept in `usage-statistics.json` in the same folder. This is described [below](#usage-statistics).
@@ -53,12 +58,13 @@ Release builds of DataStratum, from the Releases page and from the Microsoft Sto
 - If you close the dialog any other way, nothing is decided, and it asks again at the next launch.
 
 **What is sent.**
-- A random ID for this installation.
-- The app version and operating system.
-- The database engine and its major version.
-- Which features are opened.
-- Operation size and time, in ranges.
-- PostgreSQL error classes.
+- A random ID for this installation, with every event.
+- When the app starts: its version, the operating system, the macOS major version on a Mac, and the processor architecture.
+- When a connection opens: the database engine and the server's major version.
+- When a feature opens: which feature, and for which engine.
+- When an import, export, backup, restore or transfer finishes: its kind, the engine, whether it completed, was cancelled, failed or ended unknown, and its row count and duration in ranges.
+- When a PostgreSQL error is shown: its error class, the first two characters of the SQLSTATE code.
+- When an assistant is paired: which kind of assistant it is, such as Claude Code, Codex or Cursor, or "other".
 
 The [usage statistics page](docs/usage-statistics.md) lists every event and every value it can take. The app shows the same list under **Privacy**, built from the same list in the code.
 
@@ -74,7 +80,7 @@ The [usage statistics page](docs/usage-statistics.md) lists every event and ever
 **The installation ID.**
 - It is a random number, made from your operating system's random source when you turn sharing on. Nothing about you or your computer goes into it.
 - **Privacy** shows it, and **Reset ID** replaces it with a new one.
-- A new ID's first event follows the old ID's last over the same connection, so the timing could link the two.
+- A new ID's first event comes soon after the old ID's last, from the same IP address, so PostHog could link the two.
 
 **Your country.**
 - DataStratum sends no location.
@@ -91,7 +97,7 @@ The [usage statistics page](docs/usage-statistics.md) lists every event and ever
 - A request that was already on its way may still arrive.
 - Turning sharing off does not delete what PostHog already holds.
 
-**Asking for deletion.** To have the events under your ID deleted sooner, open **Issues › New issue › Request a maintainer contact** in the [DataStratum repository](https://github.com/maikelohcfg/datastratum/issues) and ask for a private channel.
+**Asking for deletion.** Events are stored without a person profile, and it is not yet known whether PostHog lets the project delete them by installation ID. If you ask, the project will delete the events under your ID if PostHog allows it; otherwise they expire when PostHog's retention ends. To ask, open **Issues › New issue › Request a maintainer contact** in the [DataStratum repository](https://github.com/maikelohcfg/datastratum/issues) and ask for a private channel.
 - The request and your GitHub user name are public, so do not put the ID in the issue.
 - Send the ID once a maintainer answers. Sending it links the ID to the name or address you use there.
 
