@@ -1,12 +1,16 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview and is not production-ready.** No release has been published; build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview and is not production-ready.** 0.1.0 is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file, and you can also build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, nobody has yet downloaded one and opened it on any system, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
 ## Unreleased
 
 An assistant that sends `"arguments": null` in a tool call now gets a protocol error, and DataStratum shows nothing: no request, no pairing and no activity entry. A tool call that leaves `arguments` out works as before. This was tested with the companion's own tests, not with a real assistant.
+
+## 0.1.0 — 2026-12-24
+
+Technical preview, built from commit `8c4c48d4` and published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases).
 
 Quitting now also asks while a transfer, data movement, migration apply, table designer change, index creation or approved assistant change is running. The question says that quitting does not stop it and what the next start shows for it. Its button reads **Quit** when nothing running would be stopped, and **Stop and quit** otherwise. Quitting now cancels a running **Run and export** as **Cancel export** does: it asks the database to cancel the statement, and a write the statement completed keeps its effect if it was committed, while one in a transaction that is still open is rolled back. A backup, restore, import or export that starts just as you quit is either stopped with the rest or refused before it writes anything; a refused import or export is recorded as not started, and a refused import's receipt says "Nothing was sent to PostgreSQL." These questions were tested through stand-ins for the running jobs, not with the jobs running against a database. [Limits](docs/verification/limits.md)
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-DataStratum 0.1.0 is a technical preview. It is not production-ready, there is no published release yet, and installers you build are unsigned. This page says what works today, what comes next and what the project does not plan to do. Dates and versions of what was actually tested are in the [verification guide](docs/verification/README.md).
+DataStratum 0.1.0 is a technical preview. It is not production-ready. It is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file, and its installers, like those you build yourself, are unsigned. This page says what works today, what comes next and what the project does not plan to do. Dates and versions of what was actually tested are in the [verification guide](docs/verification/README.md).
 
 ## Principles that do not change
 
@@ -29,7 +29,7 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 
 ## Next: first public preview (0.2)
 
-- Publish installers with checksums and an SBOM, built by the release workflow from one tagged revision. The first release ships unsigned, because the project does not yet have code-signing certificates. Signed and notarized installers follow once it does.
+- Sign and notarize the installers once the project has code-signing certificates. The 0.1.0 technical preview was published unsigned, built by the release workflow from one tagged revision, with a checksum and an SPDX inventory for each installer.
 - Run the installers on clean Windows 11 x64, macOS (Apple Silicon and Intel), Ubuntu and Fedora, and record the results.
 - Qualify SQL Server 2022 and 2025 on supported x64 hosts, including the desktop.
 - Stream PostgreSQL imports instead of holding the reviewed file in memory.

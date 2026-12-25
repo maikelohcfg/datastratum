@@ -4,7 +4,7 @@ These are the limits of DataStratum 0.1.0 as built from the current source. Most
 
 ## Release and platforms
 
-- No published release. Installers you build are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. There is no automatic update.
+- The 0.1.0 technical preview is published as a pre-release, but its installers, like those you build, are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. Nobody has yet downloaded one and opened it on any system. There is no automatic update.
 - Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
 - Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
 - Performance targets are not met where measured. Idle memory was measured only on Apple Silicon and on Debian under emulation. On Apple Silicon the process group's resident memory was 244 MB, above the 150 MB target, although its physical footprint was 117 MB. On Debian it was about 500 MB, which emulation inflates. Windows and Intel macOS memory were not measured. The macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).

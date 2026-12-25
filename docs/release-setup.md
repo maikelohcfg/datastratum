@@ -2,7 +2,7 @@
 
 This page lists the one-time GitHub setup for `maikelohcfg/datastratum`, every variable and secret the workflows read, the Microsoft Store submission, and how to add signing later. The release procedure itself is in [RELEASING.md](../RELEASING.md).
 
-Nothing on this page has been exercised on GitHub yet. The workflows were checked with `actionlint` and `zizmor`, and their scripts were run locally with synthetic inputs. The first real run is the first evidence.
+The release workflow has run on GitHub: it built the 0.1.0 technical preview, published on 24 December 2026 as a pre-release with the tag `v0.1.0` on commit `8c4c48d4`. The release holds a DMG for each Mac architecture, the Windows setup program, a DEB and an RPM, each with a `.sha256` and an SPDX inventory, plus `SHA256SUMS`, and the run recorded build provenance attestations. Nobody has yet downloaded one of these installers and opened it on any system, so [What users see](#what-users-see) still describes what is expected. The workflows were also checked with `actionlint` and `zizmor`, and their scripts were run locally with synthetic inputs.
 
 ## Before you start
 

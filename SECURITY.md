@@ -1,10 +1,10 @@
 # Security policy
 
-DataStratum handles database credentials, connects to live databases and can apply changes to them, so we take reports about it seriously. Thank you for helping keep its users safe.
+DataStratum handles database credentials, connects to live databases and can apply changes to them, so we take reports about it seriously. Thank you for helping keep its users safe. What DataStratum keeps on your computer and what it sends is in the [privacy policy](PRIVACY.md).
 
 ## Supported versions
 
-DataStratum is a technical preview and is not production-ready. Security fixes are made on the `main` branch and apply to the 0.1.x preview line. There are no maintained release branches yet, and no published binaries: if you build DataStratum yourself, rebuild from the latest `main` to pick up fixes.
+DataStratum is a technical preview and is not production-ready. Security fixes are made on the `main` branch and apply to the 0.1.x preview line. The 0.1.0 technical preview is published as a pre-release on the Releases page. There are no maintained release branches, and DataStratum does not update itself, so a fix reaches installers only in a later release. If you build DataStratum yourself, rebuild from the latest `main` to pick up fixes.
 
 | Version | Supported |
 |---|---|

@@ -2,7 +2,7 @@
 
 DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer and connects directly to the databases you choose. Inserts, deletes, imports, migrations and transfers are shown for review before anything is written.
 
-> **Technical preview · 0.1.0.** There is no published release yet. You build it from source, and the installers are not signed. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
+> **Technical preview · 0.1.0.** The 0.1.0 technical preview is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file. Its installers are not signed, and nobody has yet downloaded one and opened it on any system. You can also build it from source. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sample-shop-orders-dark.png">
@@ -47,7 +47,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 ## How it protects your data and credentials
 
 - **No account or server.** Connections go straight from your computer to your databases.
-- **Usage statistics, on by default, only after you choose.** Release builds ask at the first launch and send nothing until you choose **Continue**; turn it off then, or later under **Privacy**. Events say which engines and features are used and carry a random installation ID, which you can reset and which is deleted when you turn sharing off; PostHog keeps the country it works out from the connection. They never carry SQL, names, hosts, data, error messages, or any hardware or personal identifier. Builds from source send nothing. [Everything that can be sent](docs/usage-statistics.md)
+- **Usage statistics, on by default, only after you choose.** Release builds ask at the first launch and send nothing until you choose **Continue**; turn it off then, or later under **Privacy**. Events say which engines and features are used and carry a random installation ID, which you can reset and which is deleted when you turn sharing off; PostHog keeps the country it works out from the connection. They never carry SQL, names, hosts, data, error messages, or any hardware or personal identifier. Builds from source send nothing. [Everything that can be sent](docs/usage-statistics.md) · [Privacy policy](PRIVACY.md)
 - **Passwords stay out of the interface.** You type them into a separate native window. They are kept in your operating system's credential store, or in memory for one session if you choose.
 - **Connections are verified by default.** Every saved profile starts with TLS that checks the server certificate and hostname. You can choose **Plain text** for a server without TLS; the connection is then labelled **Unencrypted TCP**, or **No database TLS** when it goes through an SSH bastion. SSH routes use your SSH agent and a bastion host key you confirm.
 - **Changes outside the SQL editor are reviewed first.** Row inserts and deletes, imports, migrations and transfers show what will run and where, and nothing is written until you confirm. SQL you type in an editor runs when you run it, also on a connection marked **Production**. A single cell edit is written when you choose **Save cell**. On a server connection marked **Production**, the cell edit is shown for review first. SQLite and DuckDB files have no such label, so a cell edit in a file opened for writing is always written at once. MongoDB and Redis or Valkey edits are always staged and reviewed.
@@ -61,16 +61,16 @@ The [architecture](docs/architecture.md) and [threat model](docs/security/threat
 
 ## Install and first launch
 
-Releases will be published on the **Releases** page of the project's GitHub repository, with a checksum for each file. There are no downloads yet. [Build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
+The 0.1.0 technical preview is on the [Releases page](https://github.com/maikelohcfg/datastratum/releases) of the project's GitHub repository: a DMG for Apple Silicon and one for Intel Macs, a Windows x64 setup program, a DEB and an RPM. Each has a `.sha256` checksum and an SPDX inventory, and `SHA256SUMS` lists them all. The installers are unsigned, and nobody has yet downloaded one and opened it, so the first-launch notes below are what is expected; [what users see](docs/release-setup.md#what-users-see) has the details. You can also [build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
 
 | System | Install | First launch |
 | --- | --- | --- |
-| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from the Releases page is blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
+| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from the Releases page is expected to be blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
 | Ubuntu or Debian x64 | `sudo apt install ./DataStratum_0.1.0_amd64.deb` | No warning. |
 | Fedora x64 | `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` | No warning. |
-| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from the Releases page, SmartScreen shows **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
+| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from the Releases page, SmartScreen is expected to show **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
 
-Use the file name from your build. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion (the program an MCP client starts to reach DataStratum) and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
+Use the file name you downloaded or built. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion (the program an MCP client starts to reach DataStratum) and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
 
 ## Five-minute start
 
@@ -118,7 +118,7 @@ Linux installers also need GNU `readelf` from `binutils`. The build reads the ol
 
 ## Known limitations
 
-- **No published release and no signed installers.** The first release is planned to ship unsigned, with checksums. Signing follows once the project has certificates.
+- **Unsigned installers, not yet opened after a download.** The 0.1.0 technical preview on the Releases page is unsigned and not notarized, with a checksum for each file. Nobody has yet downloaded one of its installers and opened it on any system, so the first-launch warnings are expected, not observed. Signing follows once the project has certificates.
 - **Windows has not run natively.** The installer was built and its contents checked, but it has not been installed on Windows 11. Intel Macs were tested only under Rosetta 2, and Linux mostly in emulated containers.
 - **Depth varies by engine.** PostgreSQL has the most complete workflows. Schema comparison, migration, backup and the table designer are PostgreSQL only. Redis and Valkey work with standalone servers only.
 - **SQL Server.** Tested with 2022 in a Linux container. 2025 and SSH routes through the desktop are not tested yet.
