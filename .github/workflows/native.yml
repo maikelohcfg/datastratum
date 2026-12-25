@@ -419,19 +419,21 @@ jobs:
       - name: Exercise the Windows protected credential dialog
         shell: pwsh
         run: cargo test --release --locked -p datastratum-desktop-native --lib -- --ignored --exact native_entry::platform::tests::win32_owned_password_and_replacement
-      - name: Verify Windows profile permissions, output publication, and SSH ownership
+      - name: Verify Windows profile permissions, output publication, SSH ownership, and package identity
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         shell: pwsh
         run: |
           # The three suites are independent: run them all, then fail if any failed.
           # --no-fail-fast runs every test binary of a package, not just those
-          # before the first failure.
+          # before the first failure. The last command runs the SSH ownership
+          # tests and the package identity test, whose Windows call answers "no
+          # package" for this unpackaged test process.
           $failed = 0
           cargo test --release --locked --no-fail-fast -p datastratum-profiles -p datastratum-plugin-host
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           cargo test --release --locked --no-fail-fast -p datastratum-duckdb import_decodes_the_reviewed_snapshot
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
-          cargo test --release --locked --no-fail-fast -p datastratum-desktop-native --lib tunnel::
+          cargo test --release --locked --no-fail-fast -p datastratum-desktop-native --lib -- tunnel:: package::
           if ($LASTEXITCODE -ne 0) { $failed = 1 }
           exit $failed
 
