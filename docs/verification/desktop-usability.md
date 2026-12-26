@@ -75,7 +75,7 @@ In the `data-movement` browser group, use the keyboard to choose **Select matchi
 
 The native test selects **Insert missing** and excludes one table, cancels a source change, clears and restores the destination, then reviews the plan. Closing the tab and choosing to keep it should preserve that review. An independent SQLite connection checks the files before **Start copy** and again after **Verified**. Expect 38 inserts, 19 preserved rows and one untouched table. The checks include a 64-bit integer, Unicode, empty bytes, binary data and NULL. The source must stay unchanged.
 
-For a keyboard and screen reader check, repeat the review on disposable copies with Orca running. Wait for each connection picker to receive focus before using the arrow keys. The review heading should announce the destination file, 19 tables using **Insert missing** and one skipped table. Press **Tab** and **Space** to open the confirmation. **Back to review** should have focus. Press **Escape** and check that focus returns to **Approve transfer…** and both database files are unchanged.
+For a keyboard and screen reader check, repeat the review on disposable copies with Orca running. Wait for each connection picker to receive focus before using the arrow keys. The review summary should announce the destination file, 19 tables using **Insert missing** and one skipped table. Press **Tab** and **Space** to open the confirmation. **Back to review** should have focus. Press **Escape** and check that focus returns to **Approve transfer…** and both database files are unchanged.
 
 On Linux x64 this route passed with the Debian payload, Xfce window manager and Orca. The test checked speech output, keyboard focus and both files independently. A separate Chromium check used 760 × 500 and 1280 × 800 in light, dark and forced colors. The six steps covered write mode, a missing destination, navigation to that mapping, review, the summary and the return from confirmation. All 36 states passed the automated accessibility scan. The tests used synthetic data.
 
@@ -120,7 +120,9 @@ On Linux, Orca 48.1 with AT-SPI 2.56.2 ran alongside the packaged sample walkthr
 
 On Ubuntu 24.04 with Orca 46.1, single-letter structural navigation can take keystrokes intended for a text field in WebKitGTK. If typing moves between elements, press **Orca modifier + Z** to toggle [structural navigation](https://help.gnome.org/orca/commands_structural_navigation.html). Listen for the announcement that the keys are off. Type in the field and use the same shortcut to restore your preference when you finish.
 
-After a transfer, Orca can miss the result even when the receipt heading has focus. In the verified SQLite example, pressing **Tab** moved to the recent receipt and announced its source, destination and **Verified** status. Check the receipt before deciding whether further work is needed. See the [0.1.1 test record](release-0.1.1.md) for the virtual desktop setup and limits.
+In the [0.1.1 test](release-0.1.1.md), Orca could skip the focused transfer heading. Pressing **Tab** reached the recent receipt and announced its source, destination and **Verified** status.
+
+In the current source, repeat the [20-table copy](#copy-20-tables-between-two-files). Check that focus reaches the named review summary. After you confirm **Start copy**, leave focus on **Running** and listen for **Verified**. Keep the heading available for navigation. Repeat with a slower copy and move to another control before it ends. The result should leave that control focused. Check the destination and receipt before deciding whether to try again.
 
 ## First-time user study
 

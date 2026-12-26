@@ -10,6 +10,8 @@ In MongoDB, click a dash to check a field outside the grid preview. **Previous d
 
 Selecting a different SQLite or DuckDB file resets access to **Read only**. If DuckDB denies write access, you can switch to **Read only** and try opening the same file. Keyboard focus stays on the transfer status when you stop a copy.
 
+Screen readers can identify the transfer review and result by name. If you stay on the running status or stop button, focus follows the result. Moving elsewhere keeps your place.
+
 After a successful Redis or Valkey string edit, **Inspect again** returns to the refreshed key with its usual actions. In MongoDB, **Reload document** takes you back to the edited Int64 field when the fresh read confirms the same ObjectId.
 
 Moving through the MongoDB grid skips full document reads while details are closed. Typing in large key lists and SQL grids does less work per keystroke. A layout change in another window now waits for your open cell editor to close. DuckDB announces staged values and deletions to screen readers.

@@ -171,10 +171,9 @@ class Transfer(local.LocalFile):
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")
 
         self.key_action("Review transfer")
-        # The app focuses the review heading; WebKitGTK has not yet been seen to
-        # report FOCUSED on a heading with tabindex -1, so that part is deferred.
-        self.expect_soon("focus on the Review ready heading",
-                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Review ready", focused)
+        self.wait("Review ready heading", lambda n: n.get_role_name() == "heading" and n.get_name() == "Review ready")
+        self.wait("focus on the review summary", lambda n: n.get_role_name() == "landmark"
+                  and n.get_name() == "Review ready" and focused(n))
         self.summary("19 tables in the reviewed plan · 19 Insert missing · 1 skipped")
         stage("review")
         self.action("Close transfer data")
@@ -193,8 +192,8 @@ class Transfer(local.LocalFile):
                            and node.get_name() in ("Verified", "Failed", "Partial", "Stopped", "Outcome unknown"))
         if result.get_name() != "Verified":
             raise AssertionError(f"Unexpected transfer outcome {result.get_name()}")
-        self.expect_soon("focus on the Verified heading",
-                         lambda node: node.get_role_name() == "heading" and node.get_name() == "Verified", focused)
+        self.wait("focus on the verified receipt", lambda n: n.get_role_name() == "landmark"
+                  and n.get_name() == "Verified" and focused(n))
         stage("receipt")
         expected = {table: before[table] + (NEW_ROWS if table != TABLES[-1] else []) for table in TABLES}
         if read(target) != expected or read(source) != original:
