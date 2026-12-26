@@ -120,7 +120,8 @@ class Profile(pg.Surface):
         self.action("Connect")
         self.open_collection_catalog(PROFILE)
         self.action("Open activity collection")
-        self.action("Document 1, _id 000000000000000000000001")
+        self.page_range("1–6 of 6")
+        self.action("Inspect document")
         self.wait("Int64 and exact 9007199254740993 in the same field row", browser.has_int64_row)
         self.action("Canonical Extended JSON")
         self.wait("original ObjectId, Int64, Decimal128 scale and subtype-128 binary", browser.canonical_document)
@@ -193,6 +194,9 @@ class Profile(pg.Surface):
         self.label("Device credential attached")
         self.open_document()
         self.disconnect()
+        first = document_reads()
+        check(len(first) == 2 and first[0][2] == first[1][2],
+              "Expected the first page and count on a single lease before reconnecting")
         self.edit_saved_profile(PROFILE)
         self.chooser(other_ca, hashlib.sha256(other_ca.read_bytes()).hexdigest())
         self.label("Entry needed for this target")
@@ -206,8 +210,10 @@ class Profile(pg.Surface):
         self.open_document()
         self.disconnect()
         receipts = document_reads()
-        check(len(receipts) == 2 and all((r[0], r[1], r[3]) == (*saved, "completed") for r in receipts)
-              and receipts[0][2] != receipts[1][2], "Expected two independent read leases for this saved ID and revision")
+        check(len(receipts) == 4 and receipts[:2] == first
+              and all((r[0], r[1], r[3]) == (*saved, "completed") for r in receipts)
+              and receipts[2][2] == receipts[3][2] != first[0][2],
+              "Expected the page and count on a fresh lease for the same saved ID and revision")
         pg.progress("Reconnected through the stored CA after its source file moved and opened the same exact BSON on two independent leases")
 
     def stale_check(self, saved, keyring):

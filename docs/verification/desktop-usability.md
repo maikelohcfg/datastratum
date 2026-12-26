@@ -111,6 +111,15 @@ On 11 December 2026 the local Linux x64 checks used Chromium 156.0.8078.79 for t
 
 These results do not qualify new server versions, other operating systems or signed installers. See the [engine records](engine-compatibility.md) and [release checks](release-candidate.md) for those decisions.
 
+### Saved connections and automatic reads
+
+On 26 December 2026, the packaged desktop from [PR 22](https://github.com/maikelohcfg/datastratum/pull/22) ran in an emulated Ubuntu 24.04 x86-64 guest on macOS arm64. The CI package needs glibc 2.39, so this run used a local Ubuntu guest with software rendering in place of the default Debian 12 test image. Each run used WebKitGTK 2.52.6, a fresh keyring and a disposable TLS server. The checks drove the visible controls through AT-SPI.
+
+- [PostgreSQL 16.16](../../scripts/check-postgres-tls.py) restored the saved login after a restart. With a session-only login, the JSON export used a separate read-only connection. The file contained one row in 21 bytes. All eleven SQL receipts and the private draft survived a restart.
+- [Redis 7.4.12 and Valkey 8.1.3](../../scripts/debian_key_profile_acceptance.py) issued no scan during Test, Save or Connect. **Browse keys** scanned database 1 once. Redis reported its version. Valkey denied `INFO`, so the browser identified the configured engine.
+- [MongoDB 7.0.48 and 8.0.20](../../scripts/linux_mongo_acceptance.py) recorded the page and count on one session per open. Reconnecting started a new session. **Inspect document** showed the same ObjectId, 64-bit integer, decimal scale and binary subtype both times.
+- [MySQL 8.4.13 and MariaDB 11.4.8](../../scripts/debian_mysql_profile_acceptance.py) opened Explorer once per connection. The server log matched the expected setup, identity, account and metadata statements. The activity log showed two metadata reads per saved revision. Renaming the profile in another window required reloading that revision before reconnecting.
+
 ## Keyboard and screen reader checks
 
 Try this route with a fresh profile. The first two actions move focus without opening a connection.
