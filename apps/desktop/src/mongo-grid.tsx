@@ -2,7 +2,7 @@ import type { DocumentRecovery } from "./grid-recovery";
 import { fieldLabel } from "./mongo-scalar";
 import { createPortal } from "react-dom";
 import { GridHeaderName, TableGridTools } from "./table-grid-tools";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type {
   MongoDocumentSummary, MongoGridCell, MongoGridChange, MongoGridReceipt,
   MongoGridReview, MongoGridSort, MongoGridValue,
@@ -16,6 +16,7 @@ import { decode, draftError, encode, scalarKinds } from "./mongo-scalar";
 import { readError } from "./mongo-read";
 
 const maxSelection = 24;
+const maxPreviewColumns = 48;
 const editKind = (type: string): GridValueKind => type === "Boolean" ? "boolean" : ["Int32", "Int64"].includes(type)
   ? "integer" : ["Double", "Decimal128"].includes(type) ? "decimal" : type === "Binary" ? "json" : type === "String" ? "long_text" : "text";
 
@@ -33,6 +34,18 @@ function fieldValue(cell: MongoGridCell, text: string) {
   return quotedString(cell) ? text : encode(text, cell.nativeType);
 }
 
+// Keep typing local to the active input. The grid needs the current text at
+// commit time and a notification when the draft becomes dirty or clean.
+function InlineValue({ cell, input, buffer, changed, disabled, errorId }: {
+  cell: MongoGridCell; input: RefObject<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null>;
+  buffer: RefObject<string>; changed: (value: string) => void; disabled: boolean; errorId?: string;
+}) {
+  const [text, setText] = useState(() => buffer.current);
+  return <GridValueInput label={cell.field + " " + cell.nativeType} nativeType={cell.nativeType} kind={editKind(cell.nativeType)}
+    value={text} onChange={value => { buffer.current = value; setText(value); changed(value); }}
+    autoFocus maxLength={8192} disabled={disabled} inputRef={input} invalid={!!errorId} describedBy={errorId}/>;
+}
+
 type Mutations = ReturnType<typeof useMongoGrid>;
 export function useMongoGrid(sessionId: string, recovery: DocumentRecovery, collection: string) {
   return useNativeGridReview<MongoGridReview, MongoGridReceipt>("mongo", sessionId, reason =>
@@ -40,6 +53,8 @@ export function useMongoGrid(sessionId: string, recovery: DocumentRecovery, coll
       reviewId: review.reviewId, results: review.items.map(item => ({ identity: item.identity, status: "unknown", code: null })),
     }));
 }
+
+export type MongoFieldSearch = { term: string; exact?: boolean };
 
 export function MongoGridRows({ docs, before, busy, visible, writable, pageId, layoutSource, rowButton, inspect, stage,
   findIdentity, filterField, sort, setSort, appliedField, draftGuard, appliedUpdate, current, selectCell, form, setForm, setInline, showGrid, extra }: {
@@ -52,13 +67,14 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   setSort: (sort: MongoGridSort | null) => void;
   filterField: (field: string, valueEjson?: string) => void;
   rowButton: (doc: MongoDocumentSummary, index: number) => ReactNode;
-  inspect: (row: number, term?: string) => void;
+  inspect: (row: number, search?: MongoFieldSearch) => void;
   stage: (change: MongoGridChange) => Promise<boolean>;
   findIdentity: (identity: string) => void;
   draftGuard: GridDraftGuard;
   appliedUpdate?: { index: number; reviewId: string };
 }) {
-  const [editing, setEditing] = useState<{ row: number; cell: MongoGridCell; text: string; initial: string } | null>(null);
+  const [editing, setEditing] = useState<{ row: number; cell: MongoGridCell; initial: string; dirty: boolean } | null>(null);
+  const buffer = useRef("");
   const [draft, setDraft] = useState<Record<number, Record<string, string>>>({});
   useLayoutEffect(() => { setInline(!!editing); }, [!!editing, setInline]);
   const [error, setError] = useState("");
@@ -66,7 +82,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   const editInput = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(null);
   const editCell = useRef<HTMLSpanElement>(null), restoreCell = useRef<HTMLSpanElement | null>(null);
   const hasDraft = Object.values(draft).some(edits => Object.keys(edits).length > 0);
-  const unfinished = !!editing && editing.text !== editing.initial;
+  const unfinished = !!editing?.dirty;
   const { confirmation } = useGridDraftGuard(unfinished || hasDraft || !!form, () => {
     setEditing(null); setDraft({}); setForm(null); setError("");
   }, draftGuard);
@@ -84,8 +100,11 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   const rows = docs.map((_, i) => String(i));
   // A sparse page can contain hundreds of unrelated fields. Limit mounted cells
   // independently of the native byte budget and keep every document inspectable.
-  const loaded = [...new Set(docs.flatMap(doc => doc.cells.map(cell => cell.field)))].filter(field => field !== "_id");
-  const fields = loaded.slice(0, 48);
+  const { loaded, fields, byField } = useMemo(() => {
+    const byField = docs.map(doc => new Map(doc.cells.map(cell => [cell.field, cell])));
+    const loaded = [...new Set(byField.flatMap(cells => [...cells.keys()]))].filter(field => field !== "_id");
+    return { loaded, fields:loaded.slice(0, maxPreviewColumns), byField };
+  }, [docs]);
   const columnsOrder = useGridColumnOrder(layoutSource, fields, !visible || busy || !!editing, []);
   const clip = useRef<HTMLDivElement>(null);
   const [jump, setJump] = useState<number | null>(null);
@@ -135,6 +154,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
     event.preventDefault();
     // Sparse documents may be missing the cell in the next row or column.
     for (r += dy, c += dx; r >= 0 && r < docs.length && c >= 0 && c < order.length; r += dy, c += dx) {
+      if (!byField[r].has(fields[order[c]])) continue;
       const next = clip.current?.querySelector<HTMLButtonElement>('[data-cell="' + r + '-' + order[c] + '"] > button');
       if (!next) continue;
       selectCell(r, () => {
@@ -160,7 +180,8 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
     restoreCell.current = null;
     setError("");
     const text = inputValue(cell, draftValue(row, cell.field) ?? cell.editableEjson!);
-    setEditing({ row, cell, text, initial: text });
+    buffer.current = text;
+    setEditing({ row, cell, initial:text, dirty:false });
   }
   function cancel() {
     restoreCell.current = editCell.current;
@@ -169,8 +190,8 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   }
   function accept(direction?: GridEditDirection, reviewNow = false) {
     if (!editing || busy || !writable) return false;
-    const { row, cell, text } = editing;
-    const entered = fieldValue(cell, text);
+    const { row, cell } = editing;
+    const entered = fieldValue(cell, buffer.current);
     const issue = draftError(entered, cell.nativeType);
     if (issue) { setError(issue); return false; }
     const edits = { ...draft[row], [cell.field]: entered };
@@ -274,8 +295,11 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
         onClick={() => editDocument(current)}><Icon name="edit"/>Edit document…</button>
       <button className="mg-button nosql-delete" disabled={busy || !writable || !applicable || !!editing} onClick={() => remove(selected.map(Number))}>
         <Icon name="trash"/>Delete selected{selected.length > 0 && " (" + selected.length + ")"}</button>
-      <TableGridTools columns={fields} layout={columnsOrder} active={visible} jump={setJump}
-        findInDocument={term => inspect(current, term)}/>
+      <TableGridTools columns={fields} layout={columnsOrder} active={visible} jump={column => {
+        const field = fields[column];
+        if (byField[current].has(field)) setJump(column);
+        else inspect(current, { term:field, exact:true });
+      }} findInDocument={{ limit:maxPreviewColumns, find:term => inspect(current, { term }) }}/>
     </div>
     {selected.length > maxSelection && <small role="status">Select up to 24 documents per review.</small>}
     {loaded.length > fields.length && <small role="status">Showing the first {fields.length} of {loaded.length} preview columns. Inspect a document to see all its fields.</small>}
@@ -307,7 +331,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
           </div>
           {columnsOrder.order.map(index => {
             const field = fields[index];
-            const cell = doc.cells.find(cell => cell.field === field), dirty = draftValue(row, field);
+            const cell = byField[row].get(field), dirty = draftValue(row, field);
             const active = editing?.row === row && editing.cell.field === field;
             return <span key={field} data-cell={row + "-" + index} style={columnStyle(index)} ref={active ? editCell : undefined} className="mongo-data-cell grid-cell-actions" role="gridcell" data-dirty={dirty != null}
               onContextMenu={event => { if (!active) menu.open(event, { kind: "cell", row, field }); }}>
@@ -315,9 +339,12 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
                 if (!reviewShortcut(event, () => accept(undefined, true))) gridEditKey(event, { cancel, accept });
               }}>
                 {quotedString(cell) && <small>Quoted JSON string</small>}
-                <GridValueInput label={field + " " + cell.nativeType} nativeType={cell.nativeType} kind={editKind(cell.nativeType)}
-                  value={editing.text} onChange={text => { setError(""); setEditing({ ...editing, text }); }} autoFocus maxLength={8192}
-                  disabled={busy || !writable} inputRef={editInput} invalid={!!error} describedBy={error ? errorId : undefined}/>
+                <InlineValue cell={cell} input={editInput} buffer={buffer} disabled={busy || !writable}
+                  errorId={error ? errorId : undefined} changed={value => {
+                    if (error) setError("");
+                    const dirty = value !== editing.initial;
+                    if (dirty !== editing.dirty) setEditing({ ...editing, dirty });
+                  }}/>
                 <div><button type="button" className="mg-button" disabled={busy || !writable} onClick={() => accept()}>Stage</button>
                   <button type="button" className="mg-button mg-primary" aria-keyshortcuts="Control+Enter Meta+Enter"
                     disabled={busy || !writable} onClick={() => accept(undefined, true)}>Review…</button>
@@ -332,7 +359,10 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
                   else navigate(event, row, index);
                 }}>
                 <span>{dirty ?? cell.display}</span></button>)}
-              {!cell && <span className="mg-not-loaded" title="Absent from the grid preview. Inspect this document to check the field.">—</span>}
+              {!cell && <button type="button" className="mg-not-loaded" tabIndex={-1} disabled={busy || !!editing}
+                aria-label={"Check " + fieldLabel(field) + " in " + label(row)}
+                title="Outside the grid preview. Check this field in the document."
+                onClick={() => inspect(row, { term:field, exact:true })}>—</button>}
               {cell && !active && <GridMore label={"Cell actions for " + field + ", document " + (before + row + 1)}
                 className="grid-cell-more" tabIndex={-1} disabled={busy || !!editing}
                 open={event => menu.open(event, { kind: "cell", row, field })}/>}

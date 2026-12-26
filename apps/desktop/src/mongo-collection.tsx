@@ -1,8 +1,8 @@
 import { InspectorNavigation, useBrowserPanes } from "./browser-panes";
 import { useDocumentTabId } from "./workspace-documents";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
-import type { MongoDesktopError, MongoDesktopPage, MongoDocumentSummary, MongoEqualityFilter, MongoGridChange, MongoGridComparison, MongoGridSort } from "../../../packages/contracts/src/index";
+import type { MongoDesktopError, MongoDesktopPage, MongoDocumentSummary, MongoEditField, MongoEqualityFilter, MongoGridChange, MongoGridComparison, MongoGridSort } from "../../../packages/contracts/src/index";
 import { Icon, type IconName } from "./icons";
 import { MongoFilter } from "./mongo-filter";
 import { connectedGridSource } from "./grid-column-order";
@@ -10,12 +10,12 @@ import { GridQueryChip } from "./grid-query-form";
 import { MongoInspector } from "./mongo-inspector";
 import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
-import { hasNext, rowStart, useMongoRead } from "./mongo-read";
+import { hasNext, readError, rowStart, useMongoRead } from "./mongo-read";
 import { SlowReadNotice, TableDataPager, type SlowRead } from "./table-data-controls";
-import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid, type DocumentForm, type InspectedFields } from "./mongo-grid";
+import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid, type DocumentForm, type InspectedFields, type MongoFieldSearch } from "./mongo-grid";
 import type { DocumentRecovery } from "./grid-recovery";
 import { UncertainWrites, type GridDraftGuard } from "./nosql-grid-controls";
-import type { Target } from "./native";
+import { invoke, type Target } from "./native";
 
 const symbols = {
   collection: "M4 7 12 3 20 7 12 11ZM4 12l8 4 8-4M4 17l8 4 8-4",
@@ -51,19 +51,26 @@ export function ErrorState({ fault, catalog, retry, back }: {
   </MongoState>;
 }
 
-function Documents({ page, docs, before, busy, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField, draftGuard, appliedUpdate, verifyFirst }: {
+function Documents({ page, docs, before, busy, onStale, edit, target, collection, fresh, permission, stage, sort, findIdentity, visible, writable, filterField, setSort, appliedField, draftGuard, appliedUpdate, verifyFirst, checkingAccess, restoreField }: {
   page: MongoDesktopPage; docs: MongoDocumentSummary[]; before: number; busy: boolean; onStale: () => void;
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
   stage: (change: MongoGridChange) => Promise<boolean>; sort: MongoGridSort | null;
-  findIdentity: (identity: string) => void; visible: boolean; writable: boolean; verifyFirst: boolean;
+  findIdentity: (identity: string) => void; visible: boolean; writable: boolean; verifyFirst: boolean; checkingAccess: boolean;
   filterField: (field: string, valueEjson?: string) => void; setSort: (next: MongoGridSort | null) => void; appliedField?: string;
   draftGuard: GridDraftGuard; appliedUpdate?: { index: number; reviewId: string };
+  restoreField?: string;
 }) {
   const grid = docs.every(doc => Array.isArray(doc.cells));
   const [selected, setSelected] = useState(0);
   const [detail, setDetail] = useState<boolean | "wide">(grid ? false : "wide");
   const [form, setForm] = useState<DocumentForm | null>(null);
-  const [lookup, setLookup] = useState<{ row: number; term: string } | null>(null);
+  const [lookup, setLookup] = useState<(MongoFieldSearch & { row: number; restore?: boolean }) | null>(null);
+  useLayoutEffect(() => {
+    if (grid && restoreField) {
+      setLookup({row:0, term:restoreField, restore:true});
+      setDetail(true);
+    }
+  }, [grid, restoreField]);
   const [inspection, setInspection] = useState<InspectedFields>();
   const extra = inspection?.row === selected ? inspection : undefined;
   const [inline, setInline] = useState(false);
@@ -85,15 +92,15 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
     restoreList.current = true;
     setLookup(null); setDetail(false);
   };
-  function open(index: number, keyboard = false, term?: string) {
+  function open(index: number, keyboard = false, search?: MongoFieldSearch) {
     if (busy) return;
     const enter = keyboard || grid || panes.width < 840;
     const move = () => {
-      setLookup(term ? {row:index, term} : null);
+      setLookup(search ? {row:index, ...search} : null);
       setSelected(index); setDetail(enter || "wide");
       list.current?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (!enter) listFocus(index);
-      else if (detail && index === selected) list.current?.closest(".mg-browser")?.querySelector<HTMLElement>(".mg-detail")?.focus();
+      else if (!search && detail && index === selected) list.current?.closest(".mg-browser")?.querySelector<HTMLElement>(".mg-detail")?.focus();
     };
     if (index !== selected) edit.beforeLeave(move); else move();
   }
@@ -129,19 +136,20 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
         aria-describedby="mg-doc-keys" onKeyDown={keys} ref={list}>
         {grid ? <MongoGridRows docs={docs} before={before} busy={busy}
           visible={visible} writable={writable && !edit.state.capture && !edit.state.review} pageId={page.pageId} layoutSource={connectedGridSource(target, collection)}
-          rowButton={rowButton} inspect={(row, term) => open(row, true, term)} stage={stage} findIdentity={findIdentity}
+          rowButton={rowButton} inspect={(row, search) => open(row, true, search)} stage={stage} findIdentity={findIdentity}
           current={selected} extra={extra} selectCell={selectCell} form={form} setForm={setForm} setInline={setInline} showGrid={back}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}
           filterField={filterField} sort={sort} setSort={setSort} appliedField={appliedField}/> : docs.map(rowButton)}
       </div>
     </section>
     {panes.splitter}
-    <MongoInspector verifyFirst={verifyFirst} key={selected} page={page} index={selected} onBack={back} enterDetails={detail === true}
-      navigation={<InspectorNavigation unit="document" position={selected} count={docs.length}
-        disabled={busy || inline} back={back} move={position => open(position, true)}/>}
+    {(!grid || detail || form || extra || edit.state.mode !== "browse") &&
+    <MongoInspector verifyFirst={verifyFirst} checkingAccess={checkingAccess} key={selected} page={page} index={selected} onBack={back} enterDetails={detail === true}
+      navigation={(search, resolving) => <InspectorNavigation unit="document" position={selected} count={docs.length}
+        disabled={busy || inline || resolving} back={back} move={position => open(position, true, search)}/>}
       inspected={grid ? setInspection : undefined} lookup={lookup?.row === selected ? lookup : null}
       editCell={grid && writable && !busy && !inline ? field => setForm({ row: selected, field, extra }) : undefined} onStale={() => { if (!busy) onStale(); }}
-      edit={edit} target={target} collection={collection} fresh={fresh} permission={permission}/>
+      edit={edit} target={target} collection={collection} fresh={fresh} permission={permission}/>}
     <span id="mg-doc-keys" className="mg-sr">Use Up, Down, Home and End to select a document on this page. Enter opens its fields. Escape returns to the list.</span>
   </div>;
 }
@@ -181,7 +189,15 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const [inserting, setInserting] = useState(false);
   const [reviewedUpdate, setReviewedUpdate] = useState<{ pageId: string; index: number } | null>(null);
   const grid = useMongoGrid(target.sessionId, recovery, name);
-  const [readOnly, setReadOnly] = useState(true);
+  const [restored, setRestored] = useState<{ scope: string; field: string }>();
+  const [access, setAccess] = useState<{ scope: string; readOnly: boolean }>();
+  const pageScope = (p: MongoDesktopPage) => JSON.stringify([name, p.sessionId, p.generation, p.pageId]);
+  const scope = page && pageScope(page);
+  const setReadOnly = useCallback((readOnly: boolean) => {
+    if (scope) setAccess(previous => previous?.scope === scope && previous.readOnly === readOnly
+      ? previous : { scope, readOnly });
+  }, [scope]);
+  const readOnly = !access || access.scope !== scope || access.readOnly;
   useEffect(() => { if (hidden) setFiltering(null); }, [hidden]);
   useEffect(() => {
     if (hold) { reset(); setFiltering(null); setInserting(false); }
@@ -231,7 +247,18 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     if (hold) { reopen(); return; }
     const filter = id ? { field: "_id", valueEjson: JSON.stringify({ $oid: id }) } : applied;
     const nextComparison = id ? { kind: "identity" as const } : comparison;
-    setApplied(filter); setComparison(nextComparison); void open(limit, name, filter, { sort, comparison: nextComparison });
+    setApplied(filter); setComparison(nextComparison);
+    const review = edit.applied;
+    void open(limit, name, filter, { sort, comparison: nextComparison }).then(result => {
+      const next = result?.page;
+      if (!id || !review || review.collection !== name || review.documentId !== id
+        || next?.sessionId !== review.target.sessionId || next.data.kind !== "documents") return;
+      // Only this exact ObjectId on this fresh read can reopen the field.
+      // Never infer a match from a row index or the rendered preview.
+      const rows = next.data.documents;
+      if (rows.length === 1 && rows[0].id === id && rows[0].identity === filter?.valueEjson)
+        setRestored({ scope:pageScope(next), field:review.field });
+    });
   });
   const findIdentity = (identity: string) => beforeRead(() => {
     const filter = { field: "_id", valueEjson: identity }, next = { kind: "identity" as const };
@@ -242,6 +269,25 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   const uncertainField = [edit.state, ...edit.archives(name)].some(s => s.review?.collection === name
     && s.receipt?.status === "unknown" && (!s.observation || s.observation.kind === "unavailable"));
   const verifyFirst = uncertainField || grid.archives.length > 0;
+  // Check collection access once per page. The immutable _id cannot take an
+  // Int64 write capture. Only an inspector or document form needs full BSON.
+  const checkingAccess = !!scope && !!docs.length && docs.every(doc => Array.isArray(doc.cells))
+    && access?.scope !== scope && !hold && !verifyFirst && !edit.state.capture && !edit.state.review;
+  useEffect(() => {
+    if (!checkingAccess || !page || hidden) return;
+    let active = true;
+    const { sessionId, generation, pageId } = page;
+    invoke<MongoEditField>("mongo_edit_field", { sessionId, generation, pageId, index:0, field:"_id" }).then(result => {
+      if (!active) return;
+      setReadOnly(!(result?.field === "_id" && result.captureId === null
+        && typeof result.databaseUser === "string" && result.readOnly === false));
+    }).catch(reason => {
+      if (!active) return;
+      setReadOnly(true);
+      if (readError(reason).kind === "stale") stale();
+    });
+    return () => { active = false; };
+  }, [checkingAccess, page, hidden, setReadOnly, stale]);
   const restricted = readOnly || edit.denied.has(name);
   const status = hold || error ? "Read unavailable" : busy ? (data ? "Reading documents…" : "Reading first page…")
     : end === "document_too_large" ? "Read stopped · document limit"
@@ -262,7 +308,8 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     goToKey={{ label: "_id", go: text => step({ key: text }) }} navigationProblem={sizeProblem || problem}>{statusLine}</TableDataPager>;
   return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby={documentTabId("tab-collection")}>
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
-      <div><h1 title={name}>{name}</h1></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{verifyFirst ? "Verify the earlier write to resume editing" : restricted ? "Read only" : "Field editing"}</span></header>
+      <div><h1 title={name}>{name}</h1></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{verifyFirst ? "Verify the earlier write to resume editing"
+        : checkingAccess ? "Checking edit access…" : restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">
       <button id="filter" className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "filter" }))}><MongoIcon name="filter" />Filter…</button>
       <button className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "identity" }))}>Find _id…</button>
@@ -301,7 +348,8 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
       : error ? <ErrorState fault={error} retry={refresh} back={back} />
       : !page || !data ? <MongoState title="Reading documents…" body="Waiting for the read on the current collection session." icon="file">
         {slow && <SlowReadNotice read={slow}/>}</MongoState>
-      : docs.length ? <Documents key={page.pageId} page={page} docs={docs} before={before} busy={busy || edit.busy || grid.busy || !!grid.review}
+      : docs.length ? <Documents key={scope} checkingAccess={checkingAccess} page={page} docs={docs} before={before} busy={busy || edit.busy || grid.busy || !!grid.review}
+          restoreField={restored?.scope === scope ? restored?.field : undefined}
           onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort}
           findIdentity={findIdentity} visible={!hidden} verifyFirst={verifyFirst} writable={!restricted && !verifyFirst} filterField={filterField} setSort={changeSort} appliedField={applied?.field}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}/>

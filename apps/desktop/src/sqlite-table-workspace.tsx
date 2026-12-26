@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {SqliteGridCommand,SqliteTableDirection,SqliteTableResolution,SqliteTableSnapshot,TableEditRequest} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {Icon} from "./icons";
@@ -11,7 +11,7 @@ import type {Position} from "./table-row-grid";
 import {BestEffortPaging,useGridQuery} from "./grid-query-form";
 import {readTablePageSize,rememberTablePageSize,useGridColumnOrder} from "./grid-column-order";
 import {postgresInput} from "./table-values";
-import {useGridSelection} from "./grid-edit-controls";
+import {indexGridRows,useGridSelection} from "./grid-edit-controls";
 import {localFilterValue,sqliteEditKind} from "./local-grid-query";
 import {SqliteBatchDialog,SqliteInsertDialog,sqliteSelectionKey} from "./sqlite-grid-edit";
 import {projectedTableQuery,TableColumnChooser} from "./table-column-chooser";
@@ -107,8 +107,11 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
     return "";
   }
   function inspect(p:Position){if(!inline && readable && !locked && s.rows[p.row]){select(p);setSheet({kind:"inspect",position:p});}}
-  const rowKeys=s.rows.map(record=>sqliteSelectionKey(s,record.values) ?? record.rowId);
-  const selectedRows=s.rows.filter((_,i)=>selection.selected.has(rowKeys[i]));
+  const {rowKeys,stagedRows}=useMemo(()=>{
+    const {keys,staged}=indexGridRows(s.rows.map(row=>row.values),s.batch?.changes,row=>sqliteSelectionKey(s,row));
+    return {rowKeys:keys.map((key,i)=>key ?? s.rows[i].rowId),stagedRows:staged};
+  },[s]);
+  const selectedRows=useMemo(()=>s.rows.filter((_,i)=>selection.selected.has(rowKeys[i])),[s.rows,rowKeys,selection.selected]);
   const batchConflict=receipt?.state==="conflict";
   const canChange=typed && readable && !locked && !pendingBatch && !s.readOnlyReason && !d && !batchConflict;
   function canInline(p:Position) {
@@ -388,12 +391,12 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
       canSave={canSave} busy={working}
       error={error || (inline.version!==s.version ? "The table state changed while this cell was open. Cancel and reopen the cell." : undefined)}
       onSave={()=>saveCell(inline.isNull?null:inline.text)} onCancel={()=>{if(!gate.current)focusCell(inline.point);}}/>}
-    {readable ? <SqliteTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} page={turn} editing={inline?.point}
+    {readable ? <SqliteTableGrid snapshot={s} stagedRows={stagedRows} position={position} select={select} inspect={inspect} edit={edit} page={turn} editing={inline?.point}
       canEdit={useBatch && !s.readOnlyReason ? canInline : undefined}
       interactions={{order:columnsOrder, query:gridQuery, revision:s.version, active:shown && !locked && !inline,
         copy:({row,column})=>{
           const record=s.rows[row],value=record.values[column];
-          const field=batch?.changes.find(change=>change.original && sqliteSelectionKey(s,change.original)===rowKeys[row])?.fields.find(field=>field.column===column);
+          const field=stagedRows[row]?.fields.find(field=>field.column===column);
           if(field)return field.value ?? "SQL NULL";
           return value ? postgresInput(value) ?? "SQL NULL" : null;
         },
@@ -401,7 +404,7 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
         rowActions:index=>{
           const record=s.rows[index];
           if(!canChange || inline || !s.canDelete || !record || record.readOnlyReason ||
-            batch?.changes.some(change=>change.action==="delete" && change.original && sqliteSelectionKey(s,change.original)===rowKeys[index]))return [];
+            stagedRows[index]?.action==="delete")return [];
           return [{label:"Stage row deletion",run:()=>stageGrid([{kind:"delete",rowId:record.rowId}],selection.clear)}];
         } }}
       selection={useBatch && s.keyColumns.length ? {keys:selection.selected,rowKey:i=>rowKeys[i],toggle:(key,range)=>selection.toggle(key,rowKeys,range),togglePage:()=>selection.togglePage(rowKeys)} : undefined}/>

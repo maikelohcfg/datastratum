@@ -246,7 +246,9 @@ export function useMongoEdit(target: Target) {
     if (s.receipt || s.mode === "applying" || s.mode === "verifying") return;
     if (s.capture || s.review) { discard(s.review); publish({ ...s, mode: "stale" }); }
   }
-  return { state, start, text, stage, show, editStaged, apply, rebase, verify, back, fresh, forget, beforeLeave, invalidate,
+  const applied = state.receipt?.status === "applied" && state.review && sameTarget(state.review.target, target)
+    ? state.review : undefined;
+  return { state, applied, start, text, stage, show, editStaged, apply, rebase, verify, back, fresh, forget, beforeLeave, invalidate,
     confirmation, keep: () => setConfirmation(null), denied, archives, viewAttempt: (s: Edit) => beforeLeave(() => publish(s)),
     openProfile: (open: () => void) => {
       if (current.current.mode !== "verifying" && current.current.receipt?.status === "unknown") open();

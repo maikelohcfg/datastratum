@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Target } from "./native";
 
 const prefix = "datastratum.column-order.v1:";
@@ -63,6 +63,7 @@ export function useGridColumnOrder(source: string, columns: readonly string[], d
   const [dragOver, setDragOver] = useState<number | null>(null);
   const dragging = useRef<{ key: string; name: string; pointer: number; x: number; y: number } | null>(null);
   const sourceKey = useRef(key);
+  const pendingSync = useRef(false);
   const prefs = stored.key === key ? stored.prefs : read(key, legacyKey);
   const names = useMemo(() => columns.map(token), [columns]);
   const positions = new Map(names.map((id, i) => [id, i]));
@@ -85,11 +86,19 @@ export function useGridColumnOrder(source: string, columns: readonly string[], d
   const pinnedOffsets = new Map<number,number>();
   let pinnedWidth = 56;
   for (const i of pinned) { pinnedOffsets.set(i, pinnedWidth); pinnedWidth += width(i); }
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Another window can hide the cell being edited. Keep the current layout
+    // until editing ends, then read the latest preferences for this grid.
+    if (sourceKey.current !== key || (pendingSync.current && !disabled)) {
+      pendingSync.current = false;
+      setStored({ key, prefs: read(key, legacyKey) });
+    }
     sourceKey.current = key;
     function sync(event: Event) {
       const changedKey = event instanceof StorageEvent ? event.key : (event as CustomEvent<string>).detail;
-      if (changedKey === key || changedKey === null) setStored({ key, prefs: read(key, legacyKey) });
+      if (changedKey !== key && changedKey !== null) return;
+      if (disabled) pendingSync.current = true;
+      else setStored({ key, prefs: read(key, legacyKey) });
     }
     window.addEventListener("storage", sync);
     window.addEventListener(changed, sync);
@@ -97,7 +106,7 @@ export function useGridColumnOrder(source: string, columns: readonly string[], d
       window.removeEventListener("storage", sync);
       window.removeEventListener(changed, sync);
     };
-  }, [key, legacyKey]);
+  }, [key, legacyKey, disabled]);
 
   function update(change: (current: Preferences) => Preferences) {
     if (sourceKey.current !== key || disabled) return;

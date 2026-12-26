@@ -180,7 +180,7 @@ function movementHost() {
           const snapshot = structuredClone(history.receipt);
           return new Promise(resolve => { window.finishOldPoll = () => resolve(snapshot); });
         }
-        if (window.stopRequested) {
+        if (window.stopRequested && !window.holdCopy) {
           store({ ...history, receipt: { ...history.receipt, phase: "stopped", message: "Stopped as requested." } });
           return saved[args.reviewId].receipt;
         }
@@ -583,11 +583,12 @@ async function checkTwentyTableSetup(page, copy, button) {
   await closeReview.getByText(/without stopping the write/).waitFor();
   await button("Keep tab open", closeReview).click();
   assert.equal(await page.evaluate(() => window.movementCalls.filter(call => call.command === "data_movement_stop").length), 0);
+  await button("Stop after this write", copy).focus();
   await page.evaluate(() => { window.holdCopy = false; });
   const repairName = "Repair mapping for public.quality_20";
   const tableReceipts = copy.getByRole("table", { name: "Table receipts" });
   await button(repairName, tableReceipts).waitFor();
-  await checkInView(copy.getByRole("heading", { name: "Partial", exact: true }));
+  await checkInView(copy.getByRole("heading", { name: "Partial", exact: true }), true);
   await page.setViewportSize({ width: 760, height: 500 });
   await tableReceipts.getByRole("columnheader", { name: "Rows", exact: true }).waitFor();
   assert.equal(await tableReceipts.getByRole("columnheader").count(), 3);
@@ -689,7 +690,7 @@ async function checkStopDuringPoll(page, copy, button, count) {
   await button("Select matching", copy).click();
   await button("Review transfer", copy).click();
   await button("Approve transfer…", copy).click();
-  await page.evaluate(() => { window.delayNextPoll = true; });
+  await page.evaluate(() => { window.delayNextPoll = true; window.holdCopy = true; });
   await button("Start copy", page.getByRole("dialog")).click();
   const stop = button("Stop after this write", copy);
   await stop.focus();
@@ -700,11 +701,13 @@ async function checkStopDuringPoll(page, copy, button, count) {
   assert.equal(await stop.isEnabled(), true);
   await page.keyboard.press("Enter");
   await button("Stop requested", copy).waitFor();
+  await checkInView(copy.getByRole("heading", { name: "Running", exact: true }), true);
+  await page.evaluate(() => { window.holdCopy = false; });
   const stopped = copy.getByRole("heading", { name: "Stopped", exact: true });
   await stopped.waitFor();
   await page.evaluate(() => window.finishOldPoll());
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  await checkInView(stopped);
+  await checkInView(stopped, true);
   assert.equal(await count("data_movement_start"), 1);
   assert.equal(await count("data_movement_stop"), 1);
 }
@@ -726,9 +729,14 @@ async function checkTransferWarnings(page, copy, button) {
   await button("Update review", copy).click();
   await button("Approve transfer…", copy).click();
   const message = 'A source value in column "payload" of "warehouse"."quality_01" exceeds the 16 KiB per-value transfer limit. Prepare a source table with smaller values in this column before reviewing a new transfer.';
-  await page.evaluate(value => { window.transferFailure = value; }, message);
+  await page.evaluate(value => { window.transferFailure = value; window.holdCopy = true; }, message);
   await button("Start copy", page.getByRole("dialog")).click();
+  await button("Stop after this write", copy).focus();
+  const elsewhere = button("Close transfer data");
+  await elsewhere.focus();
+  await page.evaluate(() => { window.holdCopy = false; });
   await copy.getByRole("heading", { name: "Failed", exact: true }).waitFor();
+  assert.ok(await elsewhere.evaluate(button => button === document.activeElement), "Finishing a transfer stole focus");
   await copy.getByRole("table", { name: "Table receipts" }).getByText(message, { exact: true }).waitFor();
   await page.reload();
   await page.getByRole("complementary", { name: "Explorer", exact: true }).getByRole("button", { name: "Transfer data…", exact: true }).click();

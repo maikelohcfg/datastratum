@@ -1,5 +1,5 @@
 import { scalarType } from "./mongo-scalar";
-import { editableCell, type InspectedFields } from "./mongo-grid";
+import { editableCell, type InspectedFields, type MongoFieldSearch } from "./mongo-grid";
 import { invoke } from "./native";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -102,38 +102,43 @@ function canonicalView(raw: string): ReactNode {
 // Only jump to a unique match. If key order differs, keep the manual page controls.
 function fieldPageHint(values: Map<string,string>, inspection: MongoInspection) {
   const {fieldOffset, fieldCount, fields} = inspection;
-  if (fieldCount <= 100 || values.size !== fieldCount) return;
+  if (values.size !== fieldCount) return;
   const names = [...values.keys()];
-  return (query: string) => {
-    if (!query || fields.some(f => f.name === query)) return;
+  return (query: string, exact = false): {offset?: number; absent?: boolean} | undefined => {
+    if ((!query && !exact) || fields.some(f => f.name === query)) return;
     const term = query.toLowerCase();
     let index = names.indexOf(query);
-    if (index < 0) {
+    if (index < 0 && !exact) {
       for (let i = 0; i < names.length; i++) {
         if (!names[i].toLowerCase().includes(term)) continue;
         if (index >= 0) return;
         index = i;
       }
     }
-    if (index < 0 || fields.some(f => f.name === names[index])) return;
-    if (fieldCount <= 200) return fieldOffset ? 0 : 100;
+    if (index < 0) return {absent:true};
+    if (fieldCount <= 100 || fields.some(f => f.name === names[index])) return;
+    if (fieldCount <= 200) return {offset:fieldOffset ? 0 : 100};
     if (!fields.every((f, i) => f.name === names[fieldOffset + i])) return;
     const candidate = Math.floor(index / 100) * 100;
-    if (candidate !== fieldOffset) return candidate;
+    if (candidate !== fieldOffset) return {offset:candidate};
   };
 }
 
-export function MongoInspector({ verifyFirst, page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
-  verifyFirst: boolean;
-  lookup?: { term: string } | null;
-  navigation: ReactNode;
+export function MongoInspector({ verifyFirst, checkingAccess, page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
+  verifyFirst: boolean; checkingAccess: boolean;
+  lookup?: (MongoFieldSearch & { restore?: boolean }) | null;
+  navigation: (search: MongoFieldSearch | undefined, resolving: boolean) => ReactNode;
   inspected?: (value: InspectedFields | undefined) => void;
   editCell?: (field: string) => void;
   page: MongoDesktopPage; index: number; onBack: () => void; onStale: () => void; enterDetails: boolean;
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const [search, setSearch] = useState("");
+  const [request, setRequest] = useState(lookup);
+  // A typed empty string clears the lookup. An empty BSON name is a valid exact lookup.
+  const [typed, setSearch] = useState<string | null>(null);
+  const search = typed ?? lookup?.term ?? "";
+  const changing = request !== lookup;
   const [representation, setRepresentation] = useState<"fields" | "json">("fields");
   const [inspection, setInspection] = useState<MongoInspection | null>(null);
   const [error, setError] = useState<MongoDesktopError | null>(null);
@@ -143,10 +148,23 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
   const searchInput = useRef<HTMLInputElement>(null);
   const handledLookup = useRef<typeof lookup>(null);
   const [focusSearch, setFocusSearch] = useState(false);
+  // A cached inspector can be reopened on the same row. Reset its previous
+  // selection before allowing a capture, never when a delayed read completes.
+  useLayoutEffect(() => {
+    if (!changing) return;
+    setRequest(lookup);
+    setSearch(null);
+    setSelection(null);
+    setPermit(null);
+    setFocusSearch(false);
+    if (lookup) setRepresentation("fields");
+  }, [changing, lookup]);
   const idNativeType = useRef<string>(undefined);
   const onStaleRef = useRef(onStale);
   onStaleRef.current = onStale;
-  useEffect(() => { if (enterDetails) region.current?.focus(); }, [enterDetails]);
+  // A new lookup can reuse this inspector. Enter it after the grid chooser
+  // restores focus on close, before any pending field read can resolve.
+  useLayoutEffect(() => { if (enterDetails) region.current?.focus(); }, [enterDetails, lookup]);
   useEffect(() => {
     let current = true;
     setError(null);
@@ -181,6 +199,8 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
   const fullId = idRaw ? (idType ? exactValue(idType, idRaw).text : idRaw) : (summary ? summary.id : "");
   const valid = inspection && inspection.fieldOffset === offset && values
     && inspection.fields.every(field => values.has(field.name));
+  const locate = useMemo(() => valid && values && inspection ? fieldPageHint(values, inspection) : undefined,
+    [valid, values, inspection]);
   // Only use actual native field descriptors. A BSON document that looks like
   // an Extended JSON scalar is still a document. Never override a preview denial.
   const extra = useMemo<InspectedFields | undefined>(() => {
@@ -197,34 +217,50 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
         return editableCell(cell) ? [cell] : [];
       } catch { return []; }
     });
-    return { row:index, cells, fieldCount:inspection.fieldCount, offset, show:setOffset, pageFor:fieldPageHint(values, inspection) };
-  }, [valid, inspection, values, summary, index, offset]);
+    return { row:index, cells, fieldCount:inspection.fieldCount, offset, show:setOffset, pageFor:term => locate?.(term)?.offset };
+  }, [valid, inspection, values, summary, index, offset, locate]);
   useLayoutEffect(() => {
     const unavailable = !!error || inspection?.fieldOffset === offset;
     inspected?.(extra ?? (unavailable ? {row:index, cells:[], fieldCount:0, offset, unavailable:true} : undefined));
     return () => inspected?.(undefined);
   }, [extra, inspected, index, offset, error, inspection]);
-  const fields = valid ? inspection.fields.filter(f => f.name.toLowerCase().includes(search.toLowerCase())) : undefined;
-  const elsewhere = fields?.length ? undefined : extra?.pageFor?.(search);
+  // A specific grid field or a restored edit must never select a similarly
+  // named field when comparing documents with different shapes.
+  const exact = typed === null && !!lookup && !!(lookup.exact || lookup.restore || values?.has(search));
+  const term = search.toLowerCase();
+  const fields = valid && !changing ? inspection.fields.filter(f => exact ? f.name === search : f.name.toLowerCase().includes(term)) : undefined;
+  const hint = fields?.length ? undefined : locate?.(search, exact);
+  const elsewhere = hint?.offset;
+  const singleField = exact && fields?.length === 1 && values?.size === inspection?.fieldCount;
+  const partial = typed === null && lookup && search && !exact ? fields?.length ?? 0 : 0;
   useEffect(() => {
-    if (!lookup || !enterDetails || !valid || handledLookup.current === lookup) return;
+    if (changing || !lookup || !enterDetails || !valid || typed !== null || representation !== "fields"
+      || handledLookup.current === lookup) return;
     handledLookup.current = lookup;
-    setRepresentation("fields"); setSearch(lookup.term); setSelection(null);
-    const next = extra?.pageFor?.(lookup.term);
+    const next = locate?.(lookup.term, lookup.restore || lookup.exact)?.offset;
     if (next !== undefined) setOffset(next);
     setFocusSearch(true);
-  }, [lookup, enterDetails, valid, extra]);
+  }, [changing, lookup, enterDetails, valid, typed, representation, locate]);
   useLayoutEffect(() => {
-    if (!focusSearch || !valid || representation !== "fields") return;
+    if (changing || !focusSearch || !valid || representation !== "fields") return;
     setFocusSearch(false);
-    if (lookup && enterDetails) searchInput.current?.focus();
-  }, [focusSearch, valid, representation, lookup, enterDetails]);
+    if (!lookup || !enterDetails) return;
+    if (lookup.restore) {
+      if (document.activeElement === region.current)
+        (region.current?.querySelector<HTMLButtonElement>(".me-select[aria-pressed=true]") ?? searchInput.current)?.focus();
+    } else if (document.activeElement === region.current) {
+      // A field page can arrive after the operator has moved to another control.
+      searchInput.current?.focus();
+    }
+  }, [changing, focusSearch, valid, representation, lookup, enterDetails]);
   const selected = fields?.find(f => f.name === selection) ?? fields?.find(f => f.nativeType === "Int64" && f.name !== "_id")
     ?? fields?.find(f => summary && summary.cells?.some(c => c.field === f.name && editableCell(c))) ?? fields?.[0];
   const field = selected?.name, type = selected?.nativeType, blocked = verifyFirst || edit.denied.has(collection), occupied = !!(edit.state.capture || edit.state.review);
   const current = permit?.name === field && permit?.pageId === page.pageId ? permit : null;
   useEffect(() => {
-    if (field === undefined || occupied || blocked || representation !== "fields") return;
+    // The page permission check and a field selection share a native capture
+    // slot. Wait for the former before requesting a capture for this editor.
+    if (checkingAccess || (inspected && !enterDetails) || field === undefined || occupied || blocked || representation !== "fields") return;
     let here = true;
     setPermit(null);
     invoke<MongoEditField>("mongo_edit_field", { sessionId: page.sessionId, generation: page.generation, pageId: page.pageId, index, field }).then(result => {
@@ -242,7 +278,7 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
       else setPermit({ name: field, pageId: page.pageId, result: null, reason: "A guarded edit is unavailable for this field." });
     });
     return () => { here = false; };
-  }, [field, type, occupied, blocked, representation, page.sessionId, page.pageId, page.generation, index, idType, fullId, values, permission]);
+  }, [checkingAccess, field, type, occupied, blocked, representation, page.sessionId, page.pageId, page.generation, index, idType, fullId, values, permission, inspected, enterDetails]);
   const mode = edit.state.mode, lastMode = useRef(mode);
   useLayoutEffect(() => {
     if (mode === "browse" && lastMode.current !== "browse") {
@@ -275,7 +311,8 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
   if (mode !== "browse") return <section className="mg-detail" aria-label="Document details"><MongoEditPane edit={edit} fresh={fresh}/></section>;
   return <section className="mg-detail" id="detail" aria-label="Document details" tabIndex={-1} ref={region}
     onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); onBack(); } }}>
-    {navigation}
+    {navigation(representation === "fields" && (search || exact) ? { term:search, exact:exact || !valid || values.has(search) } : undefined,
+      representation === "fields" && !!lookup && !exact && !inspection && !error)}
     <div className="mg-detail-scroll">
       <header className="mg-document-head"><h2><Icon name="file" />Document</h2>
         {inspection && <span>{inspection.fieldCount} top-level fields</span>}
@@ -293,20 +330,26 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
         : !values ? <p className="mg-inspect-status" role="alert">The canonical document could not be displayed.</p>
         : <>
           <div id="fields-panel" role="tabpanel" aria-labelledby="fields-tab" hidden={representation !== "fields"}>
-            <label className="mg-find-field"><Icon name="search"/>
-              <input ref={searchInput} type="search" aria-label="Find a field" placeholder={inspection.fieldCount > 100 ? "Filter this page of fields…" : "Find a field…"}
-                value={search} onChange={event => setSearch(event.target.value)}/>
-              <small>{fields?.length ?? 0} of {inspection.fields.length}</small>
-            </label>
-            {inspection.fieldCount > 100 && <div className="mg-field-pages">
-              <span aria-live="polite">Fields {offset + 1}–{Math.min(offset + 100, inspection.fieldCount)} of {inspection.fieldCount}</span>
-              <button className="mg-button" disabled={!offset || !valid} onClick={() => setOffset(offset - 100)}>Previous fields</button>
-              <button className="mg-button" disabled={offset + 100 >= inspection.fieldCount || !valid} onClick={() => setOffset(offset + 100)}>Next fields</button>
-            </div>}
-            {valid && !fields?.length && <p role="status">{elsewhere === undefined
-              ? "No matching fields on this page."
+            <div className="mg-field-tools">
+              <label className="mg-find-field"><Icon name="search"/>
+                <input ref={searchInput} type="search" aria-label="Find a field" placeholder={exact && !search ? 'Empty field name ("")' : inspection.fieldCount > 100 ? "Filter this page of fields…" : "Find a field…"}
+                  value={search} onChange={event => setSearch(event.target.value)}/>
+                <small>{singleField ? "1 match" : partial ? partial + (partial === 1 ? " partial match" : " partial matches")
+                  : (fields?.length ?? 0) + " of " + inspection.fields.length}</small>
+              </label>
+              {singleField || (exact && hint?.absent) ? <button className="mg-button" onClick={() => {
+                setSearch(""); setSelection(search); searchInput.current?.focus();
+              }}>Clear search</button> : inspection.fieldCount > 100 && <div className="mg-field-pages">
+                <span aria-live="polite">Fields {offset + 1}–{Math.min(offset + 100, inspection.fieldCount)} of {inspection.fieldCount}</span>
+                <button className="mg-button" disabled={!offset || !valid} onClick={() => setOffset(offset - 100)}>Previous fields</button>
+                <button className="mg-button" disabled={offset + 100 >= inspection.fieldCount || !valid} onClick={() => setOffset(offset + 100)}>Next fields</button>
+              </div>}
+            </div>
+            {valid && !fields?.length && <p role="status">{hint?.absent
+              ? exact ? "This field is missing from this document." : "No matching fields in this document."
+              : elsewhere === undefined ? "No matching fields on this page."
               : <button className="mg-button" onClick={() => setOffset(elsewhere)}>Find on field page {elsewhere / 100 + 1}</button>}</p>}
-            {valid && fields ? <table aria-label="BSON fields and exact values"><thead><tr>
+            {valid && fields ? fields.length > 0 && <table aria-label="BSON fields and exact values"><thead><tr>
               <th scope="col">Field</th><th scope="col">BSON type</th><th scope="col">Exact value</th>
             </tr></thead><tbody>{fields.map(({ name, nativeType }) => {
               const { text, note } = exactValue(nativeType, values.get(name)!);

@@ -41,7 +41,7 @@ export function editingHost({ original, objectId, saved, grid }) {
       const pageId = token("page-");
       const docs = [objectId, "000000000000000000000002"].filter(id => !args.filter || JSON.parse(args.filter.valueEjson).$oid === id);
       readPages.set(pageId, { collection: args.collection, docs, original: data.current, sibling: data.sibling });
-      const summaries = docs.map(id => ({ id, preview: "Fixture document", ...(grid ? { cells: [
+      const summaries = docs.map(id => ({ id, preview: "Fixture document", ...(grid ? { identity:JSON.stringify(data.stringIdentity ? id : {$oid:id}), cells: [
         { field: "wide", nativeType: "Int64", display: data.current, editableEjson: JSON.stringify({ $numberLong: data.current }) },
         { field: "amount", nativeType: "Decimal128", display: data.sibling, editableEjson: JSON.stringify({ $numberDecimal: data.sibling }) },
         { field: "enabled", nativeType: "Boolean", display: "true", editableEjson: "true" },
@@ -52,8 +52,11 @@ export function editingHost({ original, objectId, saved, grid }) {
     const page = readPages.get(args.pageId);
     if (command === "mongo_inspect") {
       const descriptors = [{ name: "_id", nativeType: "ObjectId" }, { name: "wide", nativeType: "Int64" }, { name: "amount", nativeType: "Decimal128" }, { name: "literal", nativeType: "Document" }, { name: "dots.field", nativeType: "Int64" }];
-      return { pageId: args.pageId, index: args.index, fieldOffset: 0, fieldCount: descriptors.length, fields: descriptors, canonicalExtendedJson: JSON.stringify({
-        _id: { $oid: page.docs[args.index] }, wide: { $numberLong: page.original }, amount: { $numberDecimal: page.sibling }, literal: { $numberLong: "7" }, "dots.field": { $numberLong: "12" },
+      const earlier=Array.from({length:data.earlierFields ?? 0},(_,i)=>["wide_"+i,{$numberLong:String(i)}]);
+      descriptors.splice(1,0,...earlier.map(([name])=>({name,nativeType:"Int64"})));
+      const fieldOffset=args.fieldOffset ?? 0;
+      return { pageId: args.pageId, index: args.index, fieldOffset, fieldCount: descriptors.length, fields: descriptors.slice(fieldOffset,fieldOffset+100), canonicalExtendedJson: JSON.stringify({
+        _id: { $oid: page.docs[args.index] }, ...Object.fromEntries(earlier), wide: { $numberLong: page.original }, amount: { $numberDecimal: page.sibling }, literal: { $numberLong: "7" }, "dots.field": { $numberLong: "12" },
       }) };
     }
     if (command === "mongo_edit_field") {
@@ -131,14 +134,15 @@ export function editingHost({ original, objectId, saved, grid }) {
 }
 
 export async function verifyMongoEditing(browser, origin, watch) {
-  async function pageFor({ width = 1440, readOnly = false, saved = false } = {}) {
+  async function pageFor({ width = 1440, readOnly = false, saved = false, grid = false } = {}) {
     const page = await browser.newPage({ viewport: { width, height: width === 390 ? 700 : 900 } });
     watch(page);
-    await page.addInitScript(editingHost, { original, objectId, saved });
+    await page.addInitScript(editingHost, { original, objectId, saved, grid });
     await page.goto(origin);
     await page.evaluate(v => { window.edits.readOnly = v; }, readOnly);
     await page.getByRole("button", { name: "Open activity collection" }).click();
-    if (width <= 800) await page.getByRole("option", { name: /Document 1,/ }).click();
+    if (grid) await page.getByRole("option", { name: /Document 2,/ }).click();
+    else if (width <= 800) await page.getByRole("option", { name: /Document 1,/ }).click();
     const button = name => page.getByRole("button", { name, exact: true });
     const heading = name => page.getByRole("heading", { name, exact: true });
     const input = page.getByRole("textbox", { name: "New Int64 value" });
@@ -148,6 +152,35 @@ export async function verifyMongoEditing(browser, origin, watch) {
     const count = () => page.evaluate(() => window.edits.sent.length);
     const settings = patch => page.evaluate(value => Object.assign(window.edits, value), patch);
     return { page, button, heading, input, start, stage, review, count, settings };
+  }
+  for (const [width,earlierFields,stringIdentity] of [[760,0,false],[1440,100,false],[1440,0,true]]) {
+    const { page, button, start, stage, review, count, settings } = await pageFor({width,grid:true});
+    try {
+      await start(); await stage(); await review();
+      await button("Apply change").click();
+      await settings({stringIdentity,earlierFields});
+      const inspections=()=>page.evaluate(()=>window.edits.calls.filter(c=>c.command==="mongo_inspect").length);
+      const before=await inspections();
+      await button("Reload document").click();
+      const details = page.getByRole("region",{name:"Document details"});
+      if (stringIdentity) {
+        // An identically displayed string is a different BSON identity from an ObjectId.
+        await page.getByRole("option",{name:/Document 2,/}).waitFor({state:"detached"});
+        await page.getByRole("option",{name:/Document 1,/}).waitFor();
+        await page.waitForFunction(()=>window.edits.calls.findLastIndex(c=>c.command==="mongo_edit_field" && c.args.field==="_id")
+          > window.edits.calls.findLastIndex(c=>c.command==="mongo_open"));
+        assert.equal(await details.count(),0);
+        assert.equal(await inspections(),before);
+      } else {
+        await details.getByText("000000000000000000000002",{exact:true}).waitFor();
+        await details.getByText(proposed,{exact:true}).waitFor();
+        assert.ok(await button("Select field wide").evaluate(b => b === document.activeElement && b.getAttribute("aria-pressed") === "true"));
+        assert.equal(await inspections()-before,earlierFields ? 2 : 1);
+        assert.ok(await page.evaluate(()=>!window.edits.calls.some(c=>c.command==="mongo_edit_field" && c.args.field.startsWith("wide_"))));
+      }
+      assert.equal(await count(),1);
+      assert.equal(await page.evaluate(() => window.edits.calls.filter(c=>c.command==="mongo_edit_stage").length),1);
+    } finally { await page.close(); }
   }
   {
     const { page, button, heading, input, start, stage, review, count, settings } = await pageFor();
@@ -330,7 +363,8 @@ async function verifyMongoGridDrafts(browser, origin, watch) {
     assert.equal(await button("Save Document 1").count(), 0);
 
     await wideCell(1).press("F2");
-    await wide.fill(proposed);
+    await wide.fill("");
+    await wide.pressSequentially(proposed);
     await page.getByRole("tab", { name: "Collections", exact: true }).click();
     await wide.waitFor({ state: "hidden" });
     await page.getByRole("tab", { name: "activity", exact: true }).click();

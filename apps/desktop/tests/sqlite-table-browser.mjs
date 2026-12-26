@@ -304,7 +304,11 @@ export async function verifySqliteTable(browser,origin,watch){
     await set({mode:"conflict"});await value.focus();await page.keyboard.press(process.platform==="darwin"?"Meta+Enter":"Control+Enter");await dialog("Compare conflicting row").waitFor();
     const compared=dialog("Compare conflicting row").getByRole("row").filter({has:page.getByRole("rowheader",{name:"sequence",exact:true})});
     assert.match(await compared.innerText(),/^sequence\s+9223372036854775806\s+9223372036854775806\s+9223372036854775805$/);
+    const pending=page.locator('[role="gridcell"][aria-label*=", staged "]');
+    assert.equal(await pending.count(),1);
+    assert.match(await pending.getAttribute("aria-label"),/^sequence, row 1,.*staged 9223372036854775805$/);
     await b("Discard conflicting change").click();
+    await pending.waitFor({state:"detached"});
     assert.equal((await gridCalls("apply")).length,2);
     await b("Close Table Data").click();await b("Browse data").click();
     await page.waitForFunction(()=>document.querySelector(".table-data-pager select")?.value==="250");

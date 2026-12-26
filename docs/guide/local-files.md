@@ -1,6 +1,6 @@
 # SQLite, DuckDB and Parquet files
 
-Local files open without a server. SQLite and DuckDB files open read-only unless you choose **Read and write**; Parquet files are always read-only.
+Local files open without a server. Existing SQLite and DuckDB databases open read-only by default. Selecting another file resets access to **Read only**. Cancelling the picker keeps the previous selection and its access setting. Parquet files always open read-only.
 
 ## Open or create a SQLite file
 
@@ -40,7 +40,9 @@ If another connection has changed the row, inspect the comparison and choose **U
 
 ## Preview DuckDB databases and Parquet files
 
-On Home choose **DuckDB** or **Parquet**. You can also use **Explorer → New connection → DuckDB** and select **DuckDB database** or **Parquet file**. Choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
+On Home choose **DuckDB** or **Parquet**. You can also use **Explorer → New connection → DuckDB** and select **DuckDB database** or **Parquet file**. Choose the local file and confirm **Open database** or **Open Parquet**.
+
+If DuckDB denies write access, select **Read only**, then **Open database** to try browsing. On macOS, writing requires the database, its folder and any adjacent write-ahead log to be private to your account. If another process holds the database write lock, close its connection and retry the same selection. If the source is unavailable, choose the file again before retrying.
 
 After opening a database, select a table on Home or in Explorer to browse its rows. For a Parquet file, select **Browse data** on Home. The file selection alone does not request a data page.
 

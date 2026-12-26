@@ -65,6 +65,27 @@ The desktop browser suite has 94 groups. The diagnostic pass used a separate, lo
 - Of 5,133 tagged markup locations, 4,849 mounted and 4,383 were sampled on screen. The remaining 284 unmounted sites include conditional states such as schedule retries, validator recovery and some SQLite batch outcomes. A mounted element may be hidden, disabled or untouched. Element counts cannot establish complete journey coverage. Timings affect these samples. Native system sheets and editor internals are outside the inventory.
 - A 390 px portable-workspace sample briefly measured four pixels of horizontal overflow during resizing. The settled panel and page checks passed, including 360 px. Sub-minimum sizes are stress cases. Recheck animations, text scaling, keyboard focus, dense targets and error wrapping on each native platform.
 
+## Follow-up checks after 0.1.1
+
+These changes build on commit `e6f3c264`. They are outside the 0.1.1 installers. The browser checks used Chromium 159.0.8154.113 on macOS 27.3 arm64 with project fixtures.
+
+| Journey | Regression to check |
+| --- | --- |
+| Refresh a saved Redis or Valkey string | Start from a key row. After a successful write, **Inspect again** should show the new bytes and expiry, with row navigation and editing available. Repeat after a conflict. A mismatched result or an uncertain write must stay in recovery. |
+| Move through a wide MongoDB grid | Check access once per page. With details closed, moving ten rows should request zero full documents and zero additional field captures. Opening a document should still load its BSON fields. |
+| Compare a field outside the preview | Give two documents the same field beyond the first 100 and a third a similarly named field in the grid. Search with Enter and with the button. Compare actual values at 960 × 500, then verify the absent field leaves editing disabled. |
+| Reload an edited MongoDB Int64 | Open the second document, change a field and reload. Check focus after 100 similar names move the field onto the next page. A string that displays like the ObjectId must never match it. |
+| Change column visibility in a second window | Keep an active editor and its text visible until the edit ends. Then use the latest layout. Check staging and cancellation separately. |
+| Review staged SQL changes | Match by the original typed key across reordered pages. Verify the accessible label on the right row and clear it after discard. An insert must never match a displayed row. |
+
+Run the related groups with a production frontend build.
+
+```sh
+pnpm desktop:build
+pnpm desktop:test browser-ux key-editing key-browser mongo-editing mongo-collections mongo-paging
+pnpm desktop:test mysql-table sqlite-table duckdb-writable-data table-data sqlserver
+```
+
 ## Repeat and decide
 
 Follow [Contributing](../../CONTRIBUTING.md#run-the-checks) and the [fixture guide](../../fixtures/README.md). The [connection](../guide/connections.md), [document and key](../guide/documents-and-keys.md) and [SQL](../guide/sql-editor.md) guides describe the visible routes.

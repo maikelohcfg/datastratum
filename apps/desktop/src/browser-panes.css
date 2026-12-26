@@ -127,6 +127,8 @@
 }
 @container (max-width: 520px) {
   #kb-work:has([data-browser]:not([data-browser=list])) > .nosql-grid-tools { display: none; }
+  #collection-view:has(> [data-browser=detail] .mg-detail-scroll) > .mg-tools,
+  #collection-view:has(> [data-browser=detail] .mg-detail-scroll) > .table-data-pager > .table-page-controls { display: none; }
   #kb-work .kb-inspector-scroll { padding-inline: 6px; }
   #kb-work .kb-heading .kb-button { padding-inline: 5px; font-size: 11px; }
   #kb-work .kb-heading-actions { justify-content: start; }
@@ -159,7 +161,7 @@
 }
 .mg-grid-host { min-width: 0; min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .mg-grid-actions .table-grid-toolbar { margin-inline-start: auto; border: none; padding: 0; gap: 6px; }
-.mg-grid-actions .table-grid-toolbar input { width: clamp(110px, 13vw, 175px); }
+.mg-grid-actions .table-grid-toolbar > form input { width: clamp(110px, 13vw, 175px); }
 .mg-grid-actions .mc-button { padding: 3px 8px; color: var(--sub); font-size: 12px; min-height: 28px; }
 .mg-grid-drafts { max-height: 100px; overflow: auto; font: 12px var(--sans); color: var(--emphasis); background: var(--tint); }
 #collection-view .mg-grid-host > .mg-list-scroll { scroll-padding-top: 35px; container-type: inline-size; }
@@ -188,7 +190,7 @@
 #collection-view .mongo-data-grid[data-compact=true] .mongo-data-cell { padding-block: 2px; }
 #collection-view .mongo-data-grid .grid-cell-actions { padding-inline-start: 8px; font: 12px var(--mono); }
 #collection-view .mongo-data-grid .grid-cell-actions > button:first-of-type:not(.grid-more) { flex: 1; height: 100%; }
-#collection-view .mongo-data-grid .grid-cell-actions:hover { padding-inline-end: 32px; }
+#collection-view .mongo-data-grid .grid-cell-actions:hover:has(.grid-cell-more) { padding-inline-end: 32px; }
 #collection-view .mongo-data-grid .grid-cell-actions:has(.nosql-cell-editor) { padding-inline-end: 5px; }
 #collection-view .mg-detail-scroll { padding: 0 12px 12px; scroll-padding-top: 60px; }
 #collection-view .mg-document-head {
@@ -203,10 +205,14 @@
 #collection-view .mg-detail .mg-view-tabs { margin-top: 8px; }
 #collection-view .mg-detail #fields-panel { margin-top: 6px; }
 #collection-view .mg-detail .mg-type { overflow-wrap: anywhere; white-space: normal; }
-.mg-find-field { margin: 8px 0; color: var(--muted); }
+.mg-detail .me-help:empty { display: none; }
+.mg-field-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 6px 0; }
+.mg-field-tools .mg-field-pages { margin: 0; min-width: 0; }
+.mg-find-field { flex: 1 0 min(210px, 100%); min-width: 0; color: var(--muted); }
 .mg-find-field input { min-width: 0; flex: 1; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); }
 #collection-view > .me-stage { margin: 4px 10px; overflow-wrap: anywhere; }
-.mg-not-loaded { color: var(--muted); }
+.mongo-data-cell button.mg-not-loaded { width: 100%; color: var(--muted); }
+.mongo-data-cell button.mg-not-loaded:enabled:is(:hover,:focus-visible)::after { content: " Inspect"; color: var(--ink); }
 .nosql-grid-dialog-body label.mg-form-field { grid-template-columns: minmax(105px, 30%) minmax(0, 1fr); align-items: center; gap: 10px; }
 .mg-form-field > span { display: grid; font: 600 12px var(--mono); overflow-wrap: anywhere; }
 .mg-form-field small { font: 12px var(--sans); color: var(--muted); }
@@ -215,10 +221,14 @@
 .mg-form-field textarea { resize: vertical; }
 .nosql-grid-dialog:has(.mg-form-search) > footer { position: sticky; bottom: 0; background: var(--paper); }
 @media (max-height: 560px) {
+  #collection-view .mg-detail .mg-view-tabs { margin-top: 2px; }
+  #collection-view .mg-full-id { margin-top: 1px; }
+  #collection-view .mg-detail .mg-view-tabs button { padding-block: 4px; }
+  #collection-view .mg-detail th, #collection-view .mg-detail td { padding-block: 5px; }
   #collection-view .mg-tools, .mg-grid-actions { gap: 4px; padding: 3px 6px; }
   #collection-view .mg-grid-actions .table-grid-toolbar { gap: 3px; }
-  #collection-view .mg-grid-actions .table-grid-toolbar input { width: 95px; }
-  #collection-view .mg-grid-actions .table-grid-toolbar label { font-size: 11px; }
+  #collection-view .mg-grid-actions .table-grid-toolbar > form input { width: 95px; }
+  #collection-view .mg-grid-actions .table-grid-toolbar > form label { font-size: 11px; }
   #collection-view .mg-grid-actions :is(.mg-button, .mc-button) { font-size: 11px; padding: 3px 5px; min-height: 25px; gap: 3px; }
   #collection-view .mongo-data-grid .mg-doc-row { min-height: 29px; }
   #collection-view .mongo-data-title { min-height: 29px; }
@@ -227,7 +237,7 @@
   #collection-view .mg-tools #refresh, .mg-grid-actions .table-grid-toolbar { margin-inline-start: 0; }
   #collection-view .mg-grid-actions .table-grid-toolbar { flex-wrap: wrap; }
   #collection-view .mg-grid-actions .table-grid-toolbar form { flex-wrap: wrap; }
-  #collection-view .mg-grid-actions .table-grid-toolbar input { width: 100px; }
+  #collection-view .mg-grid-actions .table-grid-toolbar > form input { width: 100px; }
 }
 .mg-grid-actions .mc-button, .mg-grid-actions .mc-button:disabled {
   background: var(--paper);
@@ -249,6 +259,17 @@
 }
 
 #collection-view .mg-detail-scroll { container-type: inline-size; }
+/* The pager and toolbar can each wrap independently. Size the inspector
+   against the space left for the document, including in a short split view. */
+#collection-view .mg-detail:has(> .mg-detail-scroll) { container: mongo-detail / size; }
+@container mongo-detail (max-height: 260px) {
+  #collection-view .browser-inspector-nav, #collection-view .mg-document-head { padding-block: 0; }
+  #collection-view .mg-detail .mg-view-tabs, #collection-view .mg-detail #fields-panel { margin-top: 0; }
+  #collection-view .mg-detail .mg-view-tabs button { padding-block: 4px; }
+  #collection-view .mg-full-id { margin-top: 1px; }
+  #collection-view .mg-field-tools { margin-block: 3px; }
+  #collection-view .mg-detail th, #collection-view .mg-detail td { padding-block: 3px; }
+}
 @container (max-width: 530px) {
   #collection-view .mg-detail thead th:nth-child(2) { width: 94px; }
   #collection-view .mg-detail td .mg-type { font-size: 10px; padding-inline: 3px; }
@@ -298,12 +319,12 @@
 @container (max-width: 940px) {
   #kb-work .kb-profile span, #collection-view .mg-reveal span { display: none; }
   #kb-work .kb-profile, #collection-view .mg-reveal { padding-inline: 6px; }
-}
-@container (max-width: 830px) {
   #collection-view .mg-tools, #collection-view .mg-grid-actions { padding-inline: 6px; gap: 4px; }
   #collection-view :is(.mg-tools, .mg-grid-actions) :is(.mg-button, .mc-button) { padding-inline: 5px; gap: 4px; }
+}
+@container (max-width: 830px) {
   #collection-view .mg-grid-actions .table-grid-toolbar { gap: 4px; }
-  #collection-view .mg-grid-actions .table-grid-toolbar input { width: 112px; }
+  #collection-view .mg-grid-actions .table-grid-toolbar > form input { width: 112px; }
   #kb-work .kb-heading-actions { gap: 4px; }
 }
 @container (max-width: 610px) {
@@ -315,7 +336,7 @@
 @media (max-height: 560px) {
   #kb-work:has(> [data-browser=detail]) > :is(.kb-heading, .nosql-grid-tools, .grid-query-chips),
   #collection-view:has(> [data-browser=detail]) > :is(.mg-tools, .grid-query-chips) { display: none; }
-  #collection-view .mg-grid-actions .table-grid-toolbar input { width: 95px; }
+  #collection-view .mg-grid-actions .table-grid-toolbar > form input { width: 95px; }
 }
 @media (max-height: 610px) {
   #kb-work .kb-inspector-scroll { padding-block: 1px 6px; }

@@ -55,6 +55,7 @@ export function TransferReceipt({ receipt, from, to, stop, stopRequested, resume
   repair?: (table: MovementTableReceipt, trigger: HTMLButtonElement) => void; busy: boolean; kind: ObjectKind }) {
   const running = receipt.phase === "running";
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusedStop = useRef<string | null>(null);
   const issueRow = useRef<HTMLTableRowElement>(null);
   const issue = receipt.tables?.find(table => ["failed", "partial", "outcome_unknown"].includes(table.phase));
   const details = useId();
@@ -66,10 +67,25 @@ export function TransferReceipt({ receipt, from, to, stop, stopRequested, resume
     title.closest(".xf-scroll")?.scrollTo({ top: 0 });
     title.focus({ preventScroll: true });
   }, [receipt.id]);
+  useLayoutEffect(() => {
+    // A poll may finish while Stop has focus. Follow only that disappearing
+    // control, never a user who moved to a different control or tab.
+    if (running || focusedStop.current !== receipt.id) return;
+    focusedStop.current = null;
+    const title = heading.current;
+    if (document.activeElement === document.body && title?.getClientRects().length && !title.closest("[inert], [hidden]"))
+      title.focus({preventScroll:true});
+  }, [receipt.id, running]);
   return <section className={`xf-notice ${receipt.phase === "verified" ? "good" : running ? "" : "warn"}`}>
     <div className="xf-section-heading movement-heading">
-      <h2 ref={heading} tabIndex={-1} aria-live="polite" aria-describedby={details}>{phase[receipt.phase]}</h2>
-      {running && <button type="button" className="xf-btn" onClick={stop} disabled={busy || stopRequested}>
+      <h2 ref={heading} tabIndex={-1} aria-live="polite" aria-atomic="true" aria-describedby={details}>{phase[receipt.phase]}</h2>
+      {running && <button type="button" className="xf-btn" disabled={busy || stopRequested}
+        onFocus={() => { focusedStop.current = receipt.id; }} onBlur={() => { focusedStop.current = null; }}
+        onClick={event => {
+          // Move before the button is disabled, even if the stop takes a while.
+          if (document.activeElement === event.currentTarget) heading.current?.focus({preventScroll:true});
+          stop();
+        }}>
         {stopRequested ? "Stop requested" : "Stop after this write"}
       </button>}
       {resume && <button type="button" className="xf-btn" onClick={event => resume(event.currentTarget)} disabled={busy}>Resume remaining tables…</button>}

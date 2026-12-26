@@ -138,6 +138,9 @@ async function documents(page) {
     });
   }
   const jump = page.getByLabel("Jump to column");
+  assert.equal((await calls(page,"mongo_inspect")).length, 0, "the grid opens without expanding a document");
+  const accessChecks = (await calls(page,"mongo_edit_field")).length;
+  assert.equal(accessChecks,1,"one access check per open page");
   await jump.fill("er"); await jump.press("Enter");
   const layout = dialog(page,"Grid layout");
   await layout.waitFor();
@@ -152,8 +155,11 @@ async function documents(page) {
     await page.keyboard.press(key);
     await page.waitForFunction(name => document.activeElement?.getAttribute("aria-label")?.startsWith("Document " + name + " "), expected);
   }
+  assert.equal((await calls(page,"mongo_inspect")).length, 0, "arrow navigation reads only the page preview");
+  assert.equal((await calls(page,"mongo_edit_field")).length, accessChecks, "moving the grid cursor takes no field captures");
   await page.keyboard.press("Enter");
   await page.getByRole("region",{name:"Document details"}).getByText(/421811$/).first().waitFor();
+  assert.deepEqual((await calls(page,"mongo_inspect")).map(args => args.index),[1]);
   await page.keyboard.press("Escape");
   await page.getByRole("region",{name:"Document details"}).waitFor({state:"hidden"});
   await button(page,"Edit document…").click();
@@ -230,11 +236,186 @@ async function documents(page) {
   await grid.locator(".mg-not-loaded").first().waitFor();
   await grid.getByRole("button",{name:/^Document 1 status/}).press("ArrowDown");
   assert.ok(await grid.getByRole("button",{name:/^Document 3 status/}).evaluate(el=>el===document.activeElement));
+  // An immediate inspection can read BSON, but must not race the access
+  // check for the same native capture slot. A superseded reply is ignored.
+  await page.evaluate(()=>{ window.shopBrowser.pauseAccess=true; });
+  await button(page,"Refresh").click();
+  await page.waitForFunction(()=>!!window.shopBrowser.releaseAccess);
+  const preceding = (await calls(page,"mongo_edit_field")).length;
+  await button(page,"Inspect document").click();
+  await button(page,"Select field status").click();
+  assert.equal((await calls(page,"mongo_edit_field")).length,preceding);
+  assert.ok(await button(page,"Edit field…").isDisabled());
+  await button(page,"Back to documents").click();
   await page.evaluate(()=>{ window.shopBrowser.readOnly=true; });
   await button(page,"Refresh").click();
   await page.getByText("Read only",{exact:true}).waitFor();
+  await page.evaluate(()=>window.shopBrowser.releaseAccess());
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await page.getByText("Read only",{exact:true}).isVisible());
   assert.ok(await button(page,"Edit document…").isDisabled());
   assert.ok(await button(page,"Insert document…").isDisabled());
+}
+
+async function compareFields(browser,origin,watch) {
+  const page = await browser.newPage({viewport:{width:1366,height:768}});
+  watch(page);
+  try {
+    await page.addInitScript(browserHost,{engine:"MongoDB",compareFields:true});
+    await page.goto(origin);
+    await button(page,"Open orders collection").click();
+    await page.getByText("Field editing",{exact:true}).waitFor();
+    const search = page.getByRole("searchbox",{name:"Find a field"});
+    const jump = page.getByLabel("Jump to column");
+    const details = page.getByRole("region",{name:"Document details"});
+    const reads = async () => (await calls(page,"mongo_inspect")).map(c => [c.index,c.fieldOffset]);
+    const row = index => page.getByRole("option",{name:new RegExp("^Document " + index + ", _id")});
+    await row(1).press("ArrowDown");
+    assert.equal(await row(2).getAttribute("aria-selected"),"true");
+    assert.deepEqual(await reads(),[]);
+    await page.evaluate(() => { window.shopBrowser.pauseRow = 1; });
+    await jump.fill("status");
+    await jump.press("Enter");
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    const back = button(details,"Back to documents");
+    await back.focus();
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await button(details,"Select field status").waitFor();
+    await details.getByText('"shipped"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"status");
+    assert.ok(await back.evaluate(el=>el===document.activeElement), "A late document read stole focus");
+    assert.deepEqual(await reads(),[[1,0]]);
+    await button(details,"Clear search").click();
+    assert.equal(await search.inputValue(),"");
+    assert.equal(await button(details,"Select field status").getAttribute("aria-pressed"),"true");
+    await search.press("Escape");
+    await button(page,"Check status in Document 3").click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await search.press("Escape");
+    await row(3).press("ArrowUp");
+    await page.setViewportSize({width:760,height:500});
+    await button(page,"Grid layout…").click();
+    const layout = dialog(page,"Grid layout");
+    const input = layout.getByLabel("Find loaded columns");
+    await input.fill("label_132");
+    await button(layout,"Jump to label_132_history").waitFor();
+    assert.ok(await button(layout,"Search selected document").isVisible(), "A similar preview name hid the document search");
+    assert.deepEqual(await reads(),[[1,0],[2,0]]);
+    await page.evaluate(() => { delete window.shopBrowser.releaseInspection; window.shopBrowser.pauseRow = 1; });
+    await input.press("Enter");
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    assert.ok(await button(details,"Next document").isDisabled(),"Resolve a name before comparing another document");
+    assert.ok(await back.isEnabled());
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await details.getByText('"second-132"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    assert.ok(await search.evaluate(el=>el===document.activeElement));
+    for (const [width,height] of [[760,500],[960,500],[920,561],[960,540],[1280,585],[360,640],[1366,768],[760,500]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(() => {
+        const cell = document.querySelector("#fields-panel tbody td:last-child");
+        if (!cell) return false;
+        const pane = cell.closest(".mg-detail-scroll").getBoundingClientRect();
+        const box = cell.closest("tr").getBoundingClientRect();
+        const r = cell.getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= Math.min(pane.bottom, innerHeight) + 1
+          && cell.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+          && document.documentElement.scrollWidth <= innerWidth;
+      });
+    }
+    await button(details,"Previous document").press("Enter");
+    await details.getByText('"first-132"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    await button(details,"Next document").press("Enter");
+    await details.getByText('"second-132"',{exact:true}).waitFor();
+    await button(details,"Next document").press("Enter");
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    assert.equal(await button(details,"Select field label_132_history").count(),0);
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await search.press("Escape");
+    await row(3).press("Enter");
+    await button(details,"Select field _id").waitFor();
+    assert.equal(await search.inputValue(),"","Reopening must not turn an exact field name into a partial search");
+    await search.fill("unmatched_field");
+    await details.getByText("No matching fields in this document.").waitFor();
+    await search.clear();
+    await button(details,"Select field label_132_history").click();
+    await page.waitForFunction(() => window.shopBrowser.calls.some(c=>c.command==="mongo_edit_field" && c.args.field==="label_132_history"));
+    await back.click();
+    const priorCaptures = (await calls(page,"mongo_edit_field")).length;
+    await button(page,"Check status in Document 3").click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal((await calls(page,"mongo_edit_field")).length,priorCaptures,"A cached selection requested the wrong field");
+    assert.deepEqual(await reads(),[[1,0],[2,0],[1,0],[1,100],[0,0],[0,100],[1,0],[1,100],[2,0]]);
+    await back.click();
+    await page.evaluate(() => { delete window.shopBrowser.releaseInspection; window.shopBrowser.pauseRow = 1; });
+    await button(page,"Check status in Document 2").click();
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    const json = details.getByRole("tab",{name:"Canonical Extended JSON"});
+    await json.click();
+    const captures = (await calls(page,"mongo_edit_field")).length;
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await details.locator("#canonical").waitFor({ state:"attached" });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await json.getAttribute("aria-selected"),"true","The pending lookup replaced the selected JSON tab");
+    assert.ok(await details.locator("#canonical").isVisible());
+    assert.equal((await calls(page,"mongo_edit_field")).length,captures,"JSON mode requested an edit capture");
+    assert.deepEqual((await reads()).at(-1),[1,0]);
+    await back.click();
+    await button(page,'Check "" in Document 1').click();
+    await details.getByText('"first unnamed"',{exact:true}).waitFor();
+    await button(details,"Next document").click();
+    await details.getByText('"second unnamed"',{exact:true}).waitFor();
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await button(details,"Clear search").click();
+    await button(details,"Select field label_132").waitFor();
+    await back.click();
+    await button(page,'Check "" in Document 3').click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    await button(details,"Clear search").click();
+    await button(details,"Select field _id").waitFor();
+    await back.click();
+    await row(3).press("ArrowUp");
+    await page.evaluate(() => { window.shopBrowser.failRow = 1; });
+    await jump.fill("label_132");
+    const readsBeforeChoice = await reads();
+    await page.keyboard.down("Enter");
+    await button(layout,"Jump to label_132_history").waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches("[data-dialog-autofocus]"));
+    assert.equal(await input.inputValue(),"label_132");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.ok(await layout.isVisible(),"Holding Enter chose a search target");
+    assert.deepEqual(await reads(),readsBeforeChoice);
+    await button(layout,"Search selected document").click();
+    await details.getByRole("alert").waitFor();
+    const failedAt = (await calls(page,"mongo_edit_field")).length;
+    await button(details,"Next document").click();
+    await search.waitFor();
+    assert.equal(await button(details,"Select field label_132_history").count(),0,"A failed search selected a lookalike");
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal((await calls(page,"mongo_edit_field")).length,failedAt);
+    await back.click();
+    await button(page,"Grid layout…").click();
+    await input.fill("label_132");
+    await button(layout,"Search selected document").click();
+    await button(details,"Select field label_132_history").waitFor();
+    await details.getByText("1 partial match",{exact:true}).waitFor();
+    // Reuse the open inspector from the split grid. The chooser restores
+    // focus as it closes, but the new result should receive the keyboard.
+    await page.setViewportSize({width:920,height:561});
+    await button(page,"Grid layout…").click();
+    await input.fill("label_132");
+    await input.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Find a field");
+    assert.equal(await search.inputValue(),"label_132");
+    await page.keyboard.press("Escape");
+    await details.waitFor({state:"hidden"});
+    assert.equal((await calls(page,"mongo_grid_stage")).length,0);
+    assert.equal((await calls(page,"mongo_grid_apply")).length,0);
+  } finally { await page.close(); }
 }
 
 async function longRecords(browser,origin,watch) {
@@ -411,7 +592,45 @@ async function sharedWindow(browser,origin,watch,engine) {
   } finally { await page.close(); }
 }
 
+async function layoutDuringEdit(browser, origin, watch) {
+  const context = await browser.newContext({viewport:{width:1280,height:768}});
+  try {
+    await context.addInitScript(browserHost, "MongoDB");
+    const editor = await context.newPage(), other = await context.newPage();
+    for (const page of [editor,other]) {
+      watch(page);
+      await page.goto(origin);
+      await button(page,"Open orders collection").click();
+      await page.getByText("Field editing",{exact:true}).waitFor();
+    }
+    const status = editor.getByRole("grid",{name:"Document fields"}).getByRole("columnheader",{name:/status/});
+    await status.waitFor();
+    await editor.getByRole("button",{name:/^Document 1 status /}).press("F2");
+    const cell = editor.getByLabel("status String",{exact:true});
+    await cell.fill("");
+    await cell.pressSequentially("en route");
+    await editor.evaluate(() => window.addEventListener("storage", event => {
+      if (event.key?.startsWith("datastratum.grid-layout.")) window.shopBrowser.layoutChanged = true;
+    }));
+    await button(other,"Grid layout…").click();
+    await dialog(other,"Grid layout").getByRole("checkbox",{name:"status",exact:true}).uncheck();
+    await editor.waitForFunction(() => window.shopBrowser.layoutChanged);
+    await editor.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await cell.isVisible(),"a layout change in another window must not hide the active editor");
+    assert.equal(await cell.inputValue(),"en route");
+    await cell.press("Control+Enter");
+    await dialog(editor,"Review document change").waitFor();
+    assert.deepEqual((await calls(editor,"mongo_grid_stage")).at(-1).change,
+      {kind:"update",index:0,fields:[{field:"status",valueEjson:'"en route"'}]});
+    await button(editor,"Cancel review").click();
+    await status.waitFor({state:"hidden"});
+    assert.ok(await button(editor,"Save Document 1").isEnabled());
+    assert.equal((await calls(editor,"mongo_grid_apply")).length,0);
+  } finally { await context.close(); }
+}
+
 export async function verifyBrowserUx(browser,origin,watch) {
+  await layoutDuringEdit(browser,origin,watch);
   for (const engine of ["Redis 7.4.12","Valkey 8.1.3","MongoDB"]) {
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     watch(page);
@@ -424,6 +643,7 @@ export async function verifyBrowserUx(browser,origin,watch) {
   }
   for (const engine of ["Redis 7.4.12","Valkey 8.1.3","MongoDB"]) await firstEdit(browser, origin, watch, engine);
   await longRecords(browser,origin,watch);
+  await compareFields(browser,origin,watch);
   await sharedWindow(browser,origin,watch,"Redis 7.4.12");
   await sharedWindow(browser,origin,watch,"MongoDB");
   console.log("Wide documents, same-prefix keys, compact panes, typed staging and review checks passed.");
@@ -520,5 +740,21 @@ async function firstEdit(browser, origin, watch, engine) {
     await button(page,"Apply change").click();
     await page.getByText("String change applied",{exact:true}).waitFor();
     assert.equal((await calls(page,"key_edit_apply")).length,1);
+    await button(page,"Inspect again").click();
+    const value = page.getByRole("textbox",{name:"String value",exact:true});
+    await value.waitFor();
+    assert.equal(await value.inputValue(), engine.startsWith("Redis") ? "  martes ☕\n" : "New value");
+    assert.ok(await button(page,"Next key").isEnabled());
+    await button(page,"Delete key…").click();
+    const deletion = dialog(page,"Review key deletion");
+    await deletion.waitFor();
+    assert.deepEqual((await calls(page,"key_grid_stage")).at(-1).change.indices, [engine.startsWith("Redis") ? 3 : 0]);
+    await button(deletion,"Cancel review").click();
+    assert.equal((await calls(page,"key_grid_apply")).length,0);
+    assert.equal((await calls(page,"key_edit_apply")).length,1);
+    assert.equal((await calls(page,"key_edit_refresh")).length,1);
+    assert.equal((await calls(page,"key_inspect")).length,1,"reuse the verified refresh, without a second read");
+    await button(page,"Back to keys").click();
+    assert.ok(await button(page,"Add string key…").isEnabled());
   } finally { await page.close(); }
 }

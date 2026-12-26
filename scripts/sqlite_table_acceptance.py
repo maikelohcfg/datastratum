@@ -1,4 +1,4 @@
-"""Open Table Data from the packaged SQLite catalog and compare each reviewed write with the file."""
+"""Open Table Data from the packaged SQLite Explorer and compare each reviewed write with the file."""
 
 from contextlib import closing
 import hashlib
@@ -57,10 +57,9 @@ def recipe(path):
             ["pick", str(path)],
             *([press("Read and write")] if writable else []),
             press("Open database"),
+            press("Connection details"),
             ["file-details", SQLITE_VERSION],
-            press("Browse tables"),
-            press("Inspect table device_events"),
-            press("Browse data"),
+            press("device_events"),
         ]
 
     first = cell("sequence", 1, "INTEGER", BASE)
@@ -98,7 +97,6 @@ def recipe(path):
         *edit(),
         ["observe", "staged"],
         ["text", "Save cell"],
-        ["screenshot"],
         ["observe", "compete"],
         press("Save cell"),
         ["conflict"],
@@ -111,6 +109,8 @@ def recipe(path):
         ["rolledback"],
         ["observe", "release_reader"],
         press("Review changes"),
+        ["text", "Apply 1 change"],
+        ["screenshot"],
         press("Apply 1 change"),
         cell("sequence", 1, "INTEGER", BASE + 1),
         ["observe", "committed"],

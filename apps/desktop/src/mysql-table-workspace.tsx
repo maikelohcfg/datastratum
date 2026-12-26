@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MysqlGridEdit, MysqlTableResolution, MysqlTableSnapshot, TableQuery, Value } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
 import { accessibleIdentifier } from "./catalog-identifier";
 import type { SourceStatus } from "./mysql-catalog-data";
-import { draftRow, gridDraft, MysqlTableGrid, type Position } from "./mysql-table-grid";
+import { draftRow, MysqlTableGrid, type Position } from "./mysql-table-grid";
 import { checkedTable, dataError, dataValue, mysqlGridKind, mysqlRowKey, mysqlTable, sameValues, sameMysqlGridValue, typedTableInput } from "./mysql-table-native";
-import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
+import { GridValueInput, gridEditKey, indexGridRows, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
 import { BestEffortPaging, useGridQuery } from "./grid-query-form";
 import { connectedGridSource, nextGridCell, readTablePageSize, rememberTablePageSize, useGridColumnOrder } from "./grid-column-order";
 import { MysqlGridInsert, MysqlGridReview } from "./mysql-grid-sheets";
@@ -55,16 +55,19 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   const locked = !available || busy || uncertain || pendingApply;
   const position = { row:Math.min(selected.row,Math.max(0,s.rows.length-1)), column:Math.min(selected.column,Math.max(0,s.columns.length-1)) };
   const keys = s.keyColumns ?? (s.keyColumn === null ? [] : [s.keyColumn]);
-  const pageKeys = s.rows.map(row => mysqlRowKey(s, row));
-  const selectable = pageKeys.filter(key => key !== null);
-  const selectedIndices = pageKeys.flatMap((key, index) => key && selectedRows.selected.has(key) ? [index] : []);
+  const { pageKeys, rowKeys, selectable, stagedRows } = useMemo(() => {
+    const { keys, staged } = indexGridRows(s.rows, s.batch?.changes, row => mysqlRowKey(s, row));
+    return { pageKeys:keys, rowKeys:keys.map((key,i) => key ?? i), selectable:keys.filter(key => key !== null), stagedRows:staged };
+  }, [s]);
+  const selectedIndices = useMemo(() => pageKeys.flatMap((key, index) =>
+    key && selectedRows.selected.has(key) ? [index] : []), [pageKeys, selectedRows.selected]);
   const gridSource=connectedGridSource(target,s.objectName), restoredPageSize=useRef(false);
   const columnsOrder = useGridColumnOrder(gridSource, s.columns.map(field => field.name), !shown || !!inline, keys);
   const requestedDeletes = sheet?.kind === "delete" && contextDelete ? pageKeys.flatMap((key, index) => key === contextDelete ? [index] : [])
     : selectedIndices.length ? selectedIndices : s.rows[position.row] ? [position.row] : [];
   const unavailableDeletion = requestedDeletes.some(index => s.rows[index].some(value => value === null));
   const deleteIndices = requestedDeletes
-    .filter(index => pageKeys[index] && s.rows[index].every(value => value !== null) && gridDraft(s,index)?.action !== "delete");
+    .filter(index => pageKeys[index] && s.rows[index].every(value => value !== null) && stagedRows[index]?.action !== "delete");
   useLayoutEffect(() => {
     alive.current=true;
     return () => {alive.current=false;generation.current++;};
@@ -186,7 +189,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
   }
   function edit(point:Position) {
     if (inline || !canEdit(point)) return;
-    const value=draft?.proposed ?? gridDraft(s,point.row)?.fields.find(field => field.column === point.column)?.value ?? s.rows[point.row][point.column];
+    const value=draft?.proposed ?? stagedRows[point.row]?.fields.find(field => field.column === point.column)?.value ?? s.rows[point.row][point.column];
     if (!value) return;
     select(point); setError("");
     setInline({point,version:s.version,staged:!!draft,text:postgresInput(value) ?? "",nullValue:value.kind==="null"});
@@ -212,7 +215,7 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
     if (rich) return null;
     if (inline?.point.row!==row || inline.point.column!==column) return null;
     const field=s.columns[column], proposed=typedTableInput(field,inline.text,inline.nullValue);
-    const before=rich ? gridDraft(s,row)?.fields.find(field => field.column === column)?.value ?? s.rows[row][column]
+    const before=rich ? stagedRows[row]?.fields.find(field => field.column === column)?.value ?? s.rows[row][column]
       : inline.staged ? draft?.proposed : s.rows[row][column];
     const changed=!!proposed && JSON.stringify(proposed)!==JSON.stringify(before);
     function accept(direction?: GridEditDirection) {
@@ -435,17 +438,17 @@ export default function MysqlTableWorkspace({initial,target,visible,status,name,
       busy={busy} error={error || (!available ? "The database session is unavailable." : inline.version!==s.version ? "The table state changed while this cell was open. Cancel and reopen the cell." : undefined)}
       saveLabel={protectedTarget?"Review cell change":undefined}
       onCancel={()=>{if(!gate.current)closeInline();}} onSave={()=>{if(proposed)saveCell(proposed);}}/>}
-    {readable ? <MysqlTableGrid snapshot={s} position={position} select={select} inspect={inspect} edit={edit} canEdit={canEdit} inlineEditor={inlineEditor} editing={inline?.point} page={turn}
+    {readable ? <MysqlTableGrid snapshot={s} rowKeys={rowKeys} stagedRows={stagedRows} position={position} select={select} inspect={inspect} edit={edit} canEdit={canEdit} inlineEditor={inlineEditor} editing={inline?.point} page={turn}
       interactions={{ order:columnsOrder, query:gridQuery, revision:s.version, active:shown && !readLocked,
         copy:({row,column})=>{
-          const field=gridDraft(s,row)?.fields.find(field=>field.column===column);
+          const field=stagedRows[row]?.fields.find(field=>field.column===column);
           const value=field?.value ?? (draft && draft.column===column && draftRow(s,row) ? draft.proposed : s.rows[row][column]);
           return value ? postgresInput(value) ?? "SQL NULL" : null;
         },
         cellActions:({row,column})=>gridQuery.filterCell(column,s.rows[row][column]),
         rowActions:row=>{
           const rowKey=pageKeys[row];
-          if(!rich || readLocked || !s.canDelete || !rowKey || !s.rows[row].every(value=>value!==null) || gridDraft(s,row)?.action==="delete") return [];
+          if(!rich || readLocked || !s.canDelete || !rowKey || !s.rows[row].every(value=>value!==null) || stagedRows[row]?.action==="delete") return [];
           return [{label:"Stage row deletion…",run:()=>{setContextDelete(rowKey);setSheet({kind:"delete"});}}];
         } }}
       selection={rich && keys.length ? {keys:selectedRows.selected,rowKey:index=>pageKeys[index],

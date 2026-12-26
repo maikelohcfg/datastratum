@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import { Icon } from "./icons";
+import { useFilePickerFocus } from "./file-picker-focus";
 import { sqliteApi, fileProblem, type FileAccess, type FileIntent, type FileSelection, type FileReceipt } from "./sqlite-file-native";
 import "./sqlite-file.css";
 
@@ -17,7 +18,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
   const working = useRef(false);
   const live = useRef(true);
   const lease = useRef<FileSelection | null>(null);
-  const picker = useRef<HTMLButtonElement>(null);
+  const { picker, restoreFocus } = useFilePickerFocus(pending);
   const creating = intent === "create";
 
   function release() {
@@ -43,12 +44,17 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
       const next = await sqliteApi.pick(intent, workspace);
       if (!next) { if (live.current) setAnnouncement("File selection cancelled."); return; }
       if (!live.current) { void sqliteApi.discard(next.selectionId, workspace).catch(() => {}); return; }
+      // Access may be chosen before the first pick. Changing files needs a new decision.
+      if (lease.current && !creating && access === "read_write") {
+        setAccess("read_only");
+        setAnnouncement("File changed. Access reset to read only.");
+      }
       release(); lease.current = next; setSelection(next); setIssue(null);
     } catch (error) {
-      if (live.current) { release(); setSelection(null); setIssue(fileProblem(error, false)); }
+      if (live.current) { release(); setAccess("read_only"); setSelection(null); setIssue(fileProblem(error, false)); }
     } finally {
       working.current = false;
-      if (live.current) { setPending(false); requestAnimationFrame(() => picker.current?.focus()); }
+      if (live.current) { restoreFocus(); setPending(false); }
     }
   }
   async function submit() {
@@ -88,7 +94,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
           <div>{(["read_only", "read_write"] as const).map(mode => {
             const label = mode === "read_only" ? "Read only" : "Read and write";
             return <label key={mode}><input type="radio" name="sqlite-access" aria-label={label} checked={access === mode}
-              onChange={() => { setAccess(mode); if (mode === "read_only" && issue?.allowReadOnly) setIssue(null); }}/>
+              onChange={() => { setAccess(mode); setAnnouncement(""); if (mode === "read_only" && issue?.allowReadOnly) setIssue(null); }}/>
               <b>{label}</b><small>{mode === "read_only" ? "Inspect the database." : "Allow database changes."}</small>
             </label>;
           })}</div>

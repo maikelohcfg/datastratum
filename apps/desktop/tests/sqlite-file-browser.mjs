@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkPickerFocus } from "./file-picker-browser.mjs";
 
 export function fileHost() {
   window.isTauri = true;
@@ -128,7 +129,20 @@ export async function verifySqliteFiles(browser, origin, watch) {
     assert(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await button("Disconnect").click(); await page.getByText("No active connections.").waitFor();
     await start(); assert(await button("Open database").isDisabled()); assert(await radio("Read only").isChecked());
-    await pickFresh("cancelled.sqlite3"); await page.keyboard.press("Escape"); assert.equal(await dlg.count(),0);
+    await checkPickerFocus(page, () => pickFresh("cancelled.sqlite3"));
+    await radio("Read and write").check();
+    await picker("Choose another…", null);
+    await dlg.getByText("File selection cancelled.").waitFor();
+    assert(await radio("Read and write").isChecked());
+    await picker("Choose another…", "different.sqlite3");
+    await dlg.getByText("different.sqlite3",{exact:true}).waitFor();
+    assert(await radio("Read only").isChecked(),"SQLite write access followed the previous file");
+    await dlg.getByText("File changed. Access reset to read only.").waitFor();
+    await button("Open database").click();
+    await receipt.getByRole("heading",{name:"Session open"}).waitFor();
+    assert.equal((await calls("sqlite_file_admit")).at(-1).access,"read_only");
+    await button("Disconnect").click(); await page.getByText("No active connections.").waitFor();
+    await start(); await pickFresh("cancelled.sqlite3"); await page.keyboard.press("Escape"); assert.equal(await dlg.count(),0);
     assert(!(await calls("profile_open")).length);
     const store = await page.evaluate(() => JSON.stringify(localStorage) + JSON.stringify(sessionStorage));
     assert(!store.includes(".sqlite3") && !store.includes("grant-"));
