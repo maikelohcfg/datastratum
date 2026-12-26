@@ -28,6 +28,9 @@ struct Pending {
 }
 
 struct Attempt {
+    // The verification reply can also be lost. Retain only its bounded
+    // observations alongside this receipt, never the resolved change.
+    verification: Option<Vec<String>>,
     receipt: MongoGridReceipt,
     pending_audit: Option<(DocumentOperation, OperationState, Option<u64>)>,
     collection: String,
@@ -264,6 +267,7 @@ async fn apply(
     };
     let count = (state == OperationState::Completed).then_some(applied);
     grid.attempts.push_back(Attempt {
+        verification: None,
         receipt: receipt.clone(),
         pending_audit: Some((audit, state, count)),
         collection: pending.collection,
@@ -341,7 +345,7 @@ pub async fn mongo_grid_verify(
         .find(|a| a.receipt.review_id == review_id.to_string())
         .ok_or_else(stale)?;
     if attempt.unresolved.is_empty() {
-        return Err(stale());
+        return attempt.verification.clone().ok_or_else(stale);
     }
     let client = connection.client.lock().await;
     let client = client.as_ref().ok_or_else(stale)?;
@@ -383,6 +387,7 @@ pub async fn mongo_grid_verify(
         .await
         .map_err(|_| unavailable("The local document operation journal is unavailable."))?;
     result?;
+    attempt.verification = Some(observations.clone());
     attempt.unresolved.clear();
     Ok(observations)
 }

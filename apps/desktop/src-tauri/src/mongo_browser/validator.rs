@@ -29,6 +29,9 @@ struct Review {
 }
 
 struct Attempt {
+    // The verification reply can also be lost. Retain only its bounded
+    // observations alongside this receipt, never the resolved change.
+    verification: Option<Vec<String>>,
     receipt: MongoValidatorReceipt,
     unresolved: Option<Review>,
     pending: Option<(DocumentOperation, OperationState)>,
@@ -267,6 +270,7 @@ async fn apply(
         code,
     };
     state.attempts.push_back(Attempt {
+        verification: None,
         receipt: receipt.clone(),
         unresolved: (observed == OperationState::OutcomeUnknown).then_some(pending),
         pending: Some((audit, observed)),
@@ -342,7 +346,9 @@ pub async fn mongo_validator_verify(
         .iter_mut()
         .find(|attempt| attempt.receipt.review_id == review_id.to_string())
         .ok_or_else(stale)?;
-    let review = attempt.unresolved.as_ref().ok_or_else(stale)?;
+    let Some(review) = attempt.unresolved.as_ref() else {
+        return attempt.verification.clone().ok_or_else(stale);
+    };
     let client = connection.client.lock().await;
     connection.ensure_open()?;
     let client = client.as_ref().ok_or_else(stale)?;
@@ -359,6 +365,8 @@ pub async fn mongo_validator_verify(
     if !connection.current_revision().await? {
         return Err(stale());
     }
+    let result = vec![result];
+    attempt.verification = Some(result.clone());
     attempt.unresolved = None;
-    Ok(vec![result])
+    Ok(result)
 }

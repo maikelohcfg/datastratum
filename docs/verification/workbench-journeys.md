@@ -52,6 +52,8 @@ A repeatable validation test moved from a failed Save to the name field before t
 
 The browser tests cover an application reply that is missing or references a different review, a failed receipt lookup, reopening the receipt and recovering it with the original ID. They also change MongoDB collections and reopen a Redis or Valkey session and key tab before verifying a server outcome. A successful receipt lookup and an independent observation of current data are distinct results.
 
+The MongoDB Int64 test reconnects with an uncertain field edit and checks that both the inspector and Insert stay disabled before verification. The Redis and Valkey hash tests lose both the Apply reply and the first attempt to recover it. Checking again, including after closing and reopening the receipt, leaves no saved draft to discard and sends no second write. If a successful verification reply is lost, the desktop can replay the observation from that same bounded receipt. The result describes the data at verification time. It cannot establish which write produced it.
+
 On macOS 27.3 arm64 the debug desktop and temporary local fixtures repeated the MongoDB 8.0.20 document and Redis 7.4.12 and Valkey 8.1.3 string and hash edits. A separate test-only client dropped the response after the native host completed one document edit or hash edit. Each of those three runs recorded one Apply and one successful receipt lookup. Independent fixture reads checked the changed values and their neighbors. This exercises loss of an application reply after an acknowledged write. It does not simulate loss of the database connection during execution. Validator recovery was not exercised against a live validator.
 
 ### Coverage and limits

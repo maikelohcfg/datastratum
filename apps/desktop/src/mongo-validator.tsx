@@ -70,6 +70,7 @@ export function MongoValidator({ target, collection, refresh, recovery }: { reco
         <p>Apply checks the current validator and native collection ID before dispatch. A concurrent schema change can still occur after that check.</p></>}
       {grid.missing && <p role="status">Native receipt unavailable for review <code>{review.reviewId}</code>. Check it without resubmitting.</p>}
       {receipt && <p role="status">{receipt.status === "unknown" ? "Outcome unknown" : receipt.status}{receipt.code != null && " · MongoDB code " + receipt.code}</p>}
+      {!!observations.length && <p>Recorded at verification time. The original write outcome is still unknown.</p>}
       {observations.map(text => <p key={text}>{text}</p>)}
       {grid.error && <p role="alert">{grid.error}</p>}
     </GridDialog>}

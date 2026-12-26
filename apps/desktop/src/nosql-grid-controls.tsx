@@ -184,9 +184,9 @@ export function VerificationNotice({ observations, error, missing }: { observati
   }, [observations, error]);
   return <div ref={notice} className="nosql-verification" role="status">
     {missing && <p>Native receipt unavailable. Check review <code>{missing}</code> without resubmitting.</p>}
-    <strong>{observations.length ? "Current data" : "Check the data before trying again"}</strong>
+    <strong>{observations.length ? "Verification result" : "Check the data before trying again"}</strong>
     <p>{observations.length
-      ? "This is what the server returned now. The original write outcome is still unknown."
+      ? "This records what the server returned at verification time. The original write outcome is still unknown."
       : missing ? "The change may have been applied. Check for a receipt before making another change."
       : "The server may have made the change. Use Verify to check the current data without repeating the write."}</p>
     {observations.map((text, index) => <p key={index}>{text}</p>)}

@@ -31,7 +31,8 @@ function doubleText(text: string) {
 
 export function fieldLabel(name: string) {
   if (name && name === name.trim() && !/["\\]|\s{2}|\p{C}/u.test(name)) return name;
-  return JSON.stringify(name).replace(/[\p{Cf}\p{Z}]/gu, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+  return JSON.stringify(name).replace(/[\p{Cf}\p{Z}]/gu, c =>
+    c.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
 }
 
 export function scalarType(raw: string) {

@@ -164,7 +164,7 @@ export function KeyMutationReview({ grid, refresh, reopen }: {
     {!receipt && deleting && fields && <p>Delete {selection} from this hash? Deleting the last field also removes its hash key and expiry. This cannot be undone.</p>}
     {receipt?.status === "unknown" && <VerificationNotice observations={observations} error={error} missing={grid.missing ? review.reviewId : undefined}/>}
     <ol className="nosql-review-items">{review.items.map((item, index) => <li key={index}>
-      <div><code>{item.key.length ? reviewKey(item.key) : "Empty key · 0 bytes"}</code>{item.field !== null && <> / <code>{item.field.length ? reviewKey(item.field) : "Empty field name"}</code></>}</div>
+      <div><code>{item.key.length ? reviewKey(item.key) : "Empty key · 0 bytes"}</code>{item.field !== null && <> / <code>{item.field.length ? reviewKey(item.field) : "Empty field · 0 bytes"}</code></>}</div>
       <small>{item.nativeType} · {expiry(item)}</small>
       {item.original !== null && <div>Original <ReviewBytes bytes={item.original}/></div>}
       {item.proposed !== null && <div>Proposed <ReviewBytes bytes={item.proposed}/></div>}

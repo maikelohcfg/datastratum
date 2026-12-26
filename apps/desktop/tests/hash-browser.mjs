@@ -48,6 +48,11 @@ export function hashHost({engine,shared,launcher,windowed}) {
       }))};
       return copy(gridReview);
     }
+    if(command==="key_grid_apply" && gridReview?.reviewId===args.reviewId) throw Error("Lost apply reply");
+    if(command==="key_grid_receipt" && gridReview?.reviewId===args.reviewId) {
+      if(!data.receiptRequested) { data.receiptRequested=true; throw Error("Receipt temporarily unavailable"); }
+      return {reviewId:args.reviewId,status:"applied",affected:1,code:null};
+    }
     if(command==="key_grid_discard" && gridReview?.reviewId===args.reviewId) { gridReview=null;return; }
     if(command==="key_hash_open" || command==="key_hash_resume") {
       const resume=command==="key_hash_resume", src=resume ? prior : capture;
@@ -335,7 +340,22 @@ async function editingDrafts(browser,origin,watch,engine) {
     assert.deepEqual((await calls("key_grid_stage")).at(-1).change.fields,
       [{index:3,value:[...new TextEncoder().encode("  mañana ☕\n")]}]);
     assert.equal((await calls("key_grid_apply")).length,0);
-    await review.getByRole("button",{name:"Cancel review"}).click();
+    await review.getByRole("button",{name:"Apply change"}).click();
+    const receipt=page.getByRole("dialog",{name:"Key server write receipt"});
+    if (engine.startsWith("Valkey")) {
+      await receipt.getByRole("button",{name:"Close",exact:true}).click();
+      await button("View uncertain field write").click();
+    }
+    await receipt.getByRole("button",{name:"Check for receipt"}).click();
+    await receipt.getByText(/applied/).waitFor();
+    await receipt.getByRole("button",{name:"Close",exact:true}).click();
+    await receipt.waitFor({state:"hidden"});
+    assert.equal(await page.getByText("Session ended",{exact:true}).count(),0);
+    assert.equal(await button("Save hash fields").count(),0);
+    assert.equal(await button("Discard and continue").count(),0);
+    assert.equal((await calls("key_grid_apply")).length,1);
+    assert.equal((await calls("key_grid_receipt")).length,2);
+    assert.equal((await calls("key_reopen")).length,0);
   } finally { await page.close(); }
 }
 

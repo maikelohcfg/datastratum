@@ -124,7 +124,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
   const [inputError, setInputError] = useState("");
   const errorId = useId(), editInput = useRef<HTMLTextAreaElement>(null);
   const nextEdit = useRef<number | null>(null);
-  const savingDrafts = useRef(false);
+  const savingDrafts = useRef<{ reviewId: string; pageId: string; values: typeof drafts } | null>(null);
   const hasDrafts = Object.keys(drafts).length > 0;
   const entered = editing && replacementBytes(editing.text, editing.format, !editing.text);
   const unfinished = !!editing && (!entered?.bytes || !sameBytes(entered.bytes, editing.initial));
@@ -161,10 +161,28 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
     else setInputError("This field has no editable byte value. Read another field or try again.");
   }, [s.detail]);
   useLayoutEffect(() => {
-    if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === s.entry.target.sessionId && !s.ended) hash.mutationEnded(grid.receipt.code);
-    if (grid.receipt?.status === "applied" && savingDrafts.current) setDrafts({});
-    if (grid.receipt || !grid.review) savingDrafts.current = false;
-  }, [grid.receipt, grid.review]);
+    const { review, receipt } = grid;
+    // Closing a missing receipt must keep the original draft association.
+    if (!review || grid.missing) return;
+    if (!receipt && p) {
+      const values: typeof drafts = {};
+      for (const [index, bytes] of Object.entries(drafts)) {
+        const field = p.fields[Number(index)];
+        if (field && review.items.some(item => item.field && sameBytes(item.field, field)
+          && item.proposed && sameBytes(item.proposed, bytes))) values[Number(index)] = bytes;
+      }
+      savingDrafts.current = { reviewId: review.reviewId, pageId: p.pageId, values };
+      return;
+    }
+    if (receipt?.status === "unknown" && review.target.sessionId === s.entry.target.sessionId && !s.ended) hash.mutationEnded(receipt.code);
+    const saved = savingDrafts.current;
+    if (receipt?.status === "applied" && saved?.reviewId === receipt.reviewId && saved.pageId === p?.pageId) {
+      // A new edit replaces its byte array. Keep it, even if a late receipt
+      // for this same field arrives while the new draft is being edited.
+      setDrafts(current => Object.fromEntries(Object.entries(current).filter(([i, bytes]) => saved.values[Number(i)] !== bytes)));
+    }
+    savingDrafts.current = null;
+  }, [grid.receipt, grid.review, grid.missing]);
   useLayoutEffect(()=>{
     if (!active) return;
     if (detailFocus.current && face && s.detail) { detailFocus.current=false; scroll.current?.scrollTo(0,0); h.current?.focus({preventScroll:true}); }
@@ -229,7 +247,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
     focusRow(i);
   }
   function review(edits: Record<number, number[]>) {
-    stage(Object.entries(edits).map(([index,value]) => ({index:Number(index),value})), true);
+    stage(Object.entries(edits).map(([index,value]) => ({index:Number(index),value})));
   }
   function accept(direction?: GridEditDirection, reviewNow = false) {
     if (!editing || !entered || gridDisabled) return false;
@@ -249,9 +267,8 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
     }
     return true;
   }
-  function stage(fields: {index:number; value:number[] | null}[], fromDrafts = false) {
+  function stage(fields: {index:number; value:number[] | null}[]) {
     if (!p || !s.source || !fields.length || gridDisabled) return;
-    savingDrafts.current = fromDrafts;
     void grid.stage({ change: { kind: "edit_hash", hashId: s.source.hashId, pageId: p.pageId, fields } });
   }
   function deleteFields(indices: number[]) {

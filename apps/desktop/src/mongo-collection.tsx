@@ -241,7 +241,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
   // Do not offer the other editor as a way to resubmit an unresolved write.
   const uncertainField = [edit.state, ...edit.archives(name)].some(s => s.review?.collection === name
     && s.receipt?.status === "unknown" && (!s.observation || s.observation.kind === "unavailable"));
-  const verifyFirst = grid.archives.length > 0;
+  const verifyFirst = uncertainField || grid.archives.length > 0;
   const restricted = readOnly || edit.denied.has(name);
   const status = hold || error ? "Read unavailable" : busy ? (data ? "Reading documents…" : "Reading first page…")
     : end === "document_too_large" ? "Read stopped · document limit"
@@ -262,7 +262,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     goToKey={{ label: "_id", go: text => step({ key: text }) }} navigationProblem={sizeProblem || problem}>{statusLine}</TableDataPager>;
   return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby={documentTabId("tab-collection")}>
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
-      <div><h1 title={name}>{name}</h1></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{verifyFirst || uncertainField ? "Verify the earlier write to resume editing" : restricted ? "Read only" : "Field editing"}</span></header>
+      <div><h1 title={name}>{name}</h1></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{verifyFirst ? "Verify the earlier write to resume editing" : restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">
       <button id="filter" className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "filter" }))}><MongoIcon name="filter" />Filter…</button>
       <button className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "identity" }))}>Find _id…</button>
@@ -278,7 +278,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     </div>}
       <button id="refresh" className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(refresh)} title="Read again from the first document"><Icon name="refresh" />Refresh</button>
       {error && (applied || sort) && <button className="mg-button" disabled={busy || hold} onClick={resetQuery}>Reset filter and sort</button>}
-      <button className="mg-button mg-primary" disabled={!ready || !!docs.length && restricted || edit.denied.has(name) || verifyFirst || uncertainField} onClick={() => edit.beforeLeave(() => setInserting(true))}><Icon name="plus"/>Insert document…</button>
+      <button className="mg-button mg-primary" disabled={!ready || !!docs.length && restricted || edit.denied.has(name) || verifyFirst} onClick={() => edit.beforeLeave(() => setInserting(true))}><Icon name="plus"/>Insert document…</button>
       <UncertainWrites grid={grid} label="View uncertain document write"/>
       {revealInExplorer && <button className="mg-button mg-reveal" aria-label="Reveal in Explorer" title="Reveal in Explorer" onClick={revealInExplorer}>
         <Icon name="search"/><span>Reveal in Explorer</span></button>}
@@ -303,7 +303,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
         {slow && <SlowReadNotice read={slow}/>}</MongoState>
       : docs.length ? <Documents key={page.pageId} page={page} docs={docs} before={before} busy={busy || edit.busy || grid.busy || !!grid.review}
           onStale={stale} edit={edit} target={target} collection={name} fresh={fresh} permission={setReadOnly} stage={stage} sort={sort}
-          findIdentity={findIdentity} visible={!hidden} verifyFirst={verifyFirst} writable={!restricted && !uncertainField && !verifyFirst} filterField={filterField} setSort={changeSort} appliedField={applied?.field}
+          findIdentity={findIdentity} visible={!hidden} verifyFirst={verifyFirst} writable={!restricted && !verifyFirst} filterField={filterField} setSort={changeSort} appliedField={applied?.field}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}/>
       : stopped ? <MongoState icon="warning" title="Read stopped before the first document" body={end === "document_too_large"
         ? "The next document exceeds the read limit. No part of that document was returned."
