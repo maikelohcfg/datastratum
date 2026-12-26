@@ -212,6 +212,12 @@ class SampleShop(profile.Surface):
         self.wait("workspace shortcut", lambda node: node.get_name() == "Skip to workspace"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.keyboard.keys("Return")
+        # Skip moves to the first setup action. Traverse every engine without opening one.
+        for engine in ("PostgreSQL", "MySQL", "MariaDB", "SQL Server", "MongoDB", "Redis", "Valkey"):
+            name = "Set up " + engine
+            self.wait(name, lambda node: node.get_name() == name
+                      and node.get_state_set().contains(Atspi.StateType.FOCUSED))
+            self.keyboard.keys("Tab")
         self.wait("sample button", lambda node: node.get_name() == "Try a sample database"
                   and node.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.open_sample()

@@ -563,7 +563,11 @@ export async function verifyMultiConnection(browser, origin, watch) {
       return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
     }), "the first Tab reveals the workspace shortcut");
     await sample.keyboard.press("Enter");
-    assert.ok(await button("Set up PostgreSQL").evaluate(el => el === document.activeElement));
+    for (const engine of ["PostgreSQL", "MySQL", "MariaDB", "SQL Server", "MongoDB", "Redis", "Valkey"]) {
+      assert.ok(await focused(button("Set up " + engine)), "keyboard setup for " + engine);
+      await sample.keyboard.press("Tab");
+    }
+    assert.ok(await focused(button("Try a sample database")));
     assert.ok(!await sample.evaluate(() => window.host.calls.some(c => c.cmd === "sqlite_sample_open")),
       "the shortcut only moves focus");
     await sample.getByRole("group", { name: "Open a local file" }).waitFor();

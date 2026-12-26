@@ -107,7 +107,7 @@ These results do not qualify new server versions, other operating systems or sig
 
 Try this route with a fresh profile. The first two actions move focus without opening a connection.
 
-1. Press **Tab** for **Skip to workspace** and **Enter** for **Try a sample database**. Activate it, then tab to **View orders** and press **Space**.
+1. Press **Tab** for **Skip to workspace** and **Enter** to focus **Set up PostgreSQL**. Tab through the server choices to **Try a sample database**. Activate it, then tab to **View orders** and press **Space**.
 2. Move right twice to **Shipped**. Open the cell menu with **Shift+F10**, choose **Filter by this value…** and press **Enter**. Focus should land on the filter value. **Escape** should return to the original cell.
 3. Press **F2** to edit, then **Escape**. Check that the cell still reads **Shipped** and no change is pending.
 4. In **Filter rows**, add a condition on **id**, enter a nonnumeric value and choose **Apply filter**. Check the error and focus. Repeat with **Between** and no upper bound. Each attempt should keep the dialog open and focus the field that needs correction.
