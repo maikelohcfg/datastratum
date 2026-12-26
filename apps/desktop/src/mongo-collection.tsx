@@ -100,7 +100,7 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
       setSelected(index); setDetail(enter || "wide");
       list.current?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (!enter) listFocus(index);
-      else if (detail && index === selected) list.current?.closest(".mg-browser")?.querySelector<HTMLElement>(".mg-detail")?.focus();
+      else if (!search && detail && index === selected) list.current?.closest(".mg-browser")?.querySelector<HTMLElement>(".mg-detail")?.focus();
     };
     if (index !== selected) edit.beforeLeave(move); else move();
   }

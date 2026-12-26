@@ -73,6 +73,7 @@ These changes build on commit `e6f3c264`. They are outside the 0.1.1 installers.
 | --- | --- |
 | Refresh a saved Redis or Valkey string | Start from a key row. After a successful write, **Inspect again** should show the new bytes and expiry, with row navigation and editing available. Repeat after a conflict. A mismatched result or an uncertain write must stay in recovery. |
 | Move through a wide MongoDB grid | Check access once per page. With details closed, moving ten rows should request zero full documents and zero additional field captures. Opening a document should still load its BSON fields. |
+| Compare a field outside the preview | Give two documents the same field beyond the first 100 and a third a similarly named field in the grid. Search with Enter and with the button. Compare actual values at 960 × 500, then verify the absent field leaves editing disabled. |
 | Reload an edited MongoDB Int64 | Open the second document, change a field and reload. Check focus after 100 similar names move the field onto the next page. A string that displays like the ObjectId must never match it. |
 | Change column visibility in a second window | Keep an active editor and its text visible until the edit ends. Then use the latest layout. Check staging and cancellation separately. |
 | Review staged SQL changes | Match by the original typed key across reordered pages. Verify the accessible label on the right row and clear it after discard. An insert must never match a displayed row. |

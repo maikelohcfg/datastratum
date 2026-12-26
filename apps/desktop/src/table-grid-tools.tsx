@@ -23,6 +23,8 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
   const list = useId();
   const term = search.trim().toLowerCase();
   const matches = columns.flatMap((name, index) => name.toLowerCase().includes(term) ? [index] : []);
+  const exactColumn = findInDocument && term ? columns.indexOf(search) : -1;
+  const offerSearch = !!findInDocument && !!term && exactColumn < 0;
   function goTo(col: number) {
     if (!active || layout.disabled) return;
     if (!layout.order.includes(col)) layout.visibility(col, true);
@@ -42,8 +44,10 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
     const term = text.trim().toLowerCase();
     const exact = columns.indexOf(text);
     const matches = columns.flatMap((c, i) => c.toLowerCase().includes(term) ? [i] : []);
-    const col = exact >= 0 ? exact : matches.length === 1 ? matches[0] : -1;
-    if (term && col < 0 && matches.length > 1) {
+    // A single partial match on another document can mask an exact BSON
+    // field outside this row's preview. Let the operator choose the target.
+    const col = exact >= 0 ? exact : !findInDocument && matches.length === 1 ? matches[0] : -1;
+    if (term && col < 0 && matches.length) {
       setSearch(text);
       setSettings(true);
       return;
@@ -74,18 +78,26 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
         <input type="search" data-dialog-autofocus value={search} onChange={event => setSearch(event.target.value)}
           onKeyDown={event => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-            if (matches.length === 1) { event.preventDefault(); goTo(matches[0]); }
-            else if (!matches.length && term && findInDocument) { event.preventDefault(); searchDocument(); }
+            if (offerSearch) {
+              event.preventDefault();
+              // The Enter that opened this dialog may still be held down.
+              if (!event.repeat) searchDocument();
+            } else if (exactColumn >= 0 || matches.length === 1) {
+              event.preventDefault();
+              goTo(exactColumn >= 0 ? exactColumn : matches[0]);
+            }
           }}/></label>
       <div className="td-column-actions">
         <span role="status">{layout.order.length} of {columns.length} shown{term && " · " + matches.length + " matching"}</span>
         <small>Hiding columns keeps filters and sort order.</small>
       </div>
       <fieldset className="td-column-options" aria-label="Shown columns">
-        {!matches.length && (term && findInDocument ? <div className="td-document-search">
-          <p>The grid previews up to {findInDocument.limit} columns. Other fields may be in the selected document.</p>
+        {offerSearch ? <div className="td-document-search">
+          <p>{matches.length
+            ? "Press Enter to search this document, or jump to a similar column below."
+            : "The grid previews up to " + findInDocument.limit + " columns. Other fields may be in the selected document."}</p>
           <button type="button" className="mc-button" disabled={layout.disabled} onClick={searchDocument}>Search selected document</button>
-        </div> : <p>No matching loaded columns.</p>)}
+        </div> : !matches.length && <p>No matching loaded columns.</p>}
         {matches.map(i => {
           const name = columns[i], visible = layout.order.includes(i), pinned = layout.left(i) !== undefined;
           return <div className="td-grid-option" key={i}>

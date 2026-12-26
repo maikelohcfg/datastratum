@@ -162,7 +162,9 @@ export function MongoInspector({ verifyFirst, checkingAccess, page, index, onBac
   const idNativeType = useRef<string>(undefined);
   const onStaleRef = useRef(onStale);
   onStaleRef.current = onStale;
-  useEffect(() => { if (enterDetails) region.current?.focus(); }, [enterDetails]);
+  // A new lookup can reuse this inspector. Enter it after the grid chooser
+  // restores focus on close, before any pending field read can resolve.
+  useLayoutEffect(() => { if (enterDetails) region.current?.focus(); }, [enterDetails, lookup]);
   useEffect(() => {
     let current = true;
     setError(null);
@@ -230,6 +232,7 @@ export function MongoInspector({ verifyFirst, checkingAccess, page, index, onBac
   const hint = fields?.length ? undefined : locate?.(search, exact);
   const elsewhere = hint?.offset;
   const singleField = exact && fields?.length === 1 && values?.size === inspection?.fieldCount;
+  const partial = typed === null && lookup && search && !exact ? fields?.length ?? 0 : 0;
   useEffect(() => {
     if (changing || !lookup || !enterDetails || !valid || typed !== null || representation !== "fields"
       || handledLookup.current === lookup) return;
@@ -331,7 +334,8 @@ export function MongoInspector({ verifyFirst, checkingAccess, page, index, onBac
               <label className="mg-find-field"><Icon name="search"/>
                 <input ref={searchInput} type="search" aria-label="Find a field" placeholder={exact && !search ? 'Empty field name ("")' : inspection.fieldCount > 100 ? "Filter this page of fields…" : "Find a field…"}
                   value={search} onChange={event => setSearch(event.target.value)}/>
-                <small>{singleField ? "1 match" : (fields?.length ?? 0) + " of " + inspection.fields.length}</small>
+                <small>{singleField ? "1 match" : partial ? partial + (partial === 1 ? " partial match" : " partial matches")
+                  : (fields?.length ?? 0) + " of " + inspection.fields.length}</small>
               </label>
               {singleField || (exact && hint?.absent) ? <button className="mg-button" onClick={() => {
                 setSearch(""); setSelection(search); searchInput.current?.focus();

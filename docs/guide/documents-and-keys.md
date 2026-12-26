@@ -23,8 +23,9 @@ Choose a collection on Home or in **Explorer**. Its first page opens immediately
 
 The grid opens at full width. Choose a cell to select its document.
 
-- **Jump to column** finds a name or part of one. When the selected document has no preview for that column, the inspector checks the field in the document. A unique match can take you to another field page.
-- **Grid layout…** lets you show or hide loaded fields and switch to compact rows. If no preview column matches, press Enter or choose **Search selected document**. Drag a header edge to resize. The checkbox and `_id` stay visible as you scroll.
+- Enter a field name in **Jump to column**. An exact match takes you to the column. If the grid has no preview for that field in the selected row, the inspector checks the document and can take you to another field page.
+- When the grid shows only similar names, choose **Jump** beside a column or press Enter in **Grid layout…** to search the selected document. For example, another row might show `price_history` while this one contains `price`. If a fresh search finds only partial matches, check the highlighted name before editing.
+- **Grid layout…** also lets you show or hide loaded fields and switch to compact rows. Drag a header edge to resize. The checkbox and `_id` stay visible as you scroll.
 - Use the arrow keys to move between available cells. **Home** and **End** go to the first and last available cells in the row.
 
 <picture>

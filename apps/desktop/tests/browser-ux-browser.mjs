@@ -299,7 +299,8 @@ async function compareFields(browser,origin,watch) {
     const layout = dialog(page,"Grid layout");
     const input = layout.getByLabel("Find loaded columns");
     await input.fill("label_132");
-    await button(layout,"Search selected document").waitFor();
+    await button(layout,"Jump to label_132_history").waitFor();
+    assert.ok(await button(layout,"Search selected document").isVisible(), "A similar preview name hid the document search");
     assert.deepEqual(await reads(),[[1,0],[2,0]]);
     await page.evaluate(() => { delete window.shopBrowser.releaseInspection; window.shopBrowser.pauseRow = 1; });
     await input.press("Enter");
@@ -310,7 +311,7 @@ async function compareFields(browser,origin,watch) {
     await details.getByText('"second-132"',{exact:true}).waitFor();
     assert.equal(await search.inputValue(),"label_132");
     assert.ok(await search.evaluate(el=>el===document.activeElement));
-    for (const [width,height] of [[760,500],[960,540],[360,640],[1366,768],[760,500]]) {
+    for (const [width,height] of [[760,500],[960,500],[920,561],[960,540],[1280,585],[360,640],[1366,768],[760,500]]) {
       await page.setViewportSize({width,height});
       await page.waitForFunction(() => {
         const cell = document.querySelector("#fields-panel tbody td:last-child");
@@ -379,7 +380,16 @@ async function compareFields(browser,origin,watch) {
     await row(3).press("ArrowUp");
     await page.evaluate(() => { window.shopBrowser.failRow = 1; });
     await jump.fill("label_132");
-    await jump.press("Enter");
+    const readsBeforeChoice = await reads();
+    await page.keyboard.down("Enter");
+    await button(layout,"Jump to label_132_history").waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches("[data-dialog-autofocus]"));
+    assert.equal(await input.inputValue(),"label_132");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.ok(await layout.isVisible(),"Holding Enter chose a search target");
+    assert.deepEqual(await reads(),readsBeforeChoice);
+    await button(layout,"Search selected document").click();
     await details.getByRole("alert").waitFor();
     const failedAt = (await calls(page,"mongo_edit_field")).length;
     await button(details,"Next document").click();
@@ -387,6 +397,22 @@ async function compareFields(browser,origin,watch) {
     assert.equal(await button(details,"Select field label_132_history").count(),0,"A failed search selected a lookalike");
     await details.getByText("This field is missing from this document.").waitFor();
     assert.equal((await calls(page,"mongo_edit_field")).length,failedAt);
+    await back.click();
+    await button(page,"Grid layout…").click();
+    await input.fill("label_132");
+    await button(layout,"Search selected document").click();
+    await button(details,"Select field label_132_history").waitFor();
+    await details.getByText("1 partial match",{exact:true}).waitFor();
+    // Reuse the open inspector from the split grid. The chooser restores
+    // focus as it closes, but the new result should receive the keyboard.
+    await page.setViewportSize({width:920,height:561});
+    await button(page,"Grid layout…").click();
+    await input.fill("label_132");
+    await input.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Find a field");
+    assert.equal(await search.inputValue(),"label_132");
+    await page.keyboard.press("Escape");
+    await details.waitFor({state:"hidden"});
     assert.equal((await calls(page,"mongo_grid_stage")).length,0);
     assert.equal((await calls(page,"mongo_grid_apply")).length,0);
   } finally { await page.close(); }

@@ -259,6 +259,17 @@
 }
 
 #collection-view .mg-detail-scroll { container-type: inline-size; }
+/* The pager and toolbar can each wrap independently. Size the inspector
+   against the space left for the document, including in a short split view. */
+#collection-view .mg-detail:has(> .mg-detail-scroll) { container: mongo-detail / size; }
+@container mongo-detail (max-height: 260px) {
+  #collection-view .browser-inspector-nav, #collection-view .mg-document-head { padding-block: 0; }
+  #collection-view .mg-detail .mg-view-tabs, #collection-view .mg-detail #fields-panel { margin-top: 0; }
+  #collection-view .mg-detail .mg-view-tabs button { padding-block: 4px; }
+  #collection-view .mg-full-id { margin-top: 1px; }
+  #collection-view .mg-field-tools { margin-block: 3px; }
+  #collection-view .mg-detail th, #collection-view .mg-detail td { padding-block: 3px; }
+}
 @container (max-width: 530px) {
   #collection-view .mg-detail thead th:nth-child(2) { width: 94px; }
   #collection-view .mg-detail td .mg-type { font-size: 10px; padding-inline: 3px; }
@@ -308,10 +319,10 @@
 @container (max-width: 940px) {
   #kb-work .kb-profile span, #collection-view .mg-reveal span { display: none; }
   #kb-work .kb-profile, #collection-view .mg-reveal { padding-inline: 6px; }
-}
-@container (max-width: 830px) {
   #collection-view .mg-tools, #collection-view .mg-grid-actions { padding-inline: 6px; gap: 4px; }
   #collection-view :is(.mg-tools, .mg-grid-actions) :is(.mg-button, .mc-button) { padding-inline: 5px; gap: 4px; }
+}
+@container (max-width: 830px) {
   #collection-view .mg-grid-actions .table-grid-toolbar { gap: 4px; }
   #collection-view .mg-grid-actions .table-grid-toolbar > form input { width: 112px; }
   #kb-work .kb-heading-actions { gap: 4px; }

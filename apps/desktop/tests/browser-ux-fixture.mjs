@@ -55,7 +55,7 @@ export function browserHost(config) {
       docs[0]["label_" + i] = "first-" + i;
       docs[1]["label_" + i] = "second-" + i;
     }
-    docs[2].label_132_history = "unrelated";
+    docs[2] = { _id:docs[2]._id, label_132_history:"unrelated", ...docs[2] };
     docs[0][""] = "first unnamed";
     docs[1][""] = "second unnamed";
     docs[3] = { _id:docs[3]._id, "":"visible unnamed", ...docs[3] };
