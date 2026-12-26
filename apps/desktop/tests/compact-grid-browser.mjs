@@ -1,5 +1,20 @@
 import assert from "node:assert/strict";
 
+// Complete both focus moves in one frame so a late tab callback cannot
+// accidentally pass on a fast machine.
+export async function assertCatalogFocus(tab, row) {
+  await tab.focus();
+  const kept = await row.evaluate(async target => {
+    const active = document.activeElement;
+    if (active?.getAttribute("role") !== "tab") return false;
+    active.click();
+    target.focus({preventScroll:true});
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return document.activeElement === target;
+  });
+  assert.ok(kept, "Tab activation must not pull focus back from the catalog row");
+}
+
 export async function assertVisibleRows(clip, {
   rows = "tbody tr", header = "thead tr", minimum = 1,
 } = {}) {

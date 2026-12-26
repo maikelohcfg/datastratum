@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertCatalogFocus } from "./compact-grid-browser.mjs";
 import { mysqlProfileHost } from "./mysql-profile-browser.mjs";
 
 function catalogHost() {
@@ -104,6 +105,7 @@ async function exercise(browser, origin, watch, family) {
     assert.equal(await tab("Database catalog").count(),0);
     await read.click(); await sample.waitFor(); await text("detail-title","Select an object");
     assert.deepEqual(await calls(),[{command:"mysql_catalog_objects",args:{source,after:null}}]);
+    await assertCatalogFocus(tab("Database catalog"),sample);
     await sample.click(); await table("fixture_type_samples").waitFor(); await focus("detail-title");
     assert.deepEqual(await page.locator(".mc-type").allTextContents(),[family==="MariaDB"?"int(11)":"int",family==="MariaDB"?"bigint(20) unsigned":"bigint unsigned",
       "decimal(38,18)","varbinary(8)","datetime(6)","varchar(40)"]);
@@ -151,6 +153,14 @@ async function exercise(browser, origin, watch, family) {
     await button("Previous objects").click();await text("object-count","25 objects · Page 1");assert.equal(await page.locator("tbody").count(),0);
     const held=()=>page.waitForFunction(()=>!!window.mysqlCatalog.release);
     const release=()=>page.evaluate(()=>window.mysqlCatalog.release());
+    await set({defer:"mysql_catalog_objects"}); await refresh.click(); await held();
+    await page.locator("#mysql-catalog-query").focus(); await release();
+    await text("object-count","25 objects · Page 1");
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"mysql-catalog-query");
+    await set({defer:"mysql_catalog_columns"}); await button("Inspect table sim_account_01").click(); await held();
+    const nextRow=button("Inspect table sim_account_02");
+    await nextRow.focus(); await release(); await table("sim_account_01").waitFor();
+    assert.ok(await nextRow.evaluate(row=>row===document.activeElement));
     await set({defer:"mysql_catalog_columns"});await button("Inspect table sim_account_01").click();await held();
     await button("Inspect table sim_account_02").click();await table("sim_account_02").waitFor();await release();
     await text("detail-title","sim_account_02");assert.equal(await page.locator("tbody tr").count(),6);

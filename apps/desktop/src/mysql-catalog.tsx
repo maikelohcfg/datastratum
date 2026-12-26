@@ -66,6 +66,7 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
 }) {
   const documentTabId = useDocumentTabId();
   const { data, status, refresh, retiredDiagnostic } = catalog;
+  const readFocus = useRef<Element | null>(null);
   const [mobile, setMobile] = useState<"objects" | "detail">("objects");
   const root = useRef<HTMLElement>(null);
   const objectContent = useRef<HTMLDivElement>(null), detailPanel = useRef<HTMLElement>(null);
@@ -78,11 +79,16 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
     requestAnimationFrame(() => (objectContent.current?.querySelector<HTMLElement>('[aria-current="true"]') ?? root.current?.querySelector<HTMLElement>("#objects-heading"))?.focus({preventScroll:true}));
   }
   useLayoutEffect(() => {
+    if (data.pending) readFocus.current = document.activeElement;
     if (data.pending === "objects" && objectContent.current) objectContent.current.scrollTop = 0;
     if (data.pending && detailPanel.current) detailPanel.current.scrollTop = 0;
   }, [data.pending, data.selected, data.columnsCursor]);
   useLayoutEffect(() => {
-    if (!data.finished || document.querySelector("dialog[open]")) return;
+    if (!data.finished) return;
+    const origin = readFocus.current;
+    readFocus.current = null;
+    if (document.querySelector("dialog[open]") ||
+      (origin && document.activeElement !== origin && document.activeElement !== document.body)) return;
     const node = root.current?.querySelector<HTMLElement>(data.finished === "objects" ? "#objects-heading" : "#detail-title");
     if (node?.getClientRects().length) node.focus({preventScroll:true});
   }, [data.finished, data.detail, data.listing, data.detailError, data.listError]);
