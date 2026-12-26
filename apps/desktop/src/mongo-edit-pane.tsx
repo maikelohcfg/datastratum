@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef } from "react";
 import type { MongoEditObservation, MongoEditStatus } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { confirmWrite } from "./nosql-grid-controls";
 import { int64Error, type MongoEditing } from "./mongo-edit";
+import { fieldLabel } from "./mongo-scalar";
 import "./mongo-edit.css";
 
 const outcomeTitles: Record<MongoEditStatus, string> = {
@@ -39,7 +41,7 @@ export function EditBanner({ edit, collection }: { edit: MongoEditing; collectio
   const shown = s.review?.collection === collection && s.mode === "browse";
   if ((!shown || !s.review) && !receipts.length) return null;
   return <>{shown && s.review && <div className="me-stage" role="status"><Icon name={s.receipt ? "info" : "edit"}/>
-    <strong>{s.receipt ? s.receipt.status === "unknown" ? "Earlier write outcome unknown" : outcomeTitles[s.receipt.status] : "Staged · " + s.review.field}</strong>
+    <strong>{s.receipt ? s.receipt.status === "unknown" ? "Earlier write outcome unknown" : outcomeTitles[s.receipt.status] : "Staged · " + fieldLabel(s.review.field)}</strong>
     {!s.receipt && <button className="text-action" onClick={edit.forget}>Discard</button>}
     <button className="mg-button mg-primary" id="mg-review-change" onClick={edit.show}>{s.receipt ? "View attempt" : "Review change"}</button></div>}
     {receipts.map(attempt => <div className="me-stage" role="status" key={attempt.review!.reviewId}><Icon name="info"/><strong>Earlier write outcome unknown</strong>
@@ -98,7 +100,7 @@ export function MongoEditPane({ edit, fresh }: { edit: MongoEditing; fresh: (id?
         <dt>Database</dt><dd>{target.database}</dd><dt>Collection</dt><dd>{c.collection}</dd>
         <dt>Database user</dt><dd>{(review?.databaseUser ?? c.field.databaseUser) || "No authentication"}</dd><dt>Collection session</dt><dd>{review?.collectionSessionId ?? c.field.collectionSessionId}</dd>
         <dt>_id</dt><dd className="me-id">{c.field.documentId}<span>ObjectId</span></dd></dl></div>
-      <div className="me-field-name"><h3>{field}</h3><span className="mg-type" data-group="number">Int64</span></div>
+      <div className="me-field-name"><h3>{fieldLabel(field)}</h3><span className="mg-type" data-group="number">Int64</span></div>
       <Comparison original={original} proposed={editing ? undefined : review?.proposed} observed={observed} verified={status === "unknown"}/>
       {editing && <div className="me-input"><label htmlFor="mg-new-int64">New Int64 value</label>
         <input id="mg-new-int64" ref={entry} type="text" autoComplete="off" spellCheck={false} value={s.text} disabled={edit.busy}
@@ -117,7 +119,7 @@ export function MongoEditPane({ edit, fresh }: { edit: MongoEditing; fresh: (id?
       <button className="mg-button mg-primary" disabled={!!error || edit.busy} onClick={() => void edit.stage()}><Icon name="check"/>Stage change</button>
     </> : reviewing ? <>
       <button className="text-action left" onClick={edit.forget}>Discard…</button><button className="mg-button" onClick={edit.editStaged}>Edit staged value</button>
-      <button className="mg-button mg-primary" onClick={() => void edit.apply()}><Icon name="check"/>Apply change</button>
+      <button className="mg-button mg-primary" {...confirmWrite(edit.apply)}><Icon name="check"/>Apply change</button>
     </> : edit.busy ? null : mode === "not_sent" ? <button className="mg-button mg-primary" onClick={freshRead}><Icon name="refresh"/>Start fresh read</button>
     : mode === "stale" || status === "rejected" || status === "denied" ? <>
       <button className="text-action left" onClick={edit.forget}>Discard…</button><button className="mg-button" onClick={freshRead}>Reopen collection</button>

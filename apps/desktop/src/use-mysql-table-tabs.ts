@@ -4,7 +4,7 @@ import { mysqlObjects, type SourceStatus } from "./mysql-catalog-data";
 import { checkedTable, dataError, mysqlTable } from "./mysql-table-native";
 
 type Document = { snapshot: MysqlTableSnapshot; atRisk: boolean; busy: boolean };
-type Opening = { id: string; name: string; pageId: string; freshFrom?: string; explorerAfter?: string | null; explorerSearch?:string; exact?:boolean; expectedType?:string; available?:()=>boolean };
+type Opening = { id: string; name: string; pageId: string; selectedAtOpen?: string | null; freshFrom?: string; explorerAfter?: string | null; explorerSearch?:string; exact?:boolean; expectedType?:string; available?:()=>boolean };
 
 export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStatus, panel: string, show: (id: string) => void, selectedPage?: string, selectedName?: string) {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -50,7 +50,10 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
       const response = request.freshFrom ? await mysqlTable.fresh({ source, dataId:request.freshFrom }, request.id)
         : await mysqlTable.open(source, request.pageId, request.name, request.id);
       const snapshot = checkedTable(response, source, request.name);
-      const changed = !request.freshFrom && request.explorerAfter === undefined && (latest.current.selectedPage !== request.pageId || latest.current.selectedName !== request.name);
+      // A list action uses the current page grant without first selecting a column inspector.
+      const selection = request.selectedAtOpen === undefined ? request.name : request.selectedAtOpen;
+      const changed = !request.freshFrom && request.explorerAfter === undefined &&
+        (latest.current.selectedPage !== request.pageId || (latest.current.selectedName ?? null) !== selection);
       if (!mounted.current || latest.current.status !== "active" || issued !== sequence.current || request.available?.() === false || changed || document.querySelector("dialog[open]")) {
         await mysqlTable.close({ source, dataId:snapshot.dataId }); return;
       }
@@ -85,7 +88,10 @@ export function useMysqlTableTabs(source: MysqlCatalogSource, status: SourceStat
     });
   }, []);
   return { documents, error, busy, toClose, close, update, cancelClose:() => setToClose(null),
-    open:(pageId:string, name:string) => open(retry?.name === name && retry.pageId === pageId ? retry : {id:crypto.randomUUID(), name, pageId}),
+    open:(pageId:string, name:string, fromList = false) => open({
+      id:retry?.name === name && retry.pageId === pageId ? retry.id : crypto.randomUUID(), name, pageId,
+      selectedAtOpen:fromList ? selectedName ?? null : undefined,
+    }),
     openReviewed:(name:string, expectedType:string, available:()=>boolean) => open({id:crypto.randomUUID(), name, pageId:"", explorerAfter:null,
       explorerSearch:name, exact:true, expectedType, available}),
     openNamed:(name:string) => open({id:crypto.randomUUID(), name, pageId:"", explorerAfter:null, explorerSearch:name, exact:true}),

@@ -12,7 +12,8 @@ export function GridHeaderName({name, width}: {name: string; width: number}) {
   return <bdi className="table-column-name" title={name} aria-label={name}>{display}</bdi>;
 }
 
-export function TableGridTools({columns, layout, active, jump}: {
+export function TableGridTools({columns, layout, active, jump, findInDocument}: {
+  findInDocument?: (name: string) => void;
   columns: readonly string[]; layout: GridColumnOrder; active: boolean; jump: (column: number) => void;
 }) {
   const [text, setText] = useState("");
@@ -20,38 +21,68 @@ export function TableGridTools({columns, layout, active, jump}: {
   const [settings, setSettings] = useState(false);
   const [notice, setNotice] = useState("");
   const list = useId();
+  const term = search.trim().toLowerCase();
+  const matches = columns.flatMap((name, index) => name.toLowerCase().includes(term) ? [index] : []);
+  function goTo(col: number) {
+    if (!active || layout.disabled) return;
+    if (!layout.order.includes(col)) layout.visibility(col, true);
+    setText(columns[col]);
+    setNotice("");
+    setSettings(false);
+    jump(col);
+  }
   function find() {
     const term = text.trim().toLowerCase();
     const exact = columns.indexOf(text);
     const matches = columns.flatMap((c, i) => c.toLowerCase().includes(term) ? [i] : []);
     const col = exact >= 0 ? exact : matches.length === 1 ? matches[0] : -1;
-    if (!term || col < 0) {
-      setNotice(matches.length && term ? matches.length + " matching columns. Type more of the name." : "Choose a loaded column name.");
+    if (term && col < 0 && matches.length > 1) {
+      setSearch(text);
+      setSettings(true);
       return;
     }
-    if (!layout.order.includes(col)) layout.visibility(col, true);
-    setNotice(""); jump(col);
+    if (term && col < 0 && findInDocument && active && !layout.disabled) {
+      setNotice("");
+      findInDocument(text);
+      return;
+    }
+    if (!term || col < 0) {
+      setNotice("No matching loaded column.");
+      return;
+    }
+    goTo(col);
   }
   return <div className="table-grid-toolbar">
     <form onSubmit={event => { event.preventDefault(); find(); }}>
       <label>Jump to column <input type="search" list={list} disabled={!active || layout.disabled} value={text}
-        placeholder="Name or part of a name" onChange={event => { setText(event.target.value); setNotice(""); }}/></label>
+        placeholder="Name…" title={findInDocument ? "Find a loaded column or search the selected document" : "Enter a full or partial column name"} onChange={event => { setText(event.target.value); setNotice(""); }}/></label>
       <datalist id={list}>{columns.map((name,i) => <option key={i} value={name}/>)}</datalist>
       <button type="submit" className="mc-button" disabled={!active || layout.disabled || !text.trim()}>Go</button>
     </form>
     <button className="mc-button" disabled={!active || layout.disabled} onClick={() => {setSearch("");setSettings(true);}}>Grid layout…</button>
     {notice && <small role="status">{notice}</small>}
-    {settings && active && <TableDialog title="Grid layout" close={() => setSettings(false)} compact className="td-column-chooser"
+    {settings && active && <TableDialog title="Grid layout" close={() => setSettings(false)} compact className="td-column-chooser td-grid-settings"
       footer={<button className="mc-button" onClick={() => setSettings(false)}>Done</button>}>
       <label className="td-column-search">Find loaded columns
-        <input type="search" value={search} onChange={event => setSearch(event.target.value)}/></label>
-      <fieldset className="td-column-options" aria-label="Shown columns">{columns.map((name, i) => {
-        if (!name.toLowerCase().includes(search.toLowerCase())) return null;
-        const visible = layout.order.includes(i), pinned = layout.left(i) !== undefined;
-        return <label key={i}><input type="checkbox" checked={visible} disabled={layout.disabled || pinned || visible && layout.order.length <= 1}
-          onChange={event => layout.visibility(i, event.target.checked)}/><bdi>{name}</bdi>{pinned && <small>Pinned</small>}</label>;
-      })}</fieldset>
-      <small>Hiding a column preserves its filters and sort order.</small>
+        <input type="search" data-dialog-autofocus value={search} onChange={event => setSearch(event.target.value)}
+          onKeyDown={event => { if (event.key === "Enter" && matches.length === 1) { event.preventDefault(); goTo(matches[0]); } }}/></label>
+      <div className="td-column-actions">
+        <span role="status">{layout.order.length} of {columns.length} shown{term && " · " + matches.length + " matching"}</span>
+        <small>Hiding columns keeps filters and sort order.</small>
+      </div>
+      <fieldset className="td-column-options" aria-label="Shown columns">
+        {!matches.length && <p>No matching loaded columns.</p>}
+        {matches.map(i => {
+          const name = columns[i], visible = layout.order.includes(i), pinned = layout.left(i) !== undefined;
+          return <div className="td-grid-option" key={i}>
+            <label><input type="checkbox" checked={visible} disabled={layout.disabled || pinned || visible && layout.order.length <= 1}
+              onChange={event => layout.visibility(i, event.target.checked)}/><bdi>{name}</bdi></label>
+            {pinned && <small>Pinned</small>}
+            <button type="button" disabled={layout.disabled} aria-label={"Jump to " + name} onClick={() => goTo(i)}>
+              {visible ? "Jump" : "Show and jump"}</button>
+          </div>;
+        })}
+      </fieldset>
       <label>Row density <select value={layout.compact ? "compact" : "standard"} disabled={layout.disabled}
         onChange={event => layout.setCompact(event.target.value === "compact")}>
         <option value="standard">Standard</option><option value="compact">Compact</option>

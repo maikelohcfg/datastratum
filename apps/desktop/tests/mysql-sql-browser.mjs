@@ -1,3 +1,4 @@
+import { checkSqlRoom } from "./sql-room.mjs";
 import assert from "node:assert/strict";
 import { openMysqlCatalogSession } from "./mysql-catalog-browser.mjs";
 
@@ -210,7 +211,9 @@ async function exercise(browser,origin,watch,family) {
       await button("Browse objects").click();await button("Inspect table fixture_type_samples").waitFor();assert.deepEqual(await starts(),[]);
       await page.locator("#mysql-catalog-query").click();
     }else await page.locator("#mysql-new-query").click();
-    await editor(1).waitFor();assert.equal(await button("Run statement").isDisabled(),true);assert.deepEqual(await starts(),[]);
+    await editor(1).waitFor();
+    await checkSqlRoom(page, true);
+    assert.equal(await button("Run statement").isDisabled(),true);assert.deepEqual(await starts(),[]);
     const execution=page.getByRole("group",{name:"Run on Fixture development / datastratum_fixture · Development",exact:true});
     await execution.waitFor();
     assert.equal(await execution.locator(".target-tag").getAttribute("data-environment"),"development");
@@ -219,6 +222,7 @@ async function exercise(browser,origin,watch,family) {
     await declare(script,statements);await setText(1,script);await run();assert.equal((await starts())[0].sql,script);
     await grid.waitFor();
     await by("unsigned_value","1, 18446744073709551615").waitFor();
+    await checkSqlRoom(page, false);
     await by("exact_value","1, 12345678901234567890.123456789012345678").focus();await page.keyboard.press("Enter");
     await dialog("Inspect value").getByText("12345678901234567890.123456789012345678",{exact:true}).waitFor();
     await page.keyboard.press("Escape");await by("binary_value","1, 0x00FFAB").click();await button("Inspect value").click();

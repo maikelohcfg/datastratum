@@ -72,6 +72,9 @@ struct Review {
 }
 
 struct Attempt {
+    // The verification reply can also be lost. Retain only its bounded
+    // observations alongside this receipt, never the resolved change.
+    verification: Option<Vec<String>>,
     receipt: KeyGridReceipt,
     owner: (Uuid, u32),
     unresolved: Option<Review>,
@@ -340,6 +343,7 @@ async fn apply(
         session.retire();
     }
     grid.attempts.push_back(Attempt {
+        verification: None,
         receipt: receipt.clone(),
         owner,
         unresolved: (status == OperationState::OutcomeUnknown).then_some(review),
@@ -386,6 +390,29 @@ pub async fn key_grid_discard(
     Err(stale())
 }
 
+// Read the original receipt after a missing IPC reply. Never consume or run
+// a pending review here, even when no receipt has been recorded yet.
+#[tauri::command]
+pub async fn key_grid_receipt(
+    workbench: Scoped<Workbench>,
+    session_id: String,
+    review_id: String,
+) -> Result<Option<KeyGridReceipt>, KeyBrowserError> {
+    let mut state = workbench.keys.lock().await;
+    state.validate().await?;
+    let session = state
+        .session
+        .as_ref()
+        .filter(|s| s.target.session_id == session_id)
+        .ok_or_else(ended)?;
+    Ok(state
+        .grid
+        .attempts
+        .iter()
+        .find(|a| a.owner == session.source.owner && a.receipt.review_id == review_id)
+        .map(|a| a.receipt.clone()))
+}
+
 #[tauri::command]
 pub async fn key_grid_verify(
     workbench: Scoped<Workbench>,
@@ -404,7 +431,9 @@ pub async fn key_grid_verify(
         .iter_mut()
         .find(|a| a.owner == session.source.owner && a.receipt.review_id == review_id)
         .ok_or_else(stale)?;
-    let review = attempt.unresolved.as_ref().ok_or_else(stale)?;
+    let Some(review) = attempt.unresolved.as_ref() else {
+        return attempt.verification.clone().ok_or_else(stale);
+    };
     session
         .source
         .begin(&mut session.audit, Action::KeyEditVerify)
@@ -425,6 +454,7 @@ pub async fn key_grid_verify(
     session.audit.finish(status).await.map_err(audit_fault)?;
     session.source.verify().await?;
     let result = result.map_err(|e| unavailable(e.to_string()))?;
+    attempt.verification = Some(result.clone());
     attempt.unresolved = None;
     Ok(result)
 }

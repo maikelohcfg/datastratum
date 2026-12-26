@@ -6,6 +6,14 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Choose an engine and use **Save and connect** to start browsing. Open a table, collection or keyspace in Explorer to see the first bounded page. You can search loaded objects, switch between open tabs and find saved queries without running them.
+
+Redis and Valkey give long keys more room. Start a string edit from its row and review the exact key before applying. A filtered scan can continue through empty batches within a time and batch limit. You can stop it at any time.
+
+MongoDB opens a wider grid with a field finder and on-demand details. Edit supported fields with their BSON types intact. Review stays separate from Apply. If the reply to a write is lost, **Verify** checks the data without repeating the write.
+
+The SQL editor uses the space above an empty results area until output arrives. More tools and review dialogs now fit smaller windows.
+
 On Windows, the Microsoft Store package writes the execution alias `datastratum-mcp.exe` into an assistant's configuration, not the versioned install folder, so the entry is expected to keep working after Store updates. This has not been tried on Windows. Other installs are unchanged.
 
 An assistant that sends `"arguments": null` in a tool call now gets a protocol error, and DataStratum shows nothing: no request, no pairing and no activity entry. A tool call that leaves `arguments` out works as before. This was tested with the companion's own tests, not with a real assistant.

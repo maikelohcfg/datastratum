@@ -34,7 +34,7 @@ def steps(fixture, original):
     value = b64(BINARY_VALUE)
     return [
         ["text", ("Redis" if fixture.engine == "redis" else "Valkey") + " " + fixture.version],
-        ["text", "Ready to scan"], ["list", []], ["checkpoint", "ready"], ["press", "Start scan"], ["members", original],
+        ["checkpoint", "ready"], ["press", "Browse keys"], ["members", original],
         ["select", binary], ["value", "key-size", "17 bytes"], ["value", "type-reply", "TYPE → string"],
         ["value", "ttl-reply", "PTTL → -1"], ["value", "value-caption", "8 bytes returned"],
         ["press", "Key bytes"], ["value", "raw-hex", BINARY_KEY.hex(" ").upper()], ["value", "raw-base", b64(BINARY_KEY)],

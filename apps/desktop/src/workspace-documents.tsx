@@ -25,7 +25,7 @@ export type ExplorerAction =
   | { kind: "schema"; schema: string }
   | { kind: "new-table"; schema: string }
   | { kind: "collection" | "key-object"; name: string }
-  | { kind: "receipt" | "catalog" | "diagram" | "database" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "history" | "drafts" };
+  | { kind: "receipt" | "catalog" | "diagram" | "database" | "backup" | "administration" | "keys" | "analytics" | "portable" | "snapshots" | "plugins" | "schedules" | "clients" | "history" | "drafts" };
 
 type Request = { serial: number; action: ExplorerAction; available?: () => boolean };
 export const WorkspacePresentation = createContext<{
@@ -40,7 +40,11 @@ export const WorkspacePresentation = createContext<{
   explorerOpen: boolean;
   home?: ReactNode;
   browse?: (sessionId: string) => void;
+  connected?: (sessionId: string, keepDocument: boolean) => void;
+  openKeys?: (sessionId: string) => void;
   windowCommands?: Command[];
+  allConnections?: () => void;
+  production?: boolean;
   aiInbox?: AiInboxPresentation;
   openAiIntegrations?: () => void;
   openMovement: (mode: MovementMode, sessionId: string, object?: DiagramObjectRef) => void;
@@ -131,6 +135,7 @@ type TabProps = {
   "data-workspace-selection"?: string;
   "data-sql-editor"?: string;
   "data-sql-target"?: string;
+  "data-production"?: boolean;
   "data-keep-workspace"?: boolean;
   onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -159,8 +164,8 @@ function documentParts(node: ReactNode) {
   };
 }
 
-export function DocumentStrip({ label, children, className = "", host, onKeyDown = navigateTabs }: {
-  label: string; children?: ReactNode; className?: string; host?: Ref<HTMLDivElement>;
+export function DocumentStrip({ label, children, className = "", host, tools, onKeyDown = navigateTabs }: {
+  label: string; children?: ReactNode; className?: string; host?: Ref<HTMLDivElement>; tools?: ReactNode;
   onKeyDown?: typeof navigateTabs;
 }) {
   const commands: ReactNode[] = [];
@@ -183,6 +188,7 @@ export function DocumentStrip({ label, children, className = "", host, onKeyDown
       </div>
     </div>
     {commands}
+    {tools}
   </div>;
 }
 
@@ -236,6 +242,7 @@ export function DocumentTabs({ label, children, onKeyDown = navigateTabs, omit =
       id: id && tabId(workspace!, id), tabIndex: selected ? 0 : -1, title: description,
       "aria-controls": "workspace-pane-" + workspace, "aria-selected": selected,
       "data-sql-target": node.props["data-sql-editor"] ? target : undefined,
+      "data-production": presentation!.production || undefined,
       "data-workspace-selection": node.props["aria-selected"] ? workspace! : undefined,
       "aria-label": object || node.props["aria-label"] ? description : undefined,
       onClick: event => { presentation!.activate(); node.props.onClick?.(event); },

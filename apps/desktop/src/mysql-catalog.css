@@ -4,12 +4,6 @@
 .mysql-shell .mysql-receipt-foot code { margin-left:0; }
 .mysql-shell .mysql-receipt-foot .mc-button { margin-left:auto; }
 .mc-revision { margin-left:auto; font:11px var(--mono); }
-.mc-button,.mc-page { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:30px; padding:4px 10px; border:1px solid var(--dark-blue-edge, #abb9cf); border-radius:5px; background:var(--paper); font:500 12px var(--sans); }
-.mc-button .icon { width:14px; height:14px; }
-.mc-button:enabled:hover,.mc-page:enabled:hover { background:var(--soft); }
-.mc-button.primary { background:var(--dark-action-fill, var(--action)); border-color:var(--action); color:white; }
-.mc-button.primary:enabled:hover { background:var(--dark-blue-fill, #173b96); }
-.mc-button:disabled,.mc-page:disabled { color:var(--dark-blue-text, #78869a); background:var(--dark-surface, #f4f6f9); border-color:var(--dark-blue-edge, #dce3ed); }
 #mysql-catalog { flex:1; min-height:0; display:flex; flex-direction:column; }
 .mysql-shell .mc-target { min-height:43px; padding:6px 19px; justify-content:space-between; gap:10px; background:var(--dark-paper, #fbfcfe); }
 .mc-target > div,.mc-header,.mc-header > div,.mc-list-head,.mc-detail-title,.mc-columns > header,.mc-paging,.mc-paging > div { display:flex; align-items:center; }
@@ -28,7 +22,9 @@
 .mc-list-head h2,.mc-columns > header h3 { margin:0; font-size:15px; letter-spacing:-.2px; }
 .mc-tally { min-width:21px; text-align:center; padding:1px 5px; border:1px solid var(--line); border-radius:5px; color:var(--sub); font:600 11px/1.5 var(--mono); }
 .mc-object-content { flex:1; min-height:0; overflow:auto; padding:0 8px 10px; }
-.mc-object-row { display:flex; align-items:center; width:100%; gap:9px; padding:9px 8px; margin:1px 0 3px; text-align:left; border:1px solid transparent; border-radius:5px; }
+.mc-object-line { display:flex; align-items:center; gap:3px; }
+.mc-object-line > .text-action { flex:none; padding:5px; }
+.mc-object-row { display:flex; align-items:center; flex:1; min-width:0; gap:9px; padding:9px 8px; margin:1px 0 3px; text-align:left; border:1px solid transparent; border-radius:5px; }
 .mc-object-row:hover { background:var(--soft); }
 .mc-object-row[aria-current=true] { border-color:var(--dark-blue-edge, #b9cbed); background:var(--tint); box-shadow:inset 3px 0 var(--rule); }
 .mc-object-mark { flex:none; width:26px; height:29px; display:grid; place-items:center; color:var(--muted); }

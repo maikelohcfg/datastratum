@@ -72,13 +72,14 @@
 .connection-content { position: relative; grid-column: 3; grid-row: 1; }
 .connection-shell .workbench { height: auto; flex: 1 1 0; min-height: 0; grid-template-columns: 0 var(--side-width) minmax(0, 1fr); }
 .connection-shell .workbench > .rail { position: fixed; inset: 0 auto 0 0; width: var(--window-rail-width); z-index: 3; }
-.connection-content:has(> .window-document-tabs [role=tab]) .workbench { grid-template-rows: 53px 49px minmax(0, 1fr) 29px; }
+.connection-shell { --window-head:53px; --window-strip:49px; }
+.connection-content:has(> .window-document-tabs [role=tab]) .workbench { grid-template-rows: var(--window-head) var(--window-strip) minmax(0, 1fr) 29px; }
 .connection-content:has(> .window-document-tabs [role=tab]) .workbench > :is(.workspace-main, .side-panel, .side-splitter) { grid-row: 3; }
 .connection-content:has(> .window-document-tabs [role=tab]) .workbench > .status-bar { grid-row: 4; }
 .window-document-tabs:empty, .window-document-tabs:not(:has([role=tab])) { display: none; }
-.window-document-tabs { min-height: 49px; }
+.window-document-tabs { min-height: var(--window-strip); }
 .connection-content:has(.connection-pane:not([hidden]) .workbench) > .window-document-tabs {
-  position: absolute; inset: 53px 0 auto; height: 49px; z-index: 2;
+  position: absolute; inset: var(--window-head) 0 auto; height: var(--window-strip); z-index: 2;
 }
 .window-document-group { display: contents; }
 .window-document-tabs .editor-tab { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding-block: 4px; }
@@ -122,8 +123,56 @@
 .profile-mutation footer { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Leave the target environment readable even in a narrow Explorer. */
-.window-explorer { scroll-padding-top: 56px; }
+.window-explorer { scroll-padding-top: 56px; container: explorer / inline-size; }
+.window-explorer .side-actions { display: flex; flex-wrap: nowrap; }
+@container explorer (max-width: 212px) {
+  .window-explorer .side-heading { padding-inline: 10px 6px; }
+  .window-explorer .side-heading h1 { font-size: 16px; }
+  .window-explorer .side-actions .icon-button { width: 28px; }
+}
 .window-explorer > .explorer-tree > li > .explorer-line .explorer-node-label small,
 .window-explorer > .explorer-tree > .explorer-line .explorer-node-label small {
   white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+}
+
+/* Below the native minimum, let the rail open navigation over the content
+   without shrinking the current document down to a sliver. */
+@media (max-width: 759px) {
+  .connection-shell[data-explorer-open=true] { grid-template-columns: var(--window-rail-width) 0 minmax(0, 1fr); }
+  .connection-shell > .window-explorer-area {
+    position: fixed;
+    inset: 0 auto 0 var(--window-rail-width);
+    width: min(78vw, max(220px, var(--window-explorer-width)));
+    z-index: 6;
+    box-shadow: 4px 0 12px #14244a26;
+  }
+  .connection-shell > .window-explorer-area > .side-splitter { display: none; }
+}
+
+/* Keep the source visible while returning vertical space to short data views. */
+@media (max-height: 850px) {
+  .connection-shell { --window-head:42px; --window-strip:42px; }
+  .connection-shell .window-document-tabs .editor-tab { gap:1px; padding-block:2px; }
+  .connection-shell .workbench .target-bar { min-height:36px; }
+}
+@media (max-height: 610px) {
+  .connection-shell { --window-head:36px; --window-strip:37px; }
+  .connection-shell .window-document-tabs .editor-tab { gap:0; padding-block:1px; }
+  .connection-shell .workbench .target-bar { min-height:31px; }
+}
+
+.window-document-tabs:has(.switch-document) { min-width: 0; overflow: hidden; }
+.window-document-tabs:has(.switch-document) .document-strip {
+  flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin;
+}
+.switch-document {
+  display: inline-flex; flex: none; gap: 5px; align-items: center; padding: 0 10px;
+  border-left: 1px solid var(--line); color: var(--sub); font-size: 12px;
+}
+.switch-document strong { color: var(--action); font-variant-numeric: tabular-nums; }
+.switch-document:hover, .switch-document[aria-expanded=true] { color: var(--action); background: var(--active); }
+.switch-document:focus-visible { outline-offset: -3px; }
+@media (max-width: 760px) {
+  .switch-document { padding-inline: 6px; }
+  .switch-document .icon { display: none; }
 }

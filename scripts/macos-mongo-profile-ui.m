@@ -58,7 +58,7 @@ static void profilePickCA(NSString *path, NSString *digest) {
 }
 
 static void protectedSessionEntry(NSArray<NSString *> *targetParts, NSString *passwordFile) {
-    press(mongoControl(@"Open native entry"));
+    press(mongoControl(@"Enter password…"));
     id item = await(@"the AppKit protected password field", ^id{
         return matches(^BOOL(AXUIElementRef e) {
             return [role(e) isEqualToString:@"AXTextField"] &&
@@ -140,7 +140,7 @@ static void exerciseMongoProfile(BOOL reopen, NSString *shot) {
     press(mongoControl(@"Connect"));
     openSavedMongoCatalog(env[@"DS_MONGO_DATABASE"]);
     mongoOpen(@"activity");
-    mongoDocument(1, 1);
+    mongoChoose(mongoDocument(1, 1));
     mongoField(@"wide", @"Int64", @"9007199254740993");
     mongoCanonical();
     editSavedProfile(proofProfile);

@@ -8,7 +8,7 @@ import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, us
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
 import { CommandPalette } from "./layout";
-import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
+import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useDocumentTabFocus, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { MysqlCatalog } from "./mysql-catalog";
 import { catalogOwner, useMysqlCatalog, type SourceStatus } from "./mysql-catalog-data";
 import { admittedMysqlIdentity, mysqlFamily } from "./mysql-profile";
@@ -33,6 +33,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
   const documentTabId = useDocumentTabId();
   const shared = useContext(WorkspacePresentation);
   const workspaceElement = useWorkspaceElements();
+  const focusDocumentTab = useDocumentTabFocus();
   const [receiptOpen, setReceiptOpen] = useState(!shared);
   const [receiptDismissed, setReceiptDismissed] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width: 960px)").matches);
@@ -93,7 +94,15 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     }
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
     queries.show(next);
-    requestAnimationFrame(() => { if (!document.querySelector("dialog[open]")) workspaceElement(firstRead ? "objects-heading" : (["connection", "catalog", "diagram"].includes(next)?"tab-":"mysql-tab-") + next)?.focus({preventScroll:true}); });
+    if (firstRead) {
+      const origin = document.activeElement;
+      requestAnimationFrame(() => {
+        if ((document.activeElement === origin || document.activeElement === document.body) &&
+          !document.querySelector("dialog[open]")) workspaceElement("objects-heading")?.focus({preventScroll:true});
+      });
+    } else {
+      focusDocumentTab((["connection", "catalog", "diagram"].includes(next) ? "tab-" : "mysql-tab-") + next);
+    }
   }
   function closeOverview(next:"connection"|"catalog"|"diagram") {
     if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else if (next === "catalog") setCatalogOpen(false); else setDiagramOpen(false);
@@ -216,7 +225,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
             onClick={() => showPanel("catalog")}>Browse objects</button><button id="mysql-new-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></>}</footer>
       </section></section>
       {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
-        openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
+        openingData={tables.busy} openData={(pageId,name,fromList)=>{onBrowse();void tables.open(pageId,name,fromList);}}/>}
       {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby={documentTabId("tab-diagram")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}

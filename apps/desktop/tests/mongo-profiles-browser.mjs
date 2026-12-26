@@ -38,7 +38,7 @@ export async function verifyMongoProfile(page) {
   assert.equal(await same.isChecked(), true);
   assert.equal(await auth.inputValue(), "events");
   assert.equal(await auth.isEditable(), false);
-  await action("Open native entry").click();
+  await action("Enter password…").click();
   await sheet.getByText("Credential ready for this draft", { exact: true }).waitFor();
   await same.uncheck();
   assert.equal(await auth.inputValue(), "events");
@@ -94,7 +94,7 @@ export async function verifyMongoProfile(page) {
       el.querySelector(".sheet-foot").getBoundingClientRect().bottom <= innerHeight);
     assert.ok(fits, "Mongo transport and footer fit at " + width);
   }
-  await profile.click(); await action("Open native entry").click();
+  await profile.click(); await action("Enter password…").click();
   await sheet.getByText("Credential ready for this draft", { exact: true }).waitFor();
   await auth.fill("another");
   await test.click(); await sheet.getByText("Credential required", { exact: true }).waitFor();
@@ -144,7 +144,7 @@ export async function verifyMongoProfile(page) {
   assert.equal(await auth.inputValue(), "updated_auth");
   await sheet.getByText("No credential attached", { exact: true }).waitFor();
   await page.evaluate(() => { window.promptChoice = "session"; });
-  await action("Open native entry").click();
+  await action("Enter password…").click();
   await sheet.getByText("Session credential attached", { exact: true }).waitFor();
   await close(); await sheet.waitFor({ state: "hidden" });
   console.log("MongoDB saved profiles passed · native handoffs, exact credential target, stale revision reload and engine switching");

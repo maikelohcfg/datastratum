@@ -56,6 +56,7 @@ import { verifyPrivateDrafts } from "../tests/private-drafts-browser.mjs";
 import { verifyMongoCollections, verifyMongoPaging } from "../tests/mongo-collections-browser.mjs";
 import { verifyMongoEditing } from "../tests/mongo-edit-browser.mjs";
 import { verifyMongoAggregation } from "../tests/mongo-aggregation-browser.mjs";
+import { verifyBrowserUx } from "../tests/browser-ux-browser.mjs";
 import { verifyKeyBrowser } from "../tests/key-browser.mjs";
 import { verifyKeyProfiles } from "../tests/key-profile-browser.mjs";
 import { verifySqliteSql } from "../tests/sqlite-sql-browser.mjs";
@@ -77,12 +78,14 @@ import { verifyMultiConnection } from "../tests/multi-connection-browser.mjs";
 import { verifyMultiConnectionReview } from "../tests/multi-connection-review-browser.mjs";
 import { verifyWorkbenchNavigation } from "../tests/workbench-navigation-browser.mjs";
 import { verifyPageStart } from "../tests/page-start-browser.mjs";
+import { verifyFindRecords } from "../tests/find-records-browser.mjs";
+import { verifyEverydayJourneys } from "../tests/everyday-journeys-browser.mjs";
 import { verifyUsageStatistics } from "../tests/usage-statistics-browser.mjs";
 
 // Each group opens its own synthetic workbench while sharing one preview server and browser.
 const suites = [
   verifyShell, verifyProfiles, verifyMongoCollections, verifyMongoPaging, verifyMongoEditing,
-  verifyMongoAggregation, verifyKeyBrowser, verifyKeyProfiles, verifyMysqlProfiles,
+  verifyMongoAggregation, verifyKeyBrowser, verifyBrowserUx, verifyKeyProfiles, verifyMysqlProfiles,
   verifySqliteFiles, verifyDuckdbSources, verifyDuckdbWritableData, verifyDuckdbSql, verifyAnalytics,
   verifySqliteCatalog, verifySqliteSql, verifySqliteTable, verifyMysqlCatalog, verifyMysqlSql,
   verifyMysqlTable, verifyKeyEditing, verifyHashBrowser, verifySqlWorkspace, verifySqlEditorDev, verifyMysqlEditorCaret,
@@ -96,7 +99,7 @@ const suites = [
   verifyLargeResult, verifyQueryExport, verifyTableDesigner, verifyTableCreate, verifySchemaComparison, verifyMigrationPlan,
   verifyMigrationApply, verifyExports, verifyQueryBuilder, verifySshRoutes,
   verifyMultiConnection, verifyMultiConnectionReview, verifyWorkbenchNavigation, verifyPageStart,
-  verifyUsageStatistics,
+  verifyUsageStatistics, verifyEverydayJourneys, verifyFindRecords,
 ];
 const byName = new Map(suites.map(suite => [
   suite.name.slice("verify".length).replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase(), suite,
@@ -388,7 +391,9 @@ async function verifyShell() {
   await failure.getByText("Couldn’t read the current session.").waitFor();
   await failure.getByText("SQLSTATE 08006", { exact: true }).waitFor();
   assert.equal(await failure.getByText("test-private-detail").count(), 0);
-  await failure.getByRole("button", { name: "Try again" }).click();
+  await failure.getByRole("heading", { name: "Session unavailable" }).waitFor();
+  await failure.getByRole("button", { name: "Try again" }).waitFor();
+  await failure.getByRole("button", { name: "Check session again" }).click();
   await failure.getByText("Couldn’t load schema objects.").waitFor();
   assert.equal(await failure.getByRole("button", { name: "a-first" }).count(), 0);
   await failure.getByRole("button", { name: "Try again" }).click();

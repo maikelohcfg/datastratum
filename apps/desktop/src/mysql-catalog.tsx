@@ -62,10 +62,11 @@ function Columns({ object, columns }: { object:MysqlCatalogObject; columns:Mysql
 }
 export function MysqlCatalog({ target, environment, catalog, visible, openProfile, checkCurrent, newQuery, canOpen, openData, openingData }: {
   target:Target; environment:string; catalog:Catalog; visible:boolean; openProfile:()=>void; checkCurrent:()=>void;
-  newQuery:()=>void; canOpen:boolean; openData:(pageId:string, objectName:string)=>void; openingData:boolean;
+  newQuery:()=>void; canOpen:boolean; openData:(pageId:string, objectName:string, fromList?:boolean)=>void; openingData:boolean;
 }) {
   const documentTabId = useDocumentTabId();
   const { data, status, refresh, retiredDiagnostic } = catalog;
+  const readFocus = useRef<Element | null>(null);
   const [mobile, setMobile] = useState<"objects" | "detail">("objects");
   const root = useRef<HTMLElement>(null);
   const objectContent = useRef<HTMLDivElement>(null), detailPanel = useRef<HTMLElement>(null);
@@ -78,11 +79,16 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
     requestAnimationFrame(() => (objectContent.current?.querySelector<HTMLElement>('[aria-current="true"]') ?? root.current?.querySelector<HTMLElement>("#objects-heading"))?.focus({preventScroll:true}));
   }
   useLayoutEffect(() => {
+    if (data.pending) readFocus.current = document.activeElement;
     if (data.pending === "objects" && objectContent.current) objectContent.current.scrollTop = 0;
     if (data.pending && detailPanel.current) detailPanel.current.scrollTop = 0;
   }, [data.pending, data.selected, data.columnsCursor]);
   useLayoutEffect(() => {
-    if (!data.finished || document.querySelector("dialog[open]")) return;
+    if (!data.finished) return;
+    const origin = readFocus.current;
+    readFocus.current = null;
+    if (document.querySelector("dialog[open]") ||
+      (origin && document.activeElement !== origin && document.activeElement !== document.body)) return;
     const node = root.current?.querySelector<HTMLElement>(data.finished === "objects" ? "#objects-heading" : "#detail-title");
     if (node?.getClientRects().length) node.focus({preventScroll:true});
   }, [data.finished, data.detail, data.listing, data.detailError, data.listError]);
@@ -108,9 +114,15 @@ export function MysqlCatalog({ target, environment, catalog, visible, openProfil
         : data.listError ? <ReadIssue error={data.listError} area="objects" reload={browse}/>
         : !data.listing ? <Message title="Read the catalog" body="Refresh the catalog to request its first page."/>
         : !objects.length ? <Message title="No visible objects" body={"No tables or views were returned for " + target.database + " and account " + target.mysqlUsername + "."}/>
-        : objects.map(object => <button key={object.name} className="mc-object-row" aria-current={data.selected?.name === object.name ? "true" : undefined}
+        : objects.map(object => <div key={object.name} className="mc-object-line">
+          <button className="mc-object-row" aria-current={data.selected?.name === object.name ? "true" : undefined}
           aria-label={"Inspect " + kind(object) + " " + (accessibleIdentifier(object.name) ?? object.name)} onClick={() => choose(object)}><span className="mc-object-mark"><Icon name={kind(object)}/></span>
-          <span className="mc-object-text"><bdi>{object.name}</bdi><small>{object.objectType === "VIEW" ? "View" : "Table"}</small></span></button>)}</div>
+          <span className="mc-object-text"><bdi>{object.name}</bdi><small>{object.objectType === "VIEW" ? "View" : "Table"}</small></span></button>
+          <button className="text-action" aria-label={"Open data for " + (accessibleIdentifier(object.name) ?? object.name)}
+            disabled={busy || openingData || !data.listing} onClick={() => {
+              if (data.listing) openData(data.listing.pageId, object.name, true);
+            }}>Data</button>
+        </div>)}</div>
       {active && data.listing && (objects.length > 0 || data.objectsCursor.page > 1) && <Pager area="objects" count={objects.length} page={data.objectsCursor.page}
         previous={!!data.objectsCursor.previous.length} next={data.listing.nextAfter !== null} change={forward => { setMobile("objects"); catalog.objectsPage(forward); }} busy={busy}/>}
     </section>

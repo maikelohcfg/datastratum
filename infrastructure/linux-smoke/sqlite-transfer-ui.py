@@ -21,8 +21,11 @@ Atspi = profile.Atspi
 
 TABLES = [f"orders_{number:02d}" for number in range(1, 21)]
 NEW_ROWS = [(2, "Mérida", b"\x00\xff"), (9007199254740993, "Order", b"")]
-# The review bar says this exactly while either side has no connection and database.
-CHOOSE_ENDPOINTS = "Choose the connection to read from and the connection to write to."
+# The review bar identifies the missing side before its database is selected.
+CHOOSE_ENDPOINT = {
+    "Source": "Choose the source connection and database to read from.",
+    "Destination": "Choose the destination connection and database to write to.",
+}
 # The status of a table the plan skips, in its row and the mapping button's description.
 EXCLUDED = "Excluded from transfer"
 
@@ -55,7 +58,9 @@ class Transfer(local.LocalFile):
         if writable:
             self.action("Read and write")
         self.action("Open database")
-        self.wait("receipt for " + path.name, lambda node: node.get_role_name() == "heading" and node.get_name() == path.name)
+        # Files open in Explorer. The detailed connection receipt is optional.
+        self.wait("open file " + path.name, lambda node: node.get_role_name() in ("button", "push button")
+                  and node.get_name() == path.name + " Open" and node.get_state_set().contains(Atspi.StateType.ENABLED))
 
     def select(self, label, *keys):
         # A database list stays disabled until its connection is chosen.
@@ -76,7 +81,7 @@ class Transfer(local.LocalFile):
         # is chosen. On a side that is already bound the database list is enabled before
         # the change, so wait for the change before that list takes focus. Elsewhere the
         # list is still disabled, and the request is already shown before the keys.
-        self.label(CHOOSE_ENDPOINTS)
+        self.label(CHOOSE_ENDPOINT[side])
         self.select(side + " database", "End")
 
     def focused(self, name):
@@ -160,7 +165,7 @@ class Transfer(local.LocalFile):
         # Choosing the same file again restores it without a notice, since no review exists
         # yet; the plan's exclusion must still be there.
         self.select("Destination connection", "Home")
-        self.label(CHOOSE_ENDPOINTS)
+        self.label(CHOOSE_ENDPOINT["Destination"])
         self.endpoint("Destination", "End")
         self.check_exclusion()
         profile.progress("Preserved the mapping after canceling a source change and restoring the destination")

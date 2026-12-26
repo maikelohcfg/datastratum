@@ -1,3 +1,4 @@
+import { EmptyOutput } from "./sql-output-layout";
 import { SqlExecutionTarget } from "./sql-execution-target";
 import { RunElapsed, TimeLimitControl, chosenTimeLimit, editorTimeLimit } from "./editor-time-limit";
 import { useWindowWork } from "./window-work";
@@ -249,9 +250,10 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
       {rows && <ul className="tds-object-list" aria-label="Tables and views"><ObjectRows key={search} scrollContainer=".side-panel"
         reveal={revealHere ? {key:explorerObjectKey(revealHere.object),serial:revealHere.serial} : null} rows={rows.map(item=>({
         id:item.id,name:item.name,label:text(item.schema)+"."+text(item.name),icon:item.kind==="view"?"view":"table",
-        object:identityFor(item), disabled:!!action || retired,current:currentObject ? matches(item,currentObject) : item.id===object?.id,
-        run:()=>void browse(0,item),menu:retired ? [] : [
+        object:identityFor(item), disabled:!!action || retired || openingGrid,current:currentObject ? matches(item,currentObject) : item.id===object?.id,
+        run:()=>openGrid(item),menu:retired || action || openingGrid ? [] : [
           {label:"Open Table Data",icon:"table",run:()=>openGrid(item)},
+          {label:"Inspect columns",icon:"columns",run:()=>void browse(0,item)},
           ...(item.kind!=="view" ? [{label:"Show in diagram",icon:"schema" as const,run:()=>showInDiagram(item)}] : []),
           {label:"Copy qualified name",icon:"file",run:()=>copyExplorerName(qualifiedExplorerName(identityFor(item)),notice)},
           ...(item.kind!=="view" ? [{label:"Transfer data…",icon:"activity" as const,run:()=>transfer(item)}] : []),
@@ -287,8 +289,8 @@ export function ServerDocument({opened,name,initialSql = "",visible,side,closeRe
       {resultExport.view}
       {batch ? <ServerResults key={batch.runId} batch={batch} sessionId={sessionId} name={name} visible={visible}
         canRead={!retired && !action} pageSize={pageSize} choosePageSize={setPageSize}
-        reviewExport={submitted ? ()=>{if(!lock.current && visible && !retired)resultExport.review(captureExport(submitted));} : undefined}/> : <section className="tds-results"><header><h2>Results</h2></header>
-        {!waitingForCatalog && <div className="sql-empty-output" role="status">{action==="execute"?"Running…":action==="export"?"Running batch for export…":issue?"No result receipt for this operation.":"Run SQL to see results."}</div>}</section>}
+        reviewExport={submitted ? ()=>{if(!lock.current && visible && !retired)resultExport.review(captureExport(submitted));} : undefined}/> : <section className="tds-results" data-ready={!waitingForCatalog && !action && !issue}><header><h2>Results</h2></header>
+        {!waitingForCatalog && (!action && !issue ? <EmptyOutput batch/> : <div className="sql-empty-output" role="status">{action==="execute"?"Running…":action==="export"?"Running batch for export…":issue?"No result receipt for this operation.":"Run SQL to see results."}</div>)}</section>}
     </section>
     <footer className="status-bar"><span>{retired?"Unavailable":"SQL Server"} · {text(identity.edition)}</span><span>Login {text(identity.login)}</span>
       <span>SPID {identity.spid}</span><span>Transaction · {transactionName(tx)}{tx && tx.depth>0?" · Depth "+tx.depth:""}</span></footer>

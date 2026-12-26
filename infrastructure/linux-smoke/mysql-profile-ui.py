@@ -76,7 +76,7 @@ class Profile(saved.Profile):
         self.field("Database user", "db-user", self.user)
 
     def credential(self, secret, family, name, db, ca, device=False):
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         details = (family + " · " + name + " · Development", "Database user    " + self.user,
                    "Host and port    127.0.0.1:3306", "Target database    " + db,
                    "Route    Direct · verified TLS", "TLS trust    " + ca.name, "SHA-256    " + sha256(ca))

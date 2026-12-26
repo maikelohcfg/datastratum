@@ -143,17 +143,22 @@ class Fixture:
         return read_raw_documents(result.stdout)
 
     def cursor_counts(self):
+        _, get_more, opened = self.browse_counts()
+        return get_more, opened
+
+    def browse_counts(self):
+        """Track keyed page reads as well as streaming cursor operations."""
         script = """
 const admin = db.getSiblingDB("admin");
 require("assert").strictEqual(admin.auth("ds_fixture", pwd).ok, 1);
 const status = admin.serverStatus();
-print([status.opcounters.getmore, status.metrics.cursor.open.total].map(x => x.toString()).join(" "));
+print([status.metrics.commands.find.total, status.opcounters.getmore, status.metrics.cursor.open.total].map(x => x.toString()).join(" "));
 """
         result = run("docker", "exec", "-i", self.container, "mongosh", "--quiet", "--norc", "--host", "127.0.0.1",
                      "--tls", "--tlsCAFile", "/proof/ca.crt", "--file", "/dev/stdin",
                      input=("const pwd = " + json.dumps(self.owner) + ";\n" + script).encode())
-        get_more, opened = result.stdout.split()
-        return int(get_more), int(opened)
+        finds, get_more, opened = result.stdout.split()
+        return int(finds), int(get_more), int(opened)
 
     def auth_counts(self):
         """Count the restricted user's authentications on this run's server without retaining its log."""

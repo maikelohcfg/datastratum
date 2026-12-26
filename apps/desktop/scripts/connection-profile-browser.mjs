@@ -150,14 +150,27 @@ export async function verifyProfiles(browser, origin, watch) {
   await create.click();
   await action("PostgreSQL").click();
   await sheet.getByLabel("Profile name").waitFor();
-  assert.ok(await sheet.getByLabel("Profile name").evaluate(input => input === document.activeElement),
+  assert.ok(await sheet.getByLabel("Database host").evaluate(input => input === document.activeElement),
     "a new server profile should be ready for typing");
   assert.equal(await sheet.locator('input[type="password"]').count(), 0);
   assert.equal(await sheet.getByRole("combobox", { name: "Preview state" }).count(), 0);
   await save.click();
-  await sheet.getByText("Enter a profile name.").waitFor();
+  await sheet.getByText("Enter one database hostname or IP address.").waitFor();
   assert.equal(await count("profile_save"), 0);
+  assert.equal(await sheet.getByLabel("Database host").evaluate(input => input === document.activeElement), true);
+  // Retry validation, then move on before the next paint. Delayed focus
+  // must not redirect the profile name into the host field.
+  assert.deepEqual(await save.evaluate(async button => {
+    button.focus();
+    button.click();
+    await Promise.resolve();
+    const invalid = document.activeElement?.id;
+    document.getElementById("profile-name").focus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return [invalid, document.activeElement?.id];
+  }), ["db-host", "profile-name"]);
   await sheet.getByLabel("Profile name").fill("Staging catalog");
+  assert.equal(await sheet.getByLabel("Profile name").inputValue(), "Staging catalog");
   await sheet.getByLabel("Environment").selectOption("staging");
   await sheet.getByLabel("Database host").fill("postgresql://example.invalid/catalog");
   assert.equal(await sheet.getByLabel("Database host").inputValue(), "");
@@ -165,7 +178,7 @@ export async function verifyProfiles(browser, origin, watch) {
   await sheet.getByLabel("Database host").fill("db.example.test");
   await sheet.getByLabel("Database", { exact: true }).fill("catalog");
   await sheet.getByLabel("Database user").fill("reader");
-  await action("Open native entry").click();
+  await action("Enter password…").click();
   await sheet.getByText("Credential ready for this target.", { exact: true }).waitFor();
   await sheet.getByLabel("Database host").fill("other.example.test");
   await sheet.getByText("No credential attached to this target.").waitFor();
@@ -176,7 +189,7 @@ export async function verifyProfiles(browser, origin, watch) {
   await sheet.getByLabel("Bastion host").fill("bastion.example.test");
   await sheet.getByLabel("SSH user").fill("jump");
   await profile.click(); await sheet.getByText("No credential attached to this target.").waitFor();
-  await action("Open native entry").click();
+  await action("Enter password…").click();
   await page.evaluate(() => { window.checkMode = "needs_host_key"; });
   await test.click();
   await sheet.getByText("SSH host trust required", { exact: true }).waitFor();
@@ -255,7 +268,7 @@ export async function verifyProfiles(browser, origin, watch) {
     assert.equal(await page.getByRole("button", { name: "Try again" }).count(), 0);
   }
   await page.getByRole("button", { name: "Open profile Staging catalog" }).click();
-  const entry = action("Open native entry");
+  const entry = action("Enter password…");
   await test.click();
   await sheet.getByText("Connection test passed", { exact: true }).waitFor();
   await page.evaluate(() => { window.promptChoice = "cancel"; });
@@ -295,10 +308,10 @@ export async function verifyProfiles(browser, origin, watch) {
   await create.click();
   await action("PostgreSQL").click();
   await sheet.getByLabel("Credential storage").waitFor();
-  assert.ok(await action("Open native entry").isEnabled());
+  assert.ok(await action("Enter password…").isEnabled());
   assert.equal(await sheet.getByLabel("Credential storage").inputValue(), "native");
   await sheet.getByLabel("Credential storage").selectOption("session");
-  assert.ok(await action("Open native entry").isEnabled());
+  assert.ok(await action("Enter password…").isEnabled());
   for (const width of [1440, 1100, 720, 390]) {
     await page.setViewportSize({ width, height: 700 });
     const fits = await sheet.evaluate(dialog => {

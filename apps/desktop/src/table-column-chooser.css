@@ -5,3 +5,22 @@
 .td-column-options > label { display: flex; align-items: center; min-width: 0; gap: 8px; padding: 3px 0; }
 .td-column-options bdi { overflow-wrap: anywhere; }
 .td-column-options small { margin-left: auto; flex: none; }
+.td-grid-settings .td-dialog-content { display: grid; gap: 12px; }
+.td-grid-settings .td-column-actions { color: var(--sub); gap: 6px; }
+.td-grid-settings .td-column-options { min-width: 0; max-height: min(42dvh, 360px); gap: 0; }
+.td-grid-option, .td-grid-option label { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.td-grid-option { padding: 4px 0; }
+.td-grid-option + .td-grid-option { border-top: 1px solid var(--line); }
+.td-grid-option label { flex: 1; min-height: 28px; font-family: var(--mono); }
+.td-grid-option small { color: var(--muted); }
+.td-grid-option button { flex: none; }
+.td-grid-settings .td-column-search input { width: 100%; min-width: 0; }
+.td-grid-settings .td-dialog-content > label { display: grid; gap: 5px; min-width: 0; }
+.td-grid-settings .td-grid-option input[type=checkbox] {
+  flex: none;
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  min-height: 15px;
+  accent-color: var(--action);
+}

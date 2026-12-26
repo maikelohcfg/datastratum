@@ -1,3 +1,4 @@
+import { assertColumnLookup } from "./compact-grid-browser.mjs";
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import { openMysqlCatalogSession } from "./mysql-catalog-browser.mjs";
@@ -215,7 +216,7 @@ async function numberedPager(browser,origin,watch) {
   try {
     await openMysqlCatalogSession(page,origin,"MariaDB");await page.evaluate(tableHost);
     await page.evaluate(()=>Object.assign(window.mysqlData,{rich:true,pager:true,holdCount:true}));
-    await button("Browse objects").click();await button("Inspect table fixture_type_samples").click();await button("Open Table Data").click();
+    await button("Browse objects").click();await button("Open data for fixture_type_samples").click();
     const pager=page.getByRole("group",{name:"Table pagination",exact:true});
     const number=pager.getByRole("textbox",{name:"Page number",exact:true});
     // Last reads from the end without a count.
@@ -614,6 +615,7 @@ async function exercise(browser,origin,watch,family,capture) {
     await cell("unsigned_value",1,"18446744073709551615").waitFor();await cell("binary_value",1,"0x00FFAB").waitFor();
     await cell("local_time",2,"2024-11-03 01:30:00.123456").waitFor();await cell("binary_value",2,"0 bytes").waitFor();
     await cell("notes",1,"NULL").waitFor();await cell("notes",2,"Empty string").waitFor();
+    await assertColumnLookup(page, "notes");
     // Escape leaves the original untouched and submits no stage. Enter stages a typed value without applying it.
     await cell("notes",2,"Empty string").dblclick();
     const text=page.getByRole("textbox",{name:"Edit notes",exact:true});

@@ -51,7 +51,7 @@ class SnapshotSurface(ui.Surface):
         self.attach_profile_credential("Staging migration", "orders_staging", "ds_migrator")
 
     def attach_profile_credential(self, name, database, user):
-        self.action("Open native entry")
+        self.action("Enter password…")
         secret = bytearray(os.environ["PGPASSWORD"].encode())
         try:
             self.enter_secret(

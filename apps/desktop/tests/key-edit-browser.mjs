@@ -160,7 +160,7 @@ async function exactFlow(browser,origin,watch) {
     await page.evaluate(()=>window.stringEdits.releaseApply()); await wait("String change applied"); assert.equal((await calls("key_edit_apply")).length,1);
     await set({current:[90,1]}); await button("Inspect again").click(); await wait("Key inspector"); assert.match(await page.locator("#bytes-panel").innerText(),/5A 01/);
     await button("Edit string…").click(); assert.equal(await text.inputValue(),"5A 01"); await button("Cancel").click(); await wait("Key inspector");
-    await row(1).click(); await button("Edit string…").click(); await text.fill("55"); await stage.click(); await row(0).click(); await finishDialog("Leave this key?","Discard and leave");
+    await row(1).click(); await button("Edit string…").click(); await page.getByLabel("New value",{exact:true}).fill("55"); await stage.click(); await row(0).click(); await finishDialog("Leave this key?","Discard and leave");
     await page.waitForFunction(()=>document.querySelector("#key-name")?.textContent.includes("ds:design:string")); assert.ok((await calls("key_edit_discard")).length>=2);
     assert.equal((await calls("key_edit_apply")).length,1);
   } finally { await page.close(); }

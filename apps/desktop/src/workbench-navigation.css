@@ -47,6 +47,9 @@
 .home-profile-action { margin-inline-start: auto; color: var(--emphasis); font-weight: 600; }
 .home-inner .home-profile-error { margin: 0 5px 8px; }
 .workbench-guide ul { padding-inline-start: 19px; display: grid; gap: 8px; }
+@media (max-width: 420px) {
+  .home-actions .sql-button { white-space: normal; min-width: 0; max-width: 100%; height: auto; overflow-wrap: anywhere; }
+}
 @media (max-width: 760px) {
   .workbench-home { padding-block: 13px; }
   .home-symbol { width: 32px; height: 32px; }
@@ -87,3 +90,54 @@
   .home-choice { padding: 14px 3px; gap: 9px; }
   .home-formats { padding-left: 4px; }
 }
+
+.home-file, .home-file > div { display:flex; align-items:center; gap:10px; }
+.home-file { border-top:1px solid var(--line); flex-wrap:wrap; padding:12px 10px; justify-content:space-between; }
+.home-file .home-formats { padding:0; flex-wrap:wrap; gap:6px; }
+.home-file small { display:block; color:var(--muted); margin-top:3px; }
+.home-file .icon, .home-objects .icon { color:var(--emphasis); flex:none; }
+.home-objects { margin-block:16px 6px; min-width:0; }
+.home-objects > div { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:7px; }
+.home-objects h3 { margin:0; font-size:14px; }
+.home-objects > div small { overflow-wrap:anywhere; }
+.home-objects li button > span { color:var(--emphasis); font-weight:600; font-size:12px; white-space:nowrap; }
+.home-results:has(.home-objects li) + .home-actions .sql-primary { background:var(--paper); color:var(--sub); border-color:var(--line); }
+.home-results:has(.home-objects li) + .home-actions .sql-primary:hover { background:var(--active); }
+.home-objects small { color:var(--muted); font-variant-numeric:tabular-nums; }
+.home-search { margin-top:14px; }
+.home-search small { display:block; margin-top:6px; color:var(--sub); }
+.home-search + .home-profiles { margin-top:7px; }
+.home-search input, .home-objects input { width:100%; min-width:0; font:inherit; color:var(--ink); border:1px solid var(--line); background:var(--paper); padding:8px 10px; border-radius:5px; }
+.home-objects ul { list-style:none; padding:0; margin:6px 0; max-height:clamp(130px,30vh,300px); overflow:auto; }
+.home-objects li button { width:100%; display:flex; align-items:center; text-align:left; gap:9px; padding:8px; border-bottom:1px solid var(--line); }
+.home-objects li button:is(:hover,:focus-visible) { background:var(--active); }
+.home-objects li button:focus-visible { outline-offset:-2px; }
+.home-objects bdi { flex:1; overflow-wrap:anywhere; }
+.home-objects li .icon:last-child { color:var(--muted); width:13px; }
+
+
+.home-engines { display:grid; gap:8px; grid-template-columns:repeat(4,minmax(0,1fr)); }
+.home-engines button { display:flex; align-items:center; gap:8px; min-height:43px; padding:8px 10px; text-align:left; border:1px solid var(--line); border-radius:6px; color:var(--ink); font-weight:590; font-size:13px; }
+.home-engines button:hover { background:var(--tint); border-color:var(--action); }
+.home-engines button .icon { flex:none; color:var(--emphasis); width:16px; height:16px; }
+@container (max-width:500px) { .home-engines { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@container (max-width:385px) { .home-engines { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-height:610px) {
+  .workbench-home .home-engines { gap:5px; }
+  .workbench-home .home-engines button { padding:5px; min-height:32px; font-size:12px; }
+  .workbench-home .home-inner h2 { font-size:20px; margin-block:2px; }
+  .workbench-home .home-inner p { margin:3px 0 10px; }
+  .workbench-home .home-choice, .workbench-home .home-file { padding:8px 4px; }
+  .workbench-home .home-actions,.workbench-home .home-choices { margin-top:9px; }
+}
+
+.window-rail .window-home { margin-top: 5px; }
+.window-home .brand-mark { width: 25px; height: 23px; color: var(--accent); }
+@media (max-height: 600px) {
+  .window-rail .rail-button { min-height: 45px; margin-bottom: 2px; gap: 2px; }
+  .window-rail .rail-button .icon { width: 18px; height: 18px; }
+  .window-home .brand-mark { width: 21px; height: 19px; }
+}
+.home-back { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; margin: 0 0 8px; }
+.home-back .icon { width: 15px; height: 15px; }
+.home-inner:has(.home-back) > .home-symbol { display: none; }

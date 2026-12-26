@@ -12,7 +12,7 @@ type Problem = { title: string; text: string };
 type EntryInput = {format:ByteFormat; text:string; empty:boolean};
 export type StringEdit = { phase: Phase; source: KeyCapture; proposal: number[]; review?: KeyEditReview; receipt?: KeyEditReceipt;
   fresh?: KeyEditObservation; observer?: Target; problem?: Problem; busy?: Pending; fromStaged?: boolean; uncertainBridge?: boolean;
-  independentlyObserved?:boolean; returnTo?: StringEdit; input?:EntryInput };
+  independentlyObserved?:boolean; returnTo?: StringEdit; input?:EntryInput; inline?: boolean };
 type Confirmation = { title: string; text: string; keep: string; action: string; proceed: () => void };
 const unresolved = new Map<string, StringEdit>();
 const statuses = ["applied","conflict","missing","type_changed","watched","denied","rejected","session_lost","unknown"];
@@ -43,7 +43,7 @@ function uncertain(s: StringEdit): StringEdit {
 function unresolvedHere(target: Target) {
   return [...unresolved.values()].filter(s => sameKeySource(s.source.target,target));
 }
-export function useKeyEdit(target: Target, read: KeyRead) {
+export function useKeyEdit(target: Target, read: KeyRead, gridPending: (key: number[]) => boolean) {
   const [view,setView] = useState<StringEdit | null>(() => unresolvedHere(target).at(-1) ?? null);
   const [confirmation,setConfirmation] = useState<Confirmation | null>(null);
   const current = useRef(view), mounted = useRef(true), retired = useRef(new Set<string>());
@@ -75,7 +75,7 @@ export function useKeyEdit(target: Target, read: KeyRead) {
     if (r.keyType.value !== "string") return r.keyType.value === "none" ? "The key is missing." : "Editing is available for existing string values.";
     if (r.value.kind !== "bytes") return "The complete original bytes could not be read.";
     if (r.value.more) return "The original value exceeds the 4 KiB edit limit.";
-    if (unresolvedHere(target).some(s => !s.independentlyObserved && sameBytes(key,s.source.key))) {
+    if (gridPending(key) || unresolvedHere(target).some(s => !s.independentlyObserved && sameBytes(key,s.source.key))) {
       return "Verify the earlier uncertain change in a fresh session before editing this key again.";
     }
     if (typeof r.captureId !== "string" || !r.captureId || retired.current.has(r.captureId) || read.ended) return "Inspect again to capture this key’s current bytes.";
@@ -88,6 +88,25 @@ export function useKeyEdit(target: Target, read: KeyRead) {
     if (previous && sameKeySource(previous.source.target,target) && sameBytes(previous.source.key,key)) {
       recoverable.current=null; publish({phase:"edit",source,proposal:previous.proposal,input:previous.input});
     } else publish({ phase:"edit",source,proposal:source.original });
+  }
+  // A normal selection is a read. Start protecting the draft only once the value changes.
+  function typeInPlace(r: KeyInspection, key: number[], text: string) {
+    let s = current.current;
+    if (!s) {
+      start(r, key);
+      s = current.current;
+      if (!s || s.input) return; // A recovered draft takes precedence over a new edit.
+    } else if (!s.inline) return;
+    if (s.busy || s.phase !== "edit" || s.source.id !== r.captureId || !sameSession(s.source.target, target)) return;
+    const input: EntryInput = { format:"UTF-8", text, empty:false };
+    remember(s.source.id, input);
+    const value = replacementBytes(text, "UTF-8", false);
+    if (value.bytes && sameBytes(s.source.original, value.bytes)) { publish(null); return; }
+    publish({ ...s, inline:true, input, problem:undefined });
+  }
+  function fullEditor() {
+    const s = current.current;
+    if (s?.inline && !s.busy && s.phase === "edit") publish({ ...s, inline:false });
   }
   function drop() {
     const s = current.current;
@@ -116,15 +135,19 @@ export function useKeyEdit(target: Target, read: KeyRead) {
   }
   function form() {
     const s = current.current;
-    if (s && !s.busy && !s.receipt && (s.phase === "staged" || s.phase === "review")) publish({ ...s,phase:"edit",fromStaged:true,problem:undefined });
+    if (!s || s.busy || s.receipt || (s.phase !== "staged" && s.phase !== "review")) return;
+    // Direct review creates a temporary native proposal. Only an explicit stage survives Cancel.
+    if (!s.fromStaged) discard(s.review);
+    publish({ ...s,phase:"edit",review:s.fromStaged ? s.review : undefined,problem:undefined });
   }
   function cancel() {
     const s = current.current;
     if (s?.busy) return;
+    if (s?.phase === "review" && !s.fromStaged) { form(); return; }
     if (s?.phase === "review" || s?.phase === "edit" && s.fromStaged) publish({ ...s,phase:"staged",problem:undefined });
     else if (s?.phase === "edit") { if (s.returnTo) publish(s.returnTo); else drop(); }
   }
-  async function stage(proposal: number[]) {
+  async function stage(proposal: number[], openReview = false) {
     const s = current.current;
     if (s?.phase !== "edit" || s.busy || read.ended || !sameSession(s.source.target,target) || !boundedBytes(proposal) || sameBytes(proposal,s.source.original)) return;
     const pending: StringEdit = { ...s,busy:"stage",problem:undefined }; publish(pending);
@@ -133,7 +156,8 @@ export function useKeyEdit(target: Target, read: KeyRead) {
       if (!validReview(r,s.source,proposal)) throw Error();
       if (!active(pending)) { discard(r); return; }
       if (s.review?.reviewId !== r.reviewId && !s.receipt) discard(s.review);
-      publish({phase:"staged",source:s.source,proposal:r.proposed,review:r});
+      const input = entry.current?.id === s.source.id ? entry.current.input : undefined;
+      publish({phase:openReview ? "review" : "staged",source:s.source,proposal:r.proposed,review:r,input,fromStaged:!openReview || s.fromStaged});
     } catch (reason) {
       if (active(pending)) {
         discard(s.review);
@@ -231,6 +255,6 @@ export function useKeyEdit(target: Target, read: KeyRead) {
     const source = {id:f.captureId,key:f.key,original:f.value.bytes,target:owner};
     publish({phase:"edit",source,proposal:s.phase === "inspected" ? source.original : s.proposal,returnTo:s});
   }
-  return { view,confirmation,keep:() => setConfirmation(null),archives:unresolvedHere(target),recall,blockReason,remember,recoverEntry,start,stage,review,apply,observe,useFresh,form,cancel,forget,beforeLeave };
+  return { view,confirmation,keep:() => setConfirmation(null),archives:unresolvedHere(target),recall,blockReason,remember,recoverEntry,start,typeInPlace,fullEditor,stage,review,apply,observe,useFresh,form,cancel,forget,beforeLeave };
 }
 export type KeyEditing = ReturnType<typeof useKeyEdit>;

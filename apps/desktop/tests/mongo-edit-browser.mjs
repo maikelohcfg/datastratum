@@ -198,7 +198,11 @@ export async function verifyMongoEditing(browser, origin, watch) {
   }
   {
     const { page, button, heading, input, start, stage, review, count, settings } = await pageFor({ width: 390 });
-    await start(); await stage(); await review(); await settings({ outcome: "conflict" });
+    await start(); await stage();
+    await button("Back to documents").click();
+    await page.getByRole("option", { name: /Document 1,/ }).waitFor();
+    assert.equal(await count(), 0);
+    await review(); await settings({ outcome: "conflict" });
     const bounds = await page.locator(".me-actions").boundingBox(); assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 700);
     await button("Apply change").click(); await heading("Field changed").waitFor(); await page.locator(".me-cell").getByText("9007199254741011", { exact: true }).waitFor();
     assert.equal(await button("Apply change").count(), 0);
@@ -237,7 +241,12 @@ export async function verifyMongoEditing(browser, origin, watch) {
     await button("Open profile Commerce").click(); const sheet = page.getByRole("dialog", { name: "Edit connection" });
     await sheet.getByRole("button", { name: "Disconnect", exact: true }).click(); await sheet.getByRole("button", { name: "Connect", exact: true }).click();
     await sheet.waitFor({ state: "hidden" });
-    await button("Open activity collection").click(); await button("View attempt").click(); await heading("Write outcome unknown").waitFor();
+    await button("Open activity collection").click();
+    await button("View attempt").waitFor();
+    await button("Select field wide").click();
+    assert.ok(await button("Edit field…").isDisabled(), "Reconnecting must not bypass verification through the Int64 inspector");
+    assert.ok(await button("Insert document…").isDisabled());
+    await button("View attempt").click(); await heading("Write outcome unknown").waitFor();
     await button("Verify on fresh session").click(); await page.getByRole("status").filter({ hasText: /matched the staged value/ }).waitFor();
     const calls = await page.evaluate(() => window.edits.calls.filter(c => ["mongo_edit_receipt", "mongo_edit_verify"].includes(c.command)));
     assert.ok(calls.length >= 2 && calls.slice(-2).every(c => c.args.sessionId.startsWith("reconnected-")));

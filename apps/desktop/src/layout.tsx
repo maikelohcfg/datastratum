@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useExplorerMatches } from "./explorer-search";
+import { searchCommands, type Command } from "./command-search";
+export type { Command } from "./command-search";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent, RefObject } from "react";
 import { Icon } from "./icons";
 
@@ -101,14 +104,27 @@ export function navigateTabs(event: KeyboardEvent<HTMLDivElement>, root: HTMLEle
   tabs[next].click();
 }
 
-export type Command = { label: string; run: () => void; shortcut?: string };
-
-export function CommandPalette({ commands, dismiss }: { commands: Command[]; dismiss: () => void }) {
+export function CommandPalette({ commands, dismiss, title, search = "Search commands", placeholder, dataOnly, fallback }: {
+  commands: Command[];
+  dismiss: () => void;
+  title?: string;
+  search?: string;
+  placeholder?: string;
+  dataOnly?: boolean;
+  fallback?: Command;
+}) {
+  const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const [query, setQuery] = useState("");
-  const items = commands.filter(command => command.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const { matches, more } = useExplorerMatches(query, dataOnly ? "data" : title ? null : "commands");
+  const ranked = searchCommands(commands, query);
+  const items = [...ranked.items, ...matches];
+  const primary = !more && !!query.trim() && (matches.length ? items.length === 1 : ranked.primary);
+  const showGroups = !query.trim() && !!title;
+  const message = !items.length ? "No matching commands." : primary ? "Enter opens " + items[0].label : items.length === 1 ? "Choose an action"
+    : matches.length && query.trim() ? items.length + " results · Keep typing to narrow" : "Choose from " + items.length + " results";
 
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -124,8 +140,15 @@ export function CommandPalette({ commands, dismiss }: { commands: Command[]; dis
 
   function run(command: Command) { dismiss(); command.run(); }
   function onKey(event: KeyboardEvent<HTMLDialogElement>) {
-    if (event.key === "Enter" && event.target === input.current && items.length) {
-      event.preventDefault(); run(items[0]); return;
+    if (event.nativeEvent.isComposing) return;
+    // The first Enter may just focus a result. Holding it is not consent.
+    if (event.key === "Enter" && event.repeat) { event.preventDefault(); return; }
+    if (event.key === "Enter" && event.target === input.current) {
+      event.preventDefault();
+      if (!items.length) return;
+      if (primary) run(items[0]);
+      else if (!matches.length) list.current?.querySelector("button")?.focus();
+      return;
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const buttons = Array.from(list.current?.querySelectorAll("button") ?? []);
@@ -137,18 +160,38 @@ export function CommandPalette({ commands, dismiss }: { commands: Command[]; dis
     buttons[next].focus();
   }
   return (
-    <dialog ref={dialog} className="command-palette" aria-label="Command palette" onKeyDown={onKey}
+    <dialog ref={dialog} className="command-palette" aria-label={title ?? "Command palette"} onKeyDown={onKey}
       onCancel={event => { event.preventDefault(); dismiss(); }}
       onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
       <div className="palette-content">
-        <label className="palette-search"><Icon name="search" /><input ref={input} value={query}
-          onChange={event => setQuery(event.target.value)} aria-label="Search commands" placeholder="Search commands" /><kbd>Esc</kbd></label>
+        {title && <h2>{title}</h2>}
+        <div className="palette-search"><Icon name="search"/><input ref={input} value={query} maxLength={160}
+          onChange={event => { setQuery(event.target.value); if (list.current) list.current.scrollTop = 0; }}
+          aria-label={search} placeholder={placeholder ?? "Find a command or loaded object…"} autoComplete="off"/>
+          <button type="button" className="icon-button" aria-label="Close search" title="Close (Esc)" onClick={dismiss}><Icon name="close"/></button>
+        </div>
+        {dataOnly && <p className="palette-scope">Searches objects loaded in Explorer. Expand a database there to include its objects.</p>}
         <ul className="palette-list" ref={list}>
-          {items.map(command => <li key={command.label}><button onClick={() => run(command)}>
-            {command.label}{command.shortcut && <kbd>{command.shortcut}</kbd>}
-          </button></li>)}
-          {!items.length && <li className="list-empty"><span role="status">No matching commands.</span></li>}
+          {items.map((command, i) => <li key={command.identity ?? command.label}>
+            {matches.length > 0 && i === ranked.items.length && <h3>{more ? "First 50 matches · Narrow your search" : "Loaded in Explorer"}</h3>}
+            {showGroups && command.group && command.group !== items[i - 1]?.group && <h3>{command.group}</h3>}
+            <button type="button" aria-label={command.label} aria-describedby={command.detail ? id + "-" + i : undefined}
+              data-primary={i === 0 && primary} onClick={() => run(command)}>
+              <span className="palette-label"><bdi>{command.label}</bdi>
+                {command.detail && <small id={id + "-" + i}>{command.detail}</small>}
+              </span>
+              {command.production && <span className="palette-production" aria-hidden="true">Production</span>}
+              {command.shortcut && <kbd>{command.shortcut}</kbd>}
+              {i === 0 && primary && <kbd aria-hidden="true">Enter</kbd>}
+            </button>
+          </li>)}
+          {!items.length && <li className="list-empty"><span role="status">{dataOnly
+            ? query ? "No matches in the loaded objects." : "No objects loaded yet."
+            : title ? "No matches. Try a shorter search." : message + " Try a shorter search."}</span>
+            {fallback && <button type="button" className="text-action" onClick={() => run(fallback)}>{fallback.label}</button>}
+          </li>}
         </ul>
+        <div className="palette-foot"><span role="status">{items.length ? message : ""}</span><span>↑ ↓ Choose · Esc Close</span></div>
       </div>
     </dialog>
   );

@@ -1,10 +1,11 @@
-import { useId, useState, type ReactNode } from "react";
-import type { ProfileSummary } from "../../../packages/contracts/src/index";
+import { useContext, useState, type ReactNode } from "react";
+import type { ProfileEngine, ProfileSummary } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
 import { DescribedChoice } from "./described-choice";
 import { ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
 import { Icon, type IconName } from "./icons";
-import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
+import { engineLabels, environmentLabels, profileEngine, savedLabel, type ExplorerProfiles } from "./profiles";
+import { WorkspacePresentation } from "./workspace-documents";
 import "./workbench-navigation.css";
 
 export type LocalFileKind = "sqlite" | "database" | "parquet";
@@ -21,15 +22,19 @@ export type HomeConnection = {
   transfer?: () => void;
 };
 
-export function ConnectedHome({ connection }: { connection: HomeConnection }) {
+export function ConnectedHome({ connection, results, connections }: { connection: HomeConnection; connections?: () => void; results?: (node: HTMLDivElement | null) => void }) {
   const { name, database, engine, environment, icon = "database", browse, newSql, transfer } = connection;
+  const shared = useContext(WorkspacePresentation);
+  const all = connections ?? shared?.allConnections;
   return <section className="workbench-home" aria-label="Connected Home">
     <div className="home-inner">
+      {all && <button className="text-action home-back" onClick={all}><Icon name="arrowLeft"/>All connections</button>}
       <span className="home-symbol"><Icon name={icon}/></span>
-      <h2>Connected to {catalogText(database || name).text}</h2>
+      <h2>Connected to {catalogText(icon === "keys" && database ? "Database " + database : database || name).text}</h2>
       <p className="home-target">{[name === database ? "" : name, engine, environment].filter(Boolean).map(value => catalogText(value!).text).join(" · ")}</p>
+      {results && <div className="home-results" ref={results}/>}
       <div className="home-actions">
-        {browse && <button className="sql-button sql-primary" onClick={browse}><Icon name={icon}/>{icon === "collection" ? "Browse collections" : icon === "keys" ? "Browse keys" : icon === "file" ? "Browse data" : "Browse tables"}</button>}
+        {browse && <button className="sql-button sql-primary" aria-label={icon === "keys" ? "Browse keys in database " + database : undefined} onClick={browse}><Icon name={icon}/>{icon === "collection" ? "Browse collections" : icon === "keys" ? "Browse keys" : icon === "file" ? "Browse data" : !database ? "Choose database in Explorer" : "Browse tables"}</button>}
         {newSql && <button className="sql-button" onClick={newSql}><Icon name="code"/>New SQL</button>}
         {transfer && <button className="sql-button" onClick={transfer}><Icon name="activity"/>Transfer data…</button>}
       </div>
@@ -37,9 +42,10 @@ export function ConnectedHome({ connection }: { connection: HomeConnection }) {
   </section>;
 }
 
-export function ProfilesHome({ profiles, create, openWorkspace, sample, openFile, connected, busy, failure, open, actions, fallback }: {
+export function ProfilesHome({ profiles, create, setup, openWorkspace, sample, openFile, connected, busy, failure, open, actions, fallback }: {
   profiles: ExplorerProfiles;
   create?: () => void;
+  setup?: (engine: ProfileEngine) => void;
   openWorkspace?: () => void;
   sample?: HomeSample;
   openFile?: (kind: LocalFileKind) => void;
@@ -52,28 +58,47 @@ export function ProfilesHome({ profiles, create, openWorkspace, sample, openFile
 }) {
   const { list, loading, failed } = profiles;
   const saved = list.length > 0;
-  const [files, setFiles] = useState(false);
-  const formats = useId() + "-formats";
+  const [search, setSearch] = useState("");
+  const searchable = list.length > 6 || !!profiles.after;
+  const query = searchable ? search.trim().toLowerCase() : "";
+  const matches = query ? list.filter(({ fields }) => [fields.name, engineLabels[profileEngine(fields)],
+    environmentLabels[fields.environment]].some(text => text.toLowerCase().includes(query))) : list;
+  const first = !saved && !loading && !failed && setup;
   const sampleBusy = !!sample && (sample.opening || !!sample.disabled);
   return <section className="workbench-home" aria-label="Home">
     <div className="home-inner">
-      <span className="home-symbol"><Icon name="workspace"/></span>
+      {!first && <span className="home-symbol"><Icon name="workspace"/></span>}
       <h2>{saved ? "Connect to a database" : loading || failed || !profiles.available ? "Local workspace" : "Set up your first connection"}</h2>
       {loading && !saved && <p role="status">Loading saved connections…</p>}
-      {!saved && !loading && !failed && (fallback ?? <p>Add a database to browse its objects and work with its data.</p>)}
+      {first ? <>
+        <p>Choose a server type to enter its address, or open a local file.</p>
+        <div className="home-engines" role="group" aria-label="Connect to a server">
+          {(Object.keys(engineLabels) as ProfileEngine[]).map(engine => <button type="button" key={engine}
+            disabled={sample?.opening} aria-label={"Set up " + engineLabels[engine]} onClick={() => setup(engine)}>
+            <Icon name={engine === "mongodb" ? "collection" : engine === "redis" || engine === "valkey" ? "keys" : "database"}/>
+            {engineLabels[engine]}
+          </button>)}
+        </div>
+      </> : !saved && !loading && !failed && (fallback ?? <p>Add a database to browse its objects and work with its data.</p>)}
       {failed && <p role="status">Couldn’t load saved connections. <button className="text-action" disabled={loading} onClick={() => void profiles.reload()}>Reload profiles</button></p>}
-      {saved && <ul className="home-profiles" aria-label="Saved connections">{list.map(profile => {
+      {saved && searchable && <div className="home-search">
+        <input type="search" aria-label="Find a saved connection" placeholder="Find by name, engine or environment…"
+          value={search} maxLength={128} onChange={event => setSearch(event.target.value)}/>
+        {query && <small role="status">{matches.length ? matches.length + " of " + list.length + " loaded connections" : "No matching connections loaded"}</small>}
+      </div>}
+      {saved && <ul className="home-profiles" aria-label="Saved connections">{matches.map(profile => {
         const engine = profileEngine(profile.fields);
+        const name = savedLabel(profile, list);
         const current = connected?.(profile) ?? false;
         const pending = busy?.(profile) ?? false;
         const message = failure?.(profile);
         const label = pending ? "Connecting…" : current ? "Open" : message ? "Retry" : open ? "Connect" : "Edit profile";
         const entry = <button className="home-profile" disabled={pending}
-          aria-label={label + " " + profile.fields.name}
+          aria-label={label + " " + name} title={name}
           aria-describedby={message ? "home-error-" + profile.id : undefined}
           onClick={() => open ? open(profile) : profiles.open(profile.id)}>
           <Icon name={profile.fields.key ? "keys" : profile.fields.mongo ? "collection" : "database"}/>
-          <span><strong>{profile.fields.name}</strong><small>{engineLabels[engine]} · {environmentLabels[profile.fields.environment]} · {current ? "Connected" : "Disconnected"}</small></span>
+          <span><strong>{name}</strong><small>{engineLabels[engine]} · {environmentLabels[profile.fields.environment]} · {current ? "Connected" : "Disconnected"}</small></span>
           <span className="home-profile-action">{label}</span>
         </button>;
         return <li key={profile.id}>
@@ -88,23 +113,21 @@ export function ProfilesHome({ profiles, create, openWorkspace, sample, openFile
             description="Explore customers and orders on this device. Changes reset when you disconnect.">
             {sample.opening ? "Opening sample…" : "Try a sample database"}
           </DescribedChoice>}
-          {openFile && <>
-            <DescribedChoice className="home-choice" aria-controls={formats} aria-expanded={files} disabled={sample?.opening}
-              onClick={() => setFiles(value => !value)} icon={<Icon name="folder"/>}
-              description="Choose a SQLite, DuckDB or Parquet file. Start with read-only access.">Open a file</DescribedChoice>
-            <div id={formats} className="home-formats" hidden={!files}>
+          {openFile && <div className="home-file">
+            <div><Icon name="folder"/><div><strong>Open a file</strong><small>Start with read-only access.</small></div></div>
+            <div className="home-formats" role="group" aria-label="Open a local file">
               {(["sqlite", "database", "parquet"] as const).map(kind =>
                 <button key={kind} className="sql-button" disabled={sample?.opening} onClick={() => openFile(kind)}>
-                  {{ sqlite: "SQLite", database: "DuckDB", parquet: "Parquet" }[kind]}
+                  {{ sqlite: "SQLite file", database: "DuckDB file", parquet: "Parquet file" }[kind]}
                 </button>)}
             </div>
-          </>}
+          </div>}
         </div>
         {sample?.disabled && !sample.opening && <p role="status">Disconnect an unused connection to open another one.</p>}
         {sample?.opening && <p role="status">Opening a temporary database…</p>}
       </>}
       <div className="home-actions">
-        {create && <button className={"sql-button" + (saved ? "" : " sql-primary")} onClick={create}><Icon name="plus"/>{saved ? "Add another connection" : "Create a connection"}</button>}
+        {create && !first && <button className={"sql-button" + (saved ? "" : " sql-primary")} onClick={create}><Icon name="plus"/>{saved ? "Add another connection" : "Create a connection"}</button>}
         {openWorkspace && <button className="sql-button" onClick={openWorkspace}><Icon name="folder"/>Open workspace…</button>}
         {profiles.after && <button className="sql-button" disabled={loading} onClick={profiles.more}>Load more profiles</button>}
       </div>

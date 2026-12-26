@@ -54,14 +54,14 @@ class Editor(saved.Profile):
         self.field("Logical database", "db-name", "1")
         digest = hashlib.sha256(ca.read_bytes()).hexdigest()
         self.chooser(ca, digest)
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(
             secret, True, (NAME, self.family, f"127.0.0.1:{port}", self.user, "Logical database    DB 1", digest)
         )
         self.action("Save profile")
         self.label("Profile saved")
         self.connect_browser()
-        self.press("Start scan")
+        self.press("Browse keys")
         self.select(KEY_LABEL + ", " + str(len(fixture.KEY)) + " bytes")
         self.shown("value-caption", "5 bytes returned")
         with ui.state_database("activity.sqlite") as db:

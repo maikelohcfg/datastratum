@@ -28,6 +28,16 @@
 .draft-save-detail { overflow-wrap: anywhere; }
 .draft-save-action { margin-left: auto; text-align: end; }
 
+/* The tab already identifies an unsaved query. Leave save failures, recovery
+   and conflicts at their full height, even in short windows. */
+@media (max-height: 760px) {
+  .draft-save-strip[data-phase=temporary]:not(:has(.draft-save-detail)) { min-height: 31px; padding-block: 2px; }
+  .draft-save-strip[data-phase=temporary] .draft-file-icon { display: none; }
+  .draft-save-strip[data-phase=temporary] .draft-save-info { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .draft-save-strip[data-phase=temporary] .draft-save-info strong { font-size: 12px; }
+  .draft-save-strip[data-phase=temporary] .draft-save-info p { margin: 0; }
+}
+
 .sql-dialog.draft-save-dialog {
   width: min(455px, calc(100vw - 24px));
   max-width: none;

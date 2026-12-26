@@ -1,7 +1,7 @@
 import { invoke } from "./native";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { MongoAggregateSpec } from "../../../packages/contracts/src/index";
-import { scalarType } from "./mongo-filter";
+import { scalarType } from "./mongo-scalar";
 import { readError } from "./mongo-read";
 
 export const stages = ["match", "group", "sort", "limit"] as const;

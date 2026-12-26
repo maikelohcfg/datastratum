@@ -18,7 +18,18 @@ const ExportHistory = lazy(() => import("./export-jobs").then(module => ({ defau
 const ExportDetails = lazy(() => import("./export-jobs").then(module => ({ default: module.ExportDetails })));
 
 export function mergeCommands(local: Command[], global?: Command[]) {
-  return global ? [...local, ...global.filter(command => !local.some(candidate => candidate.label === command.label))] : local;
+  if (!global) return local;
+  // Each engine names its own editor and libraries. Keep their local action
+  // and avoid showing two indistinguishable commands for the same task.
+  const key = (label: string) => {
+    if (label === "New SQL editor" || label === "New query") return "New SQL";
+    if (label === "Open private drafts") return "Private drafts";
+    if (label === "Open query history") return "Query history";
+    if (label === "Toggle results panel") return "Results";
+    return label;
+  };
+  const existing = new Set(local.map(command => key(command.label)));
+  return [...local, ...global.filter(command => !existing.has(key(command.label)))];
 }
 
 export type NavigationArea = "Explorer" | "SQL" | "Activity";
@@ -36,16 +47,20 @@ export function sqlTarget(key: string, context: SessionContext | undefined): Sql
   return null;
 }
 
-export function NavigationRail({ area, open, choose, count = 0, assistants }: {
-  area: NavigationArea; open: boolean; choose: (area: NavigationArea) => void; count?: number; assistants?: ReactNode;
+export function NavigationRail({ area, open, choose, count = 0, assistants, home, tools }: {
+  area: NavigationArea; open: boolean; choose: (area: NavigationArea) => void; count?: number; assistants?: ReactNode; home?: () => void; tools?: () => void;
 }) {
-  return <nav className="rail window-rail" aria-label="Workbench areas"><RailBrand/>
+  return <nav className="rail window-rail" aria-label="Workbench areas">
+    {home ? <button className="rail-button window-home" title="Home" onClick={home}>
+      <span aria-hidden="true" className="brand-mark"/>Home
+    </button> : <RailBrand/>}
     <button className="rail-button" aria-pressed={open && area === "Explorer"} onClick={() => choose("Explorer")}><Icon name="database"/>Explorer</button>
     <button className="rail-button" aria-pressed={open && area === "SQL"} onClick={() => choose("SQL")}><Icon name="code"/>SQL</button>
     <button className="rail-button" aria-label="Activity" aria-description={count > 0 ? count + " running jobs" : undefined}
       aria-pressed={open && area === "Activity"} onClick={() => choose("Activity")}>
       <Icon name="activity"/>Activity{count > 0 && <span className="window-job-count" aria-hidden="true">{count > 99 ? "99+" : count}</span>}
     </button>
+    {tools && <button className="rail-button" aria-haspopup="dialog" onClick={tools}><Icon name="tools"/>Tools</button>}
     {assistants}<ShortcutPreferences/>
   </nav>;
 }

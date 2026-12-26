@@ -1,0 +1,8 @@
+.loaded-search { flex: none; padding: 0 12px 7px; font-size: 12px; min-width: 0; }
+.loaded-search > div { display: flex; align-items: center; position: relative; min-width: 0; }
+.loaded-search > div > .icon { position: absolute; left: 8px; width: 14px; height: 14px; color: var(--muted); pointer-events: none; }
+.loaded-search input[type="search"] { width: 100%; min-width: 0; padding: 5px 5px 5px 28px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); font: inherit; }
+.loaded-search input::placeholder { color: var(--muted); }
+.loaded-search > span:not(:empty) { display: block; color: var(--sub); font-size: 11px; padding-top: 5px; }
+.mcp-card > .loaded-search { padding: 10px 16px 0; }
+.history-detail-scroll > .history-choose { margin: 0; padding: 16px; font-size: 13px; color: var(--sub); }

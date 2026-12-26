@@ -7,7 +7,7 @@ import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import type { McpAccessObject, DiagramObjectRef, SqliteFileError, WorkbenchContext } from "../../../packages/contracts/src/index";
 import { CommandPalette } from "./layout";
-import { type ExplorerAction, DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
+import { type ExplorerAction, DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useDocumentTabFocus, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
 import { SqliteCatalog } from "./sqlite-catalog";
 import { catalogIssue, catalogObjects } from "./sqlite-catalog-native";
 import { SideHeading } from "./catalog";
@@ -35,7 +35,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
   const workspace = useContext(WorkspaceKey);
   const shared = useContext(WorkspacePresentation);
   const fileName = shared?.target ?? receipt.name;
-  const workspaceElement = useWorkspaceElements();
+  const focusDocumentTab = useDocumentTabFocus();
   const [receiptOpen, setReceiptOpen] = useState(!shared);
   const [receiptDismissed, setReceiptDismissed] = useState(false);
   const [side, setSide] = useState(() => !window.matchMedia("(max-width:680px)").matches);
@@ -85,7 +85,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     }
     queries.show(next);
     if (window.matchMedia("(max-width:960px)").matches) setSide(false);
-    if (["catalog", "connection", "diagram"].includes(next)) requestAnimationFrame(()=>workspaceElement("sqlite-"+next+"-tab")?.focus({preventScroll:true}));
+    if (["catalog", "connection", "diagram"].includes(next)) focusDocumentTab("sqlite-"+next+"-tab");
   }
   function closeOverview(next:"connection"|"catalog"|"diagram") {
     if(next==="connection"){setReceiptOpen(false);setReceiptDismissed(true);}else if (next === "catalog") setCatalogTab(false); else setDiagramOpen(false);
@@ -306,7 +306,11 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       </section></div>
       {catalogOpen && <SqliteCatalog receipt={receipt} visible={panel==="catalog"} confirmed={confirmed && !pending} retired={!!retired}
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}
-        openData={selection=>{if(window.matchMedia("(max-width:960px)").matches)setSide(false);void tables.open(selection);}}
+        openData={(selection,stillCurrent)=>{
+          if(window.matchMedia("(max-width:960px)").matches)setSide(false);
+          if (stillCurrent) void tables.openExplorer(selection,stillCurrent);
+          else void tables.open(selection);
+        }}
         canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
       {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby={documentTabId("sqlite-diagram-tab")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}

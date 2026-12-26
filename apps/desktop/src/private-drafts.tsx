@@ -5,6 +5,7 @@ import type {
   PrivateDraftSummary,
 } from "../../../packages/contracts/src/index";
 import { acknowledged } from "./editor-handoff";
+import { LoadedSearch, matchesLoaded } from "./loaded-search";
 import { Icon } from "./icons";
 import type { Target } from "./native";
 import { draftErrorKind, draftErrorMessage, privateDraftApi } from "./private-draft-native";
@@ -66,6 +67,10 @@ function LibraryScope({
   const copyRequest = useRef(0);
   const selected = rows?.find(row => row.id === selection) ?? rows?.[0] ?? null;
   const selectedId = selected?.id;
+  const [query, setQuery] = useState("");
+  useEffect(() => setQuery(""), [target.sessionId, earlier]);
+  const visible = (rows ?? []).filter(row => !query.trim() || matchesLoaded(row.title + " " + dayLabel(row.updatedAtMs), query));
+  const selectedVisible = visible.some(row => row.id === selectedId);
   const selectedRevision = selected?.connectionRevision;
   const canRead = !target.environmentLaunched && !!selected && (!compact || detailOpen);
   const displayed =
@@ -207,21 +212,21 @@ function LibraryScope({
     } else if (selectedId) options.current.get(selectedId)?.focus();
   }
   function rowKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.altKey || event.ctrlKey || event.metaKey || !rows?.length || removePending.current) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || !visible.length || removePending.current) return;
     const positions: Record<string, number> = {
       Home: 0,
-      End: rows.length - 1,
+      End: visible.length - 1,
       ArrowUp: Math.max(0, index - 1),
-      ArrowDown: Math.min(rows.length - 1, index + 1),
+      ArrowDown: Math.min(visible.length - 1, index + 1),
     };
     if (Object.hasOwn(positions, event.key)) {
       event.preventDefault();
-      const row = rows[positions[event.key]];
+      const row = visible[positions[event.key]];
       select(row, false);
       options.current.get(row.id)?.focus();
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      select(rows[index], true);
+      select(visible[index], true);
       if (!compact) details.current?.focus({ preventScroll: true });
     }
   }
@@ -383,22 +388,27 @@ function LibraryScope({
                 {rows.length} {rows.length === 1 ? "draft" : "drafts"}
               </span>
             </header>
+            {(rows.length > 1 || query) && <LoadedSearch label="Find saved drafts" placeholder="Draft title or date"
+              value={query} count={visible.length} total={rows.length} disabled={busy || handoff.working}
+              change={value => { setQuery(value); setDetailOpen(false); }}
+              choose={() => { select(visible[0], true); if (!compact) details.current?.focus(); }}/>}
             <div
               className="history-list"
               role="listbox"
               aria-label="Saved drafts"
               aria-describedby="private-draft-list-keys"
             >
-              {rows.map((row, index) => {
+              {visible.map((row, index) => {
                 const day = dayLabel(row.updatedAtMs);
                 return (
                   <DraftRow
                     key={row.id}
                     row={row}
                     selected={row.id === selectedId}
+                    tabStop={selectedVisible ? row.id === selectedId : index === 0}
                     open={openIds.has(row.id)}
                     earlier={earlier}
-                    group={!index || dayLabel(rows[index - 1].updatedAtMs) !== day ? day : null}
+                    group={!index || dayLabel(visible[index - 1].updatedAtMs) !== day ? day : null}
                     disambiguate={(names.get(labelKey(row)) ?? 0) > 1}
                     onClick={() => select(row, true)}
                     onKey={event => rowKey(event, index)}
@@ -436,7 +446,9 @@ function LibraryScope({
               Back to drafts
             </button>
             <div className="history-detail-scroll">
-              {displayed ? (
+              {!selectedVisible && query.trim() ? (
+                <p className="history-choose">{visible.length ? "Choose a matching draft." : "Change the search to see your drafts."}</p>
+              ) : displayed ? (
                 <DraftDetails document={displayed} earlier={earlier} open={alreadyOpen} />
               ) : (
                 canRead && (
@@ -458,7 +470,7 @@ function LibraryScope({
                 )
               )}
             </div>
-            {displayed && (
+            {selectedVisible && displayed && (
               <footer className="history-actions">
                 <button
                   type="button"

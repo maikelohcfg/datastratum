@@ -3,14 +3,14 @@ import { RunElapsed, TimeLimitControl, editorTimeLimit } from "./editor-time-lim
 
 /** Local files are never Production. The setting is kept per opened source session. */
 const duckdbTimeLimitKey=(initial:{sessionId:string})=>"duckdb:"+initial.sessionId;
-import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useLayoutEffect,useMemo,useRef} from "react";
 import type {DuckdbEditorSnapshot} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {duckdbEditor} from "./duckdb-editor-native";
 import {DuckdbSqlResults} from "./duckdb-sql-results";
 import {Icon} from "./icons";
 import {QueryExportButton,useResultExport} from "./query-export";
-import {clamp,usePaneSize} from "./layout";
+import { useOutputLayout } from "./sql-output-layout";
 import {SqlActionDialog} from "./sql-action-dialog";
 import {useLocalEditorRun} from "./use-local-editor-run";
 import {useLocalSqlDraft} from "./use-local-sql-draft";
@@ -23,9 +23,8 @@ type Props={initial:DuckdbEditorSnapshot;sourceName:string;available:boolean;ret
   name:string;update:(id:string,state:DuckdbQueryState)=>void;openReceipt:()=>void;check:()=>void};
 export default function DuckdbSqlWorkspace({initial,sourceName,available,checking,retired,visible,closing,name,update,openReceipt,check}:Props) {
   const id=initial.editorId, dock=useRef<HTMLDivElement>(null);
-  const [height,setHeight]=useState<number|null>(null), size=usePaneSize(dock);
-  const max=Math.max(76,size.height-99), min=Math.min(138,max), resultHeight=clamp(height??size.height*.51,min,max);
   const run=useLocalEditorRun(initial,available,duckdbEditor,()=>editorTimeLimit(duckdbTimeLimitKey(initial),false)), {snapshot}=run;
+  const layout = useOutputLayout(dock, !snapshot.batch);
   const resultExport=useResultExport(visible&&!checking,(job,source)=>run.startExport(job.id,source.sql),job=>void run.settleExport(job.id));
   const busy=!!snapshot.batch?.active || run.working || run.exporting || resultExport.active, lost=!snapshot.available;
   const exportSql=useRef("");
@@ -70,7 +69,7 @@ export default function DuckdbSqlWorkspace({initial,sourceName,available,checkin
       {available && !lost ? <>
         {run.notice && <div className="sql-warning" role="status">{run.notice}{run.uncertain && <button className="text-action" disabled={run.working} onClick={()=>void run.refresh()}>Check status</button>}</div>}
         <div className="duck-output" hidden={checking}><DuckdbSqlResults snapshot={snapshot} owner={run.owner} visible={visible&&!checking} name={name} submitted={run.submitted}
-          cancelPending={run.cancelPending} layout={{visible:true,height:resultHeight,max,min,resize:setHeight}} canRunExport={!draft.locked} reviewExport={resultExport.review}/></div>
+          cancelPending={run.cancelPending} layout={layout} canRunExport={!draft.locked} reviewExport={resultExport.review}/></div>
       </>:<div className="sql-warning" role="status"><Icon name="warning"/><strong>{retired||lost?"Source session ended":"Source session unconfirmed"}</strong>
         <span>The draft is available locally. Retained results are unavailable.</span><button className="text-action" onClick={openReceipt}>Open connection receipt</button>
         {!retired && !lost && <button className="text-action" onClick={check}>Check source session</button>}</div>}

@@ -15,7 +15,7 @@ static void editSavedProfile(NSString *name) {
 
 static void mongoOpen(NSString *collection) {
     NSString *label = [NSString stringWithFormat:@"Open %@ collection", collection];
-    if (!lookup(label, @"AXButton", NO)) press(mongoControl(@"Collections"));
+    if (!lookup(label, @"AXButton", NO)) press(mongoControl(@"Collection catalog"));
     press(mongoControl(label));
 }
 
@@ -157,6 +157,8 @@ static void mongoFilter(NSString *field, NSString *value) {
     NSArray *before = mongoReceipt();
     press(mongoControl(@"Filter…"));
     mongoReplaceText(@"Top-level field", @"AXTextField", field);
+    // WebKit exposes aria-pressed buttons as checkboxes in the AX tree.
+    press(waitName(@"Extended JSON", @"AXCheckBox", NO));
     mongoReplaceText(@"Canonical Extended JSON value", @"AXTextArea", value);
     id apply = mongoControl(@"Apply filter");
     require([before isEqual:mongoReceipt()], @"Typing into the filter dispatched a native read before Apply.");
@@ -217,7 +219,7 @@ static void exerciseMongo(NSString *screenshotPath) {
                 @"The catalog disclosed a hidden collection or a view.");
     }
     mongoOpen(@"activity");
-    mongoDocument(1, 1);
+    mongoChoose(mongoDocument(1, 1));
     mongoField(@"_id", @"ObjectId", @"000000000000000000000001");
     mongoField(@"wide", @"Int64", @"9007199254740993");
     mongoField(@"negative", @"Int64", @"-9007199254740993");
@@ -259,34 +261,46 @@ static void exerciseMongo(NSString *screenshotPath) {
     mongoOpen(@"bounded");
     mongoDocument(1, 1);
     mongoMessage(@"byte budget");
-    press(mongoControl(@"Next page"));
+    press(mongoControl(@"Next row page"));
     mongoDocument(3, 3);
     mongoOpen(@"oversized");
     mongoDocument(1, 1);
     mongoMessage(@"oversized document");
+    mongoChoose(mongoDocument(1, 1));
     mongoField(@"_id", @"ObjectId", @"000000000000000000000001");
-    id next = lookup(@"Next page", @"AXButton", NO);
+    id next = lookup(@"Next row page", @"AXButton", NO);
     require(!next || ![attribute((__bridge AXUIElementRef)next, kAXEnabledAttribute) boolValue],
             @"An oversized document allowed advancing past an unread record.");
 
-    step(@"Following a live cursor, refreshing it and browsing at the native minimum width");
+    step(@"Paging by key in both directions, refreshing and browsing at the native minimum width");
     mongoOpen(@"multi_batch");
     mongoDocument(1, 1);
     NSArray *first = mongoReceipt();
-    press(mongoControl(@"Next page"));
+    press(mongoControl(@"Next row page"));
     mongoDocument(26, 26);
     NSArray *second = mongoReceipt();
     require([first[1] isEqual:second[1]] && [second[0] integerValue] > [first[0] integerValue],
-            @"Next page did not belong to the same live, audited cursor session.");
+            @"Next page did not belong to the same audited collection session.");
+    mongoDocument(37, 37);
+    press(mongoControl(@"Previous row page"));
+    mongoDocument(1, 1);
+    mongoDocument(25, 25);
+    NSArray *previous = mongoReceipt();
+    require([first[1] isEqual:previous[1]] && [previous[0] integerValue] > [second[0] integerValue],
+            @"Previous page did not belong to the same audited collection session.");
+    press(mongoControl(@"Next row page"));
+    mongoDocument(26, 26);
     press(mongoControl(@"Refresh"));
     mongoDocument(1, 1);
     require(![first[1] isEqual:mongoReceipt()[1]], @"Refresh reused the prior collection session.");
+    mongoChoose(mongoDocument(1, 1));
     mongoField(@"_id", @"ObjectId", @"000000000000000000000001");
     CGSize wide = mongoWindowSize();
     mongoResize(CGSizeMake(760, wide.height));
     @try {
-        // AX window geometry is reported before WebKit paints the new media-query layout.
-        await(@"a compact list with the previous side-by-side inspector hidden", ^id {
+        // An explicitly opened document stays active when the window narrows.
+        press(mongoControl(@"Back to documents"));
+        await(@"a compact list with the inspector hidden", ^id {
             return !lookup(@"BSON fields and exact values", @"AXTable", NO) && lookup(@"Page documents", nil, NO) ? @YES : nil;
         });
         mongoChoose(mongoDocument(2, 2));

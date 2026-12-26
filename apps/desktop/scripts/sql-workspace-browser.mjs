@@ -1,3 +1,4 @@
+import { checkSqlRoom } from "../tests/sql-room.mjs";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -407,14 +408,16 @@ export async function verifySqlWorkspace(browser, origin, watch) {
   await page.getByRole("group",{name:"Run on Workbench QA / fixture / public · Development",exact:true}).waitFor();
   assert.equal(await button("Run all").isDisabled(), true);
   assert.equal(await editor(1).getAttribute("aria-multiline"), "true");
-  await page.getByRole("contentinfo").getByText("Unsent editor · No database session", { exact: true }).waitFor();
+  await page.getByRole("contentinfo").getByText("Query ready · Opens a session on Run", { exact: true }).waitFor();
   await verifyEditorCaret(page, editor(1));
+  await checkSqlRoom(page, true);
   const sql = "select 1;\nselect 2;\nselect 3;";
   await setText(1, sql);
   await page.getByRole("button", { name: /^Run statement/ }).waitFor();
   await runAll();
   await tab("Statement 2, Completed").click();
   await page.getByRole("gridcell", { name: "9007199254740993" }).waitFor();
+  await checkSqlRoom(page, false);
   await page.getByRole("gridcell", { name: "12345678901234567890.123456789012345678" }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("dialog", { name: "Inspect value" }).getByText("12345678901234567890.123456789012345678", { exact: true }).waitFor();

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertCatalogFocus } from "./compact-grid-browser.mjs";
 import { mysqlProfileHost } from "./mysql-profile-browser.mjs";
 
 function catalogHost() {
@@ -76,7 +77,7 @@ export async function openMysqlCatalogSession(page, origin, family, user = "ds_p
   await page.getByLabel("Database host",{exact:true}).fill("fixture.local");
   await page.getByLabel("Target database",{exact:true}).fill("datastratum_fixture");
   await page.getByLabel("Database user",{exact:true}).fill(user);
-  await button("Open native entry").click();
+  await button("Enter password…").click();
   await page.getByText("Credential ready for this draft",{exact:true}).waitFor();
   await button("Save profile").click(); await button("Connect").click();
   await page.getByRole("heading",{name:"Database connection",exact:true}).waitFor();
@@ -104,6 +105,7 @@ async function exercise(browser, origin, watch, family) {
     assert.equal(await tab("Database catalog").count(),0);
     await read.click(); await sample.waitFor(); await text("detail-title","Select an object");
     assert.deepEqual(await calls(),[{command:"mysql_catalog_objects",args:{source,after:null}}]);
+    await assertCatalogFocus(tab("Database catalog"),sample);
     await sample.click(); await table("fixture_type_samples").waitFor(); await focus("detail-title");
     assert.deepEqual(await page.locator(".mc-type").allTextContents(),[family==="MariaDB"?"int(11)":"int",family==="MariaDB"?"bigint(20) unsigned":"bigint unsigned",
       "decimal(38,18)","varbinary(8)","datetime(6)","varchar(40)"]);
@@ -151,6 +153,14 @@ async function exercise(browser, origin, watch, family) {
     await button("Previous objects").click();await text("object-count","25 objects · Page 1");assert.equal(await page.locator("tbody").count(),0);
     const held=()=>page.waitForFunction(()=>!!window.mysqlCatalog.release);
     const release=()=>page.evaluate(()=>window.mysqlCatalog.release());
+    await set({defer:"mysql_catalog_objects"}); await refresh.click(); await held();
+    await page.locator("#mysql-catalog-query").focus(); await release();
+    await text("object-count","25 objects · Page 1");
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"mysql-catalog-query");
+    await set({defer:"mysql_catalog_columns"}); await button("Inspect table sim_account_01").click(); await held();
+    const nextRow=button("Inspect table sim_account_02");
+    await nextRow.focus(); await release(); await table("sim_account_01").waitFor();
+    assert.ok(await nextRow.evaluate(row=>row===document.activeElement));
     await set({defer:"mysql_catalog_columns"});await button("Inspect table sim_account_01").click();await held();
     await button("Inspect table sim_account_02").click();await table("sim_account_02").waitFor();await release();
     await text("detail-title","sim_account_02");assert.equal(await page.locator("tbody tr").count(),6);
@@ -201,7 +211,7 @@ async function exercise(browser, origin, watch, family) {
     await heading("Saved profile changed").waitFor();await release();assert.ok(await refresh.isDisabled());assert.equal(await page.locator(".mc-object-row,tbody").count(),0);
     await page.getByText("Previously reported · MySQL 8.4.13",{exact:true}).waitFor();
     await button("Open saved profile").click();await page.getByText("Profile revision 2",{exact:true}).waitFor();
-    await button("Open native entry").click();await button("Save profile").click();await button("Connect").click();
+    await button("Enter password…").click();await button("Save profile").click();await button("Connect").click();
     await heading("Database connection").waitFor();assert.equal(await tab("Database catalog").count(),0);
     const afterReconnect=(await calls()).length;await read.click();await sample.waitFor();
     assert.equal((await calls()).length,afterReconnect+1);

@@ -1,3 +1,4 @@
+import { checkSqlRoom } from "./sql-room.mjs";
 import assert from "node:assert/strict";
 import {sourceHost} from "./duckdb-source-browser.mjs";
 
@@ -144,10 +145,12 @@ export async function verifyDuckdbSql(browser,origin,watch) {
   try {
     await page.addInitScript({content:"("+sourceHost.toString()+")();("+editorHost.toString()+")();"});
     await page.goto(origin);await changes();await button("New query").click();await editor(1).waitFor();
+    await checkSqlRoom(page, true);
     assert.equal((await calls("run")).length,0);
     const one=(await calls("open"))[0];
     await page.getByRole("group",{name:/^Run on .* \/ main\.type_samples · Read only$/}).waitFor();
     await run("Run statement");await grid.waitFor();assert.equal((await calls("run"))[0].sql,"SELECT * FROM main.type_samples;");
+    await checkSqlRoom(page, false);
     await tab("Connection").click();await page.getByRole("combobox",{name:"Table to preview"}).selectOption({label:"main.materialized_customers"});
     await button("New query").click();await editor(2).waitFor();
     await page.getByRole("region",{name:"Execution target"}).getByText("main.materialized_customers").waitFor();

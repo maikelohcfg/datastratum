@@ -17,7 +17,7 @@ from mac_mongo_acceptance import package_executable
 
 def recipe(reported):
     steps = [
-        ["press", "Start scan"],
+        ["press", "Browse keys"],
         ["select", option(h.KEY)],
         ["press", "Browse fields"],
         ["text", "Select a field"],

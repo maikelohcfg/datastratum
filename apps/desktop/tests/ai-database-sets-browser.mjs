@@ -541,6 +541,13 @@ export async function verifyAiDatabaseSets(browser, origin, watch) {
       assert.deepEqual(call.args,{requestId:navigation,digest:"e".repeat(64),workspaceId:expectedChild,sessionId:childSession});
     }
     await openTools();
+    const findGrants = page.getByRole("searchbox", { name: "Find database grants" });
+    const visibleGrantCount = (await snapshot()).grants.length;
+    const deskGrants = page.getByRole("region", { name: /Database grants ·/ }).getByRole("listitem");
+    await findGrants.fill("snapshot_12");
+    assert.equal(await deskGrants.count(), 1);
+    await findGrants.press("Escape");
+    assert.equal(await deskGrants.count(), visibleGrantCount);
     await manageClient();
 
     await page.evaluate(() => { window.databaseSetsFixture.futureDatabase = "new_user_database"; });

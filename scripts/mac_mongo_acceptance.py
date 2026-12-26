@@ -76,15 +76,18 @@ def verify(executable, server, destination, saved):
             if saved:
                 verify_saved(executable, fixture, state, capture, destination)
                 return
-            before_get_more, before_open = fixture.cursor_counts()
+            before_finds, before_get_more, before_open = fixture.browse_counts()
             command = ["bash", "scripts/macos-sql-ui.sh", str(executable), "--mongo"]
             if destination:
                 command.extend(("--screenshot", str(capture)))
             env = {**os.environ, **fixture.cli_env(), "DATASTRATUM_STATE_DIR": str(state)}
             subprocess.run(command, cwd=REPO, env=env, timeout=220, check=True)
-            after_get_more, after_open = fixture.cursor_counts()
-            if after_get_more <= before_get_more or after_open != before_open:
-                raise RuntimeError("Expected native getMore traffic and no open cursor after the desktop closed")
+            # Desktop keyset reads use a bounded find per page. The small fixture fits
+            # in a single batch per find. The CLI cursor test separately requires getMore.
+            after_finds, after_get_more, after_open = fixture.browse_counts()
+            if after_finds - before_finds < 4 or after_open != before_open:
+                raise RuntimeError(f"Expected native page reads and all cursors closed, observed "
+                                   f"{after_finds - before_finds} finds and {after_open - before_open} extra cursors")
             journal = state / "activity.sqlite"
             with sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True) as db:
                 operations = db.execute("SELECT action, state, actor FROM operation").fetchall()
@@ -105,7 +108,7 @@ def verify(executable, server, destination, saved):
                 shutil.copyfile(capture, destination)
             print(f"Verified the native macOS workbench on MongoDB {fixture.version} over TLS, "
                   f"{len(operations)} redacted desktop receipts and "
-                  f"{after_get_more - before_get_more} server getMores. All cursors closed.")
+                  f"{after_finds - before_finds} finds, {after_get_more - before_get_more} getMores. All cursors closed.")
 
 
 @contextmanager

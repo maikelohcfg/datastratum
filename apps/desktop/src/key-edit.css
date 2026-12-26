@@ -7,7 +7,7 @@
 .ks-key { padding: 13px 15px; background: var(--kb-surface); border: 1px solid var(--line); border-left: 3px solid var(--dark-blue-edge, #6487d1); border-radius: 5px; }
 .ks-key-caption { gap: 6px; color: var(--sub); font-size: 11.3px; }
 .ks-key-caption .icon { width: 14px; height: 14px; color: var(--emphasis); }
-.ks-key-caption span { margin-left: auto; font: 10.8px var(--mono); color: var(--muted); }
+.ks-key-caption span:last-child { margin-left: auto; font: 10.8px var(--mono); color: var(--muted); }
 .ks-key #key-edit-name { margin: 5px 0 8px; font: 600 clamp(15px, 1.35vw, 20px)/1.4 var(--mono); letter-spacing: -.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ks-key details, .ks-guard { font-size: 11.5px; color: var(--sub); }
 .ks-key summary, .ks-guard summary { display: flex; gap: 4px; align-items: center; width: fit-content; min-height: 23px; color: var(--emphasis); font-weight: 600; cursor: pointer; }
@@ -50,9 +50,9 @@
 .ks-choices { gap: 2px; padding: 2px; border: 1px solid var(--dark-blue-edge, #aebbd0); border-radius: 4px; background: var(--soft); }
 .ks-choices button { min-height: 24px; padding: 3px 8px; border: 1px solid transparent; border-radius: 3px; color: var(--sub); font: 500 11.3px/1.25 var(--sans); }
 .ks-choices button[aria-pressed=true] { background: var(--dark-paper, white); border-color: var(--dark-blue-edge, #b0bdd2); color: var(--emphasis); font-weight: 650; }
-#replacement { display: block; width: 100%; min-height: 64px; max-height: 180px; resize: vertical; padding: 9px 10px; font: 13px/1.55 var(--mono); overflow-wrap: anywhere; color: var(--ink); border: 1px solid var(--dark-blue-edge, #8596b1); border-radius: 4px; }
-#replacement[aria-invalid=true] { border-color: var(--kb-warning); }
-#replacement:disabled { background: var(--soft); }
+.ks-pane .ks-replacement { display: block; width: 100%; min-height: 64px; max-height: 180px; resize: vertical; padding: 9px 10px; font: 13px/1.55 var(--mono); overflow-wrap: anywhere; color: var(--ink); border: 1px solid var(--dark-blue-edge, #8596b1); border-radius: 4px; }
+.ks-pane .ks-replacement[aria-invalid=true] { border-color: var(--kb-warning); }
+.ks-pane .ks-replacement:disabled { background: var(--soft); }
 .kb-shell .ks-help { margin-top: 4px; color: var(--muted); font-size: 11.3px; }
 .kb-shell .ks-help[data-error=true] { color: var(--dark-rose-text, #873838); }
 .ks-empty { gap: 7px; width: fit-content; margin-top: 10px; font-size: 12px; }
@@ -96,9 +96,44 @@
   .kb-shell .ks-status p { font-size: 11.5px; }
   .ks-format { margin: 10px 0 6px; }
   .kb-shell .ks-help { font-size: 10.7px; }
-  #replacement { min-height: 54px; }
+  .ks-pane .ks-replacement { min-height: 54px; }
   .ks-badge { min-height: 20px; padding: 2px 5px; font-size: 9.8px; }
 }
 @media (forced-colors: active) {
   .ks-bytes[data-after=true], .ks-choices [aria-pressed=true] { outline: 1px solid Highlight; }
+}
+
+.ks-pane:has(.ks-replacement) .ks-title { margin-bottom:6px; }
+.ks-pane:has(.ks-replacement) .ks-key { padding:7px 10px; }
+.ks-pane:has(.ks-replacement) #key-edit-name { font:600 13px/1.4 var(--mono); margin:3px 0; letter-spacing:normal; }
+.ks-pane:has(.ks-replacement) .ks-format { margin-top:10px; }
+.ks-pane .ks-replacement { height:clamp(64px,11vh,132px); }
+
+/* Keep the target and both values together on short displays. */
+.ks-pane { container: key-editor / inline-size; }
+@media (max-height: 820px) {
+  .ks-pane .ks-title { margin-bottom: 4px; min-height: 25px; }
+  .ks-title h2 { font-size: 17px; }
+  .ks-pane .ks-key {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    align-items: baseline;
+    gap: 0 8px;
+    padding: 5px 9px;
+  }
+  .ks-key-caption { grid-area: 1 / 2; }
+  .ks-key-caption :is(.icon, span:first-of-type) { display: none; }
+  .ks-key > :is([role=group], details) { grid-column: 1 / -1; }
+  .ks-pane .ks-key #key-edit-name { margin: 1px 0; font: 600 13px/1.4 var(--mono); letter-spacing: normal; }
+  .ks-key .ks-target { margin-top: 3px; }
+  .ks-key .ks-target-facts { margin: 3px 0 0; gap: 1px 10px; }
+  .ks-pane .ks-format, .ks-pane:has(.ks-replacement) .ks-format { margin: 5px 0; }
+  .ks-pane .ks-format h3 { font-size: 14px; }
+  .ks-pane .ks-bytes { padding: 6px 8px; }
+  .ks-pane .ks-bytes code { margin-top: 3px; }
+  .ks-pane .ks-expiry { margin-top: 7px; padding-block: 6px; }
+  .ks-pane .ks-status { margin: 6px 0; padding: 6px 9px; }
+}
+@container key-editor (min-width: 350px) {
+  .ks-pane .ks-comparison { grid-template-columns: repeat(2, minmax(0,1fr)); }
 }

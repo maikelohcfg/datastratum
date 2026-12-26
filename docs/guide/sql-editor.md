@@ -1,6 +1,6 @@
 # Write and run SQL
 
-Every SQL tab opens its own session on the database it was opened for. Check the target beside **Run on** before you run anything. SQLite and DuckDB editors are described in [local files](local-files.md).
+Each SQL tab has its own database target. A new PostgreSQL draft opens its session when you run it. Check the target beside **Run on** before you run anything. SQLite and DuckDB editors are described in [local files](local-files.md).
 
 ## Use the SQL workspace
 
@@ -11,7 +11,7 @@ Every SQL tab opens its own session on the database it was opened for. Check the
 
 *A query on the sample shop. Rendered from the built frontend in a browser.*
 
-For PostgreSQL, expand the database in Explorer and choose **New SQL editor**. Check the **Run on** label beside the query actions. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.
+Choose **New SQL** on the connected Home screen or search for `new query` in **Find a command**. Before the first run, the results area stays small to leave room for the draft. Drag its divider to change the size. For PostgreSQL, you can also expand the database in Explorer and choose **New SQL editor**. Check the **Run on** label beside the query actions. Every new SQL tab opens a separate session on that connection. Changing tabs preserves its transaction, temporary tables, draft and most recent run while the tab is open. The footer and execution toolbar identify the active target.
 
 | Action | Behavior | Keyboard |
 |---|---|---|
@@ -77,6 +77,8 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 
 ### Reopen a query from history
 
+On PostgreSQL choose **Tools → Query history**. Search loaded entries by command, status or displayed date. For example, type `failed` to narrow the list. Choose **Load more** to include older entries. Searching does not read SQL text or rerun a statement.
+
 1. On a connected PostgreSQL workbench, open the **SQL** side panel and choose **Query history** under **Current connection**. Choose **Set up recording…** to enable local recording for this connection revision. Select 1, 7 or 30 days. Recording starts with the next SQL run.
 2. Select a statement to see its execution outcome, originating editor session and position in the run. **Not run** identifies a statement that never reached execution. **Outcome unknown** calls for checking database state in a fresh session before retrying a write. A completed statement inside a transaction still depends on that transaction's commit or rollback.
 3. Choose **Open as SQL draft** on a receipt that has a template. The new tab contains the statement structure, original parameter keys and fresh placeholders for supported literals. Enter the values you want to use and explicitly choose Run. Statements that cannot safely produce a template still have an outcome.
@@ -84,6 +86,8 @@ The action supports queries, including VALUES and CTEs, and PostgreSQL INSERT, U
 Identifiers such as table and column names can appear in a saved template. Comments, original literal values, bound values and results are excluded. **History settings** controls retention and clearing. Turning recording off removes this revision's entries. Reconnecting the same saved profile after a restart restores its history. Editing the saved profile starts a separate revision. The environment launcher creates a new connection identity each time it starts.
 
 ### Keep and recover private SQL drafts
+
+Choose **Tools → Private drafts** to find saved SQL for this PostgreSQL connection. When several drafts are listed, search the titles and dates. Press **Enter** on a single match to inspect the draft or **Escape** to clear the search.
 
 1. Connect using a saved PostgreSQL profile. In the SQL tab you want to keep, choose **Keep draft on this device…** and confirm **Keep draft**. DataStratum saves the exact editor text, including comments, incomplete statements and typed literals. Anyone using your device account can read it. The other SQL tabs keep their existing storage choice.
 2. Edit normally. **Saved on this device** confirms the latest save. If a save was interrupted, **Check device copy** reads the native record. If another window saved a different edit, **Compare copies…** shows both texts. **Keep separate copy** preserves your version as a new draft.

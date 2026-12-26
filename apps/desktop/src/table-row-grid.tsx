@@ -288,7 +288,7 @@ export function TableRowGrid({columns, rowKeys, display, rowName, label, positio
         </div>;
       })}
     </div>}
-    {!rowCount && <p className="mt-empty">No rows on this page.</p>}
+    {!rowCount && <p className="mt-empty" role="status">{query?.query?.filters.length ? "No matching rows. Change or remove a filter above." : "No rows on this page."}</p>}
     {menu.render(actions, target => target.kind === "column" ? "Column actions for " + columns[target.column].name
       : target.kind === "row" ? "Row actions" : "Cell actions")}
   </div>;

@@ -13,7 +13,7 @@ export function DirectCredentialCard({ attached, previous, pending, session, loc
   return <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
     <div><strong>{title}</strong><p className="caption">{detail}</p></div>
     <button id={kind + "-native-entry"} className="btn small" aria-haspopup="dialog" disabled={locked} onClick={open}>
-      <Icon name="external" />Open native entry</button>
+      <Icon name="external" />Enter password…</button>
   </div>;
 }
 

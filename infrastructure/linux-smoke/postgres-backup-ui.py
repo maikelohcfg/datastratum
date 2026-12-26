@@ -75,7 +75,7 @@ class BackupSurface(snapshot.SnapshotSurface):
             self.field("Database host", "db-host", host)
             self.field("Database", "db-name", db)
             self.field("Database user", "db-user", role)
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(secret, False, (name, host, db, role))
         if existing:
             self.label("Credential available until app exit.")

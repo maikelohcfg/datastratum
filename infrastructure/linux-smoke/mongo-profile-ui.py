@@ -107,7 +107,7 @@ class Profile(pg.Surface):
         pg.progress("Imported the selected public CA through GTK and verified its full SHA-256")
 
     def credential(self, value, device, ca):
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(value, device, ("MongoDB", PROFILE, "127.0.0.1:27017", DATABASE, "Authentication database",
                                           AUTH, USER, ca.name, hashlib.sha256(ca.read_bytes()).hexdigest()))
 
@@ -120,6 +120,7 @@ class Profile(pg.Surface):
         self.action("Connect")
         self.open_collection_catalog(PROFILE)
         self.action("Open activity collection")
+        self.action("Document 1, _id 000000000000000000000001")
         self.wait("Int64 and exact 9007199254740993 in the same field row", browser.has_int64_row)
         self.action("Canonical Extended JSON")
         self.wait("original ObjectId, Int64, Decimal128 scale and subtype-128 binary", browser.canonical_document)

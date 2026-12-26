@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertCatalogFocus } from "./compact-grid-browser.mjs";
 import { fileHost } from "./sqlite-file-browser.mjs";
 
 export function catalogHost() {
@@ -71,6 +72,7 @@ export async function verifySqliteCatalog(browser,origin,watch) {
     const discovery = await calls();
     assert.deepEqual(discovery.map(({cmd,args})=>[cmd,args.direction]),Array.from({length:7},(_,i)=>["sqlite_catalog_objects",i ? "next" : "first"]));
     assert((await page.getByRole("list",{name:"Tables and views"}).getByRole("listitem").count()) < 50);
+    await assertCatalogFocus(tab("Database catalog"), action("Inspect table orders"));
     await action("Inspect table orders").press("End");
     await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="Inspect view quarterly_forecast");
     await search.fill("QUARTERLY"); await text("1 of 159 objects").waitFor();

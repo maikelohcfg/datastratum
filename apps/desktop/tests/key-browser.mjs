@@ -13,7 +13,16 @@ export function keyHost(engine) {
   f.replaceSession = () => { target.sessionId = "keys-" + ++sequence + "-external"; retained = null; window.dispatchEvent(new Event("focus")); };
   f.replaceDatabase = () => { target.database = "4"; f.replaceSession(); };
   f.failContext = () => { f.unavailableContext = true; window.dispatchEvent(new Event("focus")); };
-  window.__TAURI_INTERNALS__ = { async invoke(command, args = {}) {
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  const callbacks = new Map();
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(callback) { const id = callbacks.size+1; callbacks.set(id,callback); return id; },
+    async invoke(command, args = {}) {
+    if (command === "plugin:event|unlisten") return;
+    if (command === "plugin:event|listen") {
+      if (args.event === "workbench-menu") f.menu = payload => callbacks.get(args.handler)?.({payload});
+      return args.handler;
+    }
     f.calls.push({ command, args: structuredClone(args) });
     if (command === "workbench_context") {
       if (f.unavailableContext || f.initialError) throw { engine: target.engine.startsWith("Valkey") ? "valkey" : "redis", message: "The native credential could not open this fixture." };
@@ -91,6 +100,10 @@ export async function verifyKeyBrowser(browser, origin, watch) {
       await page.waitForFunction(() => window.keyFixture.calls.some(c => c.command === "shell_ready" && c.args.firstObject === "ready-to-scan"));
       assert.equal(await count("key_scan_start"), 0); assert.equal(await count("key_inspect"), 0);
       await page.getByLabel("Key browser target").getByText(engine, { exact: true }).waitFor();
+      await page.evaluate(() => window.keyFixture.menu("export"));
+      await page.getByText(/This command is unavailable/).waitFor();
+      await button("Dismiss").click();
+      assert.equal(await count("key_scan_start"), 0);
       await page.keyboard.press("Control+k"); const menu = page.getByRole("dialog", { name: "Key browser commands" });
       await menu.getByRole("button", { name: "Start scan" }).click(); await check("page-count", "7 key entries returned"); await heading("Select a key");
       await page.waitForFunction(() => window.keyFixture.calls.some(c => c.command === "shell_ready" && c.args.firstObject?.startsWith("opaque-")));
@@ -123,7 +136,8 @@ export async function verifyKeyBrowser(browser, origin, watch) {
       assert.ok(await page.evaluate(() => { const c = window.keyFixture.calls.filter(c => c.command === "key_scan_start"); return c.at(-1).args.generation > c[0].args.generation; }));
       if (engine.startsWith("Valkey")) { await binary.click(); await check("value-caption", "8 bytes returned"); continue; }
 
-      await option("ds:text, 7 bytes").click(); await check("ttl-label", "9,007,199,254,741,005 ms");
+      await option("ds:text, 7 bytes").click(); await check("ttl-label", "≈ 104249991 d 8 h");
+      await check("ttl-reply", "PTTL → 9007199254741005");
       await tab("UTF-8").click(); assert.equal(await text("bytes-panel"), "\\u{FEFF}A\\n\\\\\\t\\u{202E}B");
       await option("Empty key, 0 bytes").click(); await check("ttl-label", "0 ms"); await page.locator("#raw-key summary").click(); await check("raw-base", "0 bytes");
       await tab("UTF-8").click(); await check("bytes-panel", "empty key");

@@ -1,3 +1,5 @@
+import { checkSqlRoom } from "./sql-room.mjs";
+import { assertColumnLookup } from "./compact-grid-browser.mjs";
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
@@ -53,6 +55,7 @@ function savedProfileHost(){
         parent=null;
         throw "The connection closed while listing tables.";
       }
+      if(scoped===main && args.workspaceKey===main && args.sessionId===parent?.sessionId)return {items:[],after:null};
       if(args.sessionId!==secondary?.sessionId || args.workspaceKey!==child || scoped!==child)throw "Unexpected catalog target";
       if(window.failObjectList) {
         window.failObjectList=false;
@@ -80,15 +83,21 @@ export async function verifySavedSqlserver(browser,origin,watch){
     await page.getByLabel("Profile name").fill("Reporting");
     await page.getByLabel("Database host").fill("localhost");
     await page.getByLabel("SQL login",{exact:true}).fill("reader");
-    await button("Open native entry").click();
+    await button("Enter password…").click();
     await button("Test connection").click();
     await page.getByText("SQL Server 16 connected over verified TLS. The test session closed.",{exact:true}).waitFor();
     await button("Save profile").click();
     await page.getByText(/Choose Connect to open SQL Server\./).waitFor();
     await button("Connect").click();
     await page.getByRole("region",{name:"Connected Home"}).getByRole("heading",{name:"Connected to master",exact:true}).waitFor();
-    await page.getByRole("button",{name:/^Reporting SQL Server/}).click();
+    await button("finance").waitFor();
+    assert.equal(await page.getByRole("button",{name:/^Reporting SQL Server/}).getAttribute("aria-expanded"),"true");
+    assert.equal(await button("master").getAttribute("aria-expanded"),"true");
+    await button("master").click();
     await button("finance").click();
+    const home = page.getByRole("region",{name:"Connected Home"});
+    await home.getByRole("heading",{name:"Connected to finance",exact:true}).waitFor();
+    await button("Open data for sales.orders").waitFor();
     await button("sales.orders").waitFor();
     // A metadata error can leave this session usable. Check just that database
     // without reconnecting, replaying the search or switching the target.
@@ -112,6 +121,7 @@ export async function verifySavedSqlserver(browser,origin,watch){
     assert(opens.some(call=>call.args.workspaceKey==="sqlserver-child" && call.args.catalogSession==="finance-catalog"));
     await page.evaluate(()=>{window.loseParent=true;});
     await button("master").press("Enter");
+    await button("master").locator("../..").getByRole("searchbox").fill("verify");
     const saved=button("Connect to Reporting");
     await saved.waitFor();
     assert(await saved.evaluate(e=>e===document.activeElement),"Return to the saved profile after losing the focused server");
@@ -330,12 +340,18 @@ export async function verifySqlserver(browser,origin,watch){
     const unsent="SELECT 901;";
     await p.waitForFunction(()=>document.activeElement?.matches("textarea.inputarea"));
     await p.keyboard.insertText(unsent);
-    await b("Browse objects").click();await b("More objects").click();await b("sales.orders").click();
-    await p.getByText("sys.decimal · NULL").waitFor();await b("sales.order_view").waitFor();
-    await b("Open Table Data").click();
+    await checkSqlRoom(p, true);
+    await b("Browse objects").click();await b("More objects").click();await b("sales.order_view").waitFor();
+    await b("sales.orders").click();
+    assert.equal((await calls("sqlserver_columns")).length,0);
     await doc().getByRole("gridcell",{name:"id · 9007199254740993",exact:true}).waitFor();
     await p.setViewportSize({width:760,height:500});
     await assertVisibleRows(doc().locator(".mt-grid-clip"),{minimum:2});
+    await p.getByRole("button",{name:"sales.orders",exact:true}).waitFor({state:"hidden"});
+    await assertColumnLookup(p, "amount");
+    await b("Toggle side panel").click();
+    await b("sales.orders").waitFor();
+    await b("Toggle side panel").click();
     await p.setViewportSize({width:1280,height:780});
     assert.equal(await b("sales.orders").getAttribute("aria-current"),"true");
     await b("Toggle side panel").click();
@@ -493,7 +509,9 @@ export async function verifySqlserver(browser,origin,watch){
     assert.equal((await calls("sqlserver_columns")).length,beforeSearch);
     const discovery=(await calls("sqlserver_objects")).at(-1);
     assert.deepEqual([discovery.afterId,discovery.search,discovery.sessionId],[0,"later","tds-1"]);
-    await b("finance.later_table").click();await p.getByText("sys.decimal · NULL").waitFor();
+    await b("finance.later_table").press("Shift+F10");
+    await p.getByRole("menuitem",{name:"Inspect columns",exact:true}).click();
+    await p.getByText("sys.decimal · NULL").waitFor();await b("Open Table Data").waitFor();
     await search.fill("audit");await search.press("Enter");await b("More objects").click();await b("More objects").waitFor({state:"detached"});
     assert((await p.getByRole("list",{name:"Tables and views"}).locator("[data-object-row]").count())<80);
     await p.locator(".tds-object-list [data-object-row]").first().press("End");
@@ -530,6 +548,7 @@ export async function verifySqlserver(browser,origin,watch){
     await area.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText("SELECT 902;");
     await p.evaluate(()=>window.sqlserverFixture.finishCompletion());
     await doc().getByRole("gridcell",{name:"-9007199254740993.0100"}).waitFor();
+    await checkSqlRoom(p, false);
     const queuedRuns=await calls("sqlserver_execute");
     assert.equal(queuedRuns.length,previousRuns+1);
     assert.equal(queuedRuns.at(-1).sql,catalogSql,"only the explicitly requested SQL is dispatched");

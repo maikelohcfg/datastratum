@@ -238,6 +238,7 @@ export function DraftRow({
   group,
   open,
   selected,
+  tabStop,
   earlier,
   disambiguate,
   onClick,
@@ -248,6 +249,7 @@ export function DraftRow({
   group: string | null;
   open: boolean;
   selected: boolean;
+  tabStop: boolean;
   earlier: boolean;
   disambiguate: boolean;
   onClick: () => void;
@@ -275,7 +277,7 @@ export function DraftRow({
           .filter(Boolean)
           .join(", ")}
         aria-selected={selected}
-        tabIndex={selected ? 0 : -1}
+        tabIndex={tabStop ? 0 : -1}
         onClick={onClick}
         onKeyDown={onKey}
         ref={refButton}

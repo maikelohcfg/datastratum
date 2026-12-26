@@ -83,7 +83,7 @@ def main():
             if args.saved_profile:
                 saved_profile(fixture, package, screenshot)
                 return
-            initial_get_more, initial_open = fixture.cursor_counts()
+            initial_finds, initial_get_more, initial_open = fixture.browse_counts()
             command = ["docker", "run", "--rm", "--init", "-i", "--platform", "linux/amd64",
                        "--network", f"container:{fixture.container}", "--user", "smoketest",
                        "--shm-size=256m", "-e", "DS_MONGO_HOST=127.0.0.1", "-e", "DS_MONGO_PORT=27017",
@@ -98,14 +98,16 @@ def main():
                             "timeout", "--kill-after=5s", "150s", "bash", "-c", SMOKE])
             subprocess.run(command, input=(fixture.root / "reader").read_bytes(), timeout=180, check=True)
             deadline = time.monotonic() + 10
-            get_more, opened = fixture.cursor_counts()
+            finds, get_more, opened = fixture.browse_counts()
             while opened > initial_open and time.monotonic() < deadline:
                 time.sleep(0.3)
-                get_more, opened = fixture.cursor_counts()
-            if get_more <= initial_get_more or opened != initial_open:
-                raise RuntimeError("The paged read did not advance and release its server cursor")
+                finds, get_more, opened = fixture.browse_counts()
+            # The desktop pages by key. The CLI streaming test separately proves getMore.
+            if finds - initial_finds < 3 or opened != initial_open:
+                raise RuntimeError("Expected native finds for the collection and both pages, and no open cursors")
             print(f"Verified Debian amd64 with MongoDB {fixture.version}. "
-                  f"Observed {get_more - initial_get_more} server getMore operations and {opened - initial_open} remaining cursors.")
+                  f"Observed {finds - initial_finds} finds, {get_more - initial_get_more} server getMore operations "
+                  f"and {opened - initial_open} remaining cursors.")
 
 
 if __name__ == "__main__":

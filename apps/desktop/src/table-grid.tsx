@@ -72,7 +72,7 @@ export function TableGrid({
   >(actionsActive, revision);
   const box = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ x: 0, y: 0, width: 750, height: 280 });
-  const wantsFocus = useRef(false);
+  const wantsFocus = useRef<CellIndex | null>(null);
   function measure() {
     const node = box.current;
     if (!node || !node.clientWidth) return;
@@ -139,7 +139,7 @@ export function TableGrid({
     if (!pinned(col) && range.left < elem.scrollLeft + pinnedEnd) elem.scrollLeft = range.left - pinnedEnd;
     else if (!pinned(col) && range.left + range.width > elem.scrollLeft + elem.clientWidth)
       elem.scrollLeft = range.left + range.width - elem.clientWidth;
-    wantsFocus.current = true;
+    wantsFocus.current = { row, col };
     measure();
     onCell({ row, col });
   }
@@ -154,11 +154,12 @@ export function TableGrid({
     if (focusCell) move(focusCell.row, focusCell.col);
   }, [focusCell]);
   useLayoutEffect(() => {
-    if (!wantsFocus.current) return;
+    // A column jump can schedule a new selection during this same layout pass.
+    if (wantsFocus.current?.row !== cell.row || wantsFocus.current.col !== cell.col) return;
     const element = box.current?.querySelector<HTMLElement>(`[data-cell="${cell.row}-${cell.col}"]`);
     if (element) {
       element.focus({ preventScroll: true });
-      wantsFocus.current = false;
+      wantsFocus.current = null;
     }
   });
   function key(e: KeyboardEvent<HTMLDivElement>, r: number, c: number, keys: TableForeignKeyInfo[]) {
@@ -385,7 +386,7 @@ export function TableGrid({
           );
         })}
       </div>
-      {page && !rows.length && <p className="td-empty">No rows match this query.</p>}
+      {page && !rows.length && <p className="td-empty" role="status">{query?.query?.filters.length ? "No matching rows. Change or remove a filter above." : "No rows on this page."}</p>}
       {menu.render(actions, target => target.kind === "column" ? "Column actions for " + table.columns[target.col].name
         : target.kind === "row" ? "Row actions" : "Cell actions")}
     </div></>

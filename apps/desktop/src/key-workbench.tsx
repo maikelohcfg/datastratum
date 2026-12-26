@@ -1,3 +1,5 @@
+import { InspectorNavigation, useBrowserPanes } from "./browser-panes";
+import { keyGroups, KeySearch } from "./key-search";
 import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { useWindowWork } from "./window-work";
 import { networkObject } from "./explorer-identity";
@@ -13,13 +15,14 @@ import { useKeyEdit } from "./key-edit";
 import { EditConfirmation, KeyEditPane, receiptLabels } from "./key-edit-pane";
 import { HashBrowser } from "./hash-browser";
 import { useHashRead } from "./hash-read";
-import { useKeyRead, type KeyRead } from "./key-read";
+import { keySearchBatches, useKeyRead, type KeyRead } from "./key-read";
 import { invoke, keyFamily, type Target } from "./native";
 import { navigateTabs } from "./layout";
 import { connectedKeyIdentity, keyAuthentication } from "./key-profile";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { useGridSelection } from "./grid-edit-controls";
-import { PageCheckbox, type GridDraftGuard } from "./nosql-grid-controls";
+import type { KeyRecovery } from "./grid-recovery";
+import { PageCheckbox, UncertainWrites, type GridDraftGuard } from "./nosql-grid-controls";
 import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
 import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./key-workbench.css";
@@ -35,6 +38,11 @@ function listState(read: KeyRead) {
     title: "This key session ended", body: "The old cursor and key selections belonged to that session. Open a new session to scan from the beginning.", warning: true };
   if (scan.phase === "ready") return { status: "Ready to scan", description: "Current database", count: "Starts at cursor 0", icon: "scan" as IconName,
     title: "Scan this database", body: "Start a scan to request one batch of keys. COUNT 50 is a server hint." };
+  if (scan.phase === "loading" && scan.search) return {
+    status: scan.search.stopping ? "Stopping…" : "Searching…", description: "Batch " + scan.batch,
+    count: scan.search.checked + " of up to " + keySearchBatches + " batches", icon: "scan" as IconName,
+    title: scan.search.stopping ? "Stopping after this batch" : "Looking for matching keys",
+    body: "Stops at the first batch with matches. You can continue from the same cursor." };
   if (scan.phase === "loading") return { status: "Scanning…", description: "Requesting batch " + scan.batch, count: "Waiting for the server", icon: "scan" as IconName,
     title: "Scanning database " + read.owner.database, body: "Waiting for the next server reply." };
   if (error) {
@@ -45,6 +53,14 @@ function listState(read: KeyRead) {
         ? "Restart the scan to request a fresh batch on this session." : error.message, warning: true };
   }
   const end = page!.end, n = page!.keys.length, stopped = end !== "more" && end !== "complete";
+  if (!stopped && !n && scan.search) {
+    const more = end === "more";
+    return { status: more ? "More to search" : "Search complete", description: "Batch " + scan.batch,
+      count: scan.search.checked === 1 ? "1 batch checked" : scan.search.checked + " batches checked",
+      icon: (more ? "search" : "check") as IconName,
+      title: more ? "No matches yet" : scan.batch === scan.search.checked ? "No matching keys" : "No more matching keys",
+      body: more ? "Search more to continue from here. Use Find exact… if you know the full key." : "Try a shorter name or clear the filter." };
+  }
   return { status: stopped ? "Scan stopped" : end === "more" ? "Cursor available" : "Scan complete", description: "Batch " + scan.batch + " · Server return order",
     count: n + (n === 1 ? " key entry " : " key entries ") + (stopped ? "retained" : "returned"), icon: (stopped ? "warning" : end === "more" ? "scan" : "check") as IconName,
     title: stopped ? "Scan stopped at a limit" : n ? "" : end === "more" ? "Empty batch" : "No keys returned",
@@ -52,7 +68,8 @@ function listState(read: KeyRead) {
       ? "The server returned a continuation. Scan next to continue this iteration." : "The server returned cursor 0 for this batch. The iteration is complete.", warning: stopped };
 }
 
-export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss }: {
+export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss, recovery }: {
+  recovery: KeyRecovery;
   target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void; dismiss?: () => void;
 }) {
   const documentTabId = useDocumentTabId();
@@ -60,7 +77,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const workspaceElement = useWorkspaceElements();
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
   const authentication = keyAuthentication(owner.keyUsername);
-  const editing = useKeyEdit(target,read), change = editing.view;
+  const editing = useKeyEdit(target, read, key => recovery.entries.some(item =>
+    item.review.items.some(change => sameBytes(change.key, key)))), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false);
   const hashDraftGuard: GridDraftGuard = useRef(null);
   function beforeHashLeave(proceed: () => void) {
@@ -79,31 +97,51 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const [side, setSide] = useState(() => !matchMedia("(max-width: 980px)").matches), [commands, setCommands] = useState(false);
   const [serverExpanded, setServerExpanded] = useState(true), [dbExpanded, setDbExpanded] = useState(true);
   const [focused, setFocused] = useState(0), [showDetail, setShowDetail] = useState(!!change);
+  const panes = useBrowserPanes(showDetail && !!(change || !ended && detail), "Key list width");
+  const [wrap, setWrap] = useState(false);
   const options = useRef<HTMLDivElement>(null), region = useRef<HTMLElement>(null), masterFocus = useRef(false), detailFocus = useRef(false);
   const againFocus = useRef(false), afterReopen = useRef(false), returningToList = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const previousEdit = useRef(change?.phase);
   const state = listState(read), page = scan.page;
   const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
-  const grid = useKeyGrid(owner.sessionId), selection = useGridSelection();
+  const grid = useKeyGrid(owner.sessionId, recovery), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
   useWindowWork(inserting || grid.busy || !!grid.review ||
     (!!change && change.phase !== "inspected" && change.receipt?.status !== "applied"));
   const editIndex = useRef<{ pageId: string; index: number } | null>(null);
   const gridKeys = page?.keys ?? [];
-  const order = gridKeys.map((_, index) => index);
-  if (sorted) order.sort((a, b) => compareKeyBytes(gridKeys[a], gridKeys[b]));
+  const [grouped, setGrouped] = useState(false);
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const { flat, groups } = useMemo(() => {
+    const keys = page?.keys ?? [], flat = keys.map((_, index) => index);
+    if (sorted) flat.sort((a, b) => compareKeyBytes(keys[a], keys[b]));
+    return { flat, groups:keyGroups(keys, flat) };
+  }, [page, sorted]);
+  const canGroup = groups.some(g => g.prefix);
+  const groupedView = grouped && canGroup;
+  const sections = groupedView ? groups : [{prefix:"", indices:flat}];
+  const order = groupedView ? sections.flatMap(g => folded.has(g.prefix) ? [] : g.indices) : flat;
+  const tabStop = order.includes(focused) ? focused : order[0];
   const ids = [...new Set(order.map(index => keyIdentity(gridKeys[index])))];
   const gridDisabled = ended || scan.phase === "loading" || grid.busy || !!grid.review || !!change;
-  const rowActions = useGridActions<number>(!gridDisabled && keyDocument && !hashActive && !diagramActive && (!shared || shared.active), page?.pageId);
+  const keysActive = keyDocument && !hashActive && !diagramActive && (!shared || shared.active);
+  const rowActions = useGridActions<number>(!gridDisabled && keysActive, page?.pageId);
+  useLayoutEffect(() => {
+    if (!keysActive) { read.stopSearch(); masterFocus.current = false; }
+  }, [keysActive, read.stopSearch]);
+  const searchBusy = scan.phase === "loading" && scan.search;
+  const nextLabel = read.query.pattern != null ? "Search more" : "Scan next";
   const ready = !ended && scan.phase === "ready", advance = !!page && page.end === "more" && !ended;
   const restart = !ready && !ended && scan.phase !== "loading", inspectable = !ended && !!detail && !detail.reading;
   useLayoutEffect(() => { if (!target.environmentLaunched) heading.current?.focus({ preventScroll: true }); }, [target.sessionId, target.environmentLaunched]);
   useEffect(() => { if (ended && !owner.environmentLaunched) checkCurrent?.(); }, [ended, owner.environmentLaunched, checkCurrent]);
   function focusRow(index: number) {
     const row = options.current?.querySelector<HTMLButtonElement>('[data-key-index="' + index + '"]');
-    (row ?? document.querySelector<HTMLElement>("#kb-next:enabled, #kb-restart:enabled, #kb-reopen:enabled"))?.focus();
+    const fallback = options.current?.querySelector<HTMLElement>('.kb-row[tabindex="0"], .kb-prefix-row:enabled');
+    const action = ["kb-next","kb-restart","kb-reopen"].map(workspaceElement).find(node => node?.matches(":enabled"));
+    (row ?? fallback ?? action)?.focus();
   }
   useLayoutEffect(() => {
     if (ended) { setFocused(0); if (!change) setShowDetail(false); }
@@ -113,20 +151,24 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     }
     if (afterReopen.current && ready) { afterReopen.current = false; workspaceElement("kb-next")?.focus(); }
   }, [scan.phase, page, ended, ready, !!change]);
-  useLayoutEffect(() => { selection.clear(); editIndex.current = null; }, [page?.pageId]);
+  useLayoutEffect(() => { selection.clear(); setFolded(new Set()); editIndex.current = null; }, [page?.pageId]);
   useEffect(() => {
     const captured = detail?.evidence, pending = editIndex.current;
-    if (pending && captured?.pageId === pending.pageId && captured.index === pending.index && page?.keys[pending.index]) {
+    if (pending && !detail?.reading) {
       editIndex.current = null;
-      if (captured.captureId) editing.start(captured, page.keys[pending.index]);
+      if (!keyDocument || hashActive || diagramActive || shared && !shared.active || gridDisabled) return;
+      if (captured?.pageId === pending.pageId && captured.index === pending.index && page?.keys[pending.index]) {
+        if (browse) browse();
+        else if (captured.captureId) editing.start(captured, page.keys[pending.index]);
+      }
     }
   }, [detail, page]);
   useEffect(() => {
-    if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === owner.sessionId && !ended) read.endSession(grid.receipt.code);
+    if (grid.receipt?.status === "unknown" && !grid.missing && grid.review?.target.sessionId === owner.sessionId && !ended) read.endSession(grid.receipt.code);
   }, [grid.receipt]);
   useLayoutEffect(() => {
     if (change) setShowDetail(true);
-    else if (previousEdit.current && showDetail) document.querySelector<HTMLButtonElement>("#kb-edit-string:enabled, #kb-inspect-again:enabled")?.focus({preventScroll:true});
+    else if (previousEdit.current && showDetail && !document.activeElement?.matches(".kb-inline-value")) region.current?.querySelector<HTMLButtonElement>("#kb-edit-string:enabled, #kb-inspect-again:enabled")?.focus({preventScroll:true});
     previousEdit.current = change?.phase;
   }, [change?.phase]);
   useLayoutEffect(() => {
@@ -143,6 +185,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }, []);
   const keys=useWorkbenchShortcuts({palette:()=>setCommands(open=>!open),side:()=>shared ? shared.toggleExplorer() : setSide(open=>!open)});
   function back() {
+    editIndex.current = null;
+    if (change?.receipt?.status === "applied" && !change.busy) editing.beforeLeave(() => {});
     returningToList.current = true;
     setShowDetail(false);
     if (matchMedia("(max-width: 980px)").matches) setSide(false);
@@ -156,32 +200,41 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }
   function startRowEdit(index: number) {
     if (!page || gridDisabled) return;
-    if (detail?.evidence?.pageId === page.pageId && detail.index === index && detail.evidence.captureId) {
-      editing.start(detail.evidence, page.keys[index]);
-      return;
+    if (detail?.evidence?.pageId === page.pageId && detail.index === index) {
+      if (browse) { browse(); return; }
+      if (!editing.blockReason(detail.evidence, page.keys[index])) {
+        editing.start(detail.evidence, page.keys[index]);
+        return;
+      }
     }
     editIndex.current = { pageId: page.pageId, index };
+    if (detail?.reading && detail.index === index) { setShowDetail(true); return; }
     inspect(index, true);
   }
   function remove(indices: number[]) {
-    if (!page || !indices.length) return;
+    if (!page || !indices.length || gridDisabled) return;
     void grid.stage({ change: { kind: "delete_keys", generation: page.generation, pageId: page.pageId, indices } });
   }
   function inspect(i: number, again = false) {
-    if (!page?.keys[i] || ended) return;
+    if (!page?.keys[i] || ended || grid.busy || grid.review) return;
+    if (!again) {
+      editIndex.current = null;
+      if (!change && detail?.reading && detail.index === i) { setShowDetail(true); return; }
+    }
     if (!again && change?.source.pageId === page.pageId && change.source.index === i) { setShowDetail(true); return; }
     editing.beforeLeave(() => {
       setFocused(i); setShowDetail(true);
-      detailFocus.current = !again || matchMedia("(max-width: 820px)").matches; againFocus.current = again && !detailFocus.current;
+      options.current?.querySelector<HTMLElement>('[data-key-index="' + i + '"]')?.scrollIntoView({ block:"nearest" });
+      detailFocus.current = !again || panes.width < 840; againFocus.current = again && !detailFocus.current;
       void read.inspect(i);
     });
   }
   function arrows(event: KeyboardEvent<HTMLDivElement>) {
-    if (!labels.length) return;
+    if (!order.length) return;
     if (!(event.target instanceof HTMLButtonElement) || event.target.dataset.keyIndex == null) return;
-    const position = Math.max(0, order.indexOf(focused));
-    const next = event.key === "Home" ? 0 : event.key === "End" ? labels.length - 1 : event.key === "ArrowUp" ? Math.max(0, position - 1)
-      : event.key === "ArrowDown" ? Math.min(position + 1, labels.length - 1) : null;
+    const position = Math.max(0, order.indexOf(Number(event.target.dataset.keyIndex)));
+    const next = event.key === "Home" ? 0 : event.key === "End" ? order.length - 1 : event.key === "ArrowUp" ? Math.max(0, position - 1)
+      : event.key === "ArrowDown" ? Math.min(position + 1, order.length - 1) : null;
     if (next !== null) { event.preventDefault(); setFocused(order[next]); focusRow(order[next]); }
   }
   const selected=detail && page?.keys[detail.index], evidence=detail?.evidence;
@@ -232,7 +285,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     ...(hash.state?.source && !hash.state.ended && !["opening","scan"].includes(hash.state.phase)
       ? [{label:hash.state.phase === "ready" ? "Start field scan" : "Restart field scan",run:()=>beforeHashLeave(()=>{void hash.scan(false);})}] : []),
   ] : [
-    ...(ready || advance ? [{ label: ready ? "Start scan" : "Scan next", run: () => askScan(advance) }] : []),
+    ...(ready || advance ? [{ label: ready ? "Start scan" : nextLabel, run: () => askScan(advance) }] : []),
     ...(restart ? [{ label: "Restart scan", run: () => askScan(false) }] : []),
     ...(inspectable && detail && !change ? [{ label: "Inspect again", run: () => inspect(detail.index, true) }] : []),
     ...(change ? [{label:"View current change",run:() => setShowDetail(true)}] : []),
@@ -263,6 +316,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     }
     if (action.kind !== "keys") return false;
     showTab(false);
+    if (ready) askScan(false);
     return true;
   });
   const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setCommands(true), unavailable: "This connection uses the key browser." });
@@ -293,39 +347,75 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
         <strong className="target-connection" title={shown.connectionName}>{shown.connectionName}</strong><Icon name="database"/><span className="kb-db">DB {shown.database}</span>
         <span className="kb-engine">{shown.engine}</span></div>
       <section id="kb-work" role="tabpanel" aria-labelledby={documentTabId("key-tab")} hidden={!keyDocument || hashActive || diagramActive}><header className="kb-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="keys"/></span>
-        <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1><p>Cursor scan <span>·</span> <code>COUNT 50</code> hint</p></div></div><div className="kb-heading-actions">
+        <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1></div></div><div className="kb-heading-actions">
+          <button className="kb-button kb-primary" disabled={gridDisabled} onClick={() => setInserting(true)}><Icon name="plus"/>Add string key…</button>
+          <button className="kb-button nosql-delete" disabled={gridDisabled || !selection.selected.size || selection.selected.size > 24}
+            onClick={() => remove(ids.filter(id => selection.selected.has(id)).map(id => gridKeys.findIndex(key => keyIdentity(key) === id)))}>
+            <Icon name="trash"/>Delete selected{selection.selected.size ? " (" + selection.selected.size + ")" : ""}</button>
+          {ready ? <button id="kb-next" className="kb-button kb-primary" disabled={grid.busy || !!grid.review} onClick={() => askScan(false)}>
+            Start scan<Icon name="arrowRight"/></button> :
+            <button id="kb-restart" className="kb-button" disabled={!restart || grid.busy || !!grid.review} onClick={() => askScan(false)}><Icon name="refresh"/>Restart scan</button>}
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
             onClick={() => { editing.recall(previousUnknown.review!.reviewId); setShowDetail(true); }}>Outcome unknown</button>}
-          {grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain key write</button>}
-          {!change && detail?.evidence?.editDenied && <span className="kb-read-only"><Icon name="shield"/>Read only</span>}{profiles?.available && <button className="kb-button" onClick={() => profiles.open(owner.connectionId)}>Connection profile</button>}</div></header>
-        <div className="kb-body" data-view={showDetail && (change || !ended && detail) ? "detail" : "keys"}><section className="kb-master" aria-labelledby="master-title">
-          <header className="kb-pane-heading"><div><h2 id="master-title">Returned keys</h2><p id="batch-label">{read.query.exact != null ? "Exact key lookup" : sorted && page ? "Batch " + scan.batch + " · Byte order in this batch" : state.description}</p></div>
-            <button id="kb-restart" className="kb-button" disabled={!restart} onClick={() => askScan(false)}><Icon name="refresh"/>Restart scan</button></header>
-          <KeyGridToolbar scope="keys" keys={ids} selected={selection.selected} disabled={gridDisabled} sorted={sorted} query={read.query}
-            toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
-            remove={() => remove(ids.filter(id => selection.selected.has(id)).map(id => gridKeys.findIndex(key => keyIdentity(key) === id)))}
-            filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
-            clear={read.query.pattern !== null || read.query.exact !== null ? () => askScan(false, emptyKeyQuery) : undefined}
-            insert={() => setInserting(true)}/>
+          <UncertainWrites grid={grid} label="View uncertain key write" keys/>
+          {!change && detail?.evidence?.editDenied && <span className="kb-read-only"><Icon name="shield"/>Read only</span>}{profiles?.available && <button className="kb-button kb-profile" aria-label="Connection profile" title="Connection profile" onClick={() => profiles.open(owner.connectionId)}>
+            <Icon name="database"/><span>Connection profile</span></button>}</div></header>
+        <KeyGridToolbar scope="keys" keys={ids} selected={selection.selected} disabled={gridDisabled} sorted={sorted} query={read.query}
+          toggle={() => selection.togglePage(ids)} sort={() => setSorted(value => !value)}
+          filter={() => setQueryDialog("pattern")} exact={() => setQueryDialog("exact")}
+          clear={read.query.pattern !== null || read.query.exact !== null ? () => askScan(false, emptyKeyQuery) : undefined}
+          search={<KeySearch keys={gridKeys} disabled={gridDisabled} submit={query => askScan(false, query)}/>}
+          wrap={<button className="kb-button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap names</button>}/>
+        <div className="kb-body" {...panes.container}><section className="kb-master" id={panes.id} aria-labelledby="master-title">
+          <header className="kb-pane-heading"><div><h2 id="master-title">{labels.length && !showDetail ? "Select a key" : "Returned keys"}</h2>
+            <p id="batch-label">{read.query.exact != null ? "Exact key lookup" : groupedView ? "Batch " + scan.batch + (sorted ? " · Grouped by prefix, sorted within groups" : " · Grouped by prefix") : sorted && page ? "Batch " + scan.batch + " · Byte order in this batch" : state.description}</p></div>
+            {canGroup && <button className="kb-button kb-group-toggle" aria-pressed={groupedView} disabled={gridDisabled}
+              title="Group names in this batch by the first two colon-separated segments"
+              onClick={() => { setGrouped(!grouped); setFolded(new Set()); }}>Group prefixes</button>}
+            {selection.selected.size > 24 && <small role="status">Select up to 24 keys per review.</small>}</header>
           {grid.error && !grid.review && !inserting && <p className="nosql-mutation-status" role="alert">{grid.error}</p>}
-          {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Key <small>· escaped bytes</small></span><span>Bytes</span></div>}
-          <div className="kb-list-scroll"><div id="key-list" ref={options} role="listbox" aria-label="Returned keys" aria-describedby="kb-keys-help" onKeyDown={arrows}>
-            {page && order.map(index => {
-              const label = labels[index], id = keyIdentity(page.keys[index]);
-              return <div className="nosql-record-row" key={index} data-selected={selection.selected.has(id)}
-                onContextMenu={event => rowActions.open(event, index)}
-                onKeyDown={event => { if (isMenuKey(event)) rowActions.open(event, index); }}>
-                <span className="nosql-row-checkbox"><PageCheckbox label={"Select key " + label} checked={selection.selected.has(id)}
-                  disabled={gridDisabled} change={extend => selection.toggle(id, ids, extend)}/></span>
-                <button role="option" className="kb-row" data-key-index={index} tabIndex={focused === index ? 0 : -1}
-                  aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
-                  aria-label={label + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}
-                  onDoubleClick={() => startRowEdit(index)} onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); startRowEdit(index); } }}>
-                  <span><Icon name="key"/><code><KeyName label={label} empty={!page.keys[index].length}/></code></span><small>{page.keys[index].length}</small>
-                </button>
-                <GridMore label={"Actions for key " + label} disabled={gridDisabled}
-                  open={event => rowActions.open(event, index)}/>
+          {!!labels.length && <div className="kb-captions"><span><PageCheckbox label={groupedView ? "Select all expanded keys in this batch" : "Select all keys in this batch"} checked={!!ids.length && selection.selected.size === ids.length}
+            mixed={selection.selected.size > 0 && selection.selected.size < ids.length} disabled={gridDisabled || !ids.length} change={() => selection.togglePage(ids)}/>Key <small>· escaped bytes</small></span><span>Bytes</span></div>}
+          <div className="kb-list-scroll"><div id="key-list" ref={options} data-wrap={wrap} role={groupedView ? "group" : "listbox"} aria-label="Returned keys" aria-describedby="kb-keys-help" onKeyDown={arrows}>
+            {page && sections.map(({ prefix, indices }) => {
+              const collapsed = groupedView && folded.has(prefix);
+              const checked = !!prefix && indices.some(i => selection.selected.has(keyIdentity(gridKeys[i])));
+              return <div key={prefix}>
+                {prefix && <button className="kb-prefix-row" aria-expanded={!collapsed} disabled={gridDisabled || checked}
+                  title={checked ? "Clear the checked keys before collapsing this group" : prefix}
+                  onClick={() => {
+                    const next = new Set(folded);
+                    if (!next.delete(prefix)) next.add(prefix);
+                    setFolded(next);
+                  }}>
+                  <Icon name="chevron"/><code>{prefix}</code><small>{indices.length} in batch</small>
+                </button>}
+                {groupedView && !prefix && <div className="kb-prefix-row">Other keys <small>{indices.length} in batch</small></div>}
+                {!collapsed && <div role={groupedView ? "listbox" : undefined} aria-label={groupedView ? prefix || "Other keys" : undefined}>
+                  {indices.map(index => {
+                  const full = labels[index], id = keyIdentity(page.keys[index]);
+                  const label = wrap ? full : full.slice(prefix.length);
+                  return <div className="nosql-record-row" key={index} data-selected={selection.selected.has(id)}
+                    onContextMenu={event => rowActions.open(event, index)}
+                    onKeyDown={event => { if (isMenuKey(event)) rowActions.open(event, index); }}>
+                    <span className="nosql-row-checkbox"><PageCheckbox label={"Select key " + full} checked={selection.selected.has(id)}
+                      disabled={gridDisabled} change={extend => selection.toggle(id, ids, extend)}/></span>
+                    <button role="option" className="kb-row" data-key-index={index} tabIndex={tabStop === index ? 0 : -1}
+                      aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
+                      title={full} aria-label={full + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}
+                      onDoubleClick={() => startRowEdit(index)} onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); startRowEdit(index); } }}>
+                      <span><Icon name="key"/><code>{!wrap && label.length > 30
+                        ? <><span className="kb-key-head"><KeyName label={label.slice(0, -16)} empty={false}/></span><span className="kb-key-tail"><KeyName label={label.slice(-16)} empty={false}/></span></>
+                        : <KeyName label={label} empty={!page.keys[index].length}/>}</code></span><small>{page.keys[index].length}</small>
+                    </button>
+                    <button type="button" className="kb-row-edit" title="Edit a string or browse hash fields (F2). Other types open for inspection."
+                      aria-label={"Edit value for key " + full} tabIndex={tabStop === index ? 0 : -1} disabled={gridDisabled}
+                      onClick={() => startRowEdit(index)}><Icon name="edit"/><span>Edit</span></button>
+                    <GridMore label={"Actions for key " + full} disabled={gridDisabled}
+                      open={event => rowActions.open(event, index)}/>
+                  </div>;
+                })}</div>}
               </div>;
             })}</div>
             {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
@@ -335,9 +425,16 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
               <button className="kb-button" id="kb-reopen" disabled={read.opening || !!change?.busy} onClick={() => { afterReopen.current = true; void read.reopen(); }}>{read.opening ? "Opening session…" : "Open new session"}</button>
               {read.openError && <p role="status">{read.openError}</p>}</>}</KeyState>}</div>
           <footer className="kb-page"><div><strong><Icon name={state.icon}/><span id="cursor-label">{state.status}</span></strong><span id="page-count">{state.count}</span></div>
-            <button id="kb-next" className="kb-button kb-primary" disabled={!ready && !advance} onClick={() => askScan(advance)}>{ready ? "Start scan" : "Scan next"}<Icon name="arrowRight"/></button></footer></section>
-          {change ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
-      {hash.state && <HashBrowser hash={hash} active={hashActive} draftGuard={hashDraftGuard} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
+            {searchBusy ? <button type="button" className="kb-button" disabled={searchBusy.stopping} onClick={read.stopSearch}>Stop search</button>
+              : !ready && <button id="kb-next" className="kb-button kb-primary" disabled={!advance || grid.busy || !!grid.review}
+                title={read.query.pattern != null ? "Search up to " + keySearchBatches + " more batches, stopping at the first match" : undefined}
+                onClick={() => askScan(true)}>{nextLabel}<Icon name="arrowRight"/></button>}</footer></section>
+          {panes.splitter}
+          {change && !(change.inline && change.phase === "edit") ? <KeyEditPane edit={editing} back={back}/> : <KeyInspector read={read} edit={editing} browse={browse} back={back} region={region}
+            navigation={<InspectorNavigation unit="key" position={detail ? order.indexOf(detail.index) : -1} count={order.length}
+              disabled={gridDisabled || !!detail?.reading} back={back} move={position => inspect(order[position])}/>}
+            remove={!gridDisabled && detail ? () => remove([detail.index]) : undefined} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
+      {hash.state && <HashBrowser hash={hash} recovery={recovery} active={hashActive} draftGuard={hashDraftGuard} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
       {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby={documentTabId("key-diagram-tab")} hidden={!diagramActive}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace visible={diagramActive} catalogKind="key_group" layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           available={!ended} load={() => invoke<LiveDiagram>("key_live_diagram", { sessionId: owner.sessionId })}/></Suspense>

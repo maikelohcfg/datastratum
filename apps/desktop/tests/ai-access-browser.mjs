@@ -336,6 +336,10 @@ export async function verifyAiAccess(browser, origin, watch) {
     await decision("Run read-only SQL").selectOption("ask");
     assert(await preset("Custom").isChecked());
     assert.equal(await decision("Explain a query plan").inputValue(), "allow");
+    const limit = wizard.getByRole("spinbutton", { name: "Maximum rows" });
+    await limit.focus();
+    assert.equal(await limit.inputValue(), "50");
+    assert.equal(await wizard.getByRole("spinbutton", { name: "Time limit (seconds)" }).inputValue(), "10");
     await wizard.getByRole("radio", { name: "Review each result before release" }).check();
     await button("Review access", wizard).click();
     await review.getByText("Administrator login · Restricted SQL", { exact: true }).waitFor();

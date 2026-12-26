@@ -67,7 +67,11 @@ export function keyProfileHost() {
     if (command === "profile_save") {
       d.fields = p; d.profileId ??= "saved-" + ++seq; d.revision++; d.credentialPending = false;
       if (scope(p) !== d.binding) d.binding = null;
-      saved.set(d.profileId,copy(d)); return publicDraft(d);
+      saved.set(d.profileId,copy(d));
+      const reply = publicDraft(d);
+      if (f.mismatchedSave) reply.fields.port++;
+      if (f.pendingSave) reply.credentialOutcomeUnconfirmed = true;
+      return reply;
     }
     if (d.binding !== scope(p)) throw "No native credential for this target";
     const result = check(p);
@@ -81,7 +85,7 @@ export function keyProfileHost() {
       const e = p.key.engine, identity = result.keyIdentity;
       const target = { connectionId:d.profileId, connectionRevision:d.revision, sessionId:"keys-" + ++seq, environmentLaunched:false,
         connectionName:p.name, engine:family(e) + " " + (identity.version ?? "(configured)"), keyUsername:p.username,
-        database:p.database, schema:"", environment:p.environment, host:p.host, port:p.port, transaction:"Idle" };
+        database:p.database, schema:"", environment:p.environment[0].toUpperCase()+p.environment.slice(1), host:p.host, port:p.port, transaction:"Idle" };
       if (f.wrongConnect) return { state:"connected", target:{ ...target, database:"2147483647" } };
       f.target = target;
       if (f.lostConnect) { f.lostConnect = false; throw "The native reply was interrupted."; }
@@ -91,7 +95,55 @@ export function keyProfileHost() {
   } };
 }
 
+async function verifyQuickProfile(browser, origin, watch) {
+  for (const scenario of ["success", "mismatchedSave", "pendingSave"]) {
+    const page = await browser.newPage({viewport: {width:760,height:500}}); watch(page);
+    try {
+      await page.addInitScript(keyProfileHost);
+      await page.goto(origin);
+      const button = name => page.getByRole("button", {name, exact:true});
+      const host = page.locator("#db-host"), name = page.locator("#profile-name");
+      const commands = () => page.evaluate(() => window.keyProfiles.calls.map(c => c.command));
+      await button("New connection").click();
+      await page.locator("#redis-engine").click();
+      await host.waitFor();
+      const paste = text => host.evaluate((node,value) => {
+        node.select();
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain",value);
+        return !node.dispatchEvent(new ClipboardEvent("paste",{clipboardData,bubbles:true,cancelable:true}));
+      }, text);
+      assert(await paste("redis://example.test:6379/0"));
+      assert.equal(await host.inputValue(),"");
+      assert(await paste("cache.example.test:6389"));
+      assert.equal(await host.inputValue(),"cache.example.test");
+      assert.equal(await page.locator("#db-port").inputValue(),"6389");
+      assert.equal(await name.inputValue(),"cache.example.test");
+      await name.fill("My cache");
+      await host.fill("other.example.test");
+      assert.equal(await name.inputValue(),"My cache");
+      await button("Save and connect").click();
+      await page.getByText("Credential required",{exact:true}).waitFor();
+      assert(!(await commands()).some(cmd => /^profile_(credential|connect|save)$/.test(cmd)));
+      await page.locator("#key-native-entry").click();
+      await page.getByText("Credential ready for this draft",{exact:true}).waitFor();
+      await page.evaluate(key => {window.keyProfiles[key] = true;}, scenario);
+      await button("Save and connect").press("Enter");
+      if (scenario === "success") {
+        await button("Start scan").waitFor();
+        assert.deepEqual((await commands()).filter(cmd => /^profile_(credential|test|connect|save)$/.test(cmd)),
+          ["profile_credential","profile_save","profile_connect"]);
+        assert(!(await commands()).includes("key_scan_start"));
+      } else {
+        await page.getByText(scenario === "pendingSave" ? "Credential outcome unconfirmed" : "Save result unavailable",{exact:true}).waitFor();
+        assert(!(await commands()).includes("profile_connect"));
+      }
+    } finally { await page.close(); }
+  }
+}
+
 export async function verifyKeyProfiles(browser, origin, watch) {
+  await verifyQuickProfile(browser, origin, watch);
   const page = await browser.newPage({ viewport:{ width:1440, height:900 } }); watch(page);
   try {
     await page.addInitScript(keyProfileHost); await page.goto(origin);
@@ -111,7 +163,8 @@ export async function verifyKeyProfiles(browser, origin, watch) {
     await button("New connection").click();
     for (const engine of ["PostgreSQL","MongoDB","Redis","Valkey"]) await act(engine).waitFor();
     assert.equal(await count("profile_open"),0); await act("Redis").click();
-    await name.waitFor(); assert.equal(await name.evaluate(n => n === document.activeElement),true);
+    await name.waitFor(); assert.equal(await host.evaluate(n => n === document.activeElement),true);
+    assert.equal(await user.inputValue(),"default");
     assert.equal(await db.inputValue(),"0"); assert.equal(await field("Port").inputValue(),"6379");
     await name.fill("Discard"); await act("Change engine").click();
     const discard = page.getByRole("dialog",{name:"Discard profile changes?"});
