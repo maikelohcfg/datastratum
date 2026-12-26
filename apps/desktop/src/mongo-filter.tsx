@@ -86,6 +86,7 @@ export function MongoFilter({ database, collection, docs, applied, comparison, i
     onCancel={event => { event.preventDefault(); if (!pending.current) dismiss(); }}>
     <form onKeyDown={event => {
       if (event.key !== "Enter" || event.nativeEvent.isComposing || event.shiftKey) return;
+      if (event.repeat) { event.preventDefault(); return; }
       if (event.target === input.current) {
         event.preventDefault();
         focusValue();

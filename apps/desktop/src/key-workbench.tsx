@@ -21,7 +21,8 @@ import { navigateTabs } from "./layout";
 import { connectedKeyIdentity, keyAuthentication } from "./key-profile";
 import { NewConnection, SavedProfiles, type ExplorerProfiles } from "./profiles";
 import { useGridSelection } from "./grid-edit-controls";
-import { PageCheckbox, type GridDraftGuard } from "./nosql-grid-controls";
+import type { KeyRecovery } from "./grid-recovery";
+import { PageCheckbox, UncertainWrites, type GridDraftGuard } from "./nosql-grid-controls";
 import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
 import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./key-workbench.css";
@@ -67,7 +68,8 @@ function listState(read: KeyRead) {
       ? "The server returned a continuation. Scan next to continue this iteration." : "The server returned cursor 0 for this batch. The iteration is complete.", warning: stopped };
 }
 
-export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss }: {
+export default function KeyWorkbench({ target, adopt, profiles: list, checkCurrent, dismiss, recovery }: {
+  recovery: KeyRecovery;
   target: Target; adopt: (next: Target) => void; profiles?: ExplorerProfiles; checkCurrent?: () => void; dismiss?: () => void;
 }) {
   const documentTabId = useDocumentTabId();
@@ -75,7 +77,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const workspaceElement = useWorkspaceElements();
   const read = useKeyRead(target, adopt), { owner, ended, scan, detail } = read;
   const authentication = keyAuthentication(owner.keyUsername);
-  const editing = useKeyEdit(target,read), change = editing.view;
+  const editing = useKeyEdit(target, read, key => recovery.entries.some(item =>
+    item.review.items.some(change => sameBytes(change.key, key)))), change = editing.view;
   const hash=useHashRead(target,read), [hashTab,setHashTab]=useState(false);
   const hashDraftGuard: GridDraftGuard = useRef(null);
   function beforeHashLeave(proceed: () => void) {
@@ -102,7 +105,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const previousEdit = useRef(change?.phase);
   const state = listState(read), page = scan.page;
   const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
-  const grid = useKeyGrid(owner.sessionId), selection = useGridSelection();
+  const grid = useKeyGrid(owner.sessionId, recovery), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
   useWindowWork(inserting || grid.busy || !!grid.review ||
@@ -161,7 +164,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     }
   }, [detail, page]);
   useEffect(() => {
-    if (grid.receipt?.status === "unknown" && grid.review?.target.sessionId === owner.sessionId && !ended) read.endSession(grid.receipt.code);
+    if (grid.receipt?.status === "unknown" && !grid.missing && grid.review?.target.sessionId === owner.sessionId && !ended) read.endSession(grid.receipt.code);
   }, [grid.receipt]);
   useLayoutEffect(() => {
     if (change) setShowDetail(true);
@@ -355,7 +358,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           {badge && <button className="ks-badge" data-warning={change?.phase === "lost" || !!change?.receipt && change.receipt.status !== "applied"} onClick={() => setShowDetail(true)}>{badge}</button>}
           {!badge && previousUnknown?.review && <button className="ks-badge" data-warning="true"
             onClick={() => { editing.recall(previousUnknown.review!.reviewId); setShowDetail(true); }}>Outcome unknown</button>}
-          {grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain key write</button>}
+          <UncertainWrites grid={grid} label="View uncertain key write" keys/>
           {!change && detail?.evidence?.editDenied && <span className="kb-read-only"><Icon name="shield"/>Read only</span>}{profiles?.available && <button className="kb-button kb-profile" aria-label="Connection profile" title="Connection profile" onClick={() => profiles.open(owner.connectionId)}>
             <Icon name="database"/><span>Connection profile</span></button>}</div></header>
         <KeyGridToolbar scope="keys" keys={ids} selected={selection.selected} disabled={gridDisabled} sorted={sorted} query={read.query}
@@ -431,7 +434,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
             navigation={<InspectorNavigation unit="key" position={detail ? order.indexOf(detail.index) : -1} count={order.length}
               disabled={gridDisabled || !!detail?.reading} back={back} move={position => inspect(order[position])}/>}
             remove={!gridDisabled && detail ? () => remove([detail.index]) : undefined} again={() => { if (detail) inspect(detail.index, true); }}/>}</div></section>
-      {hash.state && <HashBrowser hash={hash} active={hashActive} draftGuard={hashDraftGuard} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
+      {hash.state && <HashBrowser hash={hash} recovery={recovery} active={hashActive} draftGuard={hashDraftGuard} revealInExplorer={revealExplorer && hashIdentity ? () => revealExplorer(hashIdentity) : undefined}/>}
       {diagramOpen && <div id="key-diagram" role="tabpanel" aria-labelledby={documentTabId("key-diagram-tab")} hidden={!diagramActive}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace visible={diagramActive} catalogKind="key_group" layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}
           available={!ended} load={() => invoke<LiveDiagram>("key_live_diagram", { sessionId: owner.sessionId })}/></Suspense>

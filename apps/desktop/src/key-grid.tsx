@@ -1,7 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { KeyGridItem, KeyGridQuery, KeyGridReceipt, KeyGridReview } from "../../../packages/contracts/src/index";
-import { base64, byteCount, editableText, escapedKey, formatBytes, hex, replacementBytes } from "./key-bytes";
-import { GridDialog, PageCheckbox, VerificationNotice, useNativeGridReview } from "./nosql-grid-controls";
+import { base64, byteCount, editableText, escapedKey, formatBytes, hex, replacementBytes, reviewKey } from "./key-bytes";
+import type { KeyRecovery } from "./grid-recovery";
+import { confirmWrite, GridDialog, PageCheckbox, VerificationNotice, useNativeGridReview } from "./nosql-grid-controls";
 import { keyFault } from "./key-read";
 import { Icon } from "./icons";
 import { GridQueryChip } from "./grid-query-form";
@@ -10,9 +11,10 @@ type Format = "UTF-8" | "Hex" | "Base64";
 export const emptyKeyQuery: KeyGridQuery = { pattern: null, exact: null };
 export const keyIdentity = (key: number[]) => base64(key);
 
-export function useKeyGrid(sessionId: string) {
+export function useKeyGrid(sessionId: string, recovery: KeyRecovery, hash?: string) {
   return useNativeGridReview<KeyGridReview, KeyGridReceipt>("key", sessionId, reason =>
-    reason instanceof Error ? reason.message : keyFault(reason).message);
+    reason instanceof Error ? reason.message : keyFault(reason).message, recovery, hash === undefined ? null : "hash/" + hash,
+    review => ({ reviewId: review.reviewId, status: "unknown", affected: null, code: null }));
 }
 
 // An encoding is a view of bytes, never a request to reinterpret the
@@ -147,22 +149,22 @@ export function KeyMutationReview({ grid, refresh, reopen }: {
   const fields = review.items.every(item => item.field !== null);
   const count = review.items.length;
   const selection = count + " " + (fields ? "field" : "key") + (count === 1 ? "" : "s");
-  const close = () => { void grid.dismiss(receipt?.status === "unknown" && !observations.length); if (receipt?.status === "applied") refresh(); };
+  const close = () => { void grid.dismiss(); if (receipt?.status === "applied") refresh(); };
   const title = receipt ? "Key server write receipt" : deleting ? "Review " + (fields ? "hash field" : "key") + " deletion" : "Review key server change";
   return <GridDialog title={title} target={[review.target.environment, review.target.engine, review.target.connectionName + " / DB " + review.target.database].filter(Boolean).join(" · ")}
     busy={busy} close={close} footer={<>
       <button className="kb-button" disabled={busy} onClick={close}>{receipt ? "Close" : "Cancel review"}</button>
       {receipt?.status === "unknown" && !observations.length && <>
         {reopen && <button className="kb-button" disabled={busy} onClick={reopen}>Reopen session</button>}
-        <button className="kb-button kb-primary" disabled={busy} onClick={() => void grid.verify()}>Verify current state</button></>}
-      {!receipt && <button className={deleting ? "kb-button nosql-confirm-delete" : "kb-button kb-primary"} disabled={busy} onClick={() => void grid.apply()}>
+        <button className="kb-button kb-primary" disabled={busy} onClick={() => void grid.verify()}>{grid.missing ? "Check for receipt" : "Verify current state"}</button></>}
+      {!receipt && <button className={deleting ? "kb-button nosql-confirm-delete" : "kb-button kb-primary"} disabled={busy} {...confirmWrite(grid.apply)}>
         {deleting ? "Delete " + selection : "Apply change"}</button>}
     </>}>
     {!receipt && deleting && !fields && <p>Delete {selection} and {count === 1 ? "its value" : "their values"} from this database? This cannot be undone.</p>}
     {!receipt && deleting && fields && <p>Delete {selection} from this hash? Deleting the last field also removes its hash key and expiry. This cannot be undone.</p>}
-    {receipt?.status === "unknown" && <VerificationNotice observations={observations} error={error}/>}
+    {receipt?.status === "unknown" && <VerificationNotice observations={observations} error={error} missing={grid.missing ? review.reviewId : undefined}/>}
     <ol className="nosql-review-items">{review.items.map((item, index) => <li key={index}>
-      <div><code>{item.key.length ? escapedKey(item.key) : "Empty key · 0 bytes"}</code>{item.field !== null && <> / <code>{item.field.length ? escapedKey(item.field) : "Empty field name"}</code></>}</div>
+      <div><code>{item.key.length ? reviewKey(item.key) : "Empty key · 0 bytes"}</code>{item.field !== null && <> / <code>{item.field.length ? reviewKey(item.field) : "Empty field name"}</code></>}</div>
       <small>{item.nativeType} · {expiry(item)}</small>
       {item.original !== null && <div>Original <ReviewBytes bytes={item.original}/></div>}
       {item.proposed !== null && <div>Proposed <ReviewBytes bytes={item.proposed}/></div>}

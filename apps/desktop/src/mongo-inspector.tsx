@@ -123,7 +123,8 @@ function fieldPageHint(values: Map<string,string>, inspection: MongoInspection) 
   };
 }
 
-export function MongoInspector({ page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
+export function MongoInspector({ verifyFirst, page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
+  verifyFirst: boolean;
   lookup?: { term: string } | null;
   navigation: ReactNode;
   inspected?: (value: InspectedFields | undefined) => void;
@@ -220,7 +221,7 @@ export function MongoInspector({ page, index, onBack, navigation, onStale, enter
   }, [focusSearch, valid, representation, lookup, enterDetails]);
   const selected = fields?.find(f => f.name === selection) ?? fields?.find(f => f.nativeType === "Int64" && f.name !== "_id")
     ?? fields?.find(f => summary && summary.cells?.some(c => c.field === f.name && editableCell(c))) ?? fields?.[0];
-  const field = selected?.name, type = selected?.nativeType, blocked = edit.denied.has(collection), occupied = !!(edit.state.capture || edit.state.review);
+  const field = selected?.name, type = selected?.nativeType, blocked = verifyFirst || edit.denied.has(collection), occupied = !!(edit.state.capture || edit.state.review);
   const current = permit?.name === field && permit?.pageId === page.pageId ? permit : null;
   useEffect(() => {
     if (field === undefined || occupied || blocked || representation !== "fields") return;
@@ -256,7 +257,8 @@ export function MongoInspector({ page, index, onBack, navigation, onStale, enter
     ?? extra?.cells.find(cell => cell.field === field && cell.nativeType === type));
   const canUseGrid = !!(gridCell && editableCell(gridCell) && editCell && !occupied && !blocked &&
     current?.result?.readOnly === false && representation === "fields");
-  const reason = blocked || current?.result?.readOnly ? "The current account is read only for this collection."
+  const reason = verifyFirst ? "Verify the uncertain document write to resume editing."
+    : blocked || current?.result?.readOnly ? "The current account is read only for this collection."
     : staged ? "This document has a staged field change." : canUseGrid ? ""
     : field && field !== "_id" && type !== "Int64" && summary && summary.cells
       ? current?.reason || (gridCell && editableCell(gridCell) ? "Checking edit access…" : "Only supported top-level scalar values up to 1 KiB can be edited here.")

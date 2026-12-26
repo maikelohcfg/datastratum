@@ -262,7 +262,13 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
       previous.focus({ preventScroll:true });
     }
   }, [busy]);
-  useEffect(() => { if (scroller.current) scroller.current.scrollTop = 0; }, [tab]);
+  useLayoutEffect(() => { if (scroller.current) scroller.current.scrollTop = 0; }, [tab]);
+  // Focus with the committed tab. A later animation frame can steal typing
+  // from a field the operator has already selected after validation.
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
+  useLayoutEffect(() => {
+    if (focusRequest) document.getElementById(focusRequest.id)?.focus();
+  }, [focusRequest]);
   useEffect(() => {
     if (!recoverConnection || busy || context.state === "loading") return;
     setRecoverConnection(false);
@@ -291,7 +297,7 @@ function SheetContents({ initial, context, close, reload, accept, disconnect, se
   }
   function showTab(next: SettingsTab, focus?: string) {
     setTab(next);
-    if (focus) requestAnimationFrame(() => document.getElementById(focus)?.focus());
+    setFocusRequest(focus ? { id: focus } : null);
   }
   function valid() {
     const problem = validateFields(fields);

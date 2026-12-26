@@ -386,6 +386,29 @@ pub async fn key_grid_discard(
     Err(stale())
 }
 
+// Read the original receipt after a missing IPC reply. Never consume or run
+// a pending review here, even when no receipt has been recorded yet.
+#[tauri::command]
+pub async fn key_grid_receipt(
+    workbench: Scoped<Workbench>,
+    session_id: String,
+    review_id: String,
+) -> Result<Option<KeyGridReceipt>, KeyBrowserError> {
+    let mut state = workbench.keys.lock().await;
+    state.validate().await?;
+    let session = state
+        .session
+        .as_ref()
+        .filter(|s| s.target.session_id == session_id)
+        .ok_or_else(ended)?;
+    Ok(state
+        .grid
+        .attempts
+        .iter()
+        .find(|a| a.owner == session.source.owner && a.receipt.review_id == review_id)
+        .map(|a| a.receipt.clone()))
+}
+
 #[tauri::command]
 pub async fn key_grid_verify(
     workbench: Scoped<Workbench>,

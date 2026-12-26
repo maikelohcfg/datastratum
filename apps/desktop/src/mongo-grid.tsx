@@ -1,3 +1,5 @@
+import type { DocumentRecovery } from "./grid-recovery";
+import { fieldLabel } from "./mongo-scalar";
 import { createPortal } from "react-dom";
 import { GridHeaderName, TableGridTools } from "./table-grid-tools";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -9,7 +11,7 @@ import { GridMore, isMenuKey, useGridActions, type GridAction } from "./grid-act
 import { useGridColumnOrder } from "./grid-column-order";
 import { Icon } from "./icons";
 import { GridValueInput, gridEditKey, useGridSelection, type GridEditDirection, type GridValueKind } from "./grid-edit-controls";
-import { GridDialog, PageCheckbox, VerificationNotice, useGridDraftGuard, useNativeGridReview, type GridDraftGuard } from "./nosql-grid-controls";
+import { confirmWrite, GridDialog, PageCheckbox, VerificationNotice, useGridDraftGuard, useNativeGridReview, type GridDraftGuard } from "./nosql-grid-controls";
 import { decode, draftError, encode, scalarKinds } from "./mongo-scalar";
 import { readError } from "./mongo-read";
 
@@ -32,9 +34,11 @@ function fieldValue(cell: MongoGridCell, text: string) {
 }
 
 type Mutations = ReturnType<typeof useMongoGrid>;
-export function useMongoGrid(sessionId: string) {
+export function useMongoGrid(sessionId: string, recovery: DocumentRecovery, collection: string) {
   return useNativeGridReview<MongoGridReview, MongoGridReceipt>("mongo", sessionId, reason =>
-    reason instanceof Error ? reason.message : readError(reason).message);
+    reason instanceof Error ? reason.message : readError(reason).message, recovery, collection, review => ({
+      reviewId: review.reviewId, results: review.items.map(item => ({ identity: item.identity, status: "unknown", code: null })),
+    }));
 }
 
 export function MongoGridRows({ docs, before, busy, visible, writable, pageId, layoutSource, rowButton, inspect, stage,
@@ -446,8 +450,8 @@ function DocumentEditor({ doc, form, inspected, existing, busy, writable, close,
       </button>}</p>}
     {invalid && search && <p role="alert">Check the changed values or clear the search to see all errors.</p>}
     {visible.map(({cell, issue}) => <label key={cell.field} className="mg-form-field" onKeyDown={event => reviewShortcut(event, () => prepare(true))}>
-      <span><bdi>{cell.field}</bdi> <small>{cell.nativeType}{cell.nativeType === "Date" && " · UTC date, time ending in Z or milliseconds"}{quotedString(cell) && " · Quoted JSON"}</small></span>
-      <GridValueInput label={cell.field + " " + cell.nativeType} nativeType={cell.nativeType}
+      <span><bdi>{fieldLabel(cell.field)}</bdi> <small>{cell.nativeType}{cell.nativeType === "Date" && " · UTC date, time ending in Z or milliseconds"}{quotedString(cell) && " · Quoted JSON"}</small></span>
+      <GridValueInput label={fieldLabel(cell.field) + " " + cell.nativeType} nativeType={cell.nativeType}
         kind={editKind(cell.nativeType)} value={input[cell.field]}
         onChange={value => setTyped({ ...typed, [cell.field]: value })} disabled={busy || !writable} invalid={!!issue}
         inputRef={focus === cell.field ? first : undefined} maxLength={8192}/>
@@ -518,23 +522,22 @@ export function MongoMutationReview({ grid, refresh }: { grid: Mutations; refres
   const selection = review.items.length + (review.items.length === 1 ? " document" : " documents");
   const uncertain = receipt?.results.some(item => item.status === "unknown");
   const close = () => {
-    void grid.dismiss(!!uncertain && !observations.length);
+    void grid.dismiss();
     if (receipt) refresh();
   };
   return <GridDialog title={receipt ? "Document write receipt" : deleting ? "Review document deletion" : "Review document change"}
     target={[review.target.environment, review.target.connectionName, review.target.database + " / " + review.collection].filter(Boolean).join(" · ")}
     busy={busy} close={close} footer={<>
       <button className="mg-button" disabled={busy} onClick={close}>{receipt ? "Close and refresh" : "Cancel review"}</button>
-      {uncertain && !observations.length && <button className="mg-button mg-primary" disabled={busy} onClick={() => void grid.verify()}>Verify current documents</button>}
-      {!receipt && <button className={deleting ? "mg-button nosql-confirm-delete" : "mg-button mg-primary"} disabled={busy} onClick={event => { if (event.detail < 2) void grid.apply(); }}
-        onKeyDown={event => { if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault(); }}>
+      {uncertain && !observations.length && <button className="mg-button mg-primary" disabled={busy} onClick={() => void grid.verify()}>{grid.missing ? "Check for receipt" : "Verify current documents"}</button>}
+      {!receipt && <button className={deleting ? "mg-button nosql-confirm-delete" : "mg-button mg-primary"} disabled={busy} {...confirmWrite(grid.apply)}>
         {deleting ? "Delete " + selection : "Apply change"}</button>}
     </>}>
     {!receipt && deleting && <p>Delete {selection} from <bdi>{review.collection}</bdi>? This cannot be undone. MongoDB checks each document against the captured BSON and reports each deletion separately.</p>}
-    {uncertain && <VerificationNotice observations={observations} error={error}/>}
+    {uncertain && <VerificationNotice observations={observations} error={error} missing={grid.missing ? review.reviewId : undefined}/>}
     <ol className="nosql-review-items">{review.items.map((item, index) => <li key={index}>
       <code>{item.identity}</code>
-      {item.differences.length > 0 && <ul>{item.differences.map(edit => <li key={edit.field}>{edit.field} <code>{edit.original ?? "Absent"} → {edit.proposed}</code></li>)}</ul>}
+      {item.differences.length > 0 && <ul>{item.differences.map(edit => <li key={edit.field}><code><bdi>{fieldLabel(edit.field)}</bdi></code> <code>{edit.original ?? "Absent"} → {edit.proposed}</code></li>)}</ul>}
       {receipt && <p>{receipt.results[index]?.status === "unknown" ? "Outcome unknown" : receipt.results[index]?.status ?? "Not attempted"}{receipt.results[index]?.code != null && " · MongoDB code " + receipt.results[index]?.code}</p>}
     </li>)}</ol>
     {!uncertain && error && <p role="status">{error}</p>}

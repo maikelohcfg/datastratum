@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import type { MongoEditObservation, MongoEditStatus } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
+import { confirmWrite } from "./nosql-grid-controls";
 import { int64Error, type MongoEditing } from "./mongo-edit";
 import "./mongo-edit.css";
 
@@ -117,7 +118,7 @@ export function MongoEditPane({ edit, fresh }: { edit: MongoEditing; fresh: (id?
       <button className="mg-button mg-primary" disabled={!!error || edit.busy} onClick={() => void edit.stage()}><Icon name="check"/>Stage change</button>
     </> : reviewing ? <>
       <button className="text-action left" onClick={edit.forget}>Discard…</button><button className="mg-button" onClick={edit.editStaged}>Edit staged value</button>
-      <button className="mg-button mg-primary" onClick={() => void edit.apply()}><Icon name="check"/>Apply change</button>
+      <button className="mg-button mg-primary" {...confirmWrite(edit.apply)}><Icon name="check"/>Apply change</button>
     </> : edit.busy ? null : mode === "not_sent" ? <button className="mg-button mg-primary" onClick={freshRead}><Icon name="refresh"/>Start fresh read</button>
     : mode === "stale" || status === "rejected" || status === "denied" ? <>
       <button className="text-action left" onClick={edit.forget}>Discard…</button><button className="mg-button" onClick={freshRead}>Reopen collection</button>

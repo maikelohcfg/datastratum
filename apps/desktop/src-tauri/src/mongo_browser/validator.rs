@@ -310,6 +310,24 @@ pub async fn mongo_validator_discard(
     Err(stale())
 }
 
+// Read the original receipt after a missing IPC reply. Never consume or run
+// a pending review here, even when no receipt has been recorded yet.
+#[tauri::command]
+pub async fn mongo_validator_receipt(
+    browser: Scoped<MongoBrowser>,
+    session_id: String,
+    review_id: Uuid,
+) -> Result<Option<MongoValidatorReceipt>, MongoDesktopError> {
+    let connection = browser.connection(&session_id).await?;
+    let state = connection.validators.lock().await;
+    let id = review_id.to_string();
+    Ok(state
+        .attempts
+        .iter()
+        .find(|a| a.receipt.review_id == id)
+        .map(|a| a.receipt.clone()))
+}
+
 #[tauri::command]
 pub async fn mongo_validator_verify(
     browser: Scoped<MongoBrowser>,

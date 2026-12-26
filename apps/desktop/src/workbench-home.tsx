@@ -4,7 +4,7 @@ import { catalogText } from "./catalog-identifier";
 import { DescribedChoice } from "./described-choice";
 import { ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
 import { Icon, type IconName } from "./icons";
-import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
+import { engineLabels, environmentLabels, profileEngine, savedLabel, type ExplorerProfiles } from "./profiles";
 import { WorkspacePresentation } from "./workspace-documents";
 import "./workbench-navigation.css";
 
@@ -88,16 +88,17 @@ export function ProfilesHome({ profiles, create, setup, openWorkspace, sample, o
       </div>}
       {saved && <ul className="home-profiles" aria-label="Saved connections">{matches.map(profile => {
         const engine = profileEngine(profile.fields);
+        const name = savedLabel(profile, list);
         const current = connected?.(profile) ?? false;
         const pending = busy?.(profile) ?? false;
         const message = failure?.(profile);
         const label = pending ? "Connecting…" : current ? "Open" : message ? "Retry" : open ? "Connect" : "Edit profile";
         const entry = <button className="home-profile" disabled={pending}
-          aria-label={label + " " + profile.fields.name}
+          aria-label={label + " " + name} title={name}
           aria-describedby={message ? "home-error-" + profile.id : undefined}
           onClick={() => open ? open(profile) : profiles.open(profile.id)}>
           <Icon name={profile.fields.key ? "keys" : profile.fields.mongo ? "collection" : "database"}/>
-          <span><strong>{profile.fields.name}</strong><small>{engineLabels[engine]} · {environmentLabels[profile.fields.environment]} · {current ? "Connected" : "Disconnected"}</small></span>
+          <span><strong>{name}</strong><small>{engineLabels[engine]} · {environmentLabels[profile.fields.environment]} · {current ? "Connected" : "Disconnected"}</small></span>
           <span className="home-profile-action">{label}</span>
         </button>;
         return <li key={profile.id}>

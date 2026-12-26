@@ -74,6 +74,7 @@ export function browserHost(config) {
     if (comparison?.kind === "between") return compare(value,input)>=0 && compare(value,JSON.parse(comparison.upperEjson))<=0;
     return JSON.stringify(value) === JSON.stringify(input);
   }
+  const receipts = new Map();
   const token = () => "fixture-" + ++n;
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = { async invoke(command, args={}) {
@@ -84,6 +85,14 @@ export function browserHost(config) {
     if (command === "connection_collections") return {names:config.collections ?? ["orders"],next:null,limited:false,message:null};
     if (command === "usage_statistics_state") return {available:false, decision:"off", ask:false, installationId:null};
     if (command === "workbench_context") return {state:"connected",target};
+    if (command === "key_reopen") {
+      data.reopened = target.sessionId = token();
+      return structuredClone(target);
+    }
+    if (command.endsWith("_grid_receipt")) {
+      if (data.receiptOffline) fail("Receipt lookup unavailable.");
+      return structuredClone(receipts.get(args.reviewId) ?? null);
+    }
     if (["shell_ready","mongo_close"].includes(command)) return;
     if (command === "mongo_open" || command === "mongo_turn" || command === "mongo_next") {
       if (args.slot === "catalog") return {sessionId:target.sessionId,generation:args.generation,pageId:token(),data:{kind:"catalog",collections:["orders"],hasMore:false}};
@@ -186,8 +195,12 @@ export function browserHost(config) {
       if (!review || !apply || review.reviewId!==args.reviewId) fail("Review this change again.");
       apply(); apply=null;
       const status = data.lostReply ? "unknown" : "applied";
-      return {...review,status,affected:data.lostReply ? null : review.items?.length??1,code:null,command:null,
+      const receipt = {...review,status,affected:data.lostReply ? null : review.items?.length??1,code:null,command:null,
         results:review.items?.map(i=>({identity:i.identity,status,code:null}))};
+      receipts.set(review.reviewId, structuredClone(receipt));
+      if (data.dropReply) throw "IPC reply unavailable";
+      if (data.wrongReply) return {...receipt, reviewId:"wrong-id"};
+      return receipt;
     }
     fail("This offline sample covers browsing and editing.");
   }};

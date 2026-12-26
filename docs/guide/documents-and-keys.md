@@ -2,6 +2,12 @@
 
 Document and key-value databases have their own browsing and editing rules. Every edit is staged and reviewed before it is written.
 
+## Recover a missing reply
+
+If the app loses its connection to the desktop host during a grid or validator write, it looks up the original review ID. **Check for receipt** repeats only that lookup. If the host still has no receipt, the database may have made the change. Keep the ID, check the target independently and avoid resubmitting. In particular, inserting the same document again without an explicit ID could create a duplicate.
+
+If the host recorded **Outcome unknown**, use the verification action in the receipt. You can close it and return from the affected collection or key browser in the same workspace. Redis and Valkey may need a new session for that same source. Closing the connection or quitting can remove the recovery controls. Unresolved changes stay in memory for the active workbench.
+
 ## Browse a MongoDB collection
 
 Choose a collection on Home or in **Explorer**. Its first page opens immediately. To find a collection in a long list, search the loaded names. Press **Enter** on a single match. If there are more collections, load the next batch before ruling out a name. Views and time series collections are excluded because their `_id` values may repeat, which can cause paging to skip documents.
@@ -27,6 +33,8 @@ Choose **Review changes…** or press **⌘+Enter** on macOS or **Ctrl+Enter** o
 For a single cell, double-click it or press **F2**. Use **⌘+Enter** or **Ctrl+Enter** to review directly, or **Stage** to keep a local draft. In a string cell, Shift+Enter adds a line break. Strings containing a carriage return or NUL open as quoted JSON to preserve those characters.
 
 Dates accept a UTC date such as `2026-10-31` (midnight UTC), an ISO timestamp such as `2026-10-31T09:15:00.125Z` or signed 64-bit epoch milliseconds. Dates that cannot round-trip through the timestamp display keep their exact milliseconds.
+
+Before applying a change, check the exact field names. The review escapes ambiguous spaces, so `cost` and `"cost\u0020"` refer to different fields. A typed Double such as `1e2` appears as `100.0` for review. If a number would lose significant digits, use an appropriate exact BSON type instead.
 
 For a new document use **Insert document…**. Give each field a unique name and choose its BSON type. Leaving out `_id` generates an ObjectId. If every field is blank the document contains only that ID. To remove documents, check the rows, choose **Delete selected** and verify the identities before confirming deletion.
 

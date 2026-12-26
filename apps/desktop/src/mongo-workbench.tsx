@@ -3,6 +3,7 @@ import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { networkObject } from "./explorer-identity";
 import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
 import { lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { WriteRecovery } from "./grid-recovery";
 import type { DiagramObjectRef, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { Icon } from "./icons";
@@ -26,7 +27,8 @@ let previousTab: { catalogKey: string; name: string } | null = null;
 let previousAggregation: AggregateTab | null = null;
 const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
 
-export default function MongoWorkbench({ target, checkCurrent, sessionChanged = false, profiles: list }: {
+export default function MongoWorkbench({ recovery, target, checkCurrent, sessionChanged = false, profiles: list }: {
+  recovery: WriteRecovery;
   target: Target; checkCurrent: () => void; sessionChanged?: boolean; profiles?: ExplorerProfiles;
 }) {
   const documentTabId = useDocumentTabId();
@@ -35,6 +37,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
   const [catalogOpen, setCatalogOpen] = useState(!shared);
   const catalogKey = JSON.stringify([target.connectionId, target.connectionRevision, target.database]);
   const edit = useMongoEdit(target);
+  const { documents, validators } = recovery;
   const draftGuard: GridDraftGuard = useRef(null);
   function beforeGridLeave(proceed: () => void) {
     if (draftGuard.current) draftGuard.current(proceed);
@@ -271,7 +274,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           {(data.hasMore || (catalog.number ?? 1) > 1) && <footer className="mg-catalog-pages"><span>Page {catalog.number} · {names.length} collections</span>
             <button className="mg-button" disabled={!data.hasMore || catalog.busy} onClick={catalog.next}>Next collection names<Icon name="chevron" /></button></footer>}</>}
       </section>
-      {name !== null && <MongoCollection key={"collection-" + name} target={target} name={name}
+      {name !== null && <MongoCollection recovery={documents} key={"collection-" + name} target={target} name={name}
         revealInExplorer={revealExplorer ? () => revealExplorer(identity(name)) : undefined} hidden={view !== "collection"} sourceReady={setSourceReady} hold={hold} reopen={reopen} stale={stale} back={showCatalog} edit={edit} aggregate={showAggregation} draftGuard={draftGuard}/>}
       {aggregation && <MongoAggregation key={"aggregation-" + aggregation.collection} tab={aggregation} visible={view === "aggregation"}
         held={hold || aggregation.owner.sessionId !== target.sessionId} ready={!name || sourceReady || names.includes(aggregation.collection)} stale={stale}
@@ -283,7 +286,7 @@ export default function MongoWorkbench({ target, checkCurrent, sessionChanged = 
           openData={object => showCollection(object.name)}
           load={page => invoke<LiveDiagram>("mongo_live_diagram", { sessionId: target.sessionId, page })}
           renderInspector={(object, refresh) => object.kind === "collection" && <MongoValidator
-            key={object.name} target={target} collection={object.name} refresh={refresh}/>}/></Suspense>
+            key={object.name} recovery={validators} target={target} collection={object.name} refresh={refresh}/>}/></Suspense>
       </div>}
     </main>
     <footer className="status-bar"><span className="status-field"><Icon name="plug" /><strong>Connected</strong></span>

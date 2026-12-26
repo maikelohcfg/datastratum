@@ -83,6 +83,17 @@ export function initialDatabase(fields: ProfileFields): string {
   return fields.database || (fields.key ? "0" : fields.mongo ? "admin" : fields.mysql ? "" : fields.sqlserver ? "master" : "postgres");
 }
 
+export function profileEndpoint(fields: ProfileFields) {
+  const host = fields.host.includes(":") && !fields.host.startsWith("[") ? "[" + fields.host + "]" : fields.host;
+  return [host + ":" + fields.port, initialDatabase(fields), fields.username].filter(Boolean).join(" / ");
+}
+
+export function savedLabel(profile: ProfileSummary, list: ProfileSummary[]) {
+  const { name } = profile.fields;
+  return list.some(p => p.id !== profile.id && p.fields.name === name)
+    ? name + " · " + profileEndpoint(profile.fields) : name;
+}
+
 export function legacyPostgresLogin(fields: ProfileFields): boolean {
   return profileEngine(fields) === "postgresql" && fields.authentication == null
     && fields.transport !== "plain" && fields.credentialScope !== "server";

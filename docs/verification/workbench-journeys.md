@@ -46,6 +46,14 @@ Counts are button, row or keyboard activations in fixed tasks. They exclude typi
 
 The separate packaged PostgreSQL TLS and accessibility exercise reached query execution and format undo and redo. Repeated automation also encountered inconsistent text entry and search focus. Full native macOS accessibility acceptance is still open. The successful UI-driven query tests do not resolve that issue. No Windows or Linux native run, human screen reader session, native credential prompt qualification, production deployment or live write fault injection is claimed.
 
+### Review and recovery checks
+
+A repeatable validation test moved from a failed Save to the name field before the next paint. Focus previously returned to the host. The corrected form kept the chosen field. Two same-name saved profiles on different ports showed distinct destinations. Holding Enter after searching for them started zero connections. A double click on Review did not confirm the write.
+
+The browser tests cover an application reply that is missing or references a different review, a failed receipt lookup, reopening the receipt and recovering it with the original ID. They also change MongoDB collections and reopen a Redis or Valkey session and key tab before verifying a server outcome. A successful receipt lookup and an independent observation of current data are distinct results.
+
+On macOS 27.3 arm64 the debug desktop and temporary local fixtures repeated the MongoDB 8.0.20 document and Redis 7.4.12 and Valkey 8.1.3 string and hash edits. A separate test-only client dropped the response after the native host completed one document edit or hash edit. Each of those three runs recorded one Apply and one successful receipt lookup. Independent fixture reads checked the changed values and their neighbors. This exercises loss of an application reply after an acknowledged write. It does not simulate loss of the database connection during execution. Validator recovery was not exercised against a live validator.
+
 ### Coverage and limits
 
 The desktop browser suite has 94 groups. The diagnostic pass used a separate, local build with temporary source-location marks. It sampled the elements mounted and visible while the same test groups ran. The inventory in the review pairs tasks with those files and lists the unmounted controls. The marks and generated fixture state are excluded from the proposal.

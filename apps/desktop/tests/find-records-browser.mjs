@@ -20,8 +20,11 @@ async function filters(page) {
   await open();
   const count = (await calls(page, "mongo_open")).length;
   await field.fill("status");
-  await field.press("Enter");
+  await page.keyboard.down("Enter");
   assert.equal(await value.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.equal((await calls(page, "mongo_open")).length, count);
   await value.fill("paid");
   assert.equal(await kind.inputValue(), "String");
   assert.equal((await calls(page, "mongo_open")).length, count);
@@ -129,13 +132,28 @@ async function insertDocument(page) {
   await form.getByLabel("Value 3").fill("2026-02-29");
   assert.ok(await review.isDisabled());
   await form.getByLabel("Value 3").fill("2026-10-31T12:34:56.789Z");
+  const doubles = [["1", "1.0"], ["1.00", "1.0"], ["0.50", "0.5"], ["1e2", "100.0"], ["-0", "-0.0"]];
+  for (const [index, [raw]] of doubles.entries()) {
+    await button(form, "Add field").click();
+    await form.getByLabel("Field name " + (index + 4)).fill(["cost", "cost ", "rate", "tax", "balance"][index]);
+    await form.getByLabel("BSON type " + (index + 4)).selectOption("Double");
+    const value = form.getByLabel("Value " + (index + 4));
+    if (!index) {
+      await value.fill("9007199254740993");
+      assert.ok(await review.isDisabled(), "Refuse to round an operator's Double");
+    }
+    await value.fill(raw);
+  }
   assert.equal((await calls(page, "mongo_grid_stage")).length, 0);
   await review.click();
+  await page.locator(".nosql-review-items").getByText('"cost\\u0020"', { exact: true }).waitFor();
   await button(page, "Cancel review").click();
   assert.deepEqual((await calls(page, "mongo_grid_stage")).at(-1).change.fields, [
     { field: "code", valueEjson: '{"$numberLong":"9007199254740993"}' },
     { field: "status", valueEjson: '"received"' },
     { field: "shippedAt", valueEjson: JSON.stringify({ $date: { $numberLong: String(Date.UTC(2026,9,31,12,34,56,789)) } }) },
+    ...doubles.map(([, raw], index) => ({ field: ["cost", "cost ", "rate", "tax", "balance"][index],
+      valueEjson: JSON.stringify({ $numberDouble: raw }) })),
   ]);
   assert.equal((await calls(page, "mongo_grid_apply")).length, 0);
 }
@@ -281,8 +299,10 @@ async function lostAcknowledgement(page, mongo) {
   assert.ok(await within(apply), "The action stays visible on a long review");
   const review = page.locator("dialog[open].nosql-grid-dialog");
   await review.evaluate(el => { el.scrollTop = el.scrollHeight; });
-  await apply.click();
   const prefix = mongo ? "mongo_grid_" : "key_grid_";
+  await apply.dispatchEvent("click", { detail: 2 });
+  assert.equal((await calls(page,prefix+"apply")).length, 0, "Review and Apply require separate clicks");
+  await apply.click();
   const notice = review.locator(".nosql-verification");
   await notice.waitFor();
   assert.match(await notice.innerText(), /without repeating the write/);
@@ -290,6 +310,21 @@ async function lostAcknowledgement(page, mongo) {
   assert.equal(await apply.count(),0);
   assert.equal((await calls(page,prefix+"verify")).length,0);
   await button(review, mongo ? "Close and refresh" : "Close").click();
+  await page.setViewportSize({width:1280, height:800});
+  const tree = page.locator("#window-explorer");
+  if (mongo) {
+    await button(tree, "customers").click();
+    await page.getByRole("heading", {name:"customers",exact:true}).waitFor();
+    assert.equal(await button(page, "View uncertain document write").count(), 0);
+    await button(tree, "orders").click();
+    await button(page, "View uncertain document write").waitFor();
+    assert.ok(await button(page, "Insert document…").isDisabled());
+  } else {
+    await button(page, "Open new session").click();
+    await button(page, "Close key browser").click();
+    await button(tree, "Browse keys").click();
+    await button(page, "Add string key…").waitFor();
+  }
   await button(page, mongo ? "View uncertain document write" : "View uncertain key write").click();
   const verify = button(review, mongo ? "Verify current documents" : "Verify current state");
   await verify.click();
@@ -302,7 +337,48 @@ async function lostAcknowledgement(page, mongo) {
   assert.equal(await apply.count(),0);
   const writes = await calls(page,prefix+"apply");
   assert.equal(writes.length,1);
-  assert.deepEqual(await calls(page,prefix+"verify"),[writes[0],writes[0]]);
+  const expected = { ...writes[0] };
+  if (!mongo) {
+    expected.sessionId = await page.evaluate(() => window.shopBrowser.reopened);
+    assert.notEqual(expected.sessionId, writes[0].sessionId);
+  }
+  assert.deepEqual(await calls(page,prefix+"verify"),[expected,expected]);
+  await button(review, mongo ? "Close and refresh" : "Close").click();
+  assert.equal(await button(page, mongo ? "View uncertain document write" : "View uncertain key write").count(), 0);
+}
+
+async function missingReceipt(page, mongo) {
+  const prefix = mongo ? "mongo_grid_" : "key_grid_";
+  await page.evaluate(mongo => {
+    Object.assign(window.shopBrowser, { lostReply:false, dropReply:mongo, wrongReply:!mongo, receiptOffline:true });
+  }, mongo);
+  await button(page, mongo ? "Insert document…" : "Add string key…").click();
+  const form = dialog(page, mongo ? "Insert document" : "Insert string key");
+  if (mongo) {
+    await form.getByLabel("Field name 1").fill("status");
+    await form.getByLabel("Value 1").fill("shipped");
+  } else {
+    await form.getByLabel("Key name", {exact:true}).fill("cart  ");
+    await form.getByRole("textbox", {name:"Value", exact:true}).fill("complete");
+  }
+  await button(form,"Review insert").click();
+  const review = page.locator("dialog[open].nosql-grid-dialog");
+  if (!mongo) await review.getByText("cart\\x20\\x20", {exact:true}).waitFor();
+  await button(review,"Apply change").click();
+  const lookup = button(review, "Check for receipt");
+  await lookup.waitFor();
+  const latest = (await calls(page,prefix+"apply")).at(-1);
+  assert.deepEqual(await calls(page,prefix+"receipt"),[latest]);
+  assert.equal(await button(review, "Apply change").count(),0);
+  await button(review,mongo ? "Close and refresh" : "Close").click();
+  await button(page, mongo ? "View uncertain document write" : "View uncertain key write").click();
+  await page.evaluate(() => { window.shopBrowser.receiptOffline = false; });
+  await lookup.click();
+  await review.getByText(/applied/).first().waitFor();
+  assert.deepEqual(await calls(page,prefix+"receipt"),[latest,latest]);
+  assert.equal((await calls(page,prefix+"apply")).filter(call => call.reviewId === latest.reviewId).length,1);
+  assert.equal(await button(review,"Apply change").count(),0);
+  await button(review,mongo ? "Close and refresh" : "Close").click();
 }
 
 export async function verifyFindRecords(browser, origin, watch) {
@@ -310,11 +386,12 @@ export async function verifyFindRecords(browser, origin, watch) {
     const page = await browser.newPage({viewport:{width:1280,height:800}});
     watch(page);
     try {
-      await page.addInitScript(browserHost, {engine, windowed:true, filterFixture:true});
+      await page.addInitScript(browserHost, {engine, windowed:true, filterFixture:true, collections:["orders","customers"]});
       await page.goto(origin);
       if (engine === "MongoDB") { await filters(page); await insertDocument(page); }
       else await keySearch(page);
       await lostAcknowledgement(page, engine === "MongoDB");
+      await missingReceipt(page, engine === "MongoDB");
     } finally { await page.close(); }
   }
 }

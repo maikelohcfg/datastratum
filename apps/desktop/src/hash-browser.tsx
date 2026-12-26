@@ -8,7 +8,8 @@ import { Icon, type IconName } from "./icons";
 import { keyAuthentication } from "./key-profile";
 import type { HashRead, HashView } from "./hash-read";
 import { gridEditKey, useGridSelection, type GridEditDirection } from "./grid-edit-controls";
-import { PageCheckbox, useGridDraftGuard, type GridDraftGuard } from "./nosql-grid-controls";
+import type { KeyRecovery } from "./grid-recovery";
+import { PageCheckbox, UncertainWrites, useGridDraftGuard, type GridDraftGuard } from "./nosql-grid-controls";
 import { GridMore, isMenuKey, useGridActions } from "./grid-actions";
 import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolbar, KeyMutationReview, KeyQueryDialog, useKeyGrid } from "./key-grid";
 import "./hash-browser.css";
@@ -106,7 +107,7 @@ function FieldDetail({s,reopen}:{s:HashView;reopen:() => void}) {
       {context.map(c=><span key={c}>{c}</span>)}</div>{display}
     {!s.ended && !detail.reading && <p className="kb-observation"><Icon name="info"/>Field names and values are read separately.</p>}</>;
 }
-export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:HashRead;active:boolean;draftGuard:GridDraftGuard;revealInExplorer?:()=>void}) {
+export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{recovery:KeyRecovery;hash:HashRead;active:boolean;draftGuard:GridDraftGuard;revealInExplorer?:()=>void}) {
   const documentTabId = useDocumentTabId();
   const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
   const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
@@ -115,7 +116,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
   const masterFocus=useRef(true), detailFocus=useRef(false), returnFocus=useRef(false);
   const labels=useMemo(()=>p?.fields.map(fieldLabel) ?? [],[p]);
   const locked=s.ended || !!s.reopening, pending=s.phase === "opening" || s.phase === "scan";
-  const grid = useKeyGrid(s.entry.target.sessionId), selection = useGridSelection();
+  const grid = useKeyGrid(s.entry.target.sessionId, recovery, keyIdentity(s.entry.key)), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
   const [editing, setEditing] = useState<{ index: number; text: string; initial: number[]; format: ByteFormat; original: number[] } | null>(null);
@@ -263,7 +264,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
   return <section id="hash-work" role="tabpanel" aria-labelledby={documentTabId("hash-tab")} hidden={!active}>
     <header className="kb-heading kh-heading"><div className="kb-heading-copy"><span className="kb-glyph"><Icon name="table"/></span>
       <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
-      <div className="kb-heading-actions">{grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain field write</button>}
+      <div className="kb-heading-actions"><UncertainWrites grid={grid} label="View uncertain field write" keys/>
         {revealInExplorer && <button className="kb-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
         <button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
     <div className="kb-body" {...panes.container}><section id={panes.id} className="kb-master" aria-labelledby="hash-list-title">

@@ -7,6 +7,10 @@ export const boundedBytes = (v: unknown): v is number[] => Array.isArray(v) && v
 export function escapedKey(bytes: number[]) {
   return bytes.length ? bytes.map(b => b === 92 ? "\\\\" : b >= 32 && b <= 126 ? String.fromCharCode(b) : "\\x" + byteHex(b)).join("") : "Empty key";
 }
+// Space-only keys and repeated spaces are distinct byte sequences.
+export function reviewKey(bytes: number[]) {
+  return escapedKey(bytes).replace(/^ +| {2,}| +$/g, spaces => "\\x20".repeat(spaces.length));
+}
 export function decodedText(bytes: number[]) {
   try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes)); }
   catch { return null; }

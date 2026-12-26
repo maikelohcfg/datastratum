@@ -141,9 +141,11 @@ export function CommandPalette({ commands, dismiss, title, search = "Search comm
   function run(command: Command) { dismiss(); command.run(); }
   function onKey(event: KeyboardEvent<HTMLDialogElement>) {
     if (event.nativeEvent.isComposing) return;
+    // The first Enter may just focus a result. Holding it is not consent.
+    if (event.key === "Enter" && event.repeat) { event.preventDefault(); return; }
     if (event.key === "Enter" && event.target === input.current) {
       event.preventDefault();
-      if (event.repeat || !items.length) return;
+      if (!items.length) return;
       if (primary) run(items[0]);
       else if (!matches.length) list.current?.querySelector("button")?.focus();
       return;

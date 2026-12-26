@@ -6,6 +6,34 @@ const shape = (value: unknown, keys: string[]): value is Record<string, unknown>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length
     && keys.every(key => Object.hasOwn(value, key));
 
+// bson 2.x serializes finite doubles without an exponent and keeps ".0"
+// on integers. Normalize spelling only when no significant digit is lost.
+function expandedDouble(text: string): string | null {
+  const match = /^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[Ee]([+-]?\d+))?$/.exec(text);
+  if (!match) return null;
+  const exponent = Number(match[3] ?? "0");
+  if (Math.abs(exponent) > 1024) return null;
+  const [whole, fraction = ""] = match[2].split(".");
+  const digits = whole + fraction;
+  const point = whole.length + exponent;
+  const left = (point <= 0 ? "" : digits.slice(0, point).padEnd(point, "0")).replace(/^0+/, "");
+  const right = ("0".repeat(Math.max(-point, 0)) + digits.slice(Math.max(point, 0))).replace(/0+$/, "");
+  return (match[1] === "-" ? "-" : "") + (left || "0") + "." + (right || "0");
+}
+
+function doubleText(text: string) {
+  if (["NaN", "Infinity", "-Infinity"].includes(text)) return text;
+  const exact = expandedDouble(text), value = Number(text);
+  if (!exact || !Number.isFinite(value) || (value && Math.abs(value) < 2.2250738585072014e-308)) return null;
+  const roundTrip = expandedDouble(Object.is(value, -0) ? "-0" : String(value));
+  return exact === roundTrip ? exact : null;
+}
+
+export function fieldLabel(name: string) {
+  if (name && name === name.trim() && !/["\\]|\s{2}|\p{C}/u.test(name)) return name;
+  return JSON.stringify(name).replace(/[\p{Cf}\p{Z}]/gu, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
 export function scalarType(raw: string) {
   if (!raw.trim()) throw new Error("Enter one canonical Extended JSON scalar.");
   if (encoder.encode(raw).length > 8192) throw new Error("Use at most 8 KiB for the canonical value.");
@@ -29,9 +57,11 @@ export function scalarType(raw: string) {
     case "$numberLong": if (int64(body)) return "Int64"; break;
     case "$date": if (shape(body, ["$numberLong"]) && int64(body.$numberLong)) return "Date"; break;
     case "$numberDouble":
+      if (typeof body === "string" && doubleText(body) === body) return "Double";
+      throw new Error("Use an exact Double in canonical form, for example 1.0 or 0.5. For more precision use Decimal128.");
     case "$numberDecimal":
       if (typeof body === "string" && /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?|[+-]?Infinity|NaN)$/.test(body)) {
-        return tag === "$numberDouble" ? "Double" : "Decimal128";
+        return "Decimal128";
       }
       break;
     case "$binary":
@@ -76,6 +106,7 @@ export function decode(text: string, type: string) {
 export function encode(value: string, type: string) {
   if (type === "Date") return JSON.stringify({ $date: { $numberLong: milliseconds(value) } });
   if (type === "ObjectId") return JSON.stringify({ $oid: value.toLowerCase() });
+  if (type === "Double") return JSON.stringify({ $numberDouble: doubleText(value) ?? value });
   if (tags[type]) return JSON.stringify({ [tags[type]]: value });
   if (type === "String") return JSON.stringify(value);
   if (type === "Null") return "null";

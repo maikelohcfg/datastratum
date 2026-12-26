@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { KeyEditObservation, KeyEditReceipt } from "../../../packages/contracts/src/index";
-import { base64, byteCount, editableText, escapedKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
+import { base64, byteCount, editableText, reviewKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
 import { Icon } from "./icons";
 import { KeyName, Observation } from "./key-inspector";
 import { keyAuthentication } from "./key-profile";
@@ -13,7 +13,7 @@ function KeyTarget({ edit, compact }: { edit: StringEdit; compact?: boolean }) {
   const identity = target.engine.endsWith(" (configured)") ? target.engine.replace(" (configured)"," · configured only") : target.engine + " · reported";
   const authentication = keyAuthentication(target.keyUsername);
   return <div className="ks-key"><p className="ks-key-caption"><Icon name="key"/><span>Selected key</span><span>{byteCount(key.length)}</span></p>
-    <h3 id="key-edit-name"><KeyName label={escapedKey(key)} empty={!key.length}/></h3>
+    <h3 id="key-edit-name"><KeyName label={reviewKey(key)} empty={!key.length}/></h3>
     {!compact && <div role="group" aria-label={`Reviewed target · ${target.environment} · ${target.connectionName} · DB ${target.database} · ${authentication.label} ${authentication.value} · Key session ${target.sessionId} · revision ${target.connectionRevision} · ${identity}`}><div className="ks-target"><span className="target-tag">{target.environment}</span><strong>{target.connectionName}</strong><span>·</span><span>DB {target.database}</span></div>
       <div className="ks-target-facts"><span>{authentication.label} <bdi>{authentication.value}</bdi></span><span>Key session {target.sessionId} · revision {target.connectionRevision}</span><span>{identity}</span></div></div>}
     <details><summary>{compact ? "Key bytes" : "Key and endpoint details"}</summary><dl><dt>Key · Hex</dt><dd>{key.length ? hex(key) : "0 bytes"}</dd>

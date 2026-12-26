@@ -14,6 +14,12 @@ export function multiHost() {
   const saved = new Map(window.hostSavedFixture ? [["archive", profile("archive", "Archive", "archive")],
     ["prod", { ...profile("prod", "Orders prod", "orders"), fields: { ...profile("prod", "Orders prod", "orders").fields, environment: "production" } }],
     ["credential", { ...profile("credential", "Credential required", "protected"), credentialAttached: false }]] : []);
+  if (window.hostDuplicateProfiles) for (const port of [5432, 5433]) {
+    const target = profile("saved-" + port, "localhost", "work");
+    target.fields.port = port;
+    target.fields.environment = "production";
+    saved.set(target.id, target);
+  }
   if (window.hostManyProfiles) for (let i=0; i<12; i++) {
     const id = "staging-" + i;
     saved.set(id,profile(id,"Staging " + i,id));

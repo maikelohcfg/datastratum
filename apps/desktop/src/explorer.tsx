@@ -13,7 +13,7 @@ import { Icon, type IconName } from "./icons";
 import { catalogOwner, mysqlObjects } from "./mysql-catalog-data";
 import { mysqlFamily } from "./mysql-profile";
 import { keyFamily, schemaObjects, signalReady, type SessionContext, type Target } from "./native";
-import { engineLabels, environmentLabels, profileEngine, type ExplorerProfiles } from "./profiles";
+import { engineLabels, environmentLabels, profileEngine, savedLabel, type ExplorerProfiles } from "./profiles";
 import { nativeMessage } from "./sql-native";
 import { isSqlServer, server as sqlServer } from "./sqlserver-native";
 import type { ExplorerAction } from "./workspace-documents";
@@ -724,17 +724,18 @@ function ConnectedServer({ source, connect, dispatch, select, reserveSelection, 
   </Branch>;
 }
 
-function SavedServer({ profile, connect, menu, connecting, atLimit }: {
+function SavedServer({ profile, name, connect, menu, connecting, atLimit }: {
+  name: string;
   profile: ProfileSummary; connect: () => void; menu: ExplorerMenuItem[]; connecting: boolean; atLimit: boolean;
 }) {
   const state = connecting ? "Connecting…" : atLimit ? "Workspace limit reached" : "Connect";
   const description = engineLabels[profileEngine(profile.fields)] + " · " + environmentLabels[profile.fields.environment];
   return <li className="explorer-line">
-    <ExplorerActionMenu label={"Actions for " + profile.fields.name} items={menu} anchor={
-      <button className="tree-line saved-server-line" aria-label={"Connect to " + profile.fields.name} aria-disabled={connecting || atLimit || undefined}
-        data-saved-profile={profile.id} title={catalogText(profile.fields.name).text + " · " + description}
+    <ExplorerActionMenu label={"Actions for " + name} items={menu} anchor={
+      <button className="tree-line saved-server-line" aria-label={"Connect to " + name} aria-disabled={connecting || atLimit || undefined}
+        data-saved-profile={profile.id} title={catalogText(name).text + " · " + description}
         onClick={() => { if (!connecting && !atLimit) connect(); }}>
-        <Icon name="server"/><span className="explorer-node-label"><bdi>{catalogText(profile.fields.name).text}</bdi>
+        <Icon name="server"/><span className="explorer-node-label"><bdi>{catalogText(name).text}</bdi>
           <small>{description}</small>
           <small className="saved-server-action">{state}</small></span>
       </button>}/>
@@ -935,7 +936,7 @@ export function Explorer({ sources, retained, profiles, connect, dispatch, close
       {profiles.list.filter(profile => !activeProfiles.has(profile.id)).map(profile => {
         // A lost server reconnects in its own closed workspace, so the limit does not apply.
         const limited = atLimit && !rejoinable.has(profile.id + "@" + profile.revision);
-        return <SavedServer key={profile.id} profile={profile}
+        return <SavedServer key={profile.id} profile={profile} name={savedLabel(profile, profiles.list)}
         connect={() => connectProfile(profile)} connecting={connecting.has(profile.id)} atLimit={limited}
         menu={[{ label: "Connect", icon: "plug", run: () => connectProfile(profile),
           disabledReason: connecting.has(profile.id) ? "Connecting…" : limited ? "Workspace limit reached" : undefined },

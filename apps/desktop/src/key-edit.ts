@@ -43,7 +43,7 @@ function uncertain(s: StringEdit): StringEdit {
 function unresolvedHere(target: Target) {
   return [...unresolved.values()].filter(s => sameKeySource(s.source.target,target));
 }
-export function useKeyEdit(target: Target, read: KeyRead) {
+export function useKeyEdit(target: Target, read: KeyRead, gridPending: (key: number[]) => boolean) {
   const [view,setView] = useState<StringEdit | null>(() => unresolvedHere(target).at(-1) ?? null);
   const [confirmation,setConfirmation] = useState<Confirmation | null>(null);
   const current = useRef(view), mounted = useRef(true), retired = useRef(new Set<string>());
@@ -75,7 +75,7 @@ export function useKeyEdit(target: Target, read: KeyRead) {
     if (r.keyType.value !== "string") return r.keyType.value === "none" ? "The key is missing." : "Editing is available for existing string values.";
     if (r.value.kind !== "bytes") return "The complete original bytes could not be read.";
     if (r.value.more) return "The original value exceeds the 4 KiB edit limit.";
-    if (unresolvedHere(target).some(s => !s.independentlyObserved && sameBytes(key,s.source.key))) {
+    if (gridPending(key) || unresolvedHere(target).some(s => !s.independentlyObserved && sameBytes(key,s.source.key))) {
       return "Verify the earlier uncertain change in a fresh session before editing this key again.";
     }
     if (typeof r.captureId !== "string" || !r.captureId || retired.current.has(r.captureId) || read.ended) return "Inspect again to capture this key’s current bytes.";

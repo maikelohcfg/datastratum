@@ -157,7 +157,20 @@ export async function verifyProfiles(browser, origin, watch) {
   await save.click();
   await sheet.getByText("Enter one database hostname or IP address.").waitFor();
   assert.equal(await count("profile_save"), 0);
+  assert.equal(await sheet.getByLabel("Database host").evaluate(input => input === document.activeElement), true);
+  // Retry validation, then move on before the next paint. Delayed focus
+  // must not redirect the profile name into the host field.
+  assert.deepEqual(await save.evaluate(async button => {
+    button.focus();
+    button.click();
+    await Promise.resolve();
+    const invalid = document.activeElement?.id;
+    document.getElementById("profile-name").focus();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return [invalid, document.activeElement?.id];
+  }), ["db-host", "profile-name"]);
   await sheet.getByLabel("Profile name").fill("Staging catalog");
+  assert.equal(await sheet.getByLabel("Profile name").inputValue(), "Staging catalog");
   await sheet.getByLabel("Environment").selectOption("staging");
   await sheet.getByLabel("Database host").fill("postgresql://example.invalid/catalog");
   assert.equal(await sheet.getByLabel("Database host").inputValue(), "");

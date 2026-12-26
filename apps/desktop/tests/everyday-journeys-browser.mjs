@@ -21,7 +21,7 @@ export async function verifyEverydayJourneys(browser, origin, watch) {
   const filter = finder.getByLabel("Search loaded objects");
   const switcher = dialog("Switch tabs");
   try {
-    await page.addInitScript({ content: "window.hostNavigationFixture = true; (" + multiHost.toString() + ")();" });
+    await page.addInitScript({ content: "window.hostNavigationFixture = true; window.hostDuplicateProfiles = true; (" + multiHost.toString() + ")();" });
     await page.goto(origin);
     await button(home, "Browse tables").waitFor();
     await button(tree, "Find data").click();
@@ -42,6 +42,18 @@ export async function verifyEverydayJourneys(browser, origin, watch) {
     await button(page, "Find a command").click();
     await search.fill("connect");
     assert.equal(await button(commands, "Disconnect").count(), 0);
+    await button(commands, "Connect to a saved database").click();
+    const profiles = dialog("Connect to a saved database");
+    await profiles.getByLabel("Find a connection").fill("localhost");
+    const first = profiles.getByRole("button", { name: /localhost:5432/ });
+    await profiles.getByRole("button", { name: /localhost:5433/ }).waitFor();
+    await page.keyboard.down("Enter");
+    assert.ok(await first.evaluate(el => el === document.activeElement));
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    assert.equal((await calls("profile_connect_saved")).length, 0);
+    await page.keyboard.press("Escape");
+    await button(page, "Find a command").click();
     await search.fill("export csv");
     await button(commands, "Export…").waitFor();
     await search.fill("new query");

@@ -9,7 +9,7 @@ import { catalogText } from "./catalog-identifier";
 import { FileLabels, fileLabels } from "./file-labels";
 import { Icon } from "./icons";
 import { forgetWorkspace, invoke, keyFamily, setForegroundWorkspace, WorkspaceKey, type SessionContext } from "./native";
-import { savedConnectionIssue, savedProfileApi, useProfileList, type ExplorerProfiles } from "./profiles";
+import { engineLabels, environmentLabels, profileEndpoint, profileEngine, savedConnectionIssue, savedProfileApi, useProfileList, type ExplorerProfiles } from "./profiles";
 import { sqliteApi } from "./sqlite-file-native";
 import { nativeMessage } from "./sql-native";
 import { mysqlFamily } from "./mysql-profile";
@@ -1124,8 +1124,9 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
     {windowPalette && <CommandPalette commands={windowCommands} dismiss={() => setWindowPalette(false)}/>}
     {profileAction && <CommandPalette title={profileAction === "connect" ? "Connect to a saved database" : profileAction === "remove-profile" ? "Remove a saved connection" : profileAction === "rename-profile" ? "Rename a connection" : "Edit a connection"}
       search="Find a connection" placeholder="Name or host…" commands={profileList.list.map(profile => ({
-      identity: profile.id, detail: profile.fields.environment,
-      label: profile.fields.name + " · " + profile.fields.host, run: () => runProfileAction(profileAction, profile),
+      identity: profile.id, production: profile.fields.environment === "production",
+      detail: engineLabels[profileEngine(profile.fields)] + " · " + environmentLabels[profile.fields.environment],
+      label: profile.fields.name + " · " + profileEndpoint(profile.fields), run: () => runProfileAction(profileAction, profile),
     }))} dismiss={() => setProfileAction(null)}/>}
     {finding && <CommandPalette dataOnly title="Find data" search="Search loaded objects" placeholder="Table, collection, file or database…"
       fallback={homeConnection ? tools[0] : tools.find(tool => tool.label === "All connections")}
