@@ -239,7 +239,16 @@ def server_checks(fixture, bridge, child):
         )
 
 
-def check_receipts(state, fixture):
+def journal_entries(state):
+    with sqlite3.connect(
+        (state / "activity.sqlite").as_uri() + "?mode=ro", uri=True
+    ) as db:
+        return db.execute(
+            "SELECT id,connection_id,revision,session_id,actor,action,state FROM operation ORDER BY rowid"
+        ).fetchall()
+
+
+def check_receipts(state, fixture, before_restart):
     with sqlite3.connect(
         (state / "profiles.sqlite").as_uri() + "?mode=ro", uri=True
     ) as db:
@@ -247,12 +256,8 @@ def check_receipts(state, fixture):
             "SELECT id,revision,engine,username,db_name FROM server_profile"
         )
     assert (revision, engine, user, database) == (1, fixture.engine, WRITER, DATABASE)
-    with sqlite3.connect(
-        (state / "activity.sqlite").as_uri() + "?mode=ro", uri=True
-    ) as db:
-        rows = db.execute(
-            "SELECT id,connection_id,revision,session_id,actor,action,state FROM operation ORDER BY rowid"
-        ).fetchall()
+    rows = journal_entries(state)
+    assert rows[: len(before_restart)] == before_restart
     writes = [r for r in rows if r[5] == "table_apply"]
     assert (
         len(writes) == 2 and writes[-1][6] == "completed" and writes[0][6] == "failed"
@@ -263,11 +268,13 @@ def check_receipts(state, fixture):
         UUID(r[0])
         UUID(r[3])
     data_sessions = {r[3] for r in rows if r[5] in ("table_apply", "table_browse")}
-    catalog_sessions = {r[3] for r in rows if r[5] == "metadata"}
+    first_sessions = {r[3] for r in before_restart}
+    catalog_sessions = {r[3] for r in rows[len(before_restart) :] if r[5] == "metadata"}
     assert (
         len(data_sessions) == 1
         and len(catalog_sessions) == 1
         and data_sessions.isdisjoint(catalog_sessions)
+        and first_sessions.isdisjoint(data_sessions | catalog_sessions)
     )
     assert not any(r[6] in ("queued", "running", "outcome_unknown") for r in rows)
     leases = state / "activity.sqlite.sessions"
@@ -295,6 +302,18 @@ def check_receipts(state, fixture):
 
 def exercise(package, fixture, screenshot):
     seed(fixture)
+    before_restart = []
+
+    def check_first_launch(current):
+        # The Mac profile setup connects before restarting. The connected
+        # home page can read its catalog, but must never read or write rows.
+        state = current.root / "desktop"
+        if (state / "activity.sqlite").is_file():
+            before_restart.extend(journal_entries(state))
+        assert all(row[5:] == ("metadata", "completed") for row in before_restart)
+        assert len({row[3] for row in before_restart}) <= 1
+        return guarded_updates(statements(current))
+
     values = ",".join(
         f"({i},{i},{i},X'01','2024-11-03 01:30:00.000000','page')" for i in range(3, 102)
     )
@@ -322,10 +341,10 @@ def exercise(package, fixture, screenshot):
                 bridge,
                 workflow="table",
                 observe=server_checks,
-                before_restart=lambda f: guarded_updates(statements(f)),
+                before_restart=check_first_launch,
                 user=WRITER,
             )
-    check_receipts(state, fixture)
+    check_receipts(state, fixture, before_restart)
     if screenshot:
         shot = bridge / "table.png"
         if not shot.is_file() or shot.stat().st_size < 5000:
