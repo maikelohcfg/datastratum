@@ -1,10 +1,14 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview and is not production-ready.** 0.1.0 is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file, and you can also build from source as described in the [README](README.md#build-the-technical-preview-locally). Installers are unsigned and not notarized, nobody has yet downloaded one and opened it on any system, the Windows installer has not yet been run on Windows 11, SQL Server 2025 qualification remains open, and upgrades are manual. See [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview.** Download the [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) or [build from source](README.md#build-the-technical-preview-locally). GitHub installers lack publisher signatures, macOS notarization and automatic updates. See the [test record](docs/verification/release-0.1.1.md) and [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
 ## Unreleased
+
+The Microsoft Store packager now exposes only the workbench in Start. Its execution alias targets the MCP companion. The [CLI](apps/cli/README.md#using-the-microsoft-store-package) stays in the installation folder. The first Store submission uses this manifest with the unchanged 0.1.1 Windows binaries.
+
+## 0.1.1 — 2026-12-26
 
 Choose an engine and use **Save and connect** to start browsing. Open a table, collection or keyspace in Explorer to see the first bounded page. You can search loaded objects, switch between open tabs and find saved queries without running them.
 

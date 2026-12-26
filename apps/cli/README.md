@@ -84,3 +84,16 @@ printf '%s\n' '{"$numberLong":"1"}' | datastratum documents find activity --fiel
 ```
 
 Each output line contains a page and its activity receipt. A find returns each original BSON document alongside canonical Extended JSON. A new invocation starts a fresh cursor. The read stops at an oversized or unrepresentable document, prints the complete documents before it and exits with a failure status.
+
+## Using the Microsoft Store package
+
+The Store build reserves its terminal alias for the MCP companion. To find the command-line client, open PowerShell and look up the installed package. Run the lookup again after a Store update because the install folder changes.
+
+```powershell
+$package = Get-AppxPackage -Name 'MaikelOrtegaHernndez.DataStratum'
+if (!$package) { throw 'Install DataStratum from Microsoft Store first.' }
+$cli = Join-Path $package.InstallLocation 'datastratum.exe'
+& $cli --help
+```
+
+Use `& $cli` in place of `datastratum` in the examples above. This path still needs a test on a Store installation.

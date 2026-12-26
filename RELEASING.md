@@ -57,7 +57,7 @@ If any platform fails, no release is created. Fix the cause on `main` and run it
 
 ## 4. Microsoft Store
 
-When a Store version was given and the Store variables exist, the run also produces the workflow artifact `microsoft-store-msix`: an unsigned MSIX for submission, which Microsoft signs. It is not attached to the release, because an unsigned MSIX cannot be installed directly. **It has not been tested yet.** Submission steps and open questions are in [docs/release-setup.md](docs/release-setup.md#microsoft-store).
+When a Store version is given and the Store variables exist, the run produces the `microsoft-store-msix` artifact. Submit the unsigned MSIX through Partner Center. Microsoft signs Store downloads. Keep the unsigned MSIX off the GitHub release. See [submission steps](docs/release-setup.md#microsoft-store) and [0.1.1 verification](docs/verification/release-0.1.1.md).
 
 ## 5. A local candidate
 

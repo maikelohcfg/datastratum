@@ -363,7 +363,24 @@ msix manifest --store-version 1.1.0.0 --identity-name Example.DataStratum --publ
   --publisher-display-name 'A & B <"c">' --output "$sandbox/AppxManifest.xml"
 grep -Fq '<PublisherDisplayName>A &amp; B &lt;"c"&gt;</PublisherDisplayName>' "$sandbox/AppxManifest.xml" || fail "display name not escaped"
 grep -Fq 'desktop6:FileSystemWriteVirtualization>disabled' "$sandbox/AppxManifest.xml" || fail "virtualization not disabled"
-"$python" -c 'import sys, xml.dom.minidom; xml.dom.minidom.parse(sys.argv[1])' "$sandbox/AppxManifest.xml"
+# Partner Center rejects hidden applications without a headless-app waiver.
+# Keep one visible application and a stable alias for the MCP companion.
+"$python" - "$sandbox/AppxManifest.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+root = ET.parse(sys.argv[1])
+app, = root.findall("./{*}Applications/{*}Application")
+assert app.get("Id") == "DataStratum" and app.get("Executable") == "datastratum-desktop.exe"
+visual, = app.findall("{*}VisualElements")
+assert visual.get("AppListEntry", "default") == "default"
+extension, = app.findall("./{*}Extensions/{*}Extension")
+assert extension.get("Category") == "windows.appExecutionAlias"
+assert extension.get("EntryPoint") == "Windows.FullTrustApplication"
+assert extension.get("Executable") == "datastratum-mcp.exe"
+alias, = extension.findall("./{*}AppExecutionAlias/{*}ExecutionAlias")
+assert alias.get("Alias") == extension.get("Executable")
+PY
 refuse msix manifest --store-version 1.1.0.0 --identity-name 'x"y' --publisher "$publisher" --publisher-display-name A --output "$sandbox/m.xml"
 refuse msix manifest --store-version 1.1.0.0 --identity-name Example --publisher 'CN=Evil, O="x"' --publisher-display-name A --output "$sandbox/m.xml"
 refuse msix manifest --store-version 1.1.0.0 --identity-name Example --publisher "$publisher" --publisher-display-name $'A\nB' --output "$sandbox/m.xml"

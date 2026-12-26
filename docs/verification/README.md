@@ -1,20 +1,21 @@
 # Verification guide
 
-These records say what DataStratum 0.1.0 has been tested against, what it does not do yet, and how to repeat the checks. They describe tests run between 25 November and 17 December 2026; each record names its platform and versions. Nothing here claims support for a platform, engine or version that is not listed.
+Start with the [0.1.1 release record](release-0.1.1.md) for the published installers. Use the individual records below for setup steps, test design and engine-specific results. Earlier candidates have separate results.
 
-The detailed logs and receipts of these runs are from before publication and are not in this repository. These pages summarize them, so a listed version shows what was run, not a record you can inspect here. To confirm a version yourself, repeat its check as described below.
+The records distinguish native runs from emulated desktops and simulated command responses. A pass in one of these environments only applies to the version, platform and workflow described.
 
 | Record | Contents |
 | --- | --- |
+| [Release 0.1.1](release-0.1.1.md) | Downloads, source checks, operating systems, scenario results and preview exceptions. |
 | [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |
 | [First use, editing and navigation](desktop-usability.md) | The sample shop, Save cell and unfinished-work prompts, keyboard and screen reader checks, and the latest Linux results per engine. |
 | [Known limits](limits.md) | Size bounds, unsupported cases and unverified platforms. |
-| [Platforms and performance](release-candidate.md) | Installers, operating systems, the ten release scenarios and measurements. |
+| [Platforms and performance](release-candidate.md) | Earlier 0.1.0 candidate measurements and instructions for repeating the ten release scenarios. |
 | [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md), [AI providers](ai-providers.md) | Which assistants, providers and MCP clients were exercised, and how grants and reviews were tested. |
 
-## Workbench proposal
+## Workbench journeys
 
-The [workbench journey review](workbench-journeys.md) covers the separate 0.1.1 interaction proposal. It links the [browsing comparisons](browser-ux.md) to setup, search, edits, recovery and other workflows, including the checks that remain open.
+The [workbench journey review](workbench-journeys.md) covers the changes shipped in 0.1.1. Read it for the before-and-after counts, engine-specific paths, display sizes and remaining gaps.
 
 ## What CI runs
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-DataStratum 0.1.0 is a technical preview. It is not production-ready. It is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file, and its installers, like those you build yourself, are unsigned. This page says what works today, what comes next and what the project does not plan to do. Dates and versions of what was actually tested are in the [verification guide](docs/verification/README.md).
+DataStratum is in technical preview. The current release is the [0.1.1 preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. The [release test record](docs/verification/release-0.1.1.md) distinguishes downloaded installers from other builds. The [verification guide](docs/verification/README.md) lists the engines and versions exercised.
 
 ## Principles that do not change
 
@@ -29,8 +29,8 @@ Depth differs by engine. The [engine compatibility matrix](docs/verification/eng
 
 ## Next: first public preview (0.2)
 
-- Sign and notarize the installers once the project has code-signing certificates. The 0.1.0 technical preview was published unsigned, built by the release workflow from one tagged revision, with a checksum and an SPDX inventory for each installer.
-- Run the installers on clean Windows 11 x64, macOS (Apple Silicon and Intel), Ubuntu and Fedora, and record the results.
+- Add publisher signatures and macOS notarization once the project has signing certificates. GitHub provides a checksum, an SPDX inventory and a build attestation for each 0.1.1 installer.
+- Verify first launch and upgrades on clean Windows 11 x64, physical Intel Macs, Apple silicon Macs, Ubuntu and Fedora. Include the Store package, its credential dialog and MCP alias on Windows.
 - Qualify SQL Server 2022 and 2025 on supported x64 hosts, including the desktop.
 - Stream PostgreSQL imports instead of holding the reviewed file in memory.
 - Measure startup time, idle memory and installer size on reference hardware and reduce the gaps against the targets (about 2 s cold start, 150 MB idle memory, 50 MB installer).

@@ -2,7 +2,8 @@
 
 DataStratum is a desktop app for working with databases: browse tables, run queries, edit rows and move data between engines. It runs on your own computer and connects directly to the databases you choose. Inserts, deletes, imports, migrations and transfers are shown for review before anything is written.
 
-> **Technical preview · 0.1.0.** The 0.1.0 technical preview is published as a pre-release on the [Releases page](https://github.com/maikelohcfg/datastratum/releases), with a checksum for each file. Its installers are not signed, and nobody has yet downloaded one and opened it on any system. You can also build it from source. Use it with test or disposable databases. Interfaces, files and stored settings can still change. Read the [known limitations](#known-limitations) first.
+> **Technical preview · 0.1.1**
+> [Download the preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) or [try the sample shop](#five-minute-start). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. Read the [known limitations](#known-limitations) before connecting. GitHub downloads have no publisher signature.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sample-shop-orders-dark.png">
@@ -30,7 +31,9 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 ## Supported engines
 
-| Engine | Versions tested | Main workflows |
+This table covers versions tried across previews. See the [0.1.1 test record](docs/verification/release-0.1.1.md) for the exact downloads, environments and remaining gaps.
+
+| Engine | Versions tried across previews | Main workflows |
 | --- | --- | --- |
 | PostgreSQL | 15, 16, 17, 18 | Everything listed above on 16. On 15, 17 and 18 only the SQL editor and the CLI were tested. |
 | MySQL | 8.0, 8.4 | SQL editor and table browsing. Table editing, transfers, SSH and MCP clients were tested on 8.4 only. |
@@ -42,7 +45,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 | Redis | 7.4, 8.0, 8.2 | Key browsing, hash fields, string edits. 8.0 on Linux. |
 | Valkey | 8.1, 9.2 | As Redis |
 
-[Engine compatibility](docs/verification/engine-compatibility.md) gives the exact versions and what was tested on each.
+The [engine compatibility matrix](docs/verification/engine-compatibility.md) gives exact versions and capabilities from the earlier 0.1.0 tests.
 
 ## How it protects your data and credentials
 
@@ -61,16 +64,16 @@ The [architecture](docs/architecture.md) and [threat model](docs/security/threat
 
 ## Install and first launch
 
-The 0.1.0 technical preview is on the [Releases page](https://github.com/maikelohcfg/datastratum/releases) of the project's GitHub repository: a DMG for Apple Silicon and one for Intel Macs, a Windows x64 setup program, a DEB and an RPM. Each has a `.sha256` checksum and an SPDX inventory, and `SHA256SUMS` lists them all. The installers are unsigned, and nobody has yet downloaded one and opened it, so the first-launch notes below are what is expected; [what users see](docs/release-setup.md#what-users-see) has the details. You can also [build an installer](#build-the-technical-preview-locally) for your own computer, or [run from source](#run-the-desktop-from-source).
+The [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) includes the desktop app, CLI, MCP companion and DuckDB runtime. Download the installer for your system, its `.sha256` checksum and, if needed, the `.spdx.json` software inventory. Check the file [before opening it](docs/release-setup.md#what-users-see). See [tests on the published files](docs/verification/release-0.1.1.md) for coverage and [the walkthroughs](docs/verification/workbench-journeys.md) for examples. You can also [build a package](#build-the-technical-preview-locally) or [run from source](#run-the-desktop-from-source).
 
 | System | Install | First launch |
 | --- | --- | --- |
-| macOS (Apple Silicon or Intel) | Open the DMG and drag DataStratum to Applications. | A build you made yourself opens normally. An unsigned copy downloaded from the Releases page is expected to be blocked at first: check its checksum, then open **System Settings → Privacy & Security** and choose **Open Anyway**. |
-| Ubuntu or Debian x64 | `sudo apt install ./DataStratum_0.1.0_amd64.deb` | No warning. |
-| Fedora x64 | `sudo dnf install ./DataStratum-0.1.0-1.x86_64.rpm` | No warning. |
-| Windows 11 x64 | Run the setup program. | For an unsigned installer downloaded from the Releases page, SmartScreen is expected to show **Windows protected your PC**. Check the checksum, then choose **More info → Run anyway**. Windows has not been tested natively yet. |
+| macOS | Use `aarch64.dmg` for Apple silicon or `x64.dmg` for Intel. Drag DataStratum to Applications. | The app is signed ad hoc and lacks notarization. Gatekeeper may block it. Only after verifying the file and deciding to trust it, use **System Settings → Privacy & Security → Open Anyway** if offered. |
+| Ubuntu 24.04 x64 | `sudo apt install ./DataStratum_0.1.1_amd64.deb` | Tested in an emulated Ubuntu 24.04.5 guest. Verify the checksum before installing. |
+| Fedora 44 x64 | `sudo dnf install ./DataStratum-0.1.1-1.x86_64.rpm` | Tested in an emulated Fedora 44 guest. Verify the checksum before installing. |
+| Windows x64 | Run `DataStratum_0.1.1_x64-setup.exe`. | SmartScreen may flag the unsigned download. Verify the file and its build attestation before deciding whether to trust it. See [Windows coverage](docs/verification/release-0.1.1.md). |
 
-Use the file name you downloaded or built. Each package contains the desktop app, the `datastratum` command-line tool, the MCP companion (the program an MCP client starts to reach DataStratum) and the DuckDB runtime. PostgreSQL backups use the `pg_dump` and `pg_restore` installed on your computer, with the same major version as the server. There is no automatic update: install a newer package over the old one.
+For PostgreSQL backups, install `pg_dump` and `pg_restore` with the same major version as the server. To upgrade a GitHub download, install the new package over the old one.
 
 ## Five-minute start
 
@@ -88,7 +91,13 @@ The sample shop is a small temporary SQLite database with fictional customers an
 
 *The sample shop diagram, rendered from the built frontend in a browser.*
 
-Disconnecting the sample shop discards it. [Getting started](docs/getting-started.md) continues with a query and with your own data.
+Disconnecting the sample shop discards it. [Getting started](docs/getting-started.md) continues with a query and your own data.
+
+### Start with your own data
+
+- **[Connect to a server](docs/guide/connections.md)**. Pick an engine on Home, enter the connection details and choose **Save and connect**. Choose a database if needed, then open the table, collection or keyspace to load its first page.
+- **[Redis and Valkey](docs/guide/documents-and-keys.md#browse-redis-and-valkey-keys)**. Use **Group prefixes** to shorten repeated names. Choose **Edit** beside a string or press **F2**. **Add string key…** creates a string. To remove a key, open it and choose **Delete key…**. Check the full key and database in the review.
+- **[MongoDB](docs/guide/documents-and-keys.md#browse-a-mongodb-collection)**. Use **Jump to column** in the grid. If the field is outside the preview, inspect the document to see its fields and types. Choose the pencil beside the ID to edit supported fields.
 
 ## Run the desktop from source
 
@@ -118,14 +127,15 @@ Linux installers also need GNU `readelf` from `binutils`. The build reads the ol
 
 ## Known limitations
 
-- **Unsigned installers, not yet opened after a download.** The 0.1.0 technical preview on the Releases page is unsigned and not notarized, with a checksum for each file. Nobody has yet downloaded one of its installers and opened it on any system, so the first-launch warnings are expected, not observed. Signing follows once the project has certificates.
-- **Windows has not run natively.** The installer was built and its contents checked, but it has not been installed on Windows 11. Intel Macs were tested only under Rosetta 2, and Linux mostly in emulated containers.
+- **GitHub downloads.** There is no publisher certificate or automatic update. Expect possible Gatekeeper and SmartScreen warnings. Verify your installer against its checksum and GitHub build attestation.
+- **Linux packages.** The DEB and RPM require glibc 2.39 or newer. Debian 12’s standard libraries are too old for these downloads.
+- **Platform checks.** Both Mac disk images ran on Apple silicon. The Intel app ran through Rosetta 2. A physical Intel Mac and a clean Gatekeeper launch remain untested. The release workflow installed the Windows download on Windows Server 2025 to make the Store package. A separate build of the same commit passed the Windows desktop checks. Windows 11 remains untested. See the [release test record](docs/verification/release-0.1.1.md).
 - **Depth varies by engine.** PostgreSQL has the most complete workflows. Schema comparison, migration, backup and the table designer are PostgreSQL only. Redis and Valkey work with standalone servers only.
-- **SQL Server.** Tested with 2022 in a Linux container. 2025 and SSH routes through the desktop are not tested yet.
+- **SQL Server.** The 0.1.0 checks used SQL Server 2022 in an emulated Linux container. The 0.1.1 review covered the browser interface using fixtures. Live 0.1.1 server sessions and desktop SSH routes need verification.
 - **Bounded imports and results.** A PostgreSQL import is limited to 32 MiB and 100,000 rows. Results are paged and limited by rows and bytes.
 - **AI providers.** Only Ollama and the Codex CLI were tested against the real services. OpenAI-compatible and Anthropic endpoints were tested against local test servers.
 - **Jobs run only while the desktop is open.** The command-line tool runs a job only when you start it.
-- **Performance.** Idle resident memory measured on Apple Silicon and on Debian is above the 150 MB target, and some installers are above 50 MB. Windows and Intel Macs were not measured.
+- **Performance.** Idle resident memory on Apple silicon exceeded the 150 MB goal. The DMG, DEB and RPM packages exceed 50 MB. See the [measurements](docs/verification/release-0.1.1.md).
 - **Accessibility checks are preliminary.** Keyboard routes were checked in Chromium, and Orca was used on Linux for the sample shop and a transfer review. Nobody who relies on assistive technology has tested it yet, and macOS VoiceOver and Windows screen readers were not tried. [Keyboard and screen reader checks](docs/verification/desktop-usability.md#keyboard-and-screen-reader-checks)
 
 [Known limits](docs/verification/limits.md) lists every measured bound. The [roadmap](ROADMAP.md) says what comes next.
