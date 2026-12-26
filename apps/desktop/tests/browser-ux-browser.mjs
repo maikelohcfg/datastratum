@@ -257,6 +257,141 @@ async function documents(page) {
   assert.ok(await button(page,"Insert document…").isDisabled());
 }
 
+async function compareFields(browser,origin,watch) {
+  const page = await browser.newPage({viewport:{width:1366,height:768}});
+  watch(page);
+  try {
+    await page.addInitScript(browserHost,{engine:"MongoDB",compareFields:true});
+    await page.goto(origin);
+    await button(page,"Open orders collection").click();
+    await page.getByText("Field editing",{exact:true}).waitFor();
+    const search = page.getByRole("searchbox",{name:"Find a field"});
+    const jump = page.getByLabel("Jump to column");
+    const details = page.getByRole("region",{name:"Document details"});
+    const reads = async () => (await calls(page,"mongo_inspect")).map(c => [c.index,c.fieldOffset]);
+    const row = index => page.getByRole("option",{name:new RegExp("^Document " + index + ", _id")});
+    await row(1).press("ArrowDown");
+    assert.equal(await row(2).getAttribute("aria-selected"),"true");
+    assert.deepEqual(await reads(),[]);
+    await page.evaluate(() => { window.shopBrowser.pauseRow = 1; });
+    await jump.fill("status");
+    await jump.press("Enter");
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    const back = button(details,"Back to documents");
+    await back.focus();
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await button(details,"Select field status").waitFor();
+    await details.getByText('"shipped"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"status");
+    assert.ok(await back.evaluate(el=>el===document.activeElement), "A late document read stole focus");
+    assert.deepEqual(await reads(),[[1,0]]);
+    await button(details,"Clear search").click();
+    assert.equal(await search.inputValue(),"");
+    assert.equal(await button(details,"Select field status").getAttribute("aria-pressed"),"true");
+    await search.press("Escape");
+    await button(page,"Check status in Document 3").click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await search.press("Escape");
+    await row(3).press("ArrowUp");
+    await page.setViewportSize({width:760,height:500});
+    await button(page,"Grid layout…").click();
+    const layout = dialog(page,"Grid layout");
+    const input = layout.getByLabel("Find loaded columns");
+    await input.fill("label_132");
+    await button(layout,"Search selected document").waitFor();
+    assert.deepEqual(await reads(),[[1,0],[2,0]]);
+    await page.evaluate(() => { delete window.shopBrowser.releaseInspection; window.shopBrowser.pauseRow = 1; });
+    await input.press("Enter");
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    assert.ok(await button(details,"Next document").isDisabled(),"Resolve a name before comparing another document");
+    assert.ok(await back.isEnabled());
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await details.getByText('"second-132"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    assert.ok(await search.evaluate(el=>el===document.activeElement));
+    for (const [width,height] of [[760,500],[960,540],[360,640],[1366,768],[760,500]]) {
+      await page.setViewportSize({width,height});
+      await page.waitForFunction(() => {
+        const cell = document.querySelector("#fields-panel tbody td:last-child");
+        if (!cell) return false;
+        const pane = cell.closest(".mg-detail-scroll").getBoundingClientRect();
+        const box = cell.closest("tr").getBoundingClientRect();
+        const r = cell.getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= Math.min(pane.bottom, innerHeight) + 1
+          && cell.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+          && document.documentElement.scrollWidth <= innerWidth;
+      });
+    }
+    await button(details,"Previous document").press("Enter");
+    await details.getByText('"first-132"',{exact:true}).waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    await button(details,"Next document").press("Enter");
+    await details.getByText('"second-132"',{exact:true}).waitFor();
+    await button(details,"Next document").press("Enter");
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal(await search.inputValue(),"label_132");
+    assert.equal(await button(details,"Select field label_132_history").count(),0);
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await search.press("Escape");
+    await row(3).press("Enter");
+    await button(details,"Select field _id").waitFor();
+    assert.equal(await search.inputValue(),"","Reopening must not turn an exact field name into a partial search");
+    await search.fill("unmatched_field");
+    await details.getByText("No matching fields in this document.").waitFor();
+    await search.clear();
+    await button(details,"Select field label_132_history").click();
+    await page.waitForFunction(() => window.shopBrowser.calls.some(c=>c.command==="mongo_edit_field" && c.args.field==="label_132_history"));
+    await back.click();
+    const priorCaptures = (await calls(page,"mongo_edit_field")).length;
+    await button(page,"Check status in Document 3").click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal((await calls(page,"mongo_edit_field")).length,priorCaptures,"A cached selection requested the wrong field");
+    assert.deepEqual(await reads(),[[1,0],[2,0],[1,0],[1,100],[0,0],[0,100],[1,0],[1,100],[2,0]]);
+    await back.click();
+    await page.evaluate(() => { delete window.shopBrowser.releaseInspection; window.shopBrowser.pauseRow = 1; });
+    await button(page,"Check status in Document 2").click();
+    await page.waitForFunction(() => !!window.shopBrowser.releaseInspection);
+    const json = details.getByRole("tab",{name:"Canonical Extended JSON"});
+    await json.click();
+    const captures = (await calls(page,"mongo_edit_field")).length;
+    await page.evaluate(() => window.shopBrowser.releaseInspection());
+    await details.locator("#canonical").waitFor({ state:"attached" });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await json.getAttribute("aria-selected"),"true","The pending lookup replaced the selected JSON tab");
+    assert.ok(await details.locator("#canonical").isVisible());
+    assert.equal((await calls(page,"mongo_edit_field")).length,captures,"JSON mode requested an edit capture");
+    assert.deepEqual((await reads()).at(-1),[1,0]);
+    await back.click();
+    await button(page,'Check "" in Document 1').click();
+    await details.getByText('"first unnamed"',{exact:true}).waitFor();
+    await button(details,"Next document").click();
+    await details.getByText('"second unnamed"',{exact:true}).waitFor();
+    assert.ok(await button(details,"Edit field…").isDisabled());
+    await button(details,"Clear search").click();
+    await button(details,"Select field label_132").waitFor();
+    await back.click();
+    await button(page,'Check "" in Document 3').click();
+    await details.getByText("This field is missing from this document.").waitFor();
+    await button(details,"Clear search").click();
+    await button(details,"Select field _id").waitFor();
+    await back.click();
+    await row(3).press("ArrowUp");
+    await page.evaluate(() => { window.shopBrowser.failRow = 1; });
+    await jump.fill("label_132");
+    await jump.press("Enter");
+    await details.getByRole("alert").waitFor();
+    const failedAt = (await calls(page,"mongo_edit_field")).length;
+    await button(details,"Next document").click();
+    await search.waitFor();
+    assert.equal(await button(details,"Select field label_132_history").count(),0,"A failed search selected a lookalike");
+    await details.getByText("This field is missing from this document.").waitFor();
+    assert.equal((await calls(page,"mongo_edit_field")).length,failedAt);
+    assert.equal((await calls(page,"mongo_grid_stage")).length,0);
+    assert.equal((await calls(page,"mongo_grid_apply")).length,0);
+  } finally { await page.close(); }
+}
+
 async function longRecords(browser,origin,watch) {
   for (const engine of ["MongoDB","Redis 7.4.12"]) {
     const page=await browser.newPage({viewport:{width:1024,height:768}});
@@ -482,6 +617,7 @@ export async function verifyBrowserUx(browser,origin,watch) {
   }
   for (const engine of ["Redis 7.4.12","Valkey 8.1.3","MongoDB"]) await firstEdit(browser, origin, watch, engine);
   await longRecords(browser,origin,watch);
+  await compareFields(browser,origin,watch);
   await sharedWindow(browser,origin,watch,"Redis 7.4.12");
   await sharedWindow(browser,origin,watch,"MongoDB");
   console.log("Wide documents, same-prefix keys, compact panes, typed staging and review checks passed.");

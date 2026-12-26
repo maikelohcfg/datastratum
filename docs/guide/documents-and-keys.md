@@ -23,8 +23,8 @@ Choose a collection on Home or in **Explorer**. Its first page opens immediately
 
 The grid opens at full width. Choose a cell to select its document.
 
-- **Jump to column** finds a name or part of one. If no loaded column matches, the inspector searches the selected document. A unique match can take you to another field page. For several matches, narrow the search or use **Next fields**.
-- **Grid layout…** lets you show or hide loaded fields and switch to compact rows. Drag a header edge to resize. The checkbox and `_id` stay visible as you scroll.
+- **Jump to column** finds a name or part of one. When the selected document has no preview for that column, the inspector checks the field in the document. A unique match can take you to another field page.
+- **Grid layout…** lets you show or hide loaded fields and switch to compact rows. If no preview column matches, press Enter or choose **Search selected document**. Drag a header edge to resize. The checkbox and `_id` stay visible as you scroll.
 - Use the arrow keys to move between available cells. **Home** and **End** go to the first and last available cells in the row.
 
 <picture>
@@ -34,9 +34,13 @@ The grid opens at full width. Choose a cell to select its document.
 
 *To edit an order, choose the pencil beside its ID. To compare a field across orders, use **Jump to column**. This browser example uses fictional documents.*
 
-Choose **Inspect document**, press Enter on a cell or click its `_id` to see fields, native BSON types and exact values. Use **Previous document** or **Next document** to step through this page without returning to the grid. On a large screen you can drag the divider or focus it and press the arrow keys. On smaller screens the document fills the workspace. **Back to documents** or Escape returns to the grid.
+Choose **Inspect document**, press Enter on a cell or click its `_id` to see fields, native BSON types and exact values. On a large screen you can drag the divider or focus it and press the arrow keys. On smaller screens the document fills the workspace. **Back to documents** or Escape returns to the grid and its page controls.
 
-The grid previews up to 48 distinct field names from the page. Each document contributes eligible names from its first 13 BSON entries, typically `_id` and 12 other fields. A dash means the preview has no value for that cell. Inspect the document to check whether the field exists. **Find a field** searches the current group of up to 100 fields. For longer documents, move through the groups with **Previous fields** and **Next fields**. The edit controls remain at the top as you scroll through the values. **Canonical Extended JSON** opens the textual projection. **Fields** uses the original BSON to distinguish an Int64 from an embedded document with a field named `$numberLong`.
+The grid previews up to 48 distinct field names from the page. Each document contributes eligible names from its first 13 BSON entries, typically `_id` and 12 other fields. A dash means the preview has no value for that cell. Click the dash to check whether the field exists.
+
+To compare a field, search for its name and choose **Previous document** or **Next document**. The search follows you through the current page of documents. An exact lookup for `status` stays on that name even if the next document only has `status_history`. **Clear search** shows the other fields in the current group.
+
+**Find a field** filters the current group of up to 100 fields. For several matches, narrow the search or use **Previous fields** and **Next fields**. The edit controls remain at the top as you scroll through the values. **Canonical Extended JSON** opens the textual projection. **Fields** uses the original BSON to distinguish an Int64 from an embedded document with a field named `$numberLong`.
 
 Choose **Filter…** and pick a field from the page or type a literal top-level field name. In **Simple**, check the BSON type and enter the value directly. Use `paid` for a String or `1` for an Int64. If a field has different types across the page, choose the one you want. **Null** matches a present BSON null. Apply the filter to read the matching documents. **Find _id…** accepts an identity in its displayed type, including the 24 hexadecimal characters of an ObjectId.
 

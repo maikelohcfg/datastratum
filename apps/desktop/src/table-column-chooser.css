@@ -8,6 +8,7 @@
 .td-grid-settings .td-dialog-content { display: grid; gap: 12px; }
 .td-grid-settings .td-column-actions { color: var(--sub); gap: 6px; }
 .td-grid-settings .td-column-options { min-width: 0; max-height: min(42dvh, 360px); gap: 0; }
+.td-document-search { display: grid; justify-items: start; gap: 8px; }
 .td-grid-option, .td-grid-option label { display: flex; align-items: center; min-width: 0; gap: 8px; }
 .td-grid-option { padding: 4px 0; }
 .td-grid-option + .td-grid-option { border-top: 1px solid var(--line); }

@@ -12,7 +12,7 @@ import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
 import { hasNext, readError, rowStart, useMongoRead } from "./mongo-read";
 import { SlowReadNotice, TableDataPager, type SlowRead } from "./table-data-controls";
-import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid, type DocumentForm, type InspectedFields } from "./mongo-grid";
+import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid, type DocumentForm, type InspectedFields, type MongoFieldSearch } from "./mongo-grid";
 import type { DocumentRecovery } from "./grid-recovery";
 import { UncertainWrites, type GridDraftGuard } from "./nosql-grid-controls";
 import { invoke, type Target } from "./native";
@@ -64,7 +64,7 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
   const [selected, setSelected] = useState(0);
   const [detail, setDetail] = useState<boolean | "wide">(grid ? false : "wide");
   const [form, setForm] = useState<DocumentForm | null>(null);
-  const [lookup, setLookup] = useState<{ row: number; term: string; restore?: boolean } | null>(null);
+  const [lookup, setLookup] = useState<(MongoFieldSearch & { row: number; restore?: boolean }) | null>(null);
   useLayoutEffect(() => {
     if (grid && restoreField) {
       setLookup({row:0, term:restoreField, restore:true});
@@ -92,11 +92,11 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
     restoreList.current = true;
     setLookup(null); setDetail(false);
   };
-  function open(index: number, keyboard = false, term?: string) {
+  function open(index: number, keyboard = false, search?: MongoFieldSearch) {
     if (busy) return;
     const enter = keyboard || grid || panes.width < 840;
     const move = () => {
-      setLookup(term ? {row:index, term} : null);
+      setLookup(search ? {row:index, ...search} : null);
       setSelected(index); setDetail(enter || "wide");
       list.current?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (!enter) listFocus(index);
@@ -136,7 +136,7 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
         aria-describedby="mg-doc-keys" onKeyDown={keys} ref={list}>
         {grid ? <MongoGridRows docs={docs} before={before} busy={busy}
           visible={visible} writable={writable && !edit.state.capture && !edit.state.review} pageId={page.pageId} layoutSource={connectedGridSource(target, collection)}
-          rowButton={rowButton} inspect={(row, term) => open(row, true, term)} stage={stage} findIdentity={findIdentity}
+          rowButton={rowButton} inspect={(row, search) => open(row, true, search)} stage={stage} findIdentity={findIdentity}
           current={selected} extra={extra} selectCell={selectCell} form={form} setForm={setForm} setInline={setInline} showGrid={back}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}
           filterField={filterField} sort={sort} setSort={setSort} appliedField={appliedField}/> : docs.map(rowButton)}
@@ -145,8 +145,8 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
     {panes.splitter}
     {(!grid || detail || form || extra || edit.state.mode !== "browse") &&
     <MongoInspector verifyFirst={verifyFirst} checkingAccess={checkingAccess} key={selected} page={page} index={selected} onBack={back} enterDetails={detail === true}
-      navigation={<InspectorNavigation unit="document" position={selected} count={docs.length}
-        disabled={busy || inline} back={back} move={position => open(position, true)}/>}
+      navigation={(search, resolving) => <InspectorNavigation unit="document" position={selected} count={docs.length}
+        disabled={busy || inline || resolving} back={back} move={position => open(position, true, search)}/>}
       inspected={grid ? setInspection : undefined} lookup={lookup?.row === selected ? lookup : null}
       editCell={grid && writable && !busy && !inline ? field => setForm({ row: selected, field, extra }) : undefined} onStale={() => { if (!busy) onStale(); }}
       edit={edit} target={target} collection={collection} fresh={fresh} permission={permission}/>}

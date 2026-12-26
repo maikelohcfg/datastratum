@@ -13,7 +13,7 @@ export function GridHeaderName({name, width}: {name: string; width: number}) {
 }
 
 export function TableGridTools({columns, layout, active, jump, findInDocument}: {
-  findInDocument?: (name: string) => void;
+  findInDocument?: { limit: number; find: (name: string) => void };
   columns: readonly string[]; layout: GridColumnOrder; active: boolean; jump: (column: number) => void;
 }) {
   const [text, setText] = useState("");
@@ -31,6 +31,13 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
     setSettings(false);
     jump(col);
   }
+  function searchDocument() {
+    if (!findInDocument || layout.disabled || !active || !term) return;
+    setSettings(false);
+    setNotice("");
+    setText(search);
+    findInDocument.find(search);
+  }
   function find() {
     const term = text.trim().toLowerCase();
     const exact = columns.indexOf(text);
@@ -43,7 +50,7 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
     }
     if (term && col < 0 && findInDocument && active && !layout.disabled) {
       setNotice("");
-      findInDocument(text);
+      findInDocument.find(text);
       return;
     }
     if (!term || col < 0) {
@@ -65,13 +72,20 @@ export function TableGridTools({columns, layout, active, jump, findInDocument}: 
       footer={<button className="mc-button" onClick={() => setSettings(false)}>Done</button>}>
       <label className="td-column-search">Find loaded columns
         <input type="search" data-dialog-autofocus value={search} onChange={event => setSearch(event.target.value)}
-          onKeyDown={event => { if (event.key === "Enter" && matches.length === 1) { event.preventDefault(); goTo(matches[0]); } }}/></label>
+          onKeyDown={event => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            if (matches.length === 1) { event.preventDefault(); goTo(matches[0]); }
+            else if (!matches.length && term && findInDocument) { event.preventDefault(); searchDocument(); }
+          }}/></label>
       <div className="td-column-actions">
         <span role="status">{layout.order.length} of {columns.length} shown{term && " · " + matches.length + " matching"}</span>
         <small>Hiding columns keeps filters and sort order.</small>
       </div>
       <fieldset className="td-column-options" aria-label="Shown columns">
-        {!matches.length && <p>No matching loaded columns.</p>}
+        {!matches.length && (term && findInDocument ? <div className="td-document-search">
+          <p>The grid previews up to {findInDocument.limit} columns. Other fields may be in the selected document.</p>
+          <button type="button" className="mc-button" disabled={layout.disabled} onClick={searchDocument}>Search selected document</button>
+        </div> : <p>No matching loaded columns.</p>)}
         {matches.map(i => {
           const name = columns[i], visible = layout.order.includes(i), pinned = layout.left(i) !== undefined;
           return <div className="td-grid-option" key={i}>

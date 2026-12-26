@@ -16,6 +16,7 @@ import { decode, draftError, encode, scalarKinds } from "./mongo-scalar";
 import { readError } from "./mongo-read";
 
 const maxSelection = 24;
+const maxPreviewColumns = 48;
 const editKind = (type: string): GridValueKind => type === "Boolean" ? "boolean" : ["Int32", "Int64"].includes(type)
   ? "integer" : ["Double", "Decimal128"].includes(type) ? "decimal" : type === "Binary" ? "json" : type === "String" ? "long_text" : "text";
 
@@ -53,6 +54,8 @@ export function useMongoGrid(sessionId: string, recovery: DocumentRecovery, coll
     }));
 }
 
+export type MongoFieldSearch = { term: string; exact?: boolean };
+
 export function MongoGridRows({ docs, before, busy, visible, writable, pageId, layoutSource, rowButton, inspect, stage,
   findIdentity, filterField, sort, setSort, appliedField, draftGuard, appliedUpdate, current, selectCell, form, setForm, setInline, showGrid, extra }: {
   extra?: InspectedFields;
@@ -64,7 +67,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   setSort: (sort: MongoGridSort | null) => void;
   filterField: (field: string, valueEjson?: string) => void;
   rowButton: (doc: MongoDocumentSummary, index: number) => ReactNode;
-  inspect: (row: number, term?: string) => void;
+  inspect: (row: number, search?: MongoFieldSearch) => void;
   stage: (change: MongoGridChange) => Promise<boolean>;
   findIdentity: (identity: string) => void;
   draftGuard: GridDraftGuard;
@@ -100,7 +103,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   const { loaded, fields, byField } = useMemo(() => {
     const byField = docs.map(doc => new Map(doc.cells.map(cell => [cell.field, cell])));
     const loaded = [...new Set(byField.flatMap(cells => [...cells.keys()]))].filter(field => field !== "_id");
-    return { loaded, fields:loaded.slice(0, 48), byField };
+    return { loaded, fields:loaded.slice(0, maxPreviewColumns), byField };
   }, [docs]);
   const columnsOrder = useGridColumnOrder(layoutSource, fields, !visible || busy || !!editing, []);
   const clip = useRef<HTMLDivElement>(null);
@@ -151,6 +154,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
     event.preventDefault();
     // Sparse documents may be missing the cell in the next row or column.
     for (r += dy, c += dx; r >= 0 && r < docs.length && c >= 0 && c < order.length; r += dy, c += dx) {
+      if (!byField[r].has(fields[order[c]])) continue;
       const next = clip.current?.querySelector<HTMLButtonElement>('[data-cell="' + r + '-' + order[c] + '"] > button');
       if (!next) continue;
       selectCell(r, () => {
@@ -291,8 +295,11 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
         onClick={() => editDocument(current)}><Icon name="edit"/>Edit document…</button>
       <button className="mg-button nosql-delete" disabled={busy || !writable || !applicable || !!editing} onClick={() => remove(selected.map(Number))}>
         <Icon name="trash"/>Delete selected{selected.length > 0 && " (" + selected.length + ")"}</button>
-      <TableGridTools columns={fields} layout={columnsOrder} active={visible} jump={setJump}
-        findInDocument={term => inspect(current, term)}/>
+      <TableGridTools columns={fields} layout={columnsOrder} active={visible} jump={column => {
+        const field = fields[column];
+        if (byField[current].has(field)) setJump(column);
+        else inspect(current, { term:field, exact:true });
+      }} findInDocument={{ limit:maxPreviewColumns, find:term => inspect(current, { term }) }}/>
     </div>
     {selected.length > maxSelection && <small role="status">Select up to 24 documents per review.</small>}
     {loaded.length > fields.length && <small role="status">Showing the first {fields.length} of {loaded.length} preview columns. Inspect a document to see all its fields.</small>}
@@ -352,7 +359,10 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
                   else navigate(event, row, index);
                 }}>
                 <span>{dirty ?? cell.display}</span></button>)}
-              {!cell && <span className="mg-not-loaded" title="Absent from the grid preview. Inspect this document to check the field.">—</span>}
+              {!cell && <button type="button" className="mg-not-loaded" tabIndex={-1} disabled={busy || !!editing}
+                aria-label={"Check " + fieldLabel(field) + " in " + label(row)}
+                title="Outside the grid preview. Check this field in the document."
+                onClick={() => inspect(row, { term:field, exact:true })}>—</button>}
               {cell && !active && <GridMore label={"Cell actions for " + field + ", document " + (before + row + 1)}
                 className="grid-cell-more" tabIndex={-1} disabled={busy || !!editing}
                 open={event => menu.open(event, { kind: "cell", row, field })}/>}

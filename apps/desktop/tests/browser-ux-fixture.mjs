@@ -44,6 +44,22 @@ export function browserHost(config) {
     docs[0].carrier="Dock A\r\nDock B";
     for (let i=1; i<=120; i++) docs[0]["label_" + i]="bin-" + i;
   }
+  if (config.compareFields) {
+    // A field can be visible in one row, beyond another row's preview and
+    // absent from a third that contains a similarly named field.
+    const status = docs[1].status;
+    delete docs[1].status;
+    docs[1].status = status;
+    delete docs[2].status;
+    for (let i=1; i<=132; i++) {
+      docs[0]["label_" + i] = "first-" + i;
+      docs[1]["label_" + i] = "second-" + i;
+    }
+    docs[2].label_132_history = "unrelated";
+    docs[0][""] = "first unnamed";
+    docs[1][""] = "second unnamed";
+    docs[3] = { _id:docs[3]._id, "":"visible unnamed", ...docs[3] };
+  }
   const entries = docs.map((doc, i) => ({
     key: bytes("shop:orders:v3:region:" + doc.region.toLowerCase() + ":fulfillment:pending:warehouse:stock:reservation:" + order(i)),
     value: bytes(JSON.stringify({order: order(i), item: doc.product, status: doc.status})), type: "string",
@@ -57,7 +73,7 @@ export function browserHost(config) {
     const nativeType = field === "tag_lookalike" ? "Document" : ({$numberInt:"Int32", $numberLong:"Int64", $numberDecimal:"Decimal128", $oid:"ObjectId"})[tag]
       ?? (v == null ? "Null" : Array.isArray(v) ? "Array" : typeof v === "object" ? "Document" : typeof v === "boolean" ? "Boolean" : "String");
     return {field, nativeType, display: tag?.startsWith("$") ? v[tag] : JSON.stringify(v),
-      editableEjson: ["Document","Array"].includes(nativeType) ? null : JSON.stringify(v)};
+      editableEjson: !field || ["Document","Array"].includes(nativeType) ? null : JSON.stringify(v)};
   };
   const fail = message => { throw { kind:"read", code:null, message }; };
   let n=0, batch=[], rows=[], matching=[], pageId, capture, review, apply, limit=25, start=0;
@@ -117,6 +133,10 @@ export function browserHost(config) {
           cells:Object.entries(doc).slice(1,13).filter(([field])=>!data.sparse || i!==1 || field!=="status").map(describe)}))}};
     }
     if (command === "mongo_inspect") {
+      if (data.failRow === args.index) {
+        delete data.failRow;
+        throw {kind:"read",message:"Document inspection failed.",code:null};
+      }
       if (data.pauseRow === args.index) {
         delete data.pauseRow;
         await new Promise(resolve => { data.releaseInspection = resolve; });
