@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+On macOS, showing the pairing code no longer takes keyboard focus from the app that requested access.
+
 In MongoDB, click a dash to check a field outside the grid preview. **Previous document** and **Next document** keep the field search so you can compare values. Exact lookups distinguish missing fields from similarly named ones.
 
 Selecting a different SQLite or DuckDB file resets access to **Read only**. If DuckDB denies write access, you can switch to **Read only** and try opening the same file. Keyboard focus stays on the transfer status when you stop a copy.
