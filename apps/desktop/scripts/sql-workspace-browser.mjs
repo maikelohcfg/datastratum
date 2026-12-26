@@ -61,7 +61,9 @@ export function installSqlFixture() {
     window.sqlCalls.push({ command, args: structuredClone(args) });
     if (command === "workbench_context") {
       if (window.contextError) throw "Fixture IPC temporarily unavailable.";
-      return window.disconnected ? { state: "disconnected" } : { state: "connected", target };
+      // Match the native IPC boundary. Replacing a session must not mutate
+      // the previous receipt held by the renderer before it checks for changes.
+      return window.disconnected ? { state: "disconnected" } : { state: "connected", target: structuredClone(target) };
     }
     if (command === "profile_disconnect") {
       window.disconnected = true; sessions.clear();

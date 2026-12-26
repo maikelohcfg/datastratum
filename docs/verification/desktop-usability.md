@@ -38,6 +38,14 @@ Pass the group names below to `pnpm desktop:test`. Check both the visible state 
 | Live diagrams | `live-diagram` `live-diagram-schema` | Find a table outside the initial set, follow a relationship, move a card and return to the larger view. Check arrowheads, keyboard controls and explicit schema review. MongoDB collection fields, Redis and Valkey key groups and Parquet schemas have [different meanings](../guide/table-data.md#explore-the-live-database-diagram). |
 | Transfers | `data-movement` `customer-transfer` | Mix skipped tables, per-table modes and manual mapping. Change the destination and back. Recheck compatibility, preserve exclusions and require a new review before writing. With 20 selected tables at 760 × 500, check that Review stays visible while scrolling and that focus moves to the result. Leave one progress request pending. Stop should remain available and a late reply must leave the final result intact. In a partial copy, use **Show issue** and then Tab to reach **Repair mapping** for a repairable table. |
 
+### Export status across connections
+
+Run `pnpm desktop:test exports multi-connection workbench-navigation query-export`. The `exports` group starts a table export in one connection and switches to another while the start is pending. Check that **Activity** and **Background jobs** show one active export, even if an older empty list arrives last. The fixture also completes a file check and races a cancellation against publication. When the following read fails, both views must still show **File published**, a warning and a way to refresh. Refreshing history must never restart or cancel a job.
+
+On macOS 27.3 arm64 with Chromium 159.0.8154.113 at 1366 × 768, a synthetic PostgreSQL host opened 1, 4, 12 and 24 connection panes with one visible. Before the change, returning to the window issued 2, 5, 13 and 25 `export_list` requests respectively. Each case now issues one. With 24 connections and one running job, two seconds of polling dropped from 50 requests to two. These are counts of requests to the local journal. The benchmark ran no database queries or file exports.
+
+For a native check, use the [packaged PostgreSQL profile walkthrough](../../infrastructure/linux-smoke/README.md). Verify the selected destination and exported JSON separately. Run and export in the SQL editor tracks its own job and still requires explicit execution approval.
+
 ## Native Linux walkthrough
 
 The [Linux harness](../../infrastructure/linux-smoke/sample-shop-ui.py) drives the real Tauri window through WebKitGTK and AT-SPI. It uses the X11 clipboard and simulated keystrokes. Always run it on its own Xvfb display and D-Bus session. Run as a regular user. The harness creates a temporary state directory and uses only the built-in SQLite sample.

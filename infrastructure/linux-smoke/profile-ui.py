@@ -344,7 +344,9 @@ class Surface:
 
     def disconnected(self):
         self.label("Disconnected")
-        self.label("Create a connection")
+        self.wait("Connection button on Home", lambda n: n.get_role_name() in ("button", "push button")
+                  and n.get_name() in ("Create a connection", "Add another connection")
+                  and n.get_state_set().contains(Atspi.StateType.ENABLED))
 
     def expand_explorer_branch(self, name):
         def matches(node):
@@ -361,12 +363,14 @@ class Surface:
             self.wait("Expanded " + name, lambda n: matches(n) and n.get_state_set().contains(Atspi.StateType.EXPANDED))
 
     def select_server_action(self, name, action):
-        # The server menu uses HTML summary. WebKitGTK can expose its action
-        # without a name. Activate the same keyboard control a user would.
+        # WebKitGTK exposes the trigger as a combo box. Scope the item to
+        # its open menu so the similarly named app command cannot win.
         label = "Actions for " + name
         self.wait(label, lambda n: n.get_name() == label and n.grab_focus())
         self.keyboard.keys("space")
-        self.action(action)
+        menu = self.wait(label + " menu", lambda n: n.get_role_name() == "menu" and n.get_name() == label)
+        self.wait(action, lambda n: n.get_name() == action and n.grab_focus(), menu)
+        self.keyboard.keys("Return")
 
     def stop(self):
         if self.process and self.process.poll() is None:
@@ -451,8 +455,7 @@ class Surface:
         raise RuntimeError(f"Could not activate {name} through {control.get_role_name()} actions {actions}")
 
     def edit_saved_profile(self, name):
-        self.action("Actions for " + name)
-        self.action("Edit profile…")
+        self.select_server_action(name, "Edit profile…")
 
     def field(self, name, identifier, value):
         # WebKitGTK appends the placeholder or current value to a labelled entry's
@@ -559,6 +562,11 @@ class Surface:
                                 and n.get_name() in ("Use replacement", "Replace credential"), dialog)
             self.action(confirm.get_name(), dialog)
 
+    def page_range(self, expected):
+        pagination = self.wait("Table pagination", lambda n: n.get_name() == "Table pagination")
+        self.wait(expected, lambda n: n.get_name() == expected or
+                  (n.get_text_iface() is not None and Atspi.Text.get_text(n, 0, 128).strip() == expected), pagination)
+
     def connect_and_open_table(self):
         self.action("Connect")
         self.label("Session connected")
@@ -573,22 +581,22 @@ class Surface:
                          and node.get_table_iface() is not None, region)
         self.label("sample_id", grid)
         self.label("74041", grid)
-        self.label("1 row shown")
+        self.page_range("1–1")
         progress("Read fixture value 74041 through the packaged Table Data grid")
 
     def filter_data(self):
         self.action("Filter")
-        self.action("Add filter")
+        # Opening the filter editor already creates the first condition.
         self.field("Filter value 1", None, "74042")
         self.action("Apply filter")
         self.wait("empty Table Data grid", lambda node: node.get_name() == "Table data, no matching rows"
                   and node.get_role_name() in ("table", "tree table"))
-        self.label("0 rows shown")
+        self.page_range("0 rows")
         self.action("Filter")
         self.action("Remove filter 1")
         self.action("Apply filter")
         self.label("74041")
-        self.label("1 row shown")
+        self.page_range("1–1")
         progress("Filtered to an empty result and restored the original database row")
 
     def export_json(self):
@@ -1073,7 +1081,7 @@ class Surface:
         self.launch()
         self.action("New connection")
         self.action("PostgreSQL")
-        self.wait("initial focus on Profile name", lambda n: n.get_attributes().get("id") == "profile-name"
+        self.wait("initial focus on Database host", lambda n: n.get_attributes().get("id") == "db-host"
                   and n.get_state_set().contains(Atspi.StateType.FOCUSED))
         self.field("Profile name", "profile-name", PROFILE)
         self.field("Database host", "db-host", os.environ["PGHOST"])

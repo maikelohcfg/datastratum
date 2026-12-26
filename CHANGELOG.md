@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Activity and Background jobs now share one export history per window. Switching connections during an export keeps the status current. If a refresh fails after a file check or cancellation, the last confirmed result stays visible.
+
 On macOS, showing the pairing code no longer takes keyboard focus from the app that requested access.
 
 In MongoDB, click a dash to check a field outside the grid preview. **Previous document** and **Next document** keep the field search so you can compare values. Exact lookups distinguish missing fields from similarly named ones.

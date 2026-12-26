@@ -7,7 +7,9 @@ import type {
   ExportPhase,
 } from "../../../packages/contracts/src/index";
 import type { ExportSource } from "./export-formats";
+import { observeJob, pollHistory, refreshHistory, reloadHistory, useExportHistory } from "./export-history";
 import { exportNative, releaseDestination, type ExportStart } from "./export-native";
+import { useOnScreen } from "./native";
 import { nativeMessage } from "./sql-native";
 
 export const activePhase = (phase: ExportPhase) =>
@@ -33,22 +35,20 @@ function sameJob(p: PendingExport, job: ExportJob) {
 }
 
 export function useExportJobs(enabled = true) {
+  const onScreen = useOnScreen();
   const native = enabled && isTauri();
-  const [jobs, setJobs] = useState<ExportJob[]>([]);
-  const [pending, setPending] = useState<PendingExport[]>([]);
-  const [ready, setReady] = useState(!native),
-    [listError, setListError] = useState("");
+  const { jobs, ready, listError } = useExportHistory(native, onScreen);
+  const [local, setPending] = useState<PendingExport[]>([]);
+  // A journal entry replaces its matching request in the same render,
+  // before the effect retires the local request and its retry controls.
+  const unlisted = useCallback((p: PendingExport) => !jobs.some(job => sameJob(p, job)), [jobs]);
+  const pending = local.length ? local.filter(unlisted) : local;
   const [selectedId, select] = useState<string | null>(null),
     [expanded, setExpanded] = useState(false);
   const [detailsId, setDetails] = useState<string | null>(null);
   const [busy, setBusy] = useState<string[]>([]),
     [actionErrors, setActionErrors] = useState<Record<string, string>>({});
-  const alive = useRef(true),
-    version = useRef(0),
-    read = useRef(0),
-    inList = useRef(false);
-  const clock = useRef(0),
-    lastObservation = useRef(new Map<string, number>());
+  const alive = useRef(true);
   const requests = useRef<PendingExport[]>([]),
     operating = useRef(new Set<string>());
   const updateRequests = useCallback((update: (items: PendingExport[]) => PendingExport[]) => {
@@ -66,78 +66,34 @@ export function useExportJobs(enabled = true) {
         return next;
       });
   };
-  const observe = useCallback(
-    (job: ExportJob, sequence: number) => {
-      if (!alive.current) return;
-      if ((lastObservation.current.get(job.id) ?? 0) > sequence) return;
-      lastObservation.current.set(job.id, sequence);
-      version.current++;
-      setReady(true);
-      setJobs(old => [job, ...old.filter(r => r.id !== job.id)].sort((a, b) => b.startedAtMs - a.startedAtMs));
-      updateRequests(old => old.filter(p => !sameJob(p, job)));
-    },
-    [updateRequests]
-  );
-  const refresh = useCallback(async () => {
-    if (!native || !alive.current || inList.current) return;
-    const sequence = ++read.current,
-      startVersion = version.current,
-      observation = ++clock.current;
-    inList.current = true;
-    try {
-      const result = await exportNative.list();
-      if (!alive.current || sequence !== read.current || startVersion !== version.current) return;
-      if (!Array.isArray(result)) throw new Error();
-      const listed = new Set(result.map(job => job.id));
-      for (const id of lastObservation.current.keys()) {
-        if (!listed.has(id) && !operating.current.has(id)) lastObservation.current.delete(id);
-      }
-      for (const job of result) lastObservation.current.set(job.id, observation);
-      setJobs(result);
-      setReady(true);
-      setListError("");
-      updateRequests(old => old.filter(p => !result.some(job => sameJob(p, job))));
-    } catch {
-      if (alive.current && sequence === read.current) {
-        setReady(true);
-        setListError("Local job history is unavailable. Displayed progress may be out of date.");
-      }
-    } finally {
-      if (read.current === sequence) inList.current = false;
-    }
-  }, [native, updateRequests]);
-  const running = jobs.some(job => activePhase(job.phase));
+  const running = jobs.some(job => activePhase(job.phase)) || pending.length > 0;
   useEffect(() => {
     alive.current = true;
-    void refresh();
-    function visible() {
-      if (document.visibilityState === "visible") void refresh();
-    }
-    window.addEventListener("focus", visible);
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      alive.current = false;
-      read.current++;
-      inList.current = false;
-      window.removeEventListener("focus", visible);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [refresh]);
+    return () => { alive.current = false; };
+  }, []);
   useEffect(() => {
-    if (!native || (!running && !pending.length)) return;
-    const timer = window.setInterval(() => void refresh(), 1000);
-    return () => window.clearInterval(timer);
-  }, [native, running, pending.length, refresh]);
+    if (pending.length < local.length) updateRequests(old => old.filter(unlisted));
+  }, [local.length, pending.length, unlisted, updateRequests]);
+  useEffect(() => {
+    if (native && onScreen && running) return pollHistory();
+  }, [native, onScreen, running]);
+
+  function settled(id: string) {
+    operating.current.delete(id);
+    // The initiating pane may be hidden or gone by now. Other panes may
+    // still be waiting for a list captured before the operation finished.
+    reloadHistory();
+  }
 
   async function lookup(item: PendingExport, diagnostic = "") {
     const id = item.args.jobId;
-    const observation = ++clock.current;
+    const observe = observeJob(id);
     updateRequests(all => all.map(p => (p.args.jobId === id ? { ...p, state: "checking" } : p)));
     try {
       const result = await exportNative.job(id);
       if (result) {
         if (!sameJob(item, result)) throw new Error();
-        observe(result, observation);
+        observe(result);
       } else {
         updateRequests(all =>
           all.map(p =>
@@ -169,12 +125,12 @@ export function useExportJobs(enabled = true) {
     const id = item.args.jobId;
     if (operating.current.has(id)) return;
     operating.current.add(id);
-    const observation = ++clock.current;
+    const observe = observeJob(id);
     updateRequests(all => all.map(p => (p.args.jobId === id ? { ...p, state: "starting", message: "" } : p)));
     try {
       const result = await exportNative.start(item.args);
       if (!sameJob(item, result)) throw new Error();
-      observe(result, observation);
+      observe(result);
     } catch (error) {
       await lookup(
         item,
@@ -184,7 +140,7 @@ export function useExportJobs(enabled = true) {
         )
       );
     } finally {
-      operating.current.delete(id);
+      settled(id);
     }
   }
   function start(source: ExportSource, format: ExportFormat, destination: ExportDestination, filtered: boolean) {
@@ -218,7 +174,7 @@ export function useExportJobs(enabled = true) {
     try {
       await lookup(item);
     } finally {
-      operating.current.delete(id);
+      settled(id);
     }
   }
   function retry(id: string) {
@@ -236,24 +192,23 @@ export function useExportJobs(enabled = true) {
     operating.current.add(id);
     setBusy(old => [...old, id]);
     notice(id, "");
-    version.current++;
-    const observation = ++clock.current;
+    const observe = observeJob(id, "action");
     try {
       const result = await exportNative[name](id);
       if (result.id !== id) throw new Error();
-      observe(result, observation);
+      observe(result);
     } catch (error) {
       try {
-        const checked = ++clock.current;
+        const checked = observeJob(id);
         const latest = await exportNative.job(id);
         if (latest?.id !== id) throw new Error();
-        observe(latest, checked);
+        checked(latest);
         notice(id, nativeMessage(error, "The action response was unavailable. Showing the recorded job state."));
       } catch {
         notice(id, "The action outcome is unconfirmed. Refresh this job’s status.");
       }
     } finally {
-      operating.current.delete(id);
+      settled(id);
       if (alive.current) setBusy(old => old.filter(key => key !== id));
     }
   }
@@ -261,23 +216,23 @@ export function useExportJobs(enabled = true) {
     if (operating.current.has(id)) return;
     operating.current.add(id);
     setBusy(old => [...old, id]);
-    const observation = ++clock.current;
+    const observe = observeJob(id);
     try {
       const row = await exportNative.job(id);
       if (row?.id !== id) throw new Error();
-      observe(row, observation);
+      observe(row);
       notice(id, "");
     } catch {
       notice(id, "The local journal could not confirm this job’s current status.");
     } finally {
-      operating.current.delete(id);
+      settled(id);
       if (alive.current) setBusy(old => old.filter(key => key !== id));
     }
   }
   return {
     jobs,
     pending,
-    ready,
+    ready: !native || ready,
     listError,
     selectedId,
     select,
@@ -285,7 +240,7 @@ export function useExportJobs(enabled = true) {
     setExpanded,
     detailsId,
     setDetails,
-    refresh,
+    refresh: refreshHistory,
     start,
     checkRequest,
     retry,
