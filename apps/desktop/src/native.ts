@@ -161,7 +161,14 @@ export type Target = Extract<WorkbenchContext, { state: "connected" }>["target"]
 export function keyFamily(label: string) { return /^(Redis|Valkey)(?:\s|$)/.exec(label)?.[1]; }
 export type SessionContext = WorkbenchContext | { state: "loading" } | { state: "unavailable"; sqlstate?: string; engine?: "mongodb" | "redis" | "valkey"; message?: string };
 export const pageLimit = 100;
-export const sqliteSessionChecks = new EventTarget();
+
+// Each file has its own 30-second session check. Wake only the subscribers
+// for that session, even if several workspaces display the same file name.
+const sqliteSessionChecks = new EventTarget();
+export function onSqliteSessionCheck(sessionId: string, check: () => void) {
+  sqliteSessionChecks.addEventListener(sessionId, check);
+  return () => sqliteSessionChecks.removeEventListener(sessionId, check);
+}
 
 export function closedProfileMessage(changed: boolean) {
   return changed ? "Profile changed. Reopen it to reconnect." : "Session closed. Reopen the saved profile to reconnect.";
@@ -186,6 +193,13 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
       next => {
         if (issued !== request.current) return;
         setContext(previous => {
+          // File health probes return fresh objects even when all receipt fields
+          // are unchanged. Preserve identity only for an exact match.
+          if (previous.state === "sqlite" && next.state === "sqlite") {
+            const keys = Object.keys(next.receipt) as (keyof typeof next.receipt)[];
+            if (keys.length === Object.keys(previous.receipt).length &&
+                keys.every(key => Object.hasOwn(previous.receipt, key) && previous.receipt[key] === next.receipt[key])) return previous;
+          }
           if (previous.state === "connected" && next.state === "connected"
             && (Object.keys(next.target) as (keyof Target)[]).every(key => previous.target[key] === next.target[key])) return previous;
           return next;
@@ -210,11 +224,12 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
   }, [read, attempt, initial]);
 
   const checkCurrent = useCallback(async () => read(false, false), [read]);
+  const sqliteSession = context.state === "sqlite" ? context.receipt.sessionId : null;
   useEffect(() => {
     if (context.state !== "connected" && context.state !== "sqlite") return;
     function checkVisible() {
       if (document.visibilityState !== "visible") return;
-      if (context.state === "sqlite") sqliteSessionChecks.dispatchEvent(new Event("check"));
+      if (sqliteSession !== null) sqliteSessionChecks.dispatchEvent(new Event(sqliteSession));
       checkCurrent();
     }
     window.addEventListener("focus", checkVisible);
@@ -226,7 +241,7 @@ export function useWorkbenchContext(workspace: string | null = null, initial?: W
       document.removeEventListener("visibilitychange", checkVisible);
       window.clearInterval(timer);
     };
-  }, [context.state, checkCurrent]);
+  }, [context.state, sqliteSession, checkCurrent]);
 
   const accept = useCallback((next: WorkbenchContext) => { request.current++; setContext(next); }, []);
   // Bind during render so the children's first effects already route to this workspace.

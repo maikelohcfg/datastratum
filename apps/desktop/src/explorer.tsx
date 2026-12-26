@@ -5,7 +5,7 @@ import type { ProfileSummary, SqliteCatalogObjects } from "../../../packages/con
 import { catalogText } from "./catalog-identifier";
 import { copyExplorerName, ExplorerActionMenu, type ExplorerMenuItem } from "./explorer-action-menu";
 import { explorerObjectKey, explorerObjectName, localObject, networkObject, qualifiedExplorerName, type ExplorerObject, type ExplorerReveal, type ScopedExplorerObject } from "./explorer-identity";
-import { catalogObjects } from "./sqlite-catalog-native";
+import { catalogObjects, watchSqliteSchema } from "./sqlite-catalog-native";
 import type { FileReceipt } from "./sqlite-file-native";
 import { duckdbDataRelations } from "./duckdb-source-native";
 import { discoverNames } from "./explorer-native";
@@ -97,7 +97,13 @@ function usePages<T>(workspace: string, sessionId: string, read: (after: string 
     void load(null);
     return () => { ticket.current++; pending.current = false; };
   }, []);
-  return { ...pages, busy, error, started, more: () => void load(pages.next), reload: () => void load(null) };
+  function invalidate() {
+    // Restart even during pagination. The new ticket retires an older reply.
+    pending.current = false;
+    setPages({ entries: [], next: null });
+    void load(null);
+  }
+  return { ...pages, busy, error, started, more: () => void load(pages.next), reload: () => void load(null), invalidate };
 }
 
 function parentToggle(list: Element | null) {
@@ -747,12 +753,23 @@ function SqliteObjectRows({ workspace, receipt, dispatch }: { workspace: string;
   const { reveal, current, notice } = useObjectNavigation(workspace, receipt.sessionId, "main");
   const pages = useRef(new Map<string, SqliteCatalogObjects>());
   const page = usePages(workspace, receipt.sessionId, async after => {
-    const result = await catalogObjects(receipt.sessionId, after ? pages.current.get(after) ?? null : null, after ? "next" : "first", { workspace, explorer: true });
-    if (!after) pages.current.clear();
-    pages.current.set(result.pageId, result);
+    const inventory = pages.current;
+    const result = await catalogObjects(receipt.sessionId, after ? inventory.get(after) ?? null : null, after ? "next" : "first", { workspace, explorer: true });
+    if (!after) inventory.clear();
+    inventory.set(result.pageId, result);
     return { entries: result.objects.map(object => ({ object, pageId: result.pageId, schemaVersion: result.schemaVersion })),
       next: result.hasNext ? result.pageId : null };
   });
+  // Native schema changes invalidate both inventories. Keep the row component
+  // mounted so refreshing its grants never replays a prior Reveal in Explorer.
+  const invalidate = useRef(page.invalidate);
+  invalidate.current = page.invalidate;
+  useLayoutEffect(() => watchSqliteSchema(receipt.sessionId, version => {
+    const first = pages.current.values().next().value;
+    if (first?.schemaVersion === version) return;
+    pages.current = new Map();
+    invalidate.current();
+  }), [receipt.sessionId]);
   const [search, setSearch] = useState("");
   useReachObject(reveal, page, row => row.object.name === reveal?.object.name, notice);
   function openRow({ object, pageId, schemaVersion }: typeof page.entries[number]) {

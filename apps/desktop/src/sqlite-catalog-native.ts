@@ -1,6 +1,18 @@
 import { invoke } from "./native";
 import type { SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogError, SqliteCatalogObject, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 
+// The catalog and Explorer have independent native page IDs. Share only
+// schema invalidation, never the other inventory's object grants.
+const schemas = new EventTarget();
+export function reportSqliteSchema(sessionId: string, version: number | null) {
+  schemas.dispatchEvent(new CustomEvent(sessionId, { detail: version }));
+}
+export function watchSqliteSchema(sessionId: string, changed: (version: number | null) => void) {
+  const receive = (event: Event) => changed((event as CustomEvent<number | null>).detail);
+  schemas.addEventListener(sessionId, receive);
+  return () => schemas.removeEventListener(sessionId, receive);
+}
+
 const invalid = {kind:"stale", message:"The metadata reply belongs to a different page. Reload the objects.", code:null, symbol:null} satisfies SqliteCatalogError;
 const changed = {kind:"changed", message:"The file’s schema version changed. Reload its current objects.", code:null, symbol:null} satisfies SqliteCatalogError;
 const titles: Record<SqliteCatalogError["kind"], string> = {

@@ -6,6 +6,8 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+Returning to a SQLite catalog now checks its tables before showing them. If a table was renamed elsewhere, Explorer updates too. Opening a table and switching files no longer lets a slow reply interrupt your next search.
+
 Activity and Background jobs now share one export history per window. Switching connections during an export keeps the status current. If a refresh fails after a file check or cancellation, the last confirmed result stays visible.
 
 On macOS, showing the pairing code no longer takes keyboard focus from the app that requested access.
