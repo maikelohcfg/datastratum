@@ -95,6 +95,23 @@ Not run:
 - The fixture database suites that pair through `mcp_integration.rs`, `mcp_sql_integration.rs`, `mcp_reconnect_integration.rs`, `mcp_comparison_integration.rs` and `mcp_row_integration.rs`. They compile with the fixtures feature, but no database fixture was started.
 - An exhausted file-descriptor table, which was not provoked.
 
+## Keyboard focus on macOS
+
+December 26, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2
+
+The [release check](release-0.1.1.md) reported intermittent focus loss. Starting the code helper from a background process could hide the problem. A temporary foreground app reproduced it on the first trial with the earlier companion. With the revised companion compiled in release mode, the client stayed active, its original window stayed key and the same control kept focus through three consecutive launches. The test checked for an on-screen panel owned by the helper each time. Closing the test pipe ended each helper.
+
+The separate Codex test passed with three conversations and an isolated desktop registry. The code window appeared only after review. Approval, dismissal, rejection and cleanup passed. An in-process AppKit check exercised both the **Close** button and the title bar control with dummy content. These checks exercise the macOS helper. Linux and Windows use different code.
+
+To repeat the focus test, use an unlocked Mac with the display awake. Leave the temporary test window in front. The check shows three dummy panels without connecting to a database, asking for Accessibility access or entering a real code.
+
+```sh
+cargo build --locked --release -p datastratum-mcp-bridge --bin datastratum-mcp
+python3 scripts/macos_mcp_focus.py target/release/datastratum-mcp
+```
+
+Run the separate `--pairing` test below to exercise the full request and review flow.
+
 ## Trusted assistants
 
 December 17, 2026 · macOS 27.3 arm64 · Codex CLI 0.159.2 · Rust 1.96.1 · Chromium 149.0.7827.55.
