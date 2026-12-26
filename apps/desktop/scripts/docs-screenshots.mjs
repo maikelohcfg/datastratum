@@ -1,12 +1,13 @@
 // Render the documentation pictures from the built interface with the fictional sample shop.
 // Run `pnpm desktop:build` first, then `pnpm docs:pictures [output folder]`.
-// It writes light and dark PNGs at twice the 1280 × 800 window size to docs/images unless given another folder.
-// The pictures show the interface code with sample data in headless Chromium, not a recording of the native app.
+// Write light and dark PNGs to docs/images unless given another folder.
+// The screenshots show the built interface with sample data in headless Chromium.
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { browserHost } from "../tests/browser-ux-fixture.mjs";
 import { multiHost } from "../tests/multi-connection-browser.mjs";
 
 // Answers the SQLite commands the sample shop uses with the rows the desktop seeds (src-tauri/src/workbench/sqlite_files/sample.rs).
@@ -67,6 +68,8 @@ function shopHost() {
     });
   }
   window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}, options) => {
+    if (cmd === "workbench_page") return 1;
+    if (cmd === "usage_statistics_state") return { available: false, decision: "off", ask: false, installationId: null };
     if (cmd === "sqlite_catalog_objects") return inventory(args.sessionId);
     if (cmd === "sqlite_catalog_validate") return 1;
     if (cmd === "sqlite_catalog_complete") return (tables[args.table]?.columns ?? []).map(c => ({ name: c.name, nativeType: c.declaredType }));
@@ -232,8 +235,19 @@ function assistantHost() {
   };
 }
 
-// Each picture starts from a fresh window with the sample shop open on the orders table.
+// The two server browsers use the same fictional orders and cache as the wide-grid tests.
+const engines = { "mongodb-browse": "MongoDB", "redis-edit": "Redis 7.4.12" };
 const scenes = {
+  async "mongodb-browse"(page) {
+    await page.locator("#window-explorer").getByRole("button", { name: "orders", exact: true }).click();
+    await page.getByRole("grid", { name: "Document fields" }).getByText("421810", { exact: true }).waitFor();
+  },
+  async "redis-edit"(page, button) {
+    await page.locator("#window-explorer").getByRole("button", { name: "Browse keys", exact: true }).click();
+    await button("Group prefixes").click();
+    await button("Edit value for key shop:shipping:next-pickup").click();
+    await page.getByLabel("New value", { exact: true }).fill("Monday, 09:30");
+  },
   async "sample-shop-orders"(page, button) {
     await button("Filter rows").click();
     const dialog = page.getByRole("dialog", { name: "Filter rows" });
@@ -255,8 +269,7 @@ const scenes = {
   // Order item 6 belongs to cancelled order 104 and no row refers to it, so
   // with foreign keys on the real app could apply this delete.
   async "sample-shop-review"(page, button) {
-    await page.getByRole("navigation").getByRole("button", { name: /^order_items/ }).first().click()
-      .catch(() => page.getByText("order_items", { exact: true }).first().click());
+    await page.locator("#window-explorer").getByRole("button", { name: "order_items", exact: true }).click();
     const cell = page.getByRole("gridcell", { name: /^id, row 6,/ });
     await cell.waitFor();
     await page.getByRole("row").filter({ has: cell }).getByRole("checkbox").first().check();
@@ -284,20 +297,27 @@ const assistants = { "ai-integrations": "shared", "ai-request": "request" };
 async function pictures(browser, origin, out, scheme) {
   let saved = 0;
   for (const [name, scene] of Object.entries(scenes)) {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
+    const engine = engines[name];
+    const size = engine ? { viewport: { width: 1536, height: 864 }, deviceScaleFactor: 1.25 }
+      : { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 };
+    const page = await browser.newPage({ ...size, colorScheme: scheme, locale: "en-US", timezoneId: "UTC" });
     page.setDefaultTimeout(8000);
     const problems = [];
     page.on("pageerror", error => problems.push(error.message));
     // Nothing may leave the machine: block and report any request outside the local preview server.
     await page.route(url => !url.href.startsWith(origin + "/"), route => { problems.push("External request " + route.request().url()); return route.abort(); });
-    await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
+    if (engine) await page.addInitScript(browserHost, { engine, windowed: true, collections: ["customers", "inventory", "orders", "shipments"] });
+    else await page.addInitScript({ content: `window.hostBlankFixture = true; window.docsAssistants = ${JSON.stringify(assistants[name] ?? "none")}; (${multiHost})(); (${shopHost})(); (${assistantHost})();` });
     await page.goto(origin);
     const button = label => page.getByRole("button", { name: label, exact: true });
-    await button("Try a sample database").click();
-    await button("View orders").click();
-    await page.getByRole("gridcell", { name: /^status, row 1,/ }).waitFor();
+    if (!engine) {
+      await button("Try a sample database").click();
+      await button("View orders").click();
+      await page.getByRole("gridcell", { name: /^status, row 1,/ }).waitFor();
+    }
     await scene(page, button);
-    await page.mouse.move(0, 799);
+    await page.mouse.move(0, size.viewport.height - 1);
+    await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(500);
     if (problems.length) throw new Error(name + ": " + problems.join("\n"));
     const file = resolve(out, `${name}-${scheme}.png`);

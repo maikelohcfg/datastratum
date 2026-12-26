@@ -23,7 +23,7 @@ The first call that needs access creates one request in DataStratum. Calling `re
 
 ### Review request and the code window
 
-Choose **Review request** on the request you expect. Only then does DataStratum create a six-digit code. The code goes to the companion of that one conversation, which opens a small **DataStratum pairing** window on your screen. On macOS and Linux the window stays above other windows and does not take the keyboard from DataStratum. Type the code into DataStratum. Never send the code to the assistant or paste it into chat.
+Choose **Review request** on the request you expect. DataStratum then creates a six-digit code and sends it to the companion for that conversation. Read the code in the **DataStratum pairing** window. Check that DataStratum’s code input has focus before typing. On macOS, if the code window takes focus, click the code input in DataStratum again. Never send the code to the assistant or paste it into chat.
 
 The code reaches only the window of the conversation that asked. If you started several conversations, each one has its own request and its own window.
 

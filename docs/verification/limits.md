@@ -1,14 +1,14 @@
 # Known limits
 
-These are the limits of DataStratum 0.1.0 as built from the current source. Most are deliberate bounds that keep memory and disclosure finite; DataStratum reports when it reaches one instead of truncating silently. Values are from the code and the checks recorded in this folder.
+These limits describe DataStratum 0.1.1. Most keep memory use and disclosure bounded. Where a result reaches a limit, check the message in the workbench before relying on it. See the [release test record](release-0.1.1.md) for the specific builds and operating systems tested.
 
 ## Release and platforms
 
-- The 0.1.0 technical preview is published as a pre-release, but its installers, like those you build, are unsigned and not notarized; expect Gatekeeper and SmartScreen warnings. Nobody has yet downloaded one and opened it on any system. There is no automatic update.
-- Windows 11 x64 has not been run natively. The installer was cross-built and its contents inspected; installing, the credential dialog, file permissions and named pipes on Windows are unverified.
-- Intel macOS ran only under Rosetta 2. Linux checks ran mostly in amd64 containers emulated on Apple Silicon.
-- Performance targets are not met where measured. Idle memory was measured only on Apple Silicon and on Debian under emulation. On Apple Silicon the process group's resident memory was 244 MB, above the 150 MB target, although its physical footprint was 117 MB. On Debian it was about 500 MB, which emulation inflates. Windows and Intel macOS memory were not measured. The macOS, Debian and Fedora installers are above 50 MB. See [platforms and performance](release-candidate.md).
-- Accessibility checks are preliminary. Keyboard routes were checked in Chromium in light, dark and forced colors, and Orca 48.1 was used on Linux for the sample shop keyboard route, the close prompt and a transfer review. macOS VoiceOver and Windows screen readers were not tried, and nobody who relies on assistive technology has tested the app. See [keyboard and screen reader checks](desktop-usability.md#keyboard-and-screen-reader-checks).
+- The [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) on GitHub requires manual updates. Its downloads carry no publisher certificate. Expect possible Gatekeeper and SmartScreen warnings. The macOS applications use ad hoc signatures and lack notarization.
+- The release workflow installed the Windows download on Windows Server 2025 to make the Store package. A separate build of the same commit passed the Windows desktop checks. Windows 11 remains untested. Use a clean Windows 11 x64 installation to check the credential dialog, file permissions, named pipes and MCP alias activation.
+- Both Mac disk images ran on Apple silicon. The Intel app ran through Rosetta 2. A physical Intel Mac and a clean Gatekeeper launch remain untested. The DEB and RPM require glibc 2.39 or newer. Debian 12’s standard libraries are too old for these downloads.
+- On macOS 27.3 Apple silicon the process group measured 251 MB resident and 161 MB physical footprint after first launch, then 220 MB resident and 130 MB footprint after reopening. These were single runs on the development host. The idle memory goal is about 150 MB. Windows and Intel Mac memory were not measured. The DMGs and Linux packages exceed the 50 MB target. See [0.1.1 verification](release-0.1.1.md).
+- Accessibility testing is preliminary. Chromium tests covered keyboard navigation across color modes. Ubuntu tests used Orca 46.1 with a virtual display. See [keyboard and screen reader checks](desktop-usability.md#keyboard-and-screen-reader-checks) for the earlier Orca run and the workarounds for typing and receipts. VoiceOver, Windows screen readers and user studies remain open.
 
 ## Connections and sessions
 

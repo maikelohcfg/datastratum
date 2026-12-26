@@ -1,6 +1,15 @@
 # MongoDB, Redis and Valkey
 
-Document and key-value databases have their own browsing and editing rules. Every edit is staged and reviewed before it is written.
+After connecting, choose a collection or **Browse keys** to load the first page. Review the target and the proposed changes before you apply them.
+
+| Task | MongoDB | Redis and Valkey |
+| --- | --- | --- |
+| Find data | [Jump to column](#browse-a-mongodb-collection) by name. | [Search keys](#browse-redis-and-valkey-keys) or choose **Group prefixes**. |
+| Add | **Insert document…** | **Add string key…** |
+| Edit | Use the [pencil beside the ID](#edit-a-mongodb-document) for several fields or **F2** on an editable cell. | Choose **Edit** on the row or press **F2** for a [string](#edit-a-redis-or-valkey-string) or [hash](#browse-redis-or-valkey-hash-fields). |
+| Delete | Check up to 24 rows and choose **Delete selected**. | Open one key for **Delete key…**, or check up to 24 rows and choose **Delete selected**. |
+
+If a write loses its reply, [check for a receipt](#recover-a-missing-reply) before doing anything else.
 
 ## Recover a missing reply
 
@@ -12,7 +21,18 @@ If the host recorded **Outcome unknown**, use the verification action in the rec
 
 Choose a collection on Home or in **Explorer**. Its first page opens immediately. To find a collection in a long list, search the loaded names. Press **Enter** on a single match. If there are more collections, load the next batch before ruling out a name. Views and time series collections are excluded because their `_id` values may repeat, which can cause paging to skip documents.
 
-The grid opens at full width. Choose a cell to select its document. **Jump to column** finds a name or part of a name. When no loaded column matches, the inspector searches the selected document for that term. For a unique name it can jump to another field page. If the name is ambiguous, narrow the search or use **Next fields**. Use **Grid layout…** to show or hide loaded fields and switch to compact rows. Drag a header edge to resize it. The checkbox and `_id` stay visible as you scroll. Arrow keys move between available cells, and Home and End go to the first and last available cells in the row.
+The grid opens at full width. Choose a cell to select its document.
+
+- **Jump to column** finds a name or part of one. If no loaded column matches, the inspector searches the selected document. A unique match can take you to another field page. For several matches, narrow the search or use **Next fields**.
+- **Grid layout…** lets you show or hide loaded fields and switch to compact rows. Drag a header edge to resize. The checkbox and `_id` stay visible as you scroll.
+- Use the arrow keys to move between available cells. **Home** and **End** go to the first and last available cells in the row.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mongodb-browse-dark.png">
+  <img src="../images/mongodb-browse-light.png" width="1280" alt="MongoDB orders grid with the pencil beside the selected document ID and Jump to column above the grid.">
+</picture>
+
+*To edit an order, choose the pencil beside its ID. To compare a field across orders, use **Jump to column**. This browser example uses fictional documents.*
 
 Choose **Inspect document**, press Enter on a cell or click its `_id` to see fields, native BSON types and exact values. Use **Previous document** or **Next document** to step through this page without returning to the grid. On a large screen you can drag the divider or focus it and press the arrow keys. On smaller screens the document fills the workspace. **Back to documents** or Escape returns to the grid.
 
@@ -22,13 +42,30 @@ Choose **Filter…** and pick a field from the page or type a literal top-level 
 
 Choose **Extended JSON** for an exact value such as `{"$numberLong":"1"}`, a binary subtype or a quoted string with escaped line endings. Switching back to **Simple** is available when the value can be represented there without losing information. For an exact `bson:` identity from a row, use **Extended JSON** in **Find _id…**.
 
-**Sort field** sets the native ordering, with `_id` as the default. The pager under the documents moves **First**, **Previous**, **Next** and **Last** by `_id`, or by the sort field and `_id`, so **Last** needs no count. Documents with the same sort value follow `_id` in the sort's direction, so one index on the field and `_id`, such as `{label: 1, _id: 1}`, serves both directions. With that index every page is fast, also one far from either end reached with **Go to _id**: the read starts its index scan at the page boundary. The index must hold exactly the field and `_id`, both ascending or both descending, with the simple collation. Each such page first asks MongoDB whether the index can still be used. If it was dropped or replaced, or a document now holds an array in the field, that page and the later ones read as without the index, and deep pages are slow again until you change the sort or filter. With another index, or through a sharded cluster's `mongos`, a page far from either end still reads every index entry before it. A missing sort field sorts as null and an `undefined` value just before null, as MongoDB sorts them. A sort field that holds an array in any matching document cannot be used for paging, because MongoDB sorts an array by one of its elements; sort by `_id` or another field instead. To find out, the first page of a new order reads every matching document once, which can take seconds on a large collection. An index on the sort field that MongoDB reports as holding no arrays makes that read unnecessary, except through a sharded cluster's `mongos`: there the read always runs, even for a collection that is not sharded, so a slow first page of a sorted order is expected. **Go to _id** takes Extended JSON such as `{"$oid":"…"}`, a 24-digit ObjectId, an integer or text. The pager shows the collection's approximate size, counts small collections when they open, and **Count matching rows** counts the rest. A read that takes more than five seconds offers **Keep waiting** and **Cancel**; Cancel stops it on the server. This includes opening a collection and applying a filter or sort; a cancelled open shows **Try again**. **Refresh** starts from the beginning. A size or representation limit leaves preceding complete documents available for inspection. A session change requires reopening the read.
+### Move through large collections
+
+**First**, **Previous**, **Next** and **Last** use the sort field and `_id` to move between pages. The default order is `_id`. **Last** works without a count. To jump to a known record, **Go to _id** accepts a 24-character hexadecimal ObjectId, an integer, text or Extended JSON such as `{"$oid":"000000000000000000000001"}`.
+
+If you see **about** next to the total, you can keep paging. DataStratum counts matches automatically when the collection size estimate is at most 100,000 documents. For larger collections or an unavailable estimate, choose **Count matching rows** when you need an exact total. A filter hides the unfiltered estimate.
+
+After five seconds a slow read offers **Keep waiting** and **Cancel**. Cancel requests a stop on the server. A cancelled open offers **Try again**. **Refresh** goes back to the beginning. If a page reaches a byte or representation limit, you can still inspect the complete documents that arrived. After a session change, reopen the collection.
+
+### Choose a sort field
+
+**Sort field** orders documents by a top-level field. Ties use `_id` in the same direction. Missing values sort as null, and `undefined` sorts just before null. If any matching document has an array in the sort field, use `_id` or another field.
+
+- **A slow first page after sorting** can mean the app is checking for arrays. This can read all matching documents once. An index that MongoDB reports as free of arrays can avoid the check. A connection through `mongos` always does the check, including for unsharded collections.
+- **Slow pages deep in a collection** can indicate an index mismatch. With an index on exactly the sort field and `_id`, such as `{label: 1, _id: 1}`, the read can start at the page boundary. Use simple collation and both fields ascending or both descending. One such index supports both directions. Other indexes and connections through `mongos` can require reading the entries before that page.
+- **A change in paging speed** can follow an index replacement or an array appearing in the field. DataStratum rechecks index eligibility on each page. If the index stops qualifying, the app uses the fallback for subsequent pages until you change the sort or filter.
 
 ## Edit a MongoDB document
 
-Use the pencil next to the document ID, or select a cell and choose **Edit document…**. The form focuses the selected field when possible. Search the loaded editable fields and change one or more values. The ID is read-only. The form includes eligible scalar fields from the grid and a page of up to 100 top-level fields from this document. **Next fields** and **Previous fields** let you edit beyond the preview. Changing pages or the search keeps your input. When the form offers **Find on field page**, press **Enter** in the search box or choose that button to check the field’s native type and editability.
+1. Choose the pencil next to the document ID. You can also select a cell and choose **Edit document…** to start on that field when possible.
+2. Change one or more supported fields. The ID stays read-only. Search the loaded fields or use **Next fields** and **Previous fields**. The form keeps your edits as you search and change pages.
+3. Choose **Review changes…** or press **⌘+Enter** on macOS or **Ctrl+Enter** on Windows and Linux. Check the target, document ID, types and each old and new value. A review can contain up to 24 changes in one document.
+4. Choose **Apply change** once, then **Close and refresh**.
 
-Choose **Review changes…** or press **⌘+Enter** on macOS or **Ctrl+Enter** on Windows and Linux. Check the target, document ID, types and each old and new value. Choose **Apply change** once, then **Close and refresh**. Each review covers up to 24 changed fields in one document. **Stage changes** lets you keep the edits in this workspace for later review through **Save Document**.
+The form includes eligible scalar fields from the grid and a page of up to 100 top-level fields from this document. When you see **Find on field page**, press **Enter** in the search box or choose that button to check a field’s native type and editability. To review later, use **Stage changes**, then **Save Document** followed by the document number.
 
 For a single cell, double-click it or press **F2**. Use **⌘+Enter** or **Ctrl+Enter** to review directly, or **Stage** to keep a local draft. In a string cell, Shift+Enter adds a line break. Strings containing a carriage return or NUL open as quoted JSON to preserve those characters.
 
@@ -43,7 +80,7 @@ If the document grid reports **Outcome unknown**, choose **Verify current docume
 For a guarded edit to an Int64 field, use the document inspector.
 
 1. Open a collection, choose a document with an ObjectId, and select an existing top-level Int64 field in **Fields**. Choose **Edit field…** and enter the signed integer in decimal digits. The editor shows the full value, including digits beyond JavaScript’s safe integer range.
-2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value.
+2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value. After a successful change, **Reload document** returns you to the grid. Choose **Inspect document** to open the inspector again. To change several fields at once, use the pencil beside the document ID.
 3. If another writer changed the field, compare the observed and proposed values. **Reload and edit** reads the document again and keeps the proposed text for another explicit review. A known read-only grant or a confirmed MongoDB denial makes the collection read-only for that session.
 4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome.
 
@@ -72,16 +109,34 @@ Choose **Add string key…** to enter a name and value. **⌘+Enter** or **Ctrl+
 
 If a grid change returns **Outcome unknown**, use **Verify current state** to read the current data. A second verification attempt after an error is another read. To return to a closed, unverified receipt, choose **View uncertain key write** or **View uncertain field write** in the same workspace. Check the observation before deciding whether to make any further change.
 
-The desktop uses `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the configured account. Permission errors identify the affected observation. If the account can read `INFO server`, the workbench displays the detected engine and version. Otherwise it labels the engine as configured.
+To check which server reported its version, open **Connection profile** and look under **Server identity**. When the account can read `INFO server`, the profile shows the engine and version. **Configured only · INFO denied** means DataStratum can show only the engine you chose.
+
+The workbench requests `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the connected account. A permission error identifies the operation that the server denied.
 
 ## Edit a Redis or Valkey string
 
-1. Choose **Edit** on the key’s row or focus it and press **F2**. DataStratum checks the key before opening the editor. A string must have a complete value of up to 4,096 bytes and no known write restriction. A hash opens its fields. For other types or incomplete values, check the inspector.
-2. Enter the replacement as UTF-8, Hex or Base64. Readable strings open as text. Binary values and text with controls that could change during editing open as Hex. Use Hex or Base64 to preserve exact bytes such as carriage returns. To deliberately write zero bytes, select **Use empty string**. Choose **Review change…** or press **⌘+Enter** or **Ctrl+Enter**. Use **Stage change** only if you want to review later. Compare the exact key and both byte sequences, and check the environment, endpoint, database, ACL user and session.
-3. Choose **Apply change** once. DataStratum watches the key, rechecks its type and original bytes, then replaces it on the same connection. The write retains the expiry in effect when it runs. A persistent key stays persistent. A competing change can abort the write.
-4. For a conflict, choose **Inspect again**. An eligible fresh read lets you stage and review a new change. If the connection ended before Apply, open a new session and review the key there. If the server’s acknowledgement was lost, **Verify in fresh session** reads the current bytes independently. The original write keeps its unknown outcome. The fresh read requires the original server run ID to match when available.
+1. Choose **Edit** on the key’s row, double-click the key or focus it and press **F2**.
+2. Enter the replacement. Choose **Review change…** or press **⌘+Enter** or **Ctrl+Enter**. Check the exact key, both byte sequences, the environment, endpoint, database, ACL user and session.
+3. Choose **Apply change** once. DataStratum checks the type and original bytes on the same connection. It preserves the expiry in effect at write time. Persistent keys stay persistent.
 
-**Back to edit** or Escape from a direct review keeps the replacement in the editor. **Cancel** there returns to the original value without a pending change. If you explicitly chose **Stage change**, Escape from its review returns to that staged proposal.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/redis-edit-dark.png">
+  <img src="../images/redis-edit-light.png" width="1280" alt="Redis key list grouped by prefix, with an editor showing the selected key, replacement pickup time and original value.">
+</picture>
+
+*Here the pickup time for `shop:shipping:next-pickup` changes from `Monday, 08:30` to `Monday, 09:30`. **Review change…** takes you to the comparison before anything is written. This browser example uses fictional keys.*
+
+**After saving.** Choose **Back to keys** to return to the list. You can then check the row and choose **Delete selected**, or open the key and choose **Delete key…**. **Inspect again** on the receipt shows the saved value and offers another edit.
+
+**When Edit opens the inspector.** A string needs a complete value of up to 4,096 bytes and no known write restriction. A hash opens its fields. Inspect other types or incomplete values to see what the server returned.
+
+**Text and binary values.** Readable strings open as UTF-8. Binary data and text with controls that could change during editing open as Hex. Hex or Base64 preserve exact bytes such as carriage returns. To write zero bytes, select **Use empty string**.
+
+**Cancel or review later.** Choose **Back to edit** or press Escape in a direct review to keep the replacement in the editor. **Cancel** there returns to the original value without a pending change. Choose **Stage change** for later review. Escape from that review returns to the staged proposal.
+
+**If the key changes.** A competing write can abort the edit. Choose **Inspect again** and review any new proposal against the fresh read. If the connection ended before Apply, open a new session and review the key there.
+
+**If the server’s acknowledgement was lost.** Choose **Verify in fresh session** to read the current bytes independently. The original write keeps its unknown outcome. Verification requires the same server run ID when available.
 
 Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRANGE`, `MULTI`, `SET … XX KEEPTTL` and `EXEC`. Conflict cleanup may use `UNWATCH` or `DISCARD`. A fresh observation groups `TYPE` and bounded `GETRANGE` in a read-only transaction so an empty string can be distinguished from an absent key. The same socket then checks `PTTL`. An ACL denial for the expiry leaves the observed bytes available.
 

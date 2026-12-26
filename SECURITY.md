@@ -4,7 +4,7 @@ DataStratum handles database credentials, connects to live databases and can app
 
 ## Supported versions
 
-DataStratum is a technical preview and is not production-ready. Security fixes are made on the `main` branch and apply to the 0.1.x preview line. The 0.1.0 technical preview is published as a pre-release on the Releases page. There are no maintained release branches, and DataStratum does not update itself, so a fix reaches installers only in a later release. If you build DataStratum yourself, rebuild from the latest `main` to pick up fixes.
+Security fixes go to `main` for the 0.1.x technical preview. The current GitHub release is the [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1). There are no maintained release branches. GitHub installers require a manual upgrade. If you build from source, rebuild from the latest `main` to pick up fixes. Use sample or disposable data. Interfaces, workspace files and stored settings can still change.
 
 | Version | Supported |
 |---|---|
