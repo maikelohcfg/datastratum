@@ -18,6 +18,7 @@ function pairingFixture() {
     save() { if (sharing) localStorage.setItem(shared, JSON.stringify({ pending: f.pending, ended: f.ended, clients: f.clients, activity: f.activity, calls: f.calls, sequence: f.sequence })); },
     pending: [], ended: [], persistent: [], clients: [], activity: [], calls: [], reviewFails: false, access: {}, sql: {}, paused: {},
     request(id, label, extra = {}) {
+      f.load();
       const existing = f.pending.find(p => p.id === id);
       if (existing) Object.assign(existing, { remainingSeconds: 300, ...extra });
       else f.pending.push({ id, label, keyFingerprint: key(f.pending.length + f.clients.length + 1), clientKeyFingerprint: null,
@@ -37,27 +38,39 @@ function pairingFixture() {
   const state = () => structuredClone({ configuration: null, message: "", pending: f.pending, clients: f.clients, persistent: f.persistent.map(item => ({ ...item, paused: !!f.paused[item.clientId] })), activity: f.activity, changeReceipts: [] });
   const summary = c => ({ clientId: c.id, clientLabel: c.label, paused: !!f.paused[c.id], queryCount: 0, sessionAllowances: [], verificationKey: c.keyFingerprint,
     contextRequests: 0, catalog: null, access: f.access[c.id] ?? [], sets: [], sql: f.sql[c.id] ?? [], pendingSql: 0, requests: [] });
+  const pairingActions = new Set(["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"]);
+  const mutations = new Set([...pairingActions, "mcp_client_pause", "mcp_access_forget", "mcp_clients_revoke"]);
   f.load();
   native.invoke = async (cmd, a = {}) => {
     if (cmd.startsWith("mcp_")) f.load();
-    try { return await host(cmd, a); } finally { if (cmd.startsWith("mcp_")) f.save(); }
+    // A poll can finish after another window changes the shared host.
+    // Persist explicit actions (including failed attempts), never a poll.
+    try { return await host(cmd, a); } finally { if (mutations.has(cmd)) f.save(); }
   };
   async function host(cmd, a) {
-    if (cmd === "mcp_inbox") return { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
-      clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending),
-      pairingEnded: structuredClone(f.ended).reverse().slice(0, 16) };
+    if (cmd === "mcp_inbox") {
+      const inbox = { paired: f.clients.filter(c => c.connected).length, pending: f.pending.length,
+        clients: f.clients.filter(c => c.connected).map(summary), pairing: structuredClone(f.pending),
+        pairingEnded: structuredClone(f.ended).reverse().slice(0, 16) };
+      if (f.holdNextInbox) {
+        f.holdNextInbox = false;
+        await new Promise(resolve => { f.releaseInbox = resolve; });
+      }
+      return inbox;
+    }
     if (cmd === "mcp_clients_state") {
       // As the host: a revoke that failed while it ended a conversation is finished at the next read.
       const retiring = f.clients.find(item => item.status === "retiring");
       if (retiring) {
         retiring.status = "revoked";
         f.persistent = f.persistent.filter(item => item.clientId !== retiring.id);
+        f.save();
       }
       return state();
     }
     if (cmd === "mcp_preferences_list") return [];
     if (cmd === "mcp_assistants_state") return { endpoint: { status: "off", port: null, url: null, message: null, warning: null }, logins: [], trusts: [], ended: [], storeError: null };
-    if (["mcp_clients_review", "mcp_clients_reject", "mcp_clients_dismiss", "mcp_clients_confirm"].includes(cmd)) {
+    if (pairingActions.has(cmd)) {
       // Record only that a code arrived, never its digits.
       f.calls.push({ cmd, requestId: a.requestId, ...(cmd === "mcp_clients_confirm" && { code: /^\d{6}$/.test(a.code) }) });
       const p = f.pending.find(item => item.id === a.requestId);
@@ -266,9 +279,19 @@ export async function verifyAssistantRequestWindows(browser, origin, watch) {
     }
     const pollBoth = () => Promise.all([a, b].map(p => fixture(p, () => window.pairFixture.poll())));
 
-    // Both windows show the notice; only the one in use announces it.
+    // An old inbox read in the idle window finishes after the request
+    // arrives. It must not write its empty snapshot back to the shared host.
     await use(a, b);
+    await fixture(b, () => { window.pairFixture.holdNextInbox = true; window.pairFixture.poll(); });
+    await b.waitForFunction(() => typeof window.pairFixture.releaseInbox === "function");
     await fixture(a, () => window.pairFixture.request("w1", "Codex"));
+    await fixture(b, () => window.pairFixture.releaseInbox());
+    assert.deepEqual(await a.evaluate(() => {
+      window.pairFixture.load();
+      return window.pairFixture.pending.map(request => request.id);
+    }), ["w1"], "Finishing a read erased a newer pairing request");
+
+    // Both windows show the notice. Only the one in use announces it.
     await pollBoth();
     await notice(a, "Codex").waitFor();
     await notice(b, "Codex").waitFor();
