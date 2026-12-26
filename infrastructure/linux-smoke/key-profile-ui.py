@@ -62,6 +62,7 @@ class Profile(keys.Keys):
         self.family = {"redis": "Redis", "valkey": "Valkey"}[engine]
         self.name = self.family + " saved fixture"
         self.user = "ds_reader" if engine == "redis" else "ds_noinfo"
+        self.server = self.family + " " + version if engine == "redis" else self.family + " (configured)"
         self.identity = self.family + " " + version + " · reported" if engine == "redis" else "Configured only · INFO denied"
         self.success = "Test passed · " + (self.family + " " + version if engine == "redis" else "Configured engine only")
 
@@ -139,7 +140,7 @@ class Profile(keys.Keys):
         check(check_discovery()[0] == profile_id, "Database discovery used the wrong saved connection")
         observe("connected")
         self.press("Browse keys")
-        self.label(self.identity)
+        self.label(self.server)
         self.key_list(["db-one-only, 11 bytes"])
         observe("scanned")
         self.select("db-one-only, 11 bytes")

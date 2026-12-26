@@ -44,7 +44,7 @@ class Profile(saved.Profile):
         self.version, self.comment = version, comment
         self.user, self.database = user, database
         self.name = self.family + " reporting"
-        self.leases = set()
+        self.leases = []
 
     def wait(self, description, predicate, root=None):
         try:
@@ -196,7 +196,7 @@ class Profile(saved.Profile):
             self.label(value, facts)
         leases = active_leases()
         check(len(leases) == 1 and leases.isdisjoint(self.leases), "Connect did not establish one fresh local session lease")
-        self.leases.update(leases)
+        self.leases.extend(leases)
         observe(phase)
 
     def disconnect(self, phase):
@@ -221,7 +221,8 @@ class Profile(saved.Profile):
         try:
             second.launch()
             second.edit_saved_profile(self.name)
-            second.field("Profile name", "profile-name", self.name + " revised")
+            revised = self.name + " revised"
+            second.field("Profile name", "profile-name", revised)
             second.action("Save profile")
             second.label("Profile saved")
             second.label("Profile revision 2")
@@ -236,6 +237,7 @@ class Profile(saved.Profile):
         self.action("Reload revision", modal)
         self.label("Profile revision 2")
         self.label("Device credential attached")
+        self.name = revised
         self.connect(2, "reconnected")
         self.disconnect("closed")
         check(len(ui.collection_property(keyring, "Items")) == 1, "Changes to the display label duplicated the device credential")
@@ -253,21 +255,25 @@ def main():
     app = Profile(binary, engine, version, comment, user, database)
     try:
         pid = app.create(secret, Path(selected), Path(unrelated), denied, missing, keyring)
+        original = app.name
         app.reopen(pid, keyring)
         app.stop()
         state = Path(os.environ["DATASTRATUM_STATE_DIR"])
-        if (state / "activity.sqlite").exists():
-            with ui.state_database("activity.sqlite") as db:
-                check(db.execute("SELECT COUNT(*) FROM operation").fetchone() == (0,),
-                      "Profile-only activity created a workspace operation")
+        with ui.state_database("activity.sqlite") as db:
+            rows = db.execute("SELECT connection_id, revision, session_id, actor, action, state "
+                              "FROM operation ORDER BY rowid").fetchall()
+        expected = [(pid, revision, str(lease), "desktop", "metadata", "completed")
+                    for revision, lease in enumerate(app.leases, 1) for _ in range(2)]
+        check(len(app.leases) == 2 and rows == expected,
+              "Expected only Explorer database and object discovery on each saved revision's own session")
         for path in state.rglob("*"):
             if path.is_file():
                 content = path.read_bytes()
                 check(bytes(secret[:-1]) not in content, "The native password appeared in local application storage")
                 if path.name.startswith("activity.sqlite"):
-                    markers = (database, user, app.name, version, "BEGIN CERTIFICATE", "127.0.0.1", "selected-fixture.pem")
+                    markers = (database, user, original, app.name, version, "BEGIN CERTIFICATE", "127.0.0.1", "selected-fixture.pem")
                     check(all(value.encode() not in content for value in markers), "The activity journal retained target or login data")
-        ui.progress("Confirmed revision-bound identity, credential and captured trust after restart, and empty operation history")
+        ui.progress("Confirmed revision-bound identity, credential and captured trust after restart, and two Explorer metadata reads per connection")
     finally:
         secret[:] = bytes(len(secret))
         app.stop()

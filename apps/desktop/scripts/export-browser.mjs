@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { verifyExportHistory } from "../tests/export-history-browser.mjs";
 
 // Faults at the native boundary exercise the bundled renderer. Real writes and
 // OS file picker checks use the project-owned packaged PostgreSQL fixture.
 export async function verifyExports(browser, origin, watch) {
+  await verifyExportHistory(browser, origin, watch);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   watch(page);
   await page.addInitScript(() => {

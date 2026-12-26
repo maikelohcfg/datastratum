@@ -38,6 +38,14 @@ Pass the group names below to `pnpm desktop:test`. Check both the visible state 
 | Live diagrams | `live-diagram` `live-diagram-schema` | Find a table outside the initial set, follow a relationship, move a card and return to the larger view. Check arrowheads, keyboard controls and explicit schema review. MongoDB collection fields, Redis and Valkey key groups and Parquet schemas have [different meanings](../guide/table-data.md#explore-the-live-database-diagram). |
 | Transfers | `data-movement` `customer-transfer` | Mix skipped tables, per-table modes and manual mapping. Change the destination and back. Recheck compatibility, preserve exclusions and require a new review before writing. With 20 selected tables at 760 × 500, check that Review stays visible while scrolling and that focus moves to the result. Leave one progress request pending. Stop should remain available and a late reply must leave the final result intact. In a partial copy, use **Show issue** and then Tab to reach **Repair mapping** for a repairable table. |
 
+### Export status across connections
+
+Run `pnpm desktop:test exports multi-connection workbench-navigation query-export`. The `exports` group starts a table export in one connection and switches to another while the start is pending. Check that **Activity** and **Background jobs** show one active export, even if an older empty list arrives last. The fixture also completes a file check and races a cancellation against publication. When the following read fails, both views must still show **File published**, a warning and a way to refresh. Refreshing history must never restart or cancel a job.
+
+On macOS 27.3 arm64 with Chromium 159.0.8154.113 at 1366 × 768, a synthetic PostgreSQL host opened 1, 4, 12 and 24 connection panes with one visible. Before the change, returning to the window issued 2, 5, 13 and 25 `export_list` requests respectively. Each case now issues one. With 24 connections and one running job, two seconds of polling dropped from 50 requests to two. These are counts of requests to the local journal. The benchmark ran no database queries or file exports.
+
+For a native check, use the [packaged PostgreSQL profile walkthrough](../../infrastructure/linux-smoke/README.md). Verify the selected destination and exported JSON separately. Run and export in the SQL editor tracks its own job and still requires explicit execution approval.
+
 ## Native Linux walkthrough
 
 The [Linux harness](../../infrastructure/linux-smoke/sample-shop-ui.py) drives the real Tauri window through WebKitGTK and AT-SPI. It uses the X11 clipboard and simulated keystrokes. Always run it on its own Xvfb display and D-Bus session. Run as a regular user. The harness creates a temporary state directory and uses only the built-in SQLite sample.
@@ -102,6 +110,15 @@ On 11 December 2026 the local Linux x64 checks used Chromium 156.0.8078.79 for t
 | Redis 8.0.2 and Valkey 8.1.1 | TLS, saved login, explicit scan, field access, restricted commands, guarded changes, expiry and conflict handling. |
 
 These results do not qualify new server versions, other operating systems or signed installers. See the [engine records](engine-compatibility.md) and [release checks](release-candidate.md) for those decisions.
+
+### Saved connections and automatic reads
+
+On 26 December 2026, the packaged desktop from [PR 22](https://github.com/maikelohcfg/datastratum/pull/22) ran in an emulated Ubuntu 24.04 x86-64 guest on macOS arm64. The CI package needs glibc 2.39, so this run used a local Ubuntu guest with software rendering in place of the default Debian 12 test image. Each run used WebKitGTK 2.52.6, a fresh keyring and a disposable TLS server. The checks drove the visible controls through AT-SPI.
+
+- [PostgreSQL 16.16](../../scripts/check-postgres-tls.py) restored the saved login after a restart. With a session-only login, the JSON export used a separate read-only connection. The file contained one row in 21 bytes. All eleven SQL receipts and the private draft survived a restart.
+- [Redis 7.4.12 and Valkey 8.1.3](../../scripts/debian_key_profile_acceptance.py) issued no scan during Test, Save or Connect. **Browse keys** scanned database 1 once. Redis reported its version. Valkey denied `INFO`, so the browser identified the configured engine.
+- [MongoDB 7.0.48 and 8.0.20](../../scripts/linux_mongo_acceptance.py) recorded the page and count on one session per open. Reconnecting started a new session. **Inspect document** showed the same ObjectId, 64-bit integer, decimal scale and binary subtype both times.
+- [MySQL 8.4.13 and MariaDB 11.4.8](../../scripts/debian_mysql_profile_acceptance.py) opened Explorer once per connection. The server log matched the expected setup, identity, account and metadata statements. The activity log showed two metadata reads per saved revision. Renaming the profile in another window required reloading that revision before reconnecting.
 
 ## Keyboard and screen reader checks
 

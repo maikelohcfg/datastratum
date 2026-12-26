@@ -62,14 +62,50 @@ def check_server(fixture, bridge, child):
         (bridge / (phase + ".ok")).touch()
         print(f"{fixture.engine} {phase}: {len(seen)} identity reads on distinct server threads, "
               f"{len(active)} active profile connection(s).", flush=True)
-    # Count server statements without copying their text out of the disposable database.
-    [other] = fixture._admin(
-        "SELECT COUNT(*) FROM mysql.general_log WHERE command_type IN ('Query','Prepare','Execute') "
-        f"AND SUBSTRING_INDEX(user_host,'[',1)='{USER}' "
-        "AND BINARY argument <> BINARY 'SELECT VERSION(), @@version_comment, DATABASE()'"
-    )
-    if other != "0":
-        raise RuntimeError("A profile-only workflow submitted SQL other than the fixed identity observation")
+    check_statements(fixture, seen)
+
+
+def check_statements(fixture, threads):
+    # Compare exact statement digests on their original threads without bringing
+    # any SQL text out of the server. A second discovery or any data read fails.
+    charset = "SET NAMES utf8mb4;"
+    verify = "SELECT @@session.character_set_client, @@session.character_set_connection, @@session.character_set_results"
+    # MariaDB records the combined command. MySQL logs the two parts separately.
+    setup = [charset, verify] if fixture.engine == "mysql" else [charset + " " + verify]
+    marker = "server_uuid" if fixture.engine == "mysql" else "server_uid"
+    authority = f"SELECT CURRENT_USER(),CAST(CURRENT_ROLE() AS CHAR),DATABASE(),@@global.{marker},CONNECTION_ID()"
+    databases = """SELECT CAST(SCHEMA_NAME AS BINARY)
+FROM information_schema.SCHEMATA
+WHERE CAST(SCHEMA_NAME AS BINARY) > CAST(? AS BINARY)
+ORDER BY CAST(SCHEMA_NAME AS BINARY)
+LIMIT 41"""
+    objects = """SELECT /* datastratum_catalog_objects */
+       CAST(t.TABLE_NAME AS BINARY), CAST(t.TABLE_TYPE AS BINARY), CAST(t.ENGINE AS BINARY)
+FROM information_schema.TABLES AS t
+WHERE t.TABLE_SCHEMA = ? AND CAST(t.TABLE_SCHEMA AS BINARY) = CAST(? AS BINARY)
+  AND t.TABLE_TYPE IN ('BASE TABLE', 'VIEW')
+  AND LOCATE(LOWER(?), LOWER(t.TABLE_NAME)) > 0
+  AND CAST(t.TABLE_NAME AS BINARY) > CAST(? AS BINARY)
+ORDER BY CAST(t.TABLE_NAME AS BINARY)
+LIMIT 26"""
+    expected = []
+    for index, thread in enumerate(threads):
+        statements = [("Query", sql) for sql in [*setup, "SELECT VERSION(), @@version_comment, DATABASE()"]]
+        if index > 0:  # The first Test stops at a family mismatch.
+            statements.append(("Query", authority))
+        if index >= 2:  # Only Connect and Reconnect open Explorer.
+            statements.extend([
+                ("Prepare", databases), ("Execute", databases.replace("?", "''")),
+                ("Prepare", objects), ("Execute", objects.replace("?", f"'{DATABASE}'", 2).replace("?", "''")),
+            ])
+        for kind, sql in statements:
+            expected.append(f"{thread}\t{kind}\t{hashlib.sha256(sql.encode()).hexdigest()}")
+    observed = fixture._admin(
+        "SELECT thread_id, command_type, SHA2(argument,256) FROM mysql.general_log "
+        "WHERE command_type IN ('Query','Prepare','Execute') "
+        f"AND SUBSTRING_INDEX(user_host,'[',1)='{USER}'")
+    if sorted(observed) != sorted(expected):
+        raise RuntimeError("Expected only session setup, identity and authority checks, and one Explorer load per connection")
 
 
 def exercise(package, fixture, screenshot):
