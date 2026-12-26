@@ -14,7 +14,7 @@ Choose **Transfer data…** again to return to an open transfer with its selecti
 
 For long lists, choose **Go to write mode** after selecting tables. **Find first incomplete mapping** takes you to the first visible table that still needs a destination. When the plan is ready, press **Tab** from **Default write mode** to reveal **Go to review**. Press **Enter** to move focus to **Review transfer**. Activate it to request a review. Once the review is ready, **Go to review summary** takes you back to the destination and counts.
 
-**Review transfer** stays at the bottom of the window as you scroll. It checks the plan without writing. Check the destination, environment, table count, write modes and any exclusions in the summary. Resolve any issues and choose **Update review** after changing a mapping. **Approve transfer…** opens a final check. Only **Start copy** starts the transfer.
+**Review transfer** stays at the bottom of the window as you scroll. It checks the plan without writing. Check the destination, environment, table count, write modes and any exclusions in the summary. Resolve any issues and choose **Update review** after changing a mapping. With many tables, **Go to review summary** brings the destination and the first issue back into view. **Approve transfer…** opens a final check. Only **Start copy** starts the transfer.
 
 Changing the source replaces the table list and resets the write mode to **Append**. The app asks before replacing an unfinished plan or closing its tab. Clearing and restoring the same connection keeps your choices. Closing a tab during a transfer hides its progress. Check **Recent receipts** before retrying. Use **Stop after this write** to request a stop.
 
@@ -43,7 +43,7 @@ For a schema migration, choose **Migrate schema and data…** from the database.
 
 After you start a copy, check the source, destination and row counts at the top of the receipt. **Show issue in…** takes you to the first affected object when the receipt identifies one. In a narrow window, the **Rows** column groups the four counts for each object.
 
-When you stop a copy with the keyboard, focus moves to the status heading. Press **Tab** to continue through the receipt.
+After **Start copy**, keyboard focus moves to **Running**. If you stay on the status or the stop button, focus follows the result. Press **Tab** from the result to reach the next available action. If you move to another control while the copy runs, focus stays there.
 
 **Stop after this write** asks the desktop to stop at a safe boundary. **Stop requested** means the desktop received your request. The active write may still finish. Wait for the final outcome before retrying. **Recent receipts** shows each table's outcome and distinguishes acknowledged writes from independently verified rows. Quitting while a copy runs asks first, but does not stop it: the copy ends with DataStratum, and at the next start its receipt shows its last confirmed progress, with a write whose outcome was not confirmed marked for checking. [Limits](../verification/limits.md) For eligible relational copies, reconnect the endpoints and review the resume request. DataStratum compares the source snapshot and previously verified destination rows before sending more writes. For an eligible uncertain batch, choose **Verify destination** to read the retained keys and compare the current mapped values. The receipt shows matching, different and missing rows. These counts describe the destination at verification time. The original write acknowledgement stays unknown.
 

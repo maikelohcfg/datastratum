@@ -78,10 +78,11 @@ export function ConfirmTransfer({ review, repair, prior, endpointStatus, cancel,
   </dialog>;
 }
 
-export function ReviewSummary({ review, current, heading }: {
-  review: MovementReview; current: boolean; heading: Ref<HTMLHeadingElement>;
+export function ReviewSummary({ review, current, summary }: {
+  review: MovementReview; current: boolean; summary: Ref<HTMLElement>;
 }) {
   const endpointName = useEndpointName();
+  const title = useId();
   const description = useId();
   const tables = review.tables?.map(row => row.table) ?? review.request.tables;
   const included = tables?.filter(table => table.action !== "skip");
@@ -89,8 +90,11 @@ export function ReviewSummary({ review, current, heading }: {
   for (const table of review.tables ?? []) {
     for (const message of table.issues) issues.add(`${objectName(table.table.source)}. ${message}`);
   }
-  return <section className={`xf-notice movement-review-summary${issues.size ? " warn" : ""}`}>
-    <h2 ref={heading} tabIndex={-1} aria-describedby={description}>
+  // Orca on WebKitGTK skips focus events on headings. Name the review
+  // region with its heading and announce the destination on entry.
+  return <section ref={summary} tabIndex={-1} aria-labelledby={title} aria-describedby={description}
+    className={`xf-notice movement-review-summary${issues.size ? " warn" : ""}`}>
+    <h2 id={title} aria-describedby={description}>
       {issues.size ? "Review needs attention" : current ? "Review ready" : "Review needs updating"}
     </h2>
     <p id={description}>Destination · {endpointName(review.destination)} · <strong className="movement-environment" data-production={production(review.destination)}>

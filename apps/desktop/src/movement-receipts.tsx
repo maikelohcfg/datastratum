@@ -54,7 +54,9 @@ export function TransferReceipt({ receipt, from, to, stop, stopRequested, resume
   receipt: MovementReceipt; from?: string; to?: string; stop: () => void; stopRequested: boolean; resume?: (trigger: HTMLButtonElement) => void;
   repair?: (table: MovementTableReceipt, trigger: HTMLButtonElement) => void; busy: boolean; kind: ObjectKind }) {
   const running = receipt.phase === "running";
-  const heading = useRef<HTMLHeadingElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const progress = useRef<HTMLSpanElement>(null);
+  const title = useId();
   const focusedStop = useRef<string | null>(null);
   const issueRow = useRef<HTMLTableRowElement>(null);
   const issue = receipt.tables?.find(table => ["failed", "partial", "outcome_unknown"].includes(table.phase));
@@ -62,28 +64,36 @@ export function TransferReceipt({ receipt, from, to, stop, stopRequested, resume
   useLayoutEffect(() => {
     // WebKit retains the scroll position of the previous plan. Reveal the
     // summary once per receipt, without following polls or taking focus back.
-    const title = heading.current;
-    if (!title?.getClientRects().length || title.closest("[inert], [hidden]") || document.activeElement !== document.body) return;
-    title.closest(".xf-scroll")?.scrollTo({ top: 0 });
-    title.focus({ preventScroll: true });
+    const target = running ? progress.current : summary.current;
+    if (!target?.getClientRects().length || target.closest("[inert], [hidden]") || document.activeElement !== document.body) return;
+    target.closest(".xf-scroll")?.scrollTo({ top: 0 });
+    target.focus({ preventScroll: true });
   }, [receipt.id]);
   useLayoutEffect(() => {
-    // A poll may finish while Stop has focus. Follow only that disappearing
-    // control, never a user who moved to a different control or tab.
-    if (running || focusedStop.current !== receipt.id) return;
+    // Orca ignores a heading gaining focus or changing text. Move from
+    // the running status to the named result only if the user stayed on
+    // progress or on the disappearing Stop button.
+    if (running) return;
+    const lostStop = focusedStop.current === receipt.id && document.activeElement === document.body;
     focusedStop.current = null;
-    const title = heading.current;
-    if (document.activeElement === document.body && title?.getClientRects().length && !title.closest("[inert], [hidden]"))
-      title.focus({preventScroll:true});
+    if (!lostStop && document.activeElement !== progress.current) return;
+    const result = summary.current;
+    if (result?.getClientRects().length && !result.closest("[inert], [hidden]"))
+      result.focus({ preventScroll: true });
   }, [receipt.id, running]);
-  return <section className={`xf-notice ${receipt.phase === "verified" ? "good" : running ? "" : "warn"}`}>
+  return <section ref={summary} tabIndex={-1} aria-labelledby={title} aria-describedby={details}
+    className={`xf-notice movement-receipt ${receipt.phase === "verified" ? "good" : running ? "" : "warn"}`}>
     <div className="xf-section-heading movement-heading">
-      <h2 ref={heading} tabIndex={-1} aria-live="polite" aria-atomic="true" aria-describedby={details}>{phase[receipt.phase]}</h2>
+      <h2 id={title} aria-describedby={details}>
+        <span ref={progress} role="status" tabIndex={-1} aria-atomic="true" aria-label={phase[receipt.phase]} aria-describedby={details}>
+          {phase[receipt.phase]}
+        </span>
+      </h2>
       {running && <button type="button" className="xf-btn" disabled={busy || stopRequested}
         onFocus={() => { focusedStop.current = receipt.id; }} onBlur={() => { focusedStop.current = null; }}
         onClick={event => {
           // Move before the button is disabled, even if the stop takes a while.
-          if (document.activeElement === event.currentTarget) heading.current?.focus({preventScroll:true});
+          if (document.activeElement === event.currentTarget) progress.current?.focus({ preventScroll: true });
           stop();
         }}>
         {stopRequested ? "Stop requested" : "Stop after this write"}

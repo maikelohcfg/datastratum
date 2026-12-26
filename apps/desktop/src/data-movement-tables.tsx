@@ -67,15 +67,15 @@ type Catalog = { objects: DiagramObjectRef[]; loading: boolean; error: string };
 
 // A large transfer can put hundreds of tab stops between setup and review.
 // A shortcut only moves focus. It never requests a review or approves a write.
-function focusControl(target: HTMLElement | null) {
+function focusControl(target: HTMLElement | null, block: ScrollLogicalPosition = "center") {
   if (!target || target.matches(":disabled") || !target.getClientRects().length) return;
   target.focus({ preventScroll: true });
-  target.scrollIntoView({ block: "center", inline: "nearest" });
+  target.scrollIntoView({ block, inline: "nearest" });
 }
 
-type Jump = { label: string; target: RefObject<HTMLElement | null> };
-function SkipAhead({ label, target }: Jump) {
-  return <button type="button" className="text-action movement-jump" onClick={() => focusControl(target.current)}>{label}</button>;
+type Jump = { label: string; target: RefObject<HTMLElement | null>; block?: ScrollLogicalPosition };
+function SkipAhead({ label, target, block }: Jump) {
+  return <button type="button" className="text-action movement-jump" onClick={() => focusControl(target.current, block)}>{label}</button>;
 }
 
 export function SourceTables({ catalog, selected, toggle, add, clear, retry, disabled, limit, kind, writeModeRef }: {

@@ -7,8 +7,9 @@
 .movement-review-bar { display:flex; flex:none; gap:12px; align-items:center; justify-content:space-between; padding:9px clamp(12px, 2vw, 26px); border-top:1px solid var(--line); background:var(--side); }
 .movement-review-bar p { color:var(--sub); font-size:13px; line-height:1.4; margin:0; overflow-wrap:anywhere; }
 .movement-review-bar .xf-btn { flex:none; }
-.movement-review-summary h2,.movement-failure { scroll-margin-top:24px; }
-.movement-review-summary h2:focus-visible,.movement-heading h2:focus-visible,.movement-failure:focus-visible { outline:2px solid var(--action); outline-offset:3px; }
+.movement-review-summary,.movement-failure { scroll-margin-top:24px; }
+.movement-review-summary:focus-visible,.movement-receipt:focus-visible,
+.movement-heading [role=status]:focus-visible,.movement-failure:focus-visible { outline:2px solid var(--action); outline-offset:3px; }
 .movement-review-summary .movement-environment { line-height:1.9; }
 .movement-receipt-route { display:flex; flex-wrap:wrap; gap:4px 20px; }
 .movement-receipt-route bdi { color:var(--ink); font-weight:600; }

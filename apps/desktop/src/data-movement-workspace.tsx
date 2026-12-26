@@ -126,7 +126,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close, repo
   const [error, setError] = useState("");
   const schemasId = useId();
   const reviewTrigger = useRef<HTMLButtonElement | null>(null);
-  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const reviewSummary = useRef<HTMLElement>(null);
   const reviewAction = useRef<HTMLButtonElement>(null);
   const writeModeRef = useRef<HTMLSelectElement>(null);
   const failureNotice = useRef<HTMLElement>(null);
@@ -315,7 +315,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close, repo
     reviewTrigger.current = null;
     // A long list can put the plan several screens away. Follow an explicit
     // review request without moving focus back from another tab or control.
-    const result = error ? failureNotice.current : reviewHeading.current;
+    const result = error ? failureNotice.current : reviewSummary.current;
     if (!result || !result.getClientRects().length || result.closest("[inert], [hidden]")
       || (document.activeElement !== trigger && document.activeElement !== document.body)) return;
     result.focus({ preventScroll: true });
@@ -799,7 +799,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close, repo
         </section>}
         {destinationMatches && pairs.length > 0 && <TablePairs key={setupDraft?.review.id ?? "editor"} setupChanges={setupChanges} pairs={pairs} destinationTables={destinationCatalog.objects} namespace={namespace} kind={kind}
           writeModeRef={writeModeRef} reviewJump={!canReviewTables ? undefined : reviewCurrent
-            ? { label: "Go to review summary", target: reviewHeading }
+            ? { label: "Go to review summary", target: reviewSummary, block: "start" }
             : { label: "Go to review", target: reviewAction }}
           defaultMode={defaultMode} setDefaultMode={mode => { invalidateTables(); setDefaultMode(mode); }}
           edit={editTable} remove={toggleSource} disabled={disabled || destinationCatalog.loading} dirty={dirty}/>}
@@ -839,7 +839,7 @@ export default function DataMovementWorkspace({ mode, initialSource, close, repo
         <p>Open the source and destination in Connections or open a local file. Then refresh the connection list here.</p>
       </section>}
       {planNotice && <p className="movement-guidance" role="status">{planNotice}</p>}
-      {review && (!receipt || resume) && !dirty && <ReviewSummary review={review} current={reviewCurrent} heading={reviewHeading}/>}
+      {review && (!receipt || resume) && !dirty && <ReviewSummary review={review} current={reviewCurrent} summary={reviewSummary}/>}
       <div className="xf-buttons">
         {review && (!receipt || resume) && !setupDraft && <button className={`xf-btn${reviewCurrent && !reviewBlocked(review) ? " primary" : ""}`} type="button" disabled={disabled || !reviewCurrent || reviewBlocked(review)} onClick={() => setConfirm(true)}>
           {repair ? "Approve repaired transfer…" : resume ? "Approve resume…" : migration ? "Approve migration…" : "Approve transfer…"}
