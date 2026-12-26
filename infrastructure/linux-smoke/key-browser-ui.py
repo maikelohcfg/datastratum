@@ -110,7 +110,7 @@ class Keys(ui.Surface):
         self.process = subprocess.Popen([self.binary, "--connect-env", "--engine", engine], stdin=subprocess.DEVNULL)
         self.application = self.wait("the packaged key browser window", lambda n: n.get_role_name() == "application"
                                      and n.get_process_id() == self.process.pid)
-        self.press("Browse keys")
+        self.label("Browse keys")
         for op, *args in json.loads((BRIDGE / "steps.json").read_text()):
             if op == "press":
                 self.press(args[0])

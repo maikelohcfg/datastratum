@@ -171,7 +171,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
     await button("New connection").click();
     for(const engine of ["PostgreSQL","MySQL","MariaDB","MongoDB","Redis","Valkey"]) await action(engine).waitFor();
     assert.equal(await count("profile_open"),0);
-    await action("MySQL").click();await expectFocus("profile-name");assert.equal(await field("Port").inputValue(),"3306");assert.equal(await db.inputValue(),"");
+    await action("MySQL").click();await expectFocus("db-host");assert.equal(await field("Port").inputValue(),"3306");assert.equal(await db.inputValue(),"");
     await name.fill("Discard this draft");await action("Change engine").click();await discard.getByRole("button",{name:"Keep editing"}).click();
     await page.keyboard.press("Escape");await discard.getByRole("button",{name:"Discard changes"}).click();await sheet.waitFor({state:"hidden"});
     await button("New connection").click();await action("MariaDB").click();await fill("Commerce reporting","reports.example.test");
@@ -215,7 +215,7 @@ export async function verifyMysqlProfiles(browser, origin, watch) {
       ["missing","Unknown database · 1049","Not checked","Review database","db-name","42000"],
       ["denied","Database access denied · 1044","Not checked","Review database","db-name","42000"],
       ["tls","TLS verification failed","Not checked","Review trust","tab-trust",null],
-      ["auth","Authentication rejected · 1045","Not checked","Open native entry",null,"28000"],
+      ["auth","Authentication rejected · 1045","Not checked","Enter password…",null,"28000"],
     ];
     for(const [mode,title,reported,recovery,focus,state] of cases){
       await set({mode});await test.click();await note(title);await text("identity-reported",reported);
@@ -324,15 +324,19 @@ async function verifyMariaDbServerProfile(browser, origin, watch, storage) {
     await note("Profile saved");
     await button("Connect").click();
     await sheet.waitFor({state:"hidden"});
-    await page.getByRole("heading", {name:"Server connection", exact:true}).waitFor();
-    await page.getByText("Choose a database under this server in Explorer to browse its objects or open a query.", {exact:true}).waitFor();
+    const home = page.getByRole("region",{name:"Connected Home"});
+    const choose = home.getByRole("button",{name:"Open database reporting",exact:true});
+    await choose.waitFor();
+    assert.equal((await calls("workspace_open_database")).length, 0);
     const server = explorer.getByRole("button", {name:/Warehouse server.*MariaDB.*Connected/});
     await server.waitFor();
     assert.equal(await page.getByRole("button", {name:"Browse objects", exact:true}).count(), 0);
     assert.equal((await calls("mysql_catalog_objects")).length, 0);
     if (storage === "native") await page.evaluate(()=>{window.mysqlProfiles.catalogSize=166;});
-    await server.click();
-    await explorer.getByRole("button", {name:"reporting", exact:true}).click();
+    if (storage === "native") await choose.click();
+    else await explorer.getByRole("button", {name:"reporting", exact:true}).click();
+    await home.getByRole("button",{name:"Open data for activity",exact:true}).waitFor();
+    assert.equal((await calls("workspace_open_database")).length, 1);
     await explorer.getByRole("button", {name:"activity", exact:true}).waitFor();
     if (storage === "native") {
       const scroller=page.locator(".window-explorer");

@@ -23,6 +23,8 @@
 .an-copy.empty { background: var(--side); border-style: dashed; }
 .an-copy.empty button, .an-name { text-align: left; }
 .an-name { font-size: 14px; font-weight: 650; }
+.an-name span { color: var(--emphasis); font-size: 12px; font-weight: 550; margin-inline-start: 3px; }
+.an-name:hover span { text-decoration: underline; }
 .an-name,.an-copy small,.an-nav-copy bdi,.an-project b { overflow-wrap: anywhere; }
 .an-copy small { font-size: 11px; margin-top: 2px; } .an-count,.an-metric { font: 11px var(--mono); }
 .an-configure { margin-top: 15px; padding: 11px 14px; background: var(--side); border: 1px solid var(--line); border-radius: 6px; }

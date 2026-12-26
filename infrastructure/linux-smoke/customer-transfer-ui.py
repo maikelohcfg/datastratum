@@ -39,7 +39,7 @@ class TransferSurface(snapshot.SnapshotSurface):
             certificates.Profile.chooser(
                 self, ca, hashlib.sha256(ca.read_bytes()).hexdigest()
             )
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(secret, False, (name, host, database, role))
         self.label(
             "Credential ready for this target"

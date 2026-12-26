@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { KeyEditObservation, KeyEditReceipt } from "../../../packages/contracts/src/index";
-import { base64, byteCount, escapedKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
+import { base64, byteCount, editableText, escapedKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
 import { Icon } from "./icons";
 import { KeyName, Observation } from "./key-inspector";
 import { keyAuthentication } from "./key-profile";
@@ -12,7 +12,7 @@ function KeyTarget({ edit, compact }: { edit: StringEdit; compact?: boolean }) {
   const address = target.host.includes(":") && !target.host.startsWith("[") ? "[" + target.host + "]" : target.host;
   const identity = target.engine.endsWith(" (configured)") ? target.engine.replace(" (configured)"," · configured only") : target.engine + " · reported";
   const authentication = keyAuthentication(target.keyUsername);
-  return <div className="ks-key"><p className="ks-key-caption"><Icon name="key"/>Selected key<span>{byteCount(key.length)}</span></p>
+  return <div className="ks-key"><p className="ks-key-caption"><Icon name="key"/><span>Selected key</span><span>{byteCount(key.length)}</span></p>
     <h3 id="key-edit-name"><KeyName label={escapedKey(key)} empty={!key.length}/></h3>
     {!compact && <div role="group" aria-label={`Reviewed target · ${target.environment} · ${target.connectionName} · DB ${target.database} · ${authentication.label} ${authentication.value} · Key session ${target.sessionId} · revision ${target.connectionRevision} · ${identity}`}><div className="ks-target"><span className="target-tag">{target.environment}</span><strong>{target.connectionName}</strong><span>·</span><span>DB {target.database}</span></div>
       <div className="ks-target-facts"><span>{authentication.label} <bdi>{authentication.value}</bdi></span><span>Key session {target.sessionId} · revision {target.connectionRevision}</span><span>{identity}</span></div></div>}
@@ -21,16 +21,19 @@ function KeyTarget({ edit, compact }: { edit: StringEdit; compact?: boolean }) {
       {!compact && <><dt>{review?.verifiedTls ? "Verified TLS endpoint" : "Endpoint"}</dt><dd>{address}:{target.port}</dd></>}</dl></details></div>;
 }
 function ByteCard({ label, bytes, format, after, id }: { label:string; bytes:number[]; format:ByteFormat; after?:boolean; id?:string }) {
-  return <div className="ks-bytes" data-after={!!after}><header><strong>{label}</strong><span>{byteCount(bytes.length)}</span></header>
-    <code id={id} tabIndex={bytes.length > 24 ? 0 : undefined}>{bytes.length ? formatBytes(bytes,format) : "Empty string"}</code></div>;
+  const value = formatBytes(bytes,format);
+  const encoding = value === null ? "Hex" : format;
+  const display = encoding === "UTF-8" ? JSON.stringify(value) : value ?? hex(bytes);
+  return <div className="ks-bytes" data-after={!!after}><header><strong>{label}</strong><span>{encoding} · {byteCount(bytes.length)}</span></header>
+    <code id={id} tabIndex={bytes.length > 24 ? 0 : undefined}>{bytes.length ? display : "Empty string"}</code></div>;
 }
-function Encodings({ label, format, set, disabled }: { label:string; format:ByteFormat; set:(next:ByteFormat) => void; disabled?:boolean }) {
-  return <div className="ks-choices" role="group" aria-label={label}>{(["Hex","Base64"] as const).map(v => <button key={v}
-    disabled={disabled} aria-pressed={format === v} onClick={() => set(v)}>{v}</button>)}</div>;
+function Encodings({ label, format, set, disabled, textAllowed }: { textAllowed?: boolean; label:string; format:ByteFormat; set:(next:ByteFormat) => void; disabled?:boolean }) {
+  return <div className="ks-choices" role="group" aria-label={label}>{(["Hex","Base64","UTF-8"] as const).filter(v => v !== "UTF-8" || textAllowed !== undefined).map(v => <button key={v}
+    disabled={disabled || v === "UTF-8" && !textAllowed} aria-pressed={format === v} onClick={() => set(v)}>{v}</button>)}</div>;
 }
 function Comparison({ s, format, set }: { s:StringEdit; format:ByteFormat; set:(v:ByteFormat) => void }) {
   return <section aria-label="Reviewed byte comparison"><div className="ks-format"><h3>Value comparison</h3>
-    <Encodings label="Comparison encoding" format={format} set={set}/></div><div className="ks-comparison">
+    <Encodings label="Comparison encoding" format={format} set={set} textAllowed={editableText(s.source.original) !== null && editableText(s.proposal) !== null}/></div><div className="ks-comparison">
     <ByteCard label="Captured value" bytes={s.review?.original ?? s.source.original} format={format}/>
     <ByteCard label="Proposed value" bytes={s.review?.proposed ?? s.proposal} format={format} after/></div></section>;
 }
@@ -57,39 +60,60 @@ function Layout({ title, children, actions, back, escape, tool, focusInput, phas
   const h = useRef<HTMLHeadingElement>(null), scroll = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     scroll.current?.scrollTo(0,0);
-    (focusInput ? document.getElementById("replacement") : h.current)?.focus({preventScroll:true});
+    const pane = scroll.current;
+    const field = focusInput ? pane?.querySelector<HTMLTextAreaElement>(".ks-replacement") : null;
+    (field ?? h.current)?.focus({preventScroll:true});
+    if (pane && field) {
+      const end = field.getBoundingClientRect().bottom - pane.getBoundingClientRect().bottom;
+      if (end > 0) pane.scrollTop += end + 10;
+    }
   }, [phase,focusInput]);
-  useLayoutEffect(() => { if (fresh) document.getElementById("key-fresh-heading")?.focus(); }, [fresh]);
-  return <section className="kb-inspector ks-pane" aria-labelledby="key-edit-title" onKeyDown={e => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); escape(); }
-  }}><button className="kb-back" onClick={back}><Icon name="arrowLeft"/>Back to keys</button>
+  useLayoutEffect(() => { if (fresh) scroll.current?.querySelector<HTMLElement>("#key-fresh-heading")?.focus(); }, [fresh]);
+  return <section className="kb-inspector ks-pane" data-phase={phase} aria-labelledby="key-edit-title" onKeyDown={e => {
+    if (e.key === "Escape" && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) escape(); }
+  }}><div className="browser-inspector-nav">
+      <button type="button" onClick={back}><Icon name="arrowLeft"/>Back to keys</button></div>
     <div className="kb-inspector-scroll" ref={scroll}><header className="ks-title"><h2 id="key-edit-title" tabIndex={-1} ref={h}>{title}</h2>{tool}</header>
       {children}</div><footer className="ks-actions">{actions}</footer></section>;
 }
 function Entry({ s, edit, back }: { s:StringEdit; edit:KeyEditing; back:() => void }) {
-  const [format,setFormat] = useState<ByteFormat>(s.input?.format ?? "Hex"), [text,setText] = useState(() => s.input?.text ?? hex(s.proposal));
+  const [format,setFormat] = useState<ByteFormat>(() => s.input?.format ?? (editableText(s.proposal) ? "UTF-8" : "Hex"));
+  const [text,setText] = useState(() => s.input?.text ?? formatBytes(s.proposal, format) ?? "");
   const [empty,setEmpty] = useState(() => s.input?.empty ?? (!s.proposal.length && (!sameBytes(s.proposal,s.source.original) || !!s.fromStaged)));
-  const field = useRef<HTMLTextAreaElement>(null);
+  const id = useId(), field = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => { edit.remember(s.source.id,{format,text,empty}); }, [s.source.id,format,text,empty]);
   const parsed = replacementBytes(text,format,empty), equal = !!parsed.bytes && sameBytes(parsed.bytes,s.source.original);
   const validation = parsed.problem ?? (equal ? "Unchanged · " + byteCount(parsed.bytes!.length)
-    : byteCount(parsed.bytes!.length) + " staged on confirmation · 4 KiB maximum");
+    : byteCount(parsed.bytes!.length) + " · 4 KiB maximum");
   function convert(next: ByteFormat) {
     if (next === format) return;
-    if (parsed.bytes || !text.trim()) { setText(parsed.bytes ? formatBytes(parsed.bytes,next) : ""); setFormat(next); }
+    const converted = parsed.bytes ? formatBytes(parsed.bytes,next) : text ? null : "";
+    if (converted !== null) { setText(converted); setFormat(next); }
     field.current?.focus();
+  }
+  function review() {
+    if (!s.busy && parsed.bytes && !equal) void edit.stage(parsed.bytes, true);
   }
   return <Layout title="Edit string value" phase="edit" back={back} escape={edit.cancel} focusInput actions={<>
     <Button disabled={!!s.busy} action={edit.cancel}>Cancel</Button>
-    <Button disabled={!!s.busy || !parsed.bytes || equal} primary action={() => { if (parsed.bytes) void edit.stage(parsed.bytes); }}>{s.busy ? "Staging…" : "Stage change"}</Button></>}>
-    <KeyTarget edit={s} compact/><h3 className="ks-section-title">Original value</h3><ByteCard label="Captured bytes" bytes={s.source.original} format="Hex"/>
-    <div className="ks-format"><label htmlFor="replacement">Replacement bytes</label><Encodings label="Input encoding" format={format} set={convert} disabled={!!s.busy}/></div>
-    <textarea id="replacement" ref={field} value={empty ? "" : text} onChange={e => setText(e.target.value)} disabled={empty || !!s.busy} spellCheck={false}
-      autoComplete="off" autoCapitalize="none" aria-invalid={!!parsed.problem} aria-describedby="ks-encoding-help validation" placeholder={empty ? "Empty string · 0 bytes" : undefined}/>
-    <p id="ks-encoding-help" className="ks-help">{format === "Hex" ? "Use pairs of hexadecimal digits. Spaces between bytes are optional." : "Use standard Base64 on one line with its required padding."}</p>
+    <Button disabled={!!s.busy || !parsed.bytes || equal} quiet action={() => { if (parsed.bytes) void edit.stage(parsed.bytes); }}>Stage change</Button>
+    <Button disabled={!!s.busy || !parsed.bytes || equal} primary action={review}>{s.busy ? "Preparing…" : "Review change…"}</Button></>}>
+    <KeyTarget edit={s} compact/>
+    <div className="ks-format"><label htmlFor={id}>{format === "UTF-8" ? "New value" : "Replacement bytes"}</label><Encodings label="Input encoding" textAllowed={!text || !!parsed.bytes && editableText(parsed.bytes) !== null} format={format} set={convert} disabled={empty || !!s.busy}/></div>
+    <textarea id={id} className="ks-replacement" ref={field} aria-keyshortcuts="Control+Enter Meta+Enter"
+      onKeyDown={event => {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+          event.preventDefault(); event.stopPropagation();
+          if (!event.repeat) review();
+        }
+      }} value={empty ? "" : text} onChange={e => setText(e.target.value)} disabled={empty || !!s.busy} spellCheck={false}
+      autoComplete="off" autoCapitalize="none" aria-invalid={!!parsed.problem} aria-describedby={id + "-help " + id + "-validation"} placeholder={empty ? "Empty string · 0 bytes" : undefined}/>
+    <p id={id + "-help"} className="ks-help">{format === "UTF-8" ? "Press ⌘ + Enter or Ctrl + Enter to review. Enter adds a line." : format === "Hex" ? "Use pairs of hexadecimal digits. Spaces between bytes are optional." : "Use standard Base64 on one line with its required padding."}</p>
     <label className="ks-empty"><input type="checkbox" checked={empty} disabled={!!s.busy} onChange={e => setEmpty(e.target.checked)}/>Use empty string (0 bytes)</label>
-    <p id="validation" className="ks-help" role="status" data-error={!!parsed.problem}>{validation}</p>
-    {s.problem && <Notice title={s.problem.title}>{s.problem.text}</Notice>}<Expiry/></Layout>;
+    <p id={id + "-validation"} className="ks-help" role="status" data-error={!!parsed.problem}>{validation}</p>
+    {s.problem && <Notice title={s.problem.title}>{s.problem.text}</Notice>}
+    <h3 className="ks-section-title">Original value</h3>
+    <ByteCard label="Captured bytes" bytes={s.source.original} format={format}/><Expiry/></Layout>;
 }
 function resultNotice(s: StringEdit): {heading:string; title:string; text:string} {
   const r = s.receipt, code = r?.code ? " · " + r.code : "", cmd = r?.command ?? "Write";
@@ -130,11 +154,13 @@ function Fresh({ f, s, format }: { f:KeyEditObservation; s:StringEdit; format:By
       : unknown && <p className="ks-help">The fresh connection matched the reviewed server run ID.</p>}{observation}</section>;
 }
 export function KeyEditPane({ edit, back }: { edit:KeyEditing; back:() => void }) {
-  const s = edit.view!, [format,set] = useState<ByteFormat>("Hex");
+  const s = edit.view!, [choice,set] = useState<{id?: string; format: ByteFormat}>();
+  const readable = editableText(s.source.original) !== null && editableText(s.proposal) !== null;
+  const format = choice && choice.id === s.review?.reviewId ? choice.format : readable && s.input?.format === "UTF-8" ? "UTF-8" : "Hex";
   if (s.phase === "edit") return <Entry key={s.source.id} s={s} edit={edit} back={back}/>;
   const busy = !!s.busy, actions = { disabled:busy }, forget = <Button {...actions} quiet action={edit.forget}>Discard change</Button>;
   const result = resultNotice(s), status = s.receipt?.status, unknown = status === "unknown";
-  const compare = <Comparison s={s} format={format} set={set}/>;
+  const compare = <Comparison s={s} format={format} set={format => set({id:s.review?.reviewId, format})}/>;
   if (s.phase === "inspected" && s.fresh) return <Layout title="Key inspector" phase="inspected" back={back} escape={back}
     tool={<Button {...actions} action={() => void edit.observe()}>Inspect again</Button>}
     actions={<Button disabled={busy || !s.fresh.captureId} primary action={edit.useFresh}>Edit string…</Button>}>

@@ -23,7 +23,7 @@ HEX = PROPOSED.hex(" ").upper()
 
 def steps():
     return [
-        ["press", "Start scan"], ["select", option(KEY)], ["press", "Edit string…"],
+        ["press", "Browse keys"], ["select", option(KEY)], ["press", "Edit string…"],
         ["input", "Replacement bytes", "replacement", HEX], ["press", "Stage change"],
         ["press", "Review change"], ["text", "Review string change"],
         ["text", HEX], ["screenshot"], ["checkpoint", "first-review"],

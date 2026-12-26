@@ -76,7 +76,7 @@ export async function openMysqlCatalogSession(page, origin, family, user = "ds_p
   await page.getByLabel("Database host",{exact:true}).fill("fixture.local");
   await page.getByLabel("Target database",{exact:true}).fill("datastratum_fixture");
   await page.getByLabel("Database user",{exact:true}).fill(user);
-  await button("Open native entry").click();
+  await button("Enter password…").click();
   await page.getByText("Credential ready for this draft",{exact:true}).waitFor();
   await button("Save profile").click(); await button("Connect").click();
   await page.getByRole("heading",{name:"Database connection",exact:true}).waitFor();
@@ -201,7 +201,7 @@ async function exercise(browser, origin, watch, family) {
     await heading("Saved profile changed").waitFor();await release();assert.ok(await refresh.isDisabled());assert.equal(await page.locator(".mc-object-row,tbody").count(),0);
     await page.getByText("Previously reported · MySQL 8.4.13",{exact:true}).waitFor();
     await button("Open saved profile").click();await page.getByText("Profile revision 2",{exact:true}).waitFor();
-    await button("Open native entry").click();await button("Save profile").click();await button("Connect").click();
+    await button("Enter password…").click();await button("Save profile").click();await button("Connect").click();
     await heading("Database connection").waitFor();assert.equal(await tab("Database catalog").count(),0);
     const afterReconnect=(await calls()).length;await read.click();await sample.waitFor();
     assert.equal((await calls()).length,afterReconnect+1);

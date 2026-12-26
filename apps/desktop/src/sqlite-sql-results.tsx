@@ -1,3 +1,4 @@
+import { EmptyOutput } from "./sql-output-layout";
 import { useCallback, useState } from "react";
 import type { EditorRange, EditorState, SqliteEditorSnapshot } from "../../../packages/contracts/src/index";
 import { Icon } from "./icons";
@@ -65,7 +66,7 @@ export function SqliteSqlResults({snapshot,owner,visible,sourceActive,layout,nam
           summary={summary} visible={visible} canRead={sourceActive} query={name} pageSize={pageSize} choosePageSize={setPageSize}
           footerNotice={capped && <RetainedLimitNotice rows={summary.rows} disabled={!canRunExport} runAll={visible && rerun ? ()=>reviewExport(rerun) : undefined}/>}
           exportSource={sourceActive&&snapshot.available&&selected.state==="completed"?{engine:"sqlite",...owner,runId:key,statement:step,result:0}:undefined}/>
-          : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
+          : !batch ? <EmptyOutput/> : <div className="sql-empty-output">{selected ? <><strong>{selected.state==="completed" ? "Statement acknowledged" : title(selected.state)}</strong>
             {code && <small>{code}</small>}{selected.message && <small>{selected.message}</small>}
             {selected.affectedRows!==null && <small>{selected.affectedRows} rows affected</small>}</> :
             <><Icon name="table"/><strong>Run a statement to see its result</strong><small>The SQL draft is unsent.</small></>}</div>}

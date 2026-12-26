@@ -306,7 +306,11 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       </section></div>
       {catalogOpen && <SqliteCatalog receipt={receipt} visible={panel==="catalog"} confirmed={confirmed && !pending} retired={!!retired}
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}
-        openData={selection=>{if(window.matchMedia("(max-width:960px)").matches)setSide(false);void tables.open(selection);}}
+        openData={(selection,stillCurrent)=>{
+          if(window.matchMedia("(max-width:960px)").matches)setSide(false);
+          if (stillCurrent) void tables.openExplorer(selection,stillCurrent);
+          else void tables.open(selection);
+        }}
         canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
       {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby={documentTabId("sqlite-diagram-tab")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}

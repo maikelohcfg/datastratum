@@ -1,7 +1,8 @@
+import { InspectorNavigation, useBrowserPanes } from "./browser-panes";
 import { useDocumentTabId } from "./workspace-documents";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { KeyGridQuery, KeyHashSource } from "../../../packages/contracts/src/index";
-import { base64, escapedKey, hex, replacementBytes, sameBytes } from "./key-bytes";
+import { base64, editableText, escapedKey, formatBytes, hex, replacementBytes, sameBytes, type ByteFormat } from "./key-bytes";
 import { ByteViews, KeyName, KeyState } from "./key-inspector";
 import { Icon, type IconName } from "./icons";
 import { keyAuthentication } from "./key-profile";
@@ -109,6 +110,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
   const documentTabId = useDocumentTabId();
   const s=hash.state!, p=s.page, info=contents(s), [sourceOpen,setSourceOpen]=useState(false);
   const [focused,setFocused]=useState(0),[face,setFace]=useState(false);
+  const panes = useBrowserPanes(face && !!s.detail, "Hash field list width");
   const options=useRef<HTMLDivElement>(null),h=useRef<HTMLHeadingElement>(null),scroll=useRef<HTMLDivElement>(null);
   const masterFocus=useRef(true), detailFocus=useRef(false), returnFocus=useRef(false);
   const labels=useMemo(()=>p?.fields.map(fieldLabel) ?? [],[p]);
@@ -116,14 +118,15 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
   const grid = useKeyGrid(s.entry.target.sessionId), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
-  const [editing, setEditing] = useState<{ index: number; text: string; initial: string; original: number[] } | null>(null);
+  const [editing, setEditing] = useState<{ index: number; text: string; initial: number[]; format: ByteFormat; original: number[] } | null>(null);
   const [drafts, setDrafts] = useState<Record<number, number[]>>({});
   const [inputError, setInputError] = useState("");
-  const errorId = useId(), editInput = useRef<HTMLInputElement>(null);
+  const errorId = useId(), editInput = useRef<HTMLTextAreaElement>(null);
   const nextEdit = useRef<number | null>(null);
   const savingDrafts = useRef(false);
   const hasDrafts = Object.keys(drafts).length > 0;
-  const unfinished = !!editing && editing.text !== editing.initial;
+  const entered = editing && replacementBytes(editing.text, editing.format, !editing.text);
+  const unfinished = !!editing && (!entered?.bytes || !sameBytes(entered.bytes, editing.initial));
   const { beforeLeave, confirmation } = useGridDraftGuard(unfinished || hasDrafts, () => {
     setEditing(null); setDrafts({}); setInputError("");
   }, draftGuard);
@@ -151,6 +154,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
     const i = nextEdit.current, detail = s.detail;
     if (i === null || i !== detail?.index || detail.reading) return;
     nextEdit.current = null;
+    if (!active || locked || pending) return;
     const value = detail.receipt?.value;
     if (!s.ended && value?.kind === "bytes") beginEdit(i, value.bytes);
     else setInputError("This field has no editable byte value. Read another field or try again.");
@@ -171,7 +175,9 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
     if (unfinished) { editInput.current?.focus(); return; }
     setEditing(null);
     nextEdit.current = null;
-    detailFocus.current=true; setFocused(index); setFace(true); void hash.inspect(index);
+    detailFocus.current=true; setFocused(index); setFace(true);
+    options.current?.querySelector<HTMLElement>('[data-field-index="' + index + '"]')?.scrollIntoView({block:"nearest"});
+    void hash.inspect(index);
   }
   function move(event:KeyboardEvent<HTMLDivElement>) {
     if(!labels.length || !(event.target instanceof HTMLButtonElement) || event.target.dataset.fieldIndex == null) return;
@@ -190,8 +196,17 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
     openEditor(i);
   }
   function beginEdit(index: number, original: number[]) {
-    const text = hex(drafts[index] ?? original);
-    setEditing({ index, text, initial: text, original });
+    const initial = drafts[index] ?? original;
+    const text = editableText(initial);
+    setEditing({ index, text: text ?? hex(initial), format: text === null ? "Hex" : "UTF-8", initial, original });
+  }
+  function convert(format: ByteFormat) {
+    if (!editing || !entered?.bytes) return;
+    const text = formatBytes(entered.bytes, format);
+    if (text === null) return;
+    setInputError("");
+    setEditing({ ...editing, text, format });
+    editInput.current?.focus();
   }
   function openEditor(i: number) {
     setFace(false);
@@ -212,16 +227,21 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
     setInputError("");
     focusRow(i);
   }
-  function accept(direction?: GridEditDirection) {
-    if (!editing || gridDisabled) return false;
-    const { index, text, original } = editing;
-    const result = replacementBytes(text, "Hex", !text);
-    if (!result.bytes) { setInputError(result.problem); return false; }
+  function review(edits: Record<number, number[]>) {
+    stage(Object.entries(edits).map(([index,value]) => ({index:Number(index),value})), true);
+  }
+  function accept(direction?: GridEditDirection, reviewNow = false) {
+    if (!editing || !entered || gridDisabled) return false;
+    const { index, original } = editing;
+    if (!entered.bytes) { setInputError(entered.problem); return false; }
     const edits = { ...drafts };
-    if (sameBytes(result.bytes, original)) delete edits[index];
-    else edits[index] = result.bytes;
+    if (sameBytes(entered.bytes, original)) delete edits[index];
+    else edits[index] = entered.bytes;
+    if (Object.keys(edits).length > 24) { setInputError("Review up to 24 changed fields at a time."); return false; }
+    if (reviewNow && !Object.keys(edits).length) { setInputError("Change the value before reviewing."); return false; }
     setDrafts(edits);
     closeEditor(index);
+    if (reviewNow) review(edits);
     if (direction) {
       const next = order[order.indexOf(index) + (direction === "backward" ? -1 : 1)];
       if (next != null) { focusRow(next); openEditor(next); }
@@ -246,8 +266,8 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
       <div className="kb-heading-actions">{grid.archive && <button className="ks-badge" data-warning="true" onClick={grid.recall}>View uncertain field write</button>}
         {revealInExplorer && <button className="kb-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
         <button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
-    <div className="kb-body" data-view={face && s.detail ? "detail" : "keys"}><section className="kb-master" aria-labelledby="hash-list-title">
-      <header className="kb-pane-heading"><div><h2 id="hash-list-title">Returned fields</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
+    <div className="kb-body" {...panes.container}><section id={panes.id} className="kb-master" aria-labelledby="hash-list-title">
+      <header className="kb-pane-heading"><div><h2 id="hash-list-title">{labels.length && !face ? "Select a field" : "Returned fields"}</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
         <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
           <Icon name={s.ended ? "plug" : "refresh"}/>{s.ended ? "Reopen session" : "Restart scan"}</button></header>
       <KeyGridToolbar scope="fields" keys={ids} selected={selection.selected} disabled={gridDisabled || !!editing} sorted={sorted} query={s.query}
@@ -257,7 +277,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
         clear={s.query?.pattern != null || s.query?.exact != null ? () => scan(false, emptyKeyQuery) : undefined}
         insert={() => setInserting(true)}/>
       {hasDrafts && <div className="nosql-grid-tools"><button className="kb-button" disabled={gridDisabled || !!editing}
-        onClick={() => stage(Object.entries(drafts).map(([index,value]) => ({index:Number(index),value})), true)}>Save hash fields</button>
+        onClick={() => review(drafts)}>Save hash fields</button>
         <button className="kb-button" disabled={!!editing || grid.busy} onClick={() => setDrafts({})}>Discard field edits</button></div>}
       {(inputError || grid.error && !grid.review && !inserting) && <p id={errorId} className="nosql-mutation-status" role="alert">{inputError || grid.error}</p>}
       {!!labels.length && <div className="kb-captions" aria-hidden="true"><span>Field <small>· escaped bytes</small></span><span>Bytes</span></div>}
@@ -275,15 +295,38 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
               onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); editField(i); } }}>
               <span><Icon name="table"/><code><KeyName label={label} empty={!fields[i].length} emptyLabel="Empty field name"/></code></span><small>{fields[i].length}</small>
             </button>
+            <button type="button" className="kb-row-edit" title="Edit hash field (F2)" aria-label={"Edit hash field " + label}
+              tabIndex={i === focused ? 0 : -1} disabled={gridDisabled || !!editing} onClick={() => editField(i)}>
+              <Icon name="edit"/><span>Edit</span></button>
             <GridMore label={"Actions for hash field " + label} disabled={gridDisabled || !!editing}
               open={event => rowActions.open(event, i)}/>
             {editing?.index === i && <div className="nosql-cell-editor hash-cell-editor"
-              onKeyDown={event => gridEditKey(event, { cancel: () => closeEditor(i), accept })}>
-              <input ref={editInput} aria-label={"Hex bytes for " + label} aria-invalid={!!inputError || undefined}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.target === editInput.current && event.key === "Enter") {
+                  if (event.metaKey || event.ctrlKey) {
+                    event.preventDefault(); event.stopPropagation();
+                    if (!event.repeat) accept(undefined, true);
+                    return;
+                  }
+                  if (editing.format === "UTF-8") return;
+                }
+                if (!(event.target instanceof HTMLSelectElement) || event.key === "Escape") gridEditKey(event, { cancel: () => closeEditor(i), accept });
+              }}>
+              <select aria-label="Field value encoding" value={editing.format} disabled={gridDisabled || !entered?.bytes}
+                onChange={event => convert(event.target.value as ByteFormat)}>
+                <option disabled={!entered?.bytes || editableText(entered.bytes) === null}>UTF-8</option>
+                <option>Hex</option><option>Base64</option>
+              </select>
+              <textarea ref={editInput} aria-label={(editing.format === "UTF-8" ? "Value for " : editing.format + " bytes for ") + label}
+                rows={editing.text.includes("\n") ? 3 : 1} aria-keyshortcuts="Control+Enter Meta+Enter"
+                autoCapitalize="none" autoComplete="off" aria-invalid={!!inputError || undefined}
                 aria-describedby={inputError ? errorId : undefined} value={editing.text} autoFocus maxLength={12288}
                 spellCheck={false} readOnly={gridDisabled} onChange={event => { setInputError(""); setEditing({ ...editing, text: event.target.value }); }}/>
               <div><button type="button" className="kb-button" disabled={gridDisabled} onClick={() => accept()}>Stage</button>
-                <button type="button" className="kb-button" onClick={() => closeEditor(i)}>Cancel edit</button></div>
+                <button type="button" className="kb-button" onClick={() => closeEditor(i)}>Cancel edit</button>
+                <button type="button" className="kb-button kb-primary" disabled={gridDisabled || !entered?.bytes || (!unfinished && !hasDrafts)}
+                  onClick={() => accept(undefined, true)}>Review…</button></div>
             </div>}
             {drafts[i] && editing?.index !== i && <small>Staged</small>}
           </div>;
@@ -293,8 +336,9 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer}:{hash:Hash
       <footer className="kb-page"><div><strong><Icon name={info.icon}/><span id="hash-cursor-label">{info.status}</span></strong><span id="hash-page-count">{info.count}</span>
         <small className="kh-command">HSCAN NOVALUES · COUNT 50 hint</small></div><button id="hash-next" className="kb-button kb-primary"
           disabled={locked || pending || !s.source || !initial && p?.end !== "more"} onClick={()=>scan(!initial)}>{initial ? "Start field scan" : "Scan next"}<Icon name="arrowRight"/></button></footer>
-    </section><section className="kb-inspector" aria-labelledby="hash-inspector-title" onKeyDown={e=>{if(e.key === "Escape"){e.preventDefault();back();}}}>
-      <button className="kb-back" onClick={back}><Icon name="arrowLeft"/>Back to fields</button>
+    </section>{panes.splitter}<section className="kb-inspector" aria-labelledby="hash-inspector-title" onKeyDown={e=>{if(e.key === "Escape"){e.preventDefault();back();}}}>
+      <InspectorNavigation unit="field" position={s.detail ? order.indexOf(s.detail.index) : -1} count={order.length}
+        disabled={gridDisabled || !!editing || !!s.detail?.reading} back={back} move={position=>choose(order[position])}/>
       <div className="kb-inspector-scroll" ref={scroll}><header className="kb-pane-heading kb-detail-heading">
         <h2 id="hash-inspector-title" tabIndex={-1} ref={h}>Field inspector</h2><button id="hash-read-again" className="kb-button" disabled={locked || !s.detail || s.detail.reading}
           onClick={()=>{if(s.detail) choose(s.detail.index);}}><Icon name="refresh"/>Read again</button></header>

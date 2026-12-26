@@ -4,13 +4,15 @@ Table Data shows a table page by page with its native types. You can filter, sor
 
 ## Use Table Data
 
-Open a PostgreSQL table’s **Data** tab from Explorer. On MySQL, MariaDB and SQL Server, choose **Open Table Data** for the selected object. In a SQLite catalog or DuckDB connection receipt, choose **Browse data**. A Parquet file also supports **Browse data** in a read-only grid.
+Select a table or view on Home or in Explorer to open its first page. With many objects, type part of a name on Home. Press **Enter** if only one loaded object matches. Check the database and schema above the list. If your table is in a different schema, expand that schema in Explorer.
+
+On MySQL or MariaDB with no initial database, open a database on Home before choosing the table. If a name is missing because discovery is restricted, use **Enter database name…** in Explorer. In a MySQL, MariaDB or SQLite catalog use the object’s **Open data** button. For DuckDB and Parquet choose **Browse data** from the connection receipt. Parquet stays read-only.
 
 Right-click an Explorer object or press **Shift+F10** to open its actions. Depending on the object, the menu offers **Open Table Data**, **Open collection**, **Show in diagram** or **Copy qualified name**. Where available, **Reveal in Explorer** in a tab’s action menu or the diagram inspector returns to the corresponding object.
 
 Use **Filter** and **Sort** on supported relational columns. Active filter and sort chips let you edit or remove individual conditions. From a column menu, choose **Filter this column…**, **Sort ascending** or **Sort descending**. A supported cell menu offers **Filter by this value…** or **Filter by SQL NULL…**. Drag a column header to reorder it, press **Alt+Left Arrow** or **Alt+Right Arrow** on a focused header, or use **Move column left** and **Move column right** in its menu. **Reset column order** restores the catalog order.
 
-To find a field in a wide table, type a name or unique fragment in **Jump to column**. Drag the edge of a header to resize it, or double-click the edge to fit. Pin or unpin important columns from the header menu. Use **Grid layout** to hide fields or switch to compact rows. Hiding a field here leaves it in the query, so its filters, sort and edit eligibility stay intact. When a source exceeds the engine’s read limit, choosing a smaller set of columns to load can make the result read-only.
+To find a field in a wide table, type a name or part of a name in **Jump to column** and press Enter. If several names match, choose **Jump** or **Show and jump** in the filtered list. Focus moves to that column. Drag the edge of a header to resize it, or double-click the edge to fit. Pin or unpin important columns from the header menu. Use **Grid layout** to hide fields or switch to compact rows. Hiding a field here leaves it in the query, so its filters, sort and edit eligibility stay intact. When a source exceeds the engine’s read limit, choosing a smaller set of columns to load can make the result read-only.
 
 Choose **Rows per page** beside **Previous** and **Next**. The default is 100. Choose 25, 50, 100, 250, 500 or 1,000. A new page size starts a new read from page 1. MySQL and MariaDB can combine several reads into one page on keyed InnoDB tables. If the data limit is reached before the requested count, the footer shows how many rows loaded. **Next** continues after the last displayed row. A large page can take several steps to read.
 
@@ -93,6 +95,8 @@ Select a table or view in **Explorer**. **Data** shows the columns visible to th
 If the database rejects a sort, the last successful page stays visible when the session is still usable. If a read loses its connection, the page controls disappear. Choose **Open fresh Table Data** to start again when there are no staged changes or unresolved writes. This opens a new tab and leaves the original tab available for reference.
 
 ## Browse and edit SQL Server Table Data
+
+In the standalone SQL Server window, Explorer starts folded at 760 px wide or less so the first columns stay visible. Use **Toggle side panel** to reopen it. Choosing the table closes the overlay. Your wider-window preference stays separate.
 
 Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. Double-click an eligible cell to edit and save it. For inserts or deletions, use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows. Before writing, SQL Server reads the row again and rolls the change back if it changed since it was displayed. The desktop then reports that a captured row changed or disappeared, without showing the current values: refresh the page and edit again.
 

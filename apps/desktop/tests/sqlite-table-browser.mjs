@@ -1,3 +1,4 @@
+import { assertColumnLookup } from "./compact-grid-browser.mjs";
 import assert from "node:assert/strict";
 import {fileHost} from "./sqlite-file-browser.mjs";
 import {catalogHost} from "./sqlite-catalog-browser.mjs";
@@ -172,11 +173,13 @@ export async function verifySqliteTable(browser,origin,watch){
     await page.addInitScript({content:`(${fileHost.toString()})();(${catalogHost.toString()})();(${tableHost.toString()})();`});
     await page.goto(origin);await start(true);
     await b("Inspect virtual table search").click();await text("Virtual tables are catalog-only.").waitFor();assert(await b("Browse data").isDisabled());
-    await b("Inspect table orders").click();await set({hold:"open"});await b("Browse data").click();await held();
+    assert.equal(await b("Open data for search").count(),0);
+    await set({hold:"open"});await b("Open data for orders").click();await held();
     await b("Inspect view summary").click();await b("Browse data").waitFor();await release();
     await page.waitForFunction(()=>window.tableFixture.calls.some(c=>c.cmd==="sqlite_table_close"));assert.equal(await tab("Table Data").count(),0);
-    await open("view summary");await text("Best-effort paging").waitFor();assert(await b("Next row page").isDisabled());assert(await b("Edit integer").isDisabled());
+    await b("Open data for summary").click();await cell("warehouse").waitFor();await text("Best-effort paging").waitFor();assert(await b("Next row page").isDisabled());assert(await b("Edit integer").isDisabled());
     await b("Close Table Data").click();await open();
+    await assertColumnLookup(page, "warehouse");
     const data=page.getByRole("tabpanel",{name:"Table Data",exact:true});await cell("warehouse").focus();await page.keyboard.press("ArrowRight");assert(await b("Edit integer").isDisabled());
     await page.keyboard.press("ArrowRight");await page.keyboard.press("Enter");await dialog("Inspect value").getByText("9007199254740993").waitFor();
     await text("NUMERIC").filter({visible:true}).first().waitFor();await page.keyboard.press("Escape");

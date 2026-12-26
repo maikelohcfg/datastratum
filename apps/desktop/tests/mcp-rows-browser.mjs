@@ -23,6 +23,7 @@ function rowBridge() {
     f.calls.push({cmd,...a});
     if(a.clientId!==client.id)throw Error("Wrong client");
     if(cmd==="mcp_row_scope"){
+      if(f.rejectOnce) { f.rejectOnce=false; throw "Confirm the selected table and retry."; }
       if(a.sessionId!=="pg-session" || a.schema!=="public" || a.table!=="orders")throw Error("Wrong Explorer table");
       client.rowRead=null;scope.id="scope-"+ ++f.scopes;return structuredClone(scope);
     }
@@ -61,7 +62,12 @@ export async function verifyMcpRows(browser,origin,watch) {
     await p.addInitScript({content:[aiContextBridge,rowBridge].map(fn=>"("+fn.toString()+")();").join("\n")});
     await p.goto(origin);await b("AI integrations").click();await chooseClient();await b("Review row-read grant").click();
     await p.getByText(/Select a base table in a saved PostgreSQL connection/).waitFor();assert.equal((await calls("mcp_row_scope")).length,0);
-    await b("Close AI integrations").click();await b("orders").click();await b("AI integrations").click();await chooseClient();await b("Review row-read grant").click();await scope();
+    await b("Close AI integrations").click();await b("orders").click();await b("AI integrations").click();await chooseClient();
+    await p.evaluate(()=>{window.rowFixture.rejectOnce=true;});
+    await b("Review row-read grant").click();
+    await p.getByText("Confirm the selected table and retry.").waitFor();
+    assert.equal((await calls("mcp_row_review")).length,0);
+    await b("Check selected table").click();await scope();
     assert(await c(/primary key, included/).isChecked());assert(await c(/primary key, included/).isDisabled());
     await after.fill("9223372036854775808");await preview.click();await p.getByRole("alert").getByText(/signed 64-bit/).waitFor();assert.equal((await calls("mcp_row_review")).length,0);
     await after.fill("-9223372036854775808");await c(/status · text/).check();await c(/visible · boolean/).check();assert(await c(/other · bigint/).isDisabled());

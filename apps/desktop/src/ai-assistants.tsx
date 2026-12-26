@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import type { McpAccessGrant, McpAssistantSummary, McpClient, McpClientsState, McpInbox, McpPersistentAccess } from "../../../packages/contracts/src/index";
+import { LoadedSearch, matchesLoaded } from "./loaded-search";
 import { expiryLabel } from "./ai-access-duration";
 import { live, paired } from "./ai-integration-prompts";
 import { catalogText } from "./catalog-identifier";
@@ -312,9 +313,15 @@ export function RecentActivity({ state, inbox }: { state: McpClientsState; inbox
 
 export function DatabaseGrants({ assistants, busy, manage }: { assistants: Assistant[]; busy: boolean; manage: (id: string) => void }) {
   const rows = assistants.flatMap(a => a.grants.map(g => ({ a, g, summary: a.summaries.find(s => s.clientId === g.clientId) })));
+  const [query, setQuery] = useState("");
+  const visible = query.trim() ? rows.filter(({ a, g }) =>
+    matchesLoaded([a.label, g.scope.connectionName, g.scope.database].map(text).join(" "), query)) : rows;
   return <section className="mcp-card" aria-labelledby="ai-grants-heading">
     <header><h2 id="ai-grants-heading">Database grants · {rows.length}</h2></header>
-    {rows.length ? <ul className="ai-grant-list">{rows.map(({ a, g, summary }) => {
+    {(rows.length > 5 || (rows.length > 0 && query)) && <LoadedSearch label="Find database grants"
+      placeholder="Assistant, connection or database" value={query} count={visible.length}
+      total={rows.length} disabled={busy} change={setQuery}/>}
+    {rows.length ? <ul className="ai-grant-list">{visible.map(({ a, g, summary }) => {
       const target = text(g.scope.connectionName) + " / " + text(g.scope.database);
       const sql = summary && activeSql(summary, g);
       return <li key={g.id}>

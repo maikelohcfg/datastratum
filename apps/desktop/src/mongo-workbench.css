@@ -24,7 +24,7 @@
 .mg-button:enabled:hover { background: var(--tint); border-color: var(--tint-line); color: var(--emphasis); }
 .mg-button:disabled { opacity: .54; }
 .mg-button.mg-primary { border-color: var(--action); background: var(--dark-action-fill, var(--action)); color: white; }
-.mg-button.mg-primary:enabled:hover { background: var(--dark-blue-fill, #193b91); }
+.mg-button.mg-primary:enabled:hover { color: white; background: var(--dark-blue-fill, #193b91); }
 .mg-tools { flex: none; gap: 10px; padding: 8px 22px; min-height: 46px; border-bottom: 1px solid var(--line); }
 .mg-tools #refresh { margin-left: auto; }
 .mg-filter-state { min-width: 0; gap: 3px; color: var(--muted); font-size: 11.8px; }
@@ -32,7 +32,7 @@
 .mg-filter-state[data-active=true] { max-width: 66%; padding: 1px 3px 1px 7px; background: var(--tint); color: var(--emphasis); border: 1px solid var(--dark-blue-edge, #c2d1ee); border-radius: 4px; font: 11px var(--mono); }
 .mg-filter-state .icon-button { width: 21px; height: 21px; }
 .mg-filter-state .icon-button .icon { width: 11px; height: 11px; }
-.mg-browser { min-width: 0; min-height: 0; flex: 1; display: grid; grid-template-columns: clamp(270px, 31%, 360px) minmax(0, 1fr); }
+.mg-browser { min-width: 0; min-height: 0; flex: 1; }
 .mg-master, .mg-detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mg-master { border-right: 1px solid var(--line); }
 .mg-master > header { flex: none; justify-content: space-between; gap: 6px; min-height: 47px; padding: 10px 15px; border-bottom: 1px solid var(--line); }
@@ -57,7 +57,6 @@
 .mg-list-pager span, .mg-catalog-pages span { font-size: 11px; color: var(--muted); }
 .mg-list-pager .icon { width: 12px; height: 12px; }
 .mg-detail-scroll { padding: 22px clamp(15px, 2vw, 32px); }
-.mg-back { display: none; }
 .mg-document-head { gap: 10px; justify-content: space-between; }
 .mg-document-head h2 { display: flex; align-items: center; gap: 8px; font: 655 21px/1.3 var(--sans); letter-spacing: -.55px; }
 .mg-document-head h2 .icon { color: var(--emphasis); width: 18px; height: 18px; }
@@ -112,20 +111,38 @@
 .mg-filter-dialog { width: min(455px, calc(100vw - 24px)); max-height: 90dvh; overflow: auto; padding: 0; border: 1px solid var(--dark-blue-edge, #bac8db); border-radius: 9px; color: var(--ink); background: var(--paper); box-shadow: 0 22px 70px #13254545; }
 .mg-filter-dialog::backdrop { background: #14244145; }
 .mg-filter-dialog header { padding: 18px 20px 5px; }
-.mg-filter-dialog h2 { font: 650 20px/1.3 var(--sans); letter-spacing: -.45px; }
+.mg-filter-dialog h2 { overflow-wrap: anywhere; font: 650 20px/1.3 var(--sans); letter-spacing: -.45px; }
 .mg-filter-dialog header p { margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.mg-filter-main { display: grid; gap: 5px; padding: 12px 20px; }
+.mg-filter-dialog form { display: flex; flex-direction: column; max-height: calc(90dvh - 3px); }
+.mg-filter-dialog header { max-height: 24dvh; overflow: auto; flex: none; }
+.mg-filter-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; padding: 12px 20px; overflow: auto; }
+.mg-filter-pair { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.mg-filter-pair input { min-width: 0; flex: 1 1 135px; }
+.mg-filter-main select { min-width: 0; max-width: 100%; min-height: 30px; border: 1px solid var(--line); border-radius: 4px; font: 12px var(--sans); color: var(--ink); background: var(--paper); padding: 4px 6px; }
+.mg-filter-pair select { max-width: min(55%, 195px); }
+.mg-filter-mode { margin-top: 8px; }
+.mg-filter-mode [role=group] { display: flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.mg-filter-mode button { color: var(--sub); font: 550 12px var(--sans); min-height: 29px; padding: 5px 10px; }
+.mg-filter-mode button:focus-visible { outline-offset: -3px; }
+.mg-filter-mode button[aria-pressed=true] { color: var(--emphasis); background: var(--tint); }
+.mg-filter-mode button:hover { text-decoration: underline; }
 .mg-filter-main label { color: var(--sub); font-size: 12px; font-weight: 600; }
 .mg-filter-main label:not(:first-child) { margin-top: 8px; }
 .mg-filter-main input, .mg-filter-main textarea { width: 100%; border: 1px solid var(--dark-blue-edge, #adbed4); border-radius: 4px; padding: 7px 8px; font: 12px/1.5 var(--mono); color: var(--ink); background: var(--dark-paper, white); }
-.mg-filter-main textarea { min-height: 66px; resize: vertical; }
+.mg-filter-main textarea { min-height: 37px; resize: vertical; }
 .mg-filter-main small { font: 11.25px/1.45 var(--sans); color: var(--muted); }
 .mg-filter-feedback { min-height: 16px; margin-top: 3px; color: var(--sub); font-size: 11.5px; }
+.mg-filter-feedback:empty { display: none; }
+@media (max-height: 620px) {
+  .mg-filter-dialog header { padding-block: 10px 2px; }
+  .mg-filter-dialog footer { padding-block: 7px; }
+  .mg-filter-dialog .mg-filter-main { padding-block: 8px; gap: 4px; }
+  .mg-filter-main label:not(:first-child), .mg-filter-mode { margin-top: 3px; }
+}
 .mg-filter-feedback[data-error=true] { color: var(--dark-rose-text, #8b3945); }
-.mg-filter-dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
+.mg-filter-dialog footer { flex: none; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); }
 @media (max-width: 1150px) {
   .mg-shell { --side-width: 180px; }
-  .mg-browser { grid-template-columns: minmax(235px, 31%) minmax(0, 1fr); }
   .mg-detail-scroll { padding: 15px; }
 }
 @media (max-width: 980px) {
@@ -145,13 +162,8 @@
   .mg-tools { padding: 5px 8px; gap: 7px; min-height: 36px; }
   .mg-tools .mg-button { font-size: 11px; min-height: 25px; padding: 3px 6px; }
   .mg-filter-state { font-size: 10.6px; }
-  .mg-browser { display: flex; flex-direction: column; }
   .mg-master, .mg-detail { flex: 1; }
   .mg-master { border-right: none; }
-  .mg-detail, .mg-browser[data-view=detail] .mg-master { display: none; }
-  .mg-browser[data-view=detail] .mg-detail { display: flex; }
-  .mg-back { display: inline-flex; align-items: center; align-self: flex-start; gap: 5px; padding: 6px 10px; font-size: 11px; }
-  .mg-back .icon { transform: rotate(180deg); width: 12px; height: 12px; }
   .mg-master > header { min-height: 34px; padding: 6px 10px; }
   .mg-doc-row { min-height: 51px; padding: 7px 10px; }
   .mg-doc-lines { gap: 3px; }
@@ -176,6 +188,15 @@
 #collection-view > .table-data-pager { border-block-end: 0; }
 #collection-view .mg-read-status { display: inline-flex; align-items: center; gap: 5px; }
 #collection-view .mg-read-status .icon { width: 13px; height: 13px; }
+/* The page size fits beside the range. Keep the four navigation buttons and
+   the ID lookup together on the next line in medium-sized collection panes. */
+@container (min-width: 681px) and (max-width: 1070px) {
+  #collection-view .table-page-controls { display: contents; }
+  #collection-view .table-page-controls > label { margin-inline-start: auto; }
+  #collection-view .table-page-controls::before { content: ""; flex-basis: 100%; margin-block: -3px; order: 1; }
+  #collection-view .table-page-controls > :not(label), #collection-view .table-page-problem { order: 2; }
+  #collection-view .table-page-controls .mc-button { padding-inline: 6px; }
+}
 @media (max-height: 560px) {
   #collection-view > .table-data-pager { padding: 2px 8px; gap: 2px 6px; }
   #collection-view > .table-data-pager :is(select, input, .mc-button) { height: 24px; min-height: 24px; padding-block: 0; }

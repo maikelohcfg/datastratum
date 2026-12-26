@@ -17,6 +17,7 @@ import type {
 } from "../../../packages/contracts/src/index";
 import { Icon, type IconName } from "./icons";
 import type { Target } from "./native";
+import { LoadedSearch, matchesLoaded } from "./loaded-search";
 import { stateNames } from "./sql-native";
 import { HistoryDialog, type HistoryDialogMode } from "./query-history-dialog";
 import { useQueryHistory } from "./use-query-history";
@@ -255,9 +256,15 @@ export default function QueryHistory({
   const viewingDetail = !compact || detailOpen;
   const history = useQueryHistory(target.sessionId, viewingDetail);
   const { policy, rows, selected, template, loading } = history;
+  const [query, setQuery] = useState("");
+  useEffect(() => setQuery(""), [target.sessionId]);
+  const visible = useMemo(() => query.trim() ? rows.filter(row => matchesLoaded(
+    [command(row), formatDay(row.startedAtMs), clock.format(row.startedAtMs), stateNames[row.state], scopeLabels[row.scope]].join(" "), query,
+  )) : rows, [query, rows]);
+  const selectedVisible = visible.some(row => row.id === selected);
   const draft = useHistoryDraft({
     target,
-    active: viewingDetail && !modal && !loading && !history.pending,
+    active: viewingDetail && selectedVisible && !modal && !loading && !history.pending,
     entry: template?.detail ?? null,
     onDraft,
     refresh: history.refresh,
@@ -310,19 +317,19 @@ export default function QueryHistory({
       key === "Home"
         ? 0
         : key === "End"
-          ? rows.length - 1
+          ? visible.length - 1
           : key === "ArrowDown"
-            ? Math.min(i + 1, rows.length - 1)
+            ? Math.min(i + 1, visible.length - 1)
             : key === "ArrowUp"
               ? Math.max(i - 1, 0)
               : null;
     if (next !== null) {
       e.preventDefault();
-      history.select(rows[next].id);
-      optionRefs.current.get(rows[next].id)?.focus();
+      history.select(visible[next].id);
+      optionRefs.current.get(visible[next].id)?.focus();
     } else if (key === "Enter" || key === " ") {
       e.preventDefault();
-      viewRow(rows[i]);
+      viewRow(visible[i]);
       if (!compact) detailPanel.current?.focus({ preventScroll: true });
     }
   }
@@ -415,20 +422,24 @@ export default function QueryHistory({
                 </button>
               )}
             </div>
+            {(rows.length > 1 || query) && <LoadedSearch label="Find recent statements" placeholder="Command, status or date"
+              value={query} count={visible.length} total={rows.length} disabled={pending}
+              change={value => { setQuery(value); setDetailOpen(false); }}
+              choose={() => { viewRow(visible[0]); if (!compact) detailPanel.current?.focus(); }}/>}
             <div
               className="history-list"
               role="listbox"
               aria-label="History entries"
               aria-describedby="history-keys"
             >
-              {rows.map((row, i) => {
+              {visible.map((row, i) => {
                 const group = formatDay(row.startedAtMs),
                   scope =
                     scopeLabels[row.scope] +
                     (row.statementCount > 1 ? ` · ${row.ordinal} of ${row.statementCount}` : "");
                 return (
                   <Fragment key={row.id}>
-                    {(i === 0 || formatDay(rows[i - 1].startedAtMs) !== group) && (
+                    {(i === 0 || formatDay(visible[i - 1].startedAtMs) !== group) && (
                       <p role="presentation" className="history-day">
                         {group}
                       </p>
@@ -443,7 +454,7 @@ export default function QueryHistory({
                       className="history-row"
                       aria-selected={selected === row.id}
                       aria-label={`${command(row)}, ${group}, ${clock.format(row.startedAtMs)}, ${stateNames[row.state]}, ${scope}`}
-                      tabIndex={selected === row.id ? 0 : -1}
+                      tabIndex={(selectedVisible ? selected === row.id : i === 0) ? 0 : -1}
                       disabled={pending}
                       onClick={() => viewRow(row)}
                       onKeyDown={e => navigate(e, i)}
@@ -501,7 +512,9 @@ export default function QueryHistory({
               Back to statements
             </button>
             <div className="history-detail-scroll">
-              {template ? (
+              {!selectedVisible && query.trim() ? (
+                <p className="history-choose">{visible.length ? "Choose a matching statement." : "Change the search or load older statements if available."}</p>
+              ) : template ? (
                 <ReceiptDetails detail={template.detail} parameters={template.parameters} />
               ) : history.detailError ? (
                 <div className="history-source-missing" role="status">
@@ -516,7 +529,7 @@ export default function QueryHistory({
                 </p>
               )}
             </div>
-            {template && (
+            {selectedVisible && template && (
               <footer className="history-actions">
                 {template.detail.template && (
                   <button

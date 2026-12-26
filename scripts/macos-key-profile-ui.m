@@ -42,9 +42,6 @@ static void exerciseKeyProfile(BOOL reopen, NSString *capture) {
     expandExplorerBranch(profile);
     expandExplorerBranch(@"Database 1");
     press(mongoControl(@"Browse keys"));
-    mongoMessage(@"ready to scan");
-    keyList(@[],0);
-    press(mongoControl(@"Start scan"));
     keyList(@[@"db-one-only, 11 bytes"],0);
     mongoChoose(waitName(@"db-one-only, 11 bytes",nil,NO));
     mongoMessage(@"6 bytes returned");

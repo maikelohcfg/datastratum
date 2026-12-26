@@ -12,6 +12,10 @@ The detailed logs and receipts of these runs are from before publication and are
 | [Platforms and performance](release-candidate.md) | Installers, operating systems, the ten release scenarios and measurements. |
 | [AI integrations](ai-integrations.md), [MCP permissions](mcp-permissions.md), [MCP grant lifetime](mcp-grant-lifecycle.md), [AI providers](ai-providers.md) | Which assistants, providers and MCP clients were exercised, and how grants and reviews were tested. |
 
+## Workbench proposal
+
+The [workbench journey review](workbench-journeys.md) covers the separate 0.1.1 interaction proposal. It links the [browsing comparisons](browser-ux.md) to setup, search, edits, recovery and other workflows, including the checks that remain open.
+
 ## What CI runs
 
 Every pull request and every push to `main` runs Rust formatting and Clippy, the workspace tests outside the desktop crate, and a check that the generated TypeScript contracts are current ([checks.yml](../../.github/workflows/checks.yml)). The same job starts the fixtures, runs the PostgreSQL driver, editor, table and CLI fixture tests, and probes MongoDB, Redis and Valkey. A second job checks Rust and frontend licenses, runs `pnpm audit` and tests the release scripts with synthetic inputs. The [native workflow](../../.github/workflows/native.yml) builds and launches the package on Linux, macOS and Windows, runs the workbench tests in Chromium, tests PostgreSQL profiles over TLS and SSH from the Debian package, and checks the license files in every installer. The [contributor checks](../../.github/workflows/contributor-checks.yml) scan new commits for secrets with Gitleaks, check DCO sign-offs, local Markdown links and the workflow files with actionlint, and test those checks against disposable commits. A change that touches only Markdown or community files skips the native package builds.

@@ -72,6 +72,8 @@ export async function verifySqliteFiles(browser, origin, watch) {
     for (const [width,height] of [[360,640],[390,650],[568,350],[680,580],[800,600],[1024,768],[1440,900]]) {
       await page.setViewportSize({width,height});
       assert(await dlg.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      // The workspace folds Explorer on resize, one render after the dialog reflows.
+      await page.waitForFunction(w => innerWidth === w && document.documentElement.scrollWidth <= w + 1, width);
       const box = await button("Open database").boundingBox();
       assert(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= height);
     }

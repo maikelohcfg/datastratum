@@ -44,7 +44,7 @@ def receipts():
 
 
 def check_discovery():
-    # Expanding the server lists logical databases. Only Start scan may read keys.
+    # Expanding the server lists logical databases. Only Browse keys may read the first batch.
     rows = receipts()
     check(len(rows) == 1 and rows[0][1] == "desktop" and rows[0][3] == 1
           and rows[0][5:] == ("metadata", "completed"),
@@ -66,7 +66,7 @@ class Profile(keys.Keys):
         self.success = "Test passed · " + (self.family + " " + version if engine == "redis" else "Configured engine only")
 
     def credential(self, secret, db, ca, device=False):
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(secret, device, (self.family, self.name, "127.0.0.1:6379", self.user, "ACL user",
                                           "Logical database    DB " + db, ca.name, hashlib.sha256(ca.read_bytes()).hexdigest()))
 
@@ -128,9 +128,7 @@ class Profile(keys.Keys):
         self.action("Connect")
         self.expand_explorer_branch(self.name)
         self.expand_explorer_branch("Database 1")
-        self.press("Browse keys")
-        self.label("Ready to scan")
-        self.label(self.identity)
+        self.label("Browse keys")
 
     def reopen(self, profile_id):
         self.launch()
@@ -138,10 +136,10 @@ class Profile(keys.Keys):
         self.label("Profile revision 1")
         self.label("Device credential attached")
         self.connect_browser()
-        self.key_list([])
         check(check_discovery()[0] == profile_id, "Database discovery used the wrong saved connection")
         observe("connected")
-        self.press("Start scan")
+        self.press("Browse keys")
+        self.label(self.identity)
         self.key_list(["db-one-only, 11 bytes"])
         observe("scanned")
         self.select("db-one-only, 11 bytes")

@@ -216,7 +216,7 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
             onClick={() => showPanel("catalog")}>Browse objects</button><button id="mysql-new-query" className="mc-button primary" disabled={!canOpen} onClick={newQuery}><Icon name="file"/>New query</button></>}</footer>
       </section></section>
       {opened && <MysqlCatalog target={target} environment={environment} catalog={catalog} visible={panel === "catalog"} openProfile={open} checkCurrent={checkCurrent} newQuery={newQuery} canOpen={canOpen}
-        openingData={tables.busy} openData={(pageId,name)=>{onBrowse();void tables.open(pageId,name);}}/>}
+        openingData={tables.busy} openData={(pageId,name,fromList)=>{onBrowse();void tables.open(pageId,name,fromList);}}/>}
       {engine && diagramOpen && <div className="live-diagram-panel" id="mysql-diagram" role="tabpanel" aria-labelledby={documentTabId("tab-diagram")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={!target.environmentLaunched ? { profileId: target.connectionId } : undefined}

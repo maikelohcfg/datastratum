@@ -1,4 +1,5 @@
 const paths = {
+  tools: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6",
   appearance: "M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20Zm0 1v18a9 9 0 0 0 0-18Z",
   database: "M4 6C4 2 20 2 20 6S4 10 4 6ZM4 6v11c0 4 16 4 16 0V6M4 11.5c0 4 16 4 16 0",
   table: "M4 4h16v16H4zM4 9h16M10 9v11",

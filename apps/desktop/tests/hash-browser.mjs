@@ -107,7 +107,9 @@ async function createHash(browser,origin,watch,config={}) {
   const check=(id,text)=>page.waitForFunction(([id,text])=>document.getElementById(id)?.textContent===text,[id,text]);
   async function open(){await button("Browse fields").click();await page.getByRole("tab",{name:/^Hash fields/}).and(page.locator('[aria-selected="true"]')).waitFor();}
   if(config.windowed)await button("Browse keys").click();
-  await button("Start scan").click(); await keys.getByRole("option").first().click(); await button("Browse fields").waitFor();
+  else await button("Start scan").click();
+  if (config.fromEdit) await page.locator(".kb-row-edit").first().click();
+  else { await keys.getByRole("option").first().click(); await button("Browse fields").waitFor(); }
   return {page,button,tab,heading,keys,list,fields,set,calls,check,open};
 }
 const skuLabel="sku:\\x00\\xFF, 6 bytes", emptyLabel="Empty field name, 0 bytes";
@@ -135,8 +137,12 @@ async function browsing(browser,origin,watch) {
     assert.equal(await page.locator("#hash-source-key-hex").textContent(),"64 73 3A 64 65 73 69 67 6E 3A 68 61 73 68 3A 00 FF");
     await page.keyboard.press("Escape");assert.ok(await button("Source").evaluate(e=>e===document.activeElement));
     await tab("Hash fields").press("Home");await keys.getByRole("option").nth(1).click();await check("key-name","other");assert.equal(await button("Browse fields").count(),0);
-    await button("Edit string…").click();await page.getByLabel("Replacement bytes").fill("32");await button("Stage change").click();await button("Review change").click();
+    await button("Edit string…").click();
+    assert.equal(await page.getByLabel("New value",{exact:true}).inputValue(),"1");
+    await page.getByLabel("New value",{exact:true}).fill("2");await button("Stage change").click();await button("Review change").click();
     await tab("Hash fields").click();await check("hash-field-name","sku:\\x00\\xFF");await tab("Keys").click();await heading("Review string change");
+    await page.getByRole("region",{name:"Reviewed byte comparison"}).getByText('"2"',{exact:true}).waitFor();
+    await page.getByRole("group",{name:"Comparison encoding"}).getByText("Hex").click();
     await page.getByRole("region",{name:"Reviewed byte comparison"}).getByText("32",{exact:true}).waitFor();assert.equal((await calls("key_edit_apply")).length,0);
     await button("Discard change").click();await page.getByRole("dialog",{name:"Discard this change?"}).getByRole("button",{name:"Discard change",exact:true}).click();
     await tab("Keys").press("End");await check("hash-field-name","sku:\\x00\\xFF");await check("hash-value-bytes","AP9BDQo=");
@@ -144,6 +150,12 @@ async function browsing(browser,origin,watch) {
     await button("Read again").click();await page.getByRole("table",{name:"Returned hexadecimal field value"}).waitFor();
     const readArgs=(await calls("key_hash_read")).at(-1);
     assert.deepEqual(Object.keys(readArgs).sort(),["hashId","index","pageId","sessionId"]);assert.equal(readArgs.index,1);
+    await button("Next field").click();
+    await check("hash-field-name","Empty field name");
+    assert.equal((await calls("key_hash_read")).at(-1).index,2);
+    await button("Previous field").click();
+    await check("hash-field-name","sku:\\x00\\xFF");
+    assert.equal((await calls("key_hash_start")).length,1);
     await empty.click();await check("hash-value-bytes","Empty value · 0 bytes");await tab("UTF-8").click();await check("hash-value-bytes","Empty value · 0 bytes");
     await fields("text, 4 bytes").click();await tab("UTF-8").click();await check("hash-value-bytes","\\u{FEFF}A\\n\\\\\\t\\u{202E}B");
     const beforeNext=(await calls("key_hash_read")).length;
@@ -193,6 +205,8 @@ async function failures(browser,origin,watch) {
       if(mode==="WRONGTYPE") await check("hash-batch-label","Batch 1 · Earlier field names");
     }
     await set({readMode:"boundary"});await button("Read again").click();await check("hash-value-caption","4,096 bytes returned · RESP bulk string");
+    assert.equal(await tab("UTF-8").getAttribute("aria-selected"),"true");
+    await tab("Hex").click();
     assert.equal(await page.getByRole("table",{name:"Returned hexadecimal field value"}).getByRole("row").count(),513);
     await set({readMode:"ordinary",pauseRead:true});await sku.click();await heading("Reading field value");
     await page.waitForFunction(()=>!!window.hashFixture.releaseRead);await empty.click();await check("hash-value-bytes","Empty value · 0 bytes");
@@ -250,9 +264,8 @@ export async function verifyHashBrowser(browser,origin,watch) {
 }
 
 async function editingDrafts(browser,origin,watch,engine) {
-  const {page,button,tab,fields,calls,open}=await createHash(browser,origin,watch,{engine});
+  const {page,button,tab,fields,calls}=await createHash(browser,origin,watch,{engine,fromEdit:true});
   try {
-    await open();
     const sku=fields(skuLabel), empty=fields(emptyLabel);
     const bytes=page.getByRole("textbox",{name:"Hex bytes for sku:\\x00\\xFF",exact:true});
     const confirmation=page.getByRole("dialog",{name:"Discard grid edits?"});
@@ -266,7 +279,7 @@ async function editingDrafts(browser,origin,watch,engine) {
     await bytes.fill("A");
     await empty.dblclick();
     assert.equal(await bytes.inputValue(),"A");
-    assert.equal(await page.getByRole("textbox",{name:"Hex bytes for Empty field name"}).count(),0);
+    assert.equal(await page.getByRole("textbox",{name:"Value for Empty field name"}).count(),0);
     await bytes.press("Tab");
     await page.getByText("Complete each hexadecimal byte with two digits.",{exact:true}).waitFor();
     assert.equal(await bytes.getAttribute("aria-invalid"),"true");
@@ -288,7 +301,7 @@ async function editingDrafts(browser,origin,watch,engine) {
     assert.equal((await calls("key_hash_start")).length,scans);
     assert.equal(await bytes.inputValue(),"DE AD 00 FF");
     await bytes.press("Tab");
-    const emptyBytes=page.getByRole("textbox",{name:"Hex bytes for Empty field name"});
+    const emptyBytes=page.getByRole("textbox",{name:"Value for Empty field name"});
     await emptyBytes.waitFor();
     assert.equal(await emptyBytes.inputValue(),"");
     await emptyBytes.press("Escape");
@@ -307,6 +320,22 @@ async function editingDrafts(browser,origin,watch,engine) {
     await sku.waitFor();
     assert.equal((await calls("key_hash_start")).length,scans+1);
     assert.equal(await button("Save hash fields").count(),0);
+    await page.setViewportSize({width:760,height:500});
+    await page.locator("#hash-field-list .kb-row-edit").nth(3).click();
+    const field = page.locator(".hash-cell-editor textarea");
+    assert.equal(await field.inputValue(),"1");
+    await field.fill("  mañana ☕\n");
+    const encoding = page.getByRole("combobox",{name:"Field value encoding"});
+    await encoding.selectOption("Hex");
+    assert.match(await field.inputValue(),/^20 20 6D/);
+    await encoding.selectOption("UTF-8");
+    assert.equal(await field.inputValue(),"  mañana ☕\n");
+    await field.press("Control+Enter");
+    await review.waitFor();
+    assert.deepEqual((await calls("key_grid_stage")).at(-1).change.fields,
+      [{index:3,value:[...new TextEncoder().encode("  mañana ☕\n")]}]);
+    assert.equal((await calls("key_grid_apply")).length,0);
+    await review.getByRole("button",{name:"Cancel review"}).click();
   } finally { await page.close(); }
 }
 
@@ -324,6 +353,7 @@ async function closingDocuments(browser,origin,watch,engine) {
     assert.equal((await calls("key_hash_open")).length,1);
     await button("Browse keys").click();await keysTab.waitFor();
     await keys.getByRole("option").nth(1).click();await button("Edit string…").click();
+    await page.getByRole("group",{name:"Input encoding"}).getByText("Hex").click();
     await page.getByLabel("Replacement bytes").fill("32");await button("Stage change").click();await button("Review change").click();
     await button("Close hash fields").click();await hashTab.waitFor({state:"detached"});
     await heading("Review string change");

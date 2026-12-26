@@ -32,3 +32,4 @@
 
 .tds-diagram-command { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
 @media(max-width:520px) { .tds-diagram-command span { display:none; } }
+.tds-results[data-ready="true"] { height: 82px; }

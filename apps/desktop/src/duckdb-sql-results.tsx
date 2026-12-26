@@ -1,3 +1,4 @@
+import { EmptyOutput } from "./sql-output-layout";
 import {useCallback,useState} from "react";
 import type {DuckdbEditorSnapshot,DuckdbEditorState} from "../../../packages/contracts/src/index";
 import {EditorResultPages,RetainedLimitNotice,defaultResultPageSize,submittedExportRequest,type ReviewResultExport} from "./editor-result-pages";
@@ -51,6 +52,7 @@ export function DuckdbSqlResults({snapshot,owner,visible,name,submitted,cancelPe
         tab==="Results" && summary ? <EditorResultPages duckdb key={key+"-"+step} readPage={readPage} statement={step} summary={summary} visible={visible} canRead query={name} pageSize={pageSize} choosePageSize={setPageSize}
           footerNotice={capped && <RetainedLimitNotice rows={summary.rows} disabled={!canRunExport} runAll={visible && rerun ? ()=>reviewExport(rerun) : undefined}/>}
           exportSource={snapshot.available&&statement.state==="completed"?{engine:"duckdb",...owner,runId:key,statement:step,result:0}:undefined}/>:
+        !batch && tab==="Results" ? <EmptyOutput/> :
         <div className="sql-empty-output"><Icon name="table"/><strong>{statement?stateNames[statement.state]:tab==="Messages"?"No statements have been submitted.":"Run a statement to see its result"}</strong>
           <small>{statement?statement.message:"The SQL draft is unsent."}</small></div>}
     </div>

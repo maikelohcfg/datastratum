@@ -27,7 +27,8 @@ function ColumnPager({ offset, count, previous, next, move }: {
 }
 
 const rowHeight = 42;
-function CatalogRows({ rows, selected, selectedButton, inspect }: {
+function CatalogRows({ rows, selected, selectedButton, inspect, open }: {
+  open?: (entry: ObjectEntry) => void;
   rows: ObjectEntry[]; selected: ObjectEntry | null; selectedButton: Ref<HTMLButtonElement>; inspect: (object: ObjectEntry) => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -68,6 +69,7 @@ function CatalogRows({ rows, selected, selectedButton, inspect }: {
       onKeyDown={event=>{
         if (!(event.target instanceof HTMLButtonElement) || event.target.dataset.row === undefined) return;
         const index = Number(event.target.dataset.row);
+        if (event.key === "Tab" && !event.shiftKey && event.target.nextElementSibling?.matches("button:enabled")) return;
         const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length-1
           : event.key === "ArrowDown" || event.key === "Tab" && !event.shiftKey ? index+1
           : event.key === "ArrowUp" || event.key === "Tab" && event.shiftKey ? index-1 : index;
@@ -83,6 +85,8 @@ function CatalogRows({ rows, selected, selectedButton, inspect }: {
           <button aria-label={"Inspect " + objectKinds[item.kind].toLowerCase() + " " + name.label} title={name.text} data-row={index}
             ref={current ? selectedButton : undefined} aria-current={current || undefined} onFocus={()=>setFocused(index)} onClick={()=>inspect(entry)}>
             <Icon name={item.kind === "view" ? "view" : "table"}/><span><strong><bdi>{name.text}</bdi></strong><small>{objectKinds[item.kind]}</small></span></button>
+          {item.kind !== "virtual" && <button className="text-action" aria-label={"Open data for " + name.label}
+            disabled={!open} onFocus={()=>setFocused(index)} onClick={()=>open?.(entry)}>Data</button>}
         </li>;
       })}
     </ul>
@@ -91,7 +95,7 @@ function CatalogRows({ rows, selected, selectedButton, inspect }: {
 
 export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen, openData, selectionChanged, canBrowse }: {
   receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void; newQuery:()=>void; canOpen:boolean;
-  openData:(selection:TableSelection)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
+  openData:(selection:TableSelection, stillCurrent?:()=>boolean)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
 }) {
   const documentTabId = useDocumentTabId();
   const fileName = useLocalFileName(receipt.name);
@@ -219,7 +223,14 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
   const term = search.trim().toLowerCase();
   const rows = useMemo(()=>term ? inventory.filter(({item})=>item.name.toLowerCase().includes(term)) : inventory,[term,inventory]);
   const source = page.selected?.source;
-  const selection=visible && confirmed && !checking && !page.pending && !issue && source && selected && columns && selected.kind!=="virtual" ?
+  const ready = visible && confirmed && !checking && !page.pending && !issue;
+  function openListed({ source, item }: ObjectEntry) {
+    if (!ready || !canBrowse || item.kind === "virtual") return;
+    const ticket = generation.current;
+    openData({ pageId:source.pageId, objectId:item.objectId, schemaVersion:source.schemaVersion, name:item.name, kind:item.kind },
+      () => ticket === generation.current && track.current === page);
+  }
+  const selection=ready && source && selected && columns && selected.kind!=="virtual" ?
     {pageId:source.pageId,objectId:selected.objectId,schemaVersion:source.schemaVersion,name:selected.name,kind:selected.kind}:null;
   useLayoutEffect(()=>{selectionChanged(selection);return ()=>selectionChanged(null);},[selectionChanged,visible,confirmed,checking,page]);
   const ended = retired || issue?.kind === "closed";
@@ -245,7 +256,8 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
          : !snapshot ? <p className="sc-note" role="status">Reading metadata…</p>
          : !inventory.length ? <div className="sc-note"><h3>No tables or views</h3><p>The main schema contains no user tables or views.</p></div>
          : !rows.length ? <p className="sc-note" role="status">No matching tables or views.</p>
-         : <CatalogRows key={term} rows={rows} selected={page.selected} selectedButton={selectedButton} inspect={entry=>inspect(entry,"first")}/>}
+         : <CatalogRows key={term} rows={rows} selected={page.selected} selectedButton={selectedButton} inspect={entry=>inspect(entry,"first")}
+            open={ready && canBrowse ? openListed : undefined}/>}
       </section>
       <section className="sc-detail" aria-label="Object structure">
         <button className="sc-back" onClick={()=>{setCompactDetail(false); requestAnimationFrame(()=>selectedButton.current?.focus({preventScroll:true}));}}><Icon name="chevron"/>Objects</button>

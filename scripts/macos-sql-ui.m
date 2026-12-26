@@ -425,22 +425,28 @@ static void exercise(NSString *screenshotPath) {
     waitName(@"Formatting undone.", nil, NO);
     require([selectedSource(fresh) isEqualToString:pasted], @"The visible Undo formatting action did not restore the original draft.");
     waitName(@"No query results.", nil, NO);
-    step(@"Checking standard Edit → Undo in the Explorer filter");
-    id filter = waitName(@"Filter objects on this page", @"AXTextField", NO);
+    step(@"Checking standard Edit → Undo in Find data");
+    press(waitName(@"Find data", nil, NO));
+    // WebKit can expose the modal input through focus before the web area's children.
+    id filter = await(@"focus in Find data", ^id {
+        id item = attribute(app, kAXFocusedUIElementAttribute);
+        AXUIElementRef e = (__bridge AXUIElementRef)item;
+        return e && [role(e) isEqualToString:@"AXTextField"] && named(e, @"Search loaded objects", NO) ? item : nil;
+    });
     AXUIElementRef field = (__bridge AXUIElementRef)filter;
     NSString *originalFilter = string(attribute(field, kAXValueAttribute));
-    require(!originalFilter.length, @"Expected an empty Explorer filter in the new fixture state.");
-    filter = focus(filter);
-    field = (__bridge AXUIElementRef)filter;
+    require(!originalFilter.length, @"Expected an empty data search in the new fixture state.");
     insertLine(@"desktop");
-    await(@"text typed into the ordinary Explorer filter", ^id {
+    await(@"text typed into the ordinary data search", ^id {
         return [string(attribute(field, kAXValueAttribute)) isEqualToString:@"desktop"] ? @YES : nil;
     });
     editMenuCommand(@"Undo");
-    await(@"the original Explorer filter", ^id {
+    await(@"the original data search", ^id {
         return [string(attribute(field, kAXValueAttribute)) isEqualToString:originalFilter] ? @YES : nil;
     });
-    require([selectedSource(fresh) isEqualToString:pasted], @"Undo in the Explorer filter changed the SQL draft.");
+    key(53, 0);
+    waitName(@"SQL editor query-2.sql", @"AXTextArea", YES);
+    require([selectedSource(fresh) isEqualToString:pasted], @"Undo in Find data changed the SQL draft.");
     step(@"Packaged screen, exact values, execution scopes and reversible formatting passed");
 }
 

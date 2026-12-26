@@ -33,3 +33,30 @@ export async function assertVisibleRows(clip, {
   assert.ok(geometry.headerVisible && geometry.visible >= minimum, "The grid needs its header and " + minimum +
     " fully visible row(s): " + JSON.stringify(geometry));
 }
+
+// Exercise presentation-only navigation through the same entry point in each engine.
+export async function assertColumnLookup(page, name) {
+  const open=page.getByRole("button", {name:"Grid layout…", exact:true});
+  await page.waitForFunction(() => {
+    const field = [...document.querySelectorAll(".table-grid-toolbar input")].find(el => el.getBoundingClientRect().width);
+    if (!field) return false;
+    const r=field.getBoundingClientRect();
+    return field === document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+  });
+  assert.ok(await open.evaluate(el=>parseFloat(getComputedStyle(el).borderTopWidth)>0));
+  await open.click();
+  const dialog = page.getByRole("dialog", {name:"Grid layout", exact:true});
+  await dialog.getByLabel("Find loaded columns").fill(name);
+  assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+  assert.ok(await dialog.getByRole("checkbox").first().evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.width>=12 && r.width<=20 && r.height>=12 && r.height<=20;
+  }));
+  await dialog.getByRole("button", {name:"Jump to " + name, exact:true}).click();
+  await dialog.waitFor({state:"hidden"});
+  await page.waitForFunction(field => {
+    const cell = document.activeElement?.closest('[role=gridcell]');
+    const index = cell?.getAttribute("aria-colindex");
+    return index && cell.closest('[role=grid]')?.querySelector('.grid-column-heading[aria-colindex="' + index + '"]')?.getAttribute("aria-label") === field;
+  }, name);
+}

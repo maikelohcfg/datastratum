@@ -118,7 +118,11 @@
 }
 .movement-workspace :is(input, select):focus-visible { outline: 2px solid var(--rule); outline-offset: 1px; }
 .movement-workspace > .xf-scroll { container-type: inline-size; }
-@container (max-width: 640px) {
+@container (min-width: 476px) {
+  .movement-route > span { display: block; }
+  .movement-route .xf-origin.to { border-left: 1px solid var(--line); border-top: 0; }
+}
+@container (max-width: 475px) {
   .movement-workspace .movement-route { grid-template-columns: minmax(0, 1fr); }
   .movement-route > span { display: none; }
   .movement-route .xf-origin.to { border-left: 0; border-top: 1px solid var(--line); }
@@ -127,6 +131,7 @@
   .movement-workspace .xf-title { margin-block: 0 10px; }
   .movement-workspace .xf-title h1 { font-size: 23px; }
 }
-@container (min-width: 420px) and (max-width: 640px) {
+@container (min-width: 420px) and (max-width: 475px) {
+  .movement-route .movement-endpoint-fields .movement-environment { grid-column: 2; }
   .movement-route .movement-endpoint-fields > label { grid-template-columns: 84px minmax(0, 1fr); align-items: center; }
 }

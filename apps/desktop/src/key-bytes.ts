@@ -7,10 +7,26 @@ export const boundedBytes = (v: unknown): v is number[] => Array.isArray(v) && v
 export function escapedKey(bytes: number[]) {
   return bytes.length ? bytes.map(b => b === 92 ? "\\\\" : b >= 32 && b <= 126 ? String.fromCharCode(b) : "\\x" + byteHex(b)).join("") : "Empty key";
 }
-export type ByteFormat = "Hex" | "Base64";
-export const formatBytes = (bytes: number[], mode: ByteFormat) => mode === "Hex" ? hex(bytes) : base64(bytes);
+export function decodedText(bytes: number[]) {
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes)); }
+  catch { return null; }
+}
+
+// Textareas normalize CR. Also keep invisible controls and directional marks in byte mode.
+export function editableText(bytes: number[]) {
+  const text = decodedText(bytes);
+  return text !== null && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text.replace(/[\t\n]/g, "")) ? text : null;
+}
+
+export type ByteFormat = "Hex" | "Base64" | "UTF-8";
+export const formatBytes = (bytes: number[], mode: ByteFormat) => mode === "UTF-8" ? editableText(bytes) : mode === "Hex" ? hex(bytes) : base64(bytes);
 export function replacementBytes(text: string, mode: ByteFormat, empty: boolean): { bytes: number[]; problem?: undefined } | { problem: string; bytes?: undefined } {
   if (empty) return { bytes: [] };
+  if (mode === "UTF-8" && text) {
+    const bytes = [...new TextEncoder().encode(text)];
+    if (bytes.length > 4096) return { problem: "Replacement exceeds 4,096 bytes." };
+    return editableText(bytes) === text ? { bytes } : { problem: "Use Hex or Base64 for control characters or invalid text." };
+  }
   if (!text.trim()) return { problem: "Enter bytes or select Use empty string." };
   const limit = "Replacement exceeds 4,096 bytes.";
   if (mode === "Hex") {

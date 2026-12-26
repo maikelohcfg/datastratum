@@ -61,8 +61,8 @@ Choose the **×** beside **Sample shop** in Explorer and confirm **Disconnect**.
 | You want to | First step |
 | --- | --- |
 | Read a file | Choose **Open a file**, then SQLite, DuckDB or Parquet. Start read-only. Check the full file path before enabling writes on a database file. Parquet stays read-only. |
-| Connect to a server | Choose **Create a connection** or the **+** in Explorer. Give it a distinct name and choose the environment. **Test connection** checks the settings, **Save profile** keeps them on this device and **Connect** opens the server. |
-| Choose a database | Expand a connected server, then expand the database you want. Your login determines what you can see. Selecting another database leaves existing tabs attached to their original targets. |
+| Connect to a server | Select the engine on Home or use **+** in Explorer. Enter the server details, check the environment and choose **Save and connect**. Choose **Save profile** to save without connecting. |
+| Choose a database | Choose a table or collection on Home, or **Browse keys** for Redis and Valkey. If you connected without a database, pick one first. Use Explorer to switch databases. Your login determines what you can see. Selecting another database leaves existing tabs attached to their original targets. |
 | Export a query | **Export loaded rows…** uses the original results. If only the first rows were kept, **Run again and export all rows…** starts a new execution where available. Data may have changed. Review the statement before rerunning it. [Export options](guide/sql-editor.md#export-sql-results) |
 | Copy tables | Open the source and destination in one window. [Review a copy without writing](#review-a-copy-without-writing) to check the destination and how matching rows would be handled. |
 

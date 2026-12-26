@@ -1,3 +1,4 @@
+import { checkSqlRoom } from "./sql-room.mjs";
 import assert from "node:assert/strict";
 import {fileHost} from "./sqlite-file-browser.mjs";
 
@@ -118,6 +119,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await page.addInitScript({content:`(${fileHost.toString()})();(${editorHost.toString()})();`});
     await page.goto(origin);await button("New connection").click();await button("SQLite").click();await button("Choose file…").click();await button("Open database").click();
     await button("New query").click();await editor(1).waitFor();assert.equal((await calls("run")).length,0);
+    await checkSqlRoom(page, true);
     await page.getByRole("group",{name:"Run on fixture.sqlite3 / main · Read only",exact:true}).waitFor();
     await paste(1,"SELECT r. FROM orders AS R");await editor(1).press("Home");
     for(let i=0;i<9;i++)await editor(1).press("ArrowRight");
@@ -132,6 +134,7 @@ export async function verifySqliteSql(browser,origin,watch) {
     await paste(1,source);await run();await tab("Statement 3 · Failed").waitFor();await text("SQLITE_ERROR · 1").waitFor();await tab("Statement 4 · Not run").waitFor();
     assert.equal((await calls("run")).length,1);assert.equal((await calls("run"))[0].sql,source);
     await tab("Statement 1 · Completed").click();await grid.waitFor();
+    await checkSqlRoom(page, false);
     await grid.getByRole("gridcell",{name:"reading, row 1, 9007199254740993 · INTEGER"}).click();await button("Inspect value").click();
     await dialog("Inspect value").getByText("9007199254740993",{exact:true}).waitFor();await page.keyboard.press("Escape");
     await grid.getByRole("gridcell",{name:"bytes, row 1, 0 bytes · BLOB"}).waitFor();await grid.getByRole("gridcell",{name:"empty, row 1, Empty text · TEXT"}).waitFor();

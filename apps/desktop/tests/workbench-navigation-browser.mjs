@@ -67,6 +67,13 @@ export async function verifyWorkbenchNavigation(browser, origin, watch) {
     const source = transfer.getByLabel("Source connection", { exact: true });
     const sourceDatabase = transfer.getByLabel("Source database", { exact: true });
     await transfer.getByRole("checkbox", { name: "public.items", exact: true }).waitFor();
+    await transfer.getByText("Choose the destination connection and database to write to.").waitFor();
+    await transfer.getByText("Development", { exact: true }).first().waitFor();
+    const destination = transfer.getByLabel("Destination connection", { exact: true });
+    assert.equal(await destination.inputValue(), "", "no destination selected for the user");
+    assert.ok(await destination.evaluate(el => el.getBoundingClientRect().bottom < innerHeight - 48));
+    assert.ok(await transfer.locator(".movement-environment").first().evaluate(el => el.offsetHeight < 28));
+    assert.equal(await transfer.getByText("That connection workspace is no longer open.").count(), 0);
     const sourceValue = await source.inputValue();
     assert.ok(sourceValue);
     assert.equal(await sourceDatabase.inputValue(), "orders");

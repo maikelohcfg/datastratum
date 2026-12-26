@@ -63,6 +63,7 @@
 .profile-sheet .route-list strong { display: block; font-size: 12px; line-height: 1.4; font-weight: 645; }
 .profile-sheet .route-list small, .profile-sheet .route-list code { display: block; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
 .profile-sheet .route-list code { color: var(--sub); }
+.profile-sheet .route-port { white-space:nowrap; }
 .profile-sheet .route-list small, .profile-sheet .caption, .profile-sheet .helper { color: var(--muted); }
 .profile-sheet .caption, .profile-sheet .helper { font-size: 12px; line-height: 1.45; }
 .profile-sheet .credential-card { margin-top: 9px; padding: 11px; border: 1px solid var(--line); border-radius: 6px; display: flex; align-items: center; gap: 10px; }
@@ -256,4 +257,57 @@
   .direct-profile .sheet-head { padding-block:10px; }
   .direct-profile .profile-tabs button { height:33px; }
   .direct-profile .sheet-foot { padding-block:7px; }
+}
+
+/* Keep the endpoint, sign-in and action buttons in the first view. */
+.profile-sheet.engine-chooser { width:min(752px,calc(100vw - 20px)); }
+.engine-chooser .engine-list { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.engine-chooser .engine-card { padding:9px 10px; gap:9px; }
+.engine-chooser .engine-card .engine-icon { flex:none; }
+.profile-sheet:has(#panel-profile) .sheet-head { padding:14px 22px 9px; }
+.profile-sheet:has(#panel-profile) .sheet-foot { padding:11px 22px; flex-wrap:wrap; }
+.profile-sheet .main-panel:has(#panel-profile:not([hidden])) { padding:15px 22px; }
+.profile-sheet #panel-profile .fields { margin-top:11px; gap:12px; }
+.profile-sheet #panel-profile .endpoint-fields { margin-top:0; }
+.profile-sheet #panel-profile .identity-fields { border-top:1px solid var(--line); padding-top:13px; margin-top:14px; }
+.profile-sheet #panel-profile .login-fields .database-transport { margin:0; }
+.profile-sheet #panel-profile .login-fields .database-transport:only-child { grid-column:1/-1; }
+.profile-sheet #panel-profile .login-fields:has(.section-copy) .database-transport { display:contents; }
+.profile-sheet #panel-profile .login-fields .section-copy { grid-column:1/-1; margin:0; }
+.profile-sheet #panel-profile .db-help { margin:5px 0 0; color:var(--muted); font-size:11.5px; line-height:1.4; }
+.profile-sheet #panel-profile .credential-card { margin-top:12px; padding:10px; }
+.profile-sheet #panel-profile input[aria-invalid="true"] { border-color:var(--error); }
+@media(max-width:800px) {
+  .profile-sheet:has(#panel-profile) .sheet-foot { gap:6px; padding:9px 12px; }
+  .profile-sheet:has(#panel-profile) .sheet-foot .btn { font-size:12px; padding-inline:9px; }
+  .profile-sheet .main-panel:has(#panel-profile:not([hidden])) { padding:12px; }
+}
+@media(max-width:680px) {
+  .engine-chooser .engine-list { grid-template-columns:repeat(2,minmax(0,1fr)); padding-inline:13px; }
+  .profile-sheet #panel-profile .fields { gap:8px; }
+  .profile-sheet:has(#panel-profile) .sheet-head { padding:10px 12px; }
+}
+@media(max-height:640px) {
+  .engine-chooser .sheet-head { padding-block:10px 4px; }
+  .engine-chooser .engine-list { gap:5px; padding-block:3px 12px; }
+  .engine-chooser .engine-card { padding:6px 8px; }
+  .profile-sheet:has(#panel-profile) { max-height:calc(100dvh - 12px); }
+  .profile-sheet:has(#panel-profile) .sheet-head { padding-block:8px 4px; }
+  .profile-sheet:has(#panel-profile) .sheet-foot { padding-block:7px; }
+  .profile-sheet #panel-profile .fields:not(:first-child) { margin-top:8px; }
+}
+@media(max-width:500px) {
+  .engine-chooser .engine-list { grid-template-columns:1fr; }
+  .profile-sheet #panel-profile .fields:not(.endpoint-fields) { grid-template-columns:1fr; }
+}
+
+@media(max-height:560px) {
+  .profile-sheet:has(#panel-profile) .title-icon { width:32px; height:32px; }
+  .profile-sheet:has(#panel-profile) h1 { font-size:19px; }
+  .profile-sheet:has(#panel-profile) .profile-tabs button { height:30px; }
+  .profile-sheet .main-panel:has(#panel-profile:not([hidden])) { padding-block:8px; }
+  .profile-sheet #panel-profile .fields:not(:first-child) { margin-top:5px; }
+  .profile-sheet #panel-profile .identity-fields { padding-top:6px; }
+  .profile-sheet #panel-profile :is(input:not([type="checkbox"]),select) { height:29px; margin-top:2px; padding-block:4px; }
+  .profile-sheet #panel-profile .credential-card { padding:6px 7px; margin-top:7px; }
 }

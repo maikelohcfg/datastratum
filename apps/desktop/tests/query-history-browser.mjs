@@ -227,6 +227,17 @@ async function setup(page) {
   assert.ok(!(await list(page).innerText()).includes("public.orders"));
   assert.equal((await requests(page, "query_history_detail")).filter(q => q.entryId === "A").length, 1);
   const choices = list(page).getByRole("option");
+  const filter = page.getByRole("searchbox", { name: "Find recent statements" });
+  await filter.fill("failed");
+  assert.equal(await choices.count(), 1);
+  assert.match(await choices.first().innerText(), /Failed/);
+  assert.equal(await button(detail(page), "Delete entry…").count(), 0);
+  await filter.fill("public.orders");
+  assert.equal(await choices.count(), 0);
+  assert.equal((await requests(page, "query_history_detail")).length, 1);
+  await filter.press("Escape");
+  assert.equal(await filter.inputValue(), "");
+  assert.equal(await sql(page).textContent(), source);
   await page.evaluate(() => {
     window.holdHistory = "detail:B";
   });

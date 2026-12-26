@@ -10,6 +10,7 @@ import {usePortableWorkspace} from "./use-portable-workspace";
 import {ScheduleClose} from "./schedule-close";
 import {UsageStatisticsPrompt} from "./usage-statistics";
 import { WindowCloseReview } from "./window-close-review";
+import { ConnectedHome } from "./workbench-home";
 import { CloseReview, Workbench } from "./workbench";
 import { profileApi, useProfileList } from "./profiles";
 import { mysqlFamily } from "./mysql-profile";
@@ -102,13 +103,12 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishReques
   const shared = useContext(WorkspacePresentation);
   const [keyBrowserOpen, setKeyBrowserOpen] = useState(false);
   useExplorerAction(action => {
-    if ((action.kind === "diagram" || action.kind === "key-object") && !keyBrowserOpen && context.state === "connected" && keyFamily(context.target.engine)) {
+    // Keep the request queued until the key workspace can perform the user's first read.
+    if ((action.kind === "keys" || action.kind === "diagram" || action.kind === "key-object") && !keyBrowserOpen && context.state === "connected" && keyFamily(context.target.engine)) {
       setKeyBrowserOpen(true);
       return false;
     }
-    if (action.kind !== "keys" || keyBrowserOpen) return false;
-    setKeyBrowserOpen(true);
-    return true;
+    return false;
   });
   const jobs = useExportJobs();
   const portable=usePortableWorkspace();
@@ -188,14 +188,18 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishReques
   const mysql = connectedMysql ?? browsedMysql.current;
   const mysqlStatus: SourceStatus = connectedMysql ? "active" : context.state === "profile_closed" && context.changed ? "revised"
     : context.state === "profile_closed" || context.state === "disconnected" ? "closed" : "unconfirmed";
-  const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} initialMessage={request?.message} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => {
+  const profileSheet = sheet && <Suspense fallback={<p role="status">Opening connection profile…</p>}><ConnectionSheet profileId={sheet.id} startEngine={request?.engine} initialMessage={request?.message} startSqlite={sheet.sqlite} startDuckdb={sheet.duckdb} context={context} close={() => {
     setSheet(null);
     if (request) finishRequest?.(request.serial);
   }} accept={next => {
     accept(next);
     // A new source belongs in Explorer. Never steal focus from an open document.
-    if (shared && !shared.tabHost?.querySelector('[role="tab"][aria-selected="true"]')
-      && (next.state === "sqlite" || next.state === "duckdb" || next.state === "connected")) shared.activate();
+    if (shared && (next.state === "sqlite" || next.state === "duckdb" || next.state === "connected")) {
+      const keepDocument = !!shared.tabHost?.querySelector('[role="tab"][aria-selected="true"]');
+      const session = next.state === "connected" ? next.target.sessionId : next.receipt.sessionId;
+      if (shared.connected) shared.connected(session, keepDocument);
+      else if (!keepDocument) shared.activate();
+    }
   }} disconnect={disconnect}
     reload={async () => { await Promise.all([profiles.reload(), checkCurrent()]); }} /></Suspense>;
   return <>
@@ -213,7 +217,10 @@ function ProfileDesktop({ workbench,workspace,openAnalytics,request,finishReques
       <KeyWorkbench key={JSON.stringify([keys.connectionId, keys.connectionRevision, keys.host, keys.port, keys.database, keys.keyUsername, keyFamily(keys.engine)])}
         target={keys} adopt={target => accept({ state: "connected", target })} profiles={explorerProfiles}
         checkCurrent={checkCurrent} dismiss={() => { setKeyBrowserOpen(false); shared?.dismiss(); }} />
-    </Suspense> : (keys && shared) ? <div className="window-workspace-empty"><h2>Open the key browser from Explorer</h2></div> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
+    </Suspense> : (keys && shared) ? <ConnectedHome connection={{
+      name: keys.connectionName, database: keys.database, engine: keys.engine, environment: keys.environment, icon: "keys",
+      browse: () => shared.openKeys?.(keys.sessionId),
+    }}/> : mongo ? <Suspense fallback={<div className="empty-workspace" role="status">Opening collections…</div>}>
       <MongoWorkbench key={key} target={mongo} checkCurrent={checkCurrent} profiles={explorerProfiles} />
     </Suspense> : <Workbench key={key} portable={portable} acceptTarget={target=>accept({state:"connected",target})} context={context} refresh={refresh} checkCurrent={checkCurrent} jobs={jobs}
       profiles={explorerProfiles} administrationTab={administrationTab} designerTab={designerTab} openAnalytics={openAnalytics} disconnect={disconnect} editorRisk={editorRisk} flushDrafts={flushDrafts}

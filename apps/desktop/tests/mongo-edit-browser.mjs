@@ -198,7 +198,11 @@ export async function verifyMongoEditing(browser, origin, watch) {
   }
   {
     const { page, button, heading, input, start, stage, review, count, settings } = await pageFor({ width: 390 });
-    await start(); await stage(); await review(); await settings({ outcome: "conflict" });
+    await start(); await stage();
+    await button("Back to documents").click();
+    await page.getByRole("option", { name: /Document 1,/ }).waitFor();
+    assert.equal(await count(), 0);
+    await review(); await settings({ outcome: "conflict" });
     const bounds = await page.locator(".me-actions").boundingBox(); assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 700);
     await button("Apply change").click(); await heading("Field changed").waitFor(); await page.locator(".me-cell").getByText("9007199254741011", { exact: true }).waitFor();
     assert.equal(await button("Apply change").count(), 0);

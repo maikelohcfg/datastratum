@@ -186,7 +186,7 @@ static void saveServerFixture(NSString *profile, NSString *port, NSString *passw
         protectedSessionEntry(@[profile, @"MariaDB", @"Database user    root", @"Target database    explorer_alpha", endpoint], passwordFile);
         waitName(@"Credential ready for this draft", nil, NO);
     } else {
-        require(!lookup(@"Open native entry", nil, NO), @"This disposable profile must use the fixture account without a password.");
+        require(!lookup(@"Enter password…", nil, NO), @"This disposable profile must use the fixture account without a password.");
     }
     press(enabledButton(@"Test connection"));
     waitName(@"Test passed · MariaDB", nil, NO);

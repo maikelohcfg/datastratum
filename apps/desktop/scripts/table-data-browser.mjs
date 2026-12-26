@@ -1,3 +1,4 @@
+import { assertColumnLookup } from "../tests/compact-grid-browser.mjs";
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "../tests/compact-grid-browser.mjs";
 
@@ -264,6 +265,7 @@ export async function verifyTableData(browser, origin, watch) {
     await grid.getByText("68.8100", { exact: true }).waitFor();
     await page.setViewportSize({ width: 760, height: 500 });
     await assertVisibleRows(grid, { rows: ".td-grid-row", header: ".td-grid-head" });
+    await assertColumnLookup(page, "total");
     assert.equal(await page.getByRole("region", { name: "Staged changes" }).count(), 0);
     await page.setViewportSize({ width: 1440, height: 900 });
     await grid.getByText("68.8100", { exact: true }).click();

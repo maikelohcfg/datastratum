@@ -69,7 +69,7 @@ static void exerciseMongoEdit(NSString *shot) {
     press(mongoControl(@"Connect"));
     openSavedMongoCatalog(env[@"DS_MONGO_DATABASE"]);
     mongoOpen(@"activity");
-    mongoDocument(1, 1);
+    mongoChoose(mongoDocument(1, 1));
     step(@"Selecting fields in the real BSON inspector and checking the immutable ObjectId");
     selectMongoField(@"_id");
     id immutable = waitName(@"Edit field…", @"AXButton", NO);

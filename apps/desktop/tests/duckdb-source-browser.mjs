@@ -1,3 +1,4 @@
+import { assertColumnLookup } from "./compact-grid-browser.mjs";
 import assert from "node:assert/strict";
 import { assertVisibleRows } from "./compact-grid-browser.mjs";
 import { closeReviewHost } from "../scripts/table-data-browser.mjs";
@@ -135,6 +136,8 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     for (const [width,height] of sizes) {
       await page.setViewportSize({width,height});
       assert(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      // The workspace folds Explorer on resize, one render after the dialog reflows.
+      await page.waitForFunction(w => innerWidth === w && document.documentElement.scrollWidth <= w + 1, width);
       const box=await button("Open Parquet").boundingBox();
       assert(box && box.x>=0 && box.x+box.width<=width+1 && box.y+box.height<=height+1);
     }
@@ -167,6 +170,8 @@ export async function verifyDuckdbSources(browser, origin, watch) {
     await pager.selectOption("1000");
     assert.equal((await calls("duckdb_source_data")).at(-1).command.query.limit,1000);
     await parq.getByRole("gridcell",{name:exact,exact:true}).waitFor();
+    assert.equal(await parq.locator(".sc-target").evaluate(el=>getComputedStyle(el).display),"flex");
+    await assertColumnLookup(page, "amount");
     assert.equal(await parq.getByRole("button",{name:"Insert row",exact:true}).count(),0);
     await parq.getByRole("button",{name:"Filter rows",exact:true}).click();
     await dlg.getByRole("button",{name:"Filter column 1",exact:true}).click();
@@ -325,6 +330,8 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     await cell.waitFor();
     await page.setViewportSize({width:760,height:500});
     await assertVisibleRows(page.locator(".mt-grid-clip:visible"));
+    assert.equal(await page.locator(".duck-data-workspace:visible .sc-target").evaluate(el=>getComputedStyle(el).display),"flex");
+    await assertColumnLookup(page, "exact_integer");
     assert.equal(await page.getByRole("region",{name:"Staged changes"}).count(),0);
     await page.setViewportSize({width:1440,height:900});
     await cell.press("F2");

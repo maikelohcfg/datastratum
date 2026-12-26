@@ -209,7 +209,7 @@ export default function AnalyticsWorkbench({workspaceId,documentOpen,reopen,open
           <div className="an-sources">{kinds.map(kind=>{
             const d=snapshot.datasets.find(d=>d.kind===kind);
             return <div className={"an-copy"+(d?"":" empty")} key={kind}><span className="server-icon"><Icon name={kind==="database"?"database":"table"}/></span>
-              {d?<><div><button className="an-name" disabled={!!unconfirmed} onClick={()=>showDetail(d)}><bdi>{d.alias}</bdi></button>
+              {d?<><div><button className="an-name" aria-label={"View dataset details for "+d.alias} aria-haspopup="dialog" disabled={!!unconfirmed} onClick={()=>showDetail(d)}><bdi>{d.alias}</bdi> <span>Details</span></button>
                 <small><bdi>{d.name}{d.table?" · main."+d.table:""}</bdi></small></div><span className="an-count">{exactCount(d.rows)} rows</span></>:
                 <button className="text-action" disabled={busy} onClick={()=>choose(kind)}>Choose {names[kind]}</button>}
             </div>;

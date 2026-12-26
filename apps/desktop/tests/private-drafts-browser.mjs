@@ -387,6 +387,11 @@ async function earlierAndCompact(page) {
   await library(page);
   const first = list(page).getByRole("option").first();
   await first.waitFor();
+  const filter = page.getByRole("searchbox", { name: "Find saved drafts" });
+  await filter.fill("empty");
+  assert.equal(await list(page).getByRole("option").count(), 1);
+  assert.equal(await first.getAttribute("tabindex"), "0");
+  await filter.press("Escape");
   assert.equal((await requests(page, "private_draft_read")).length, 0);
   await first.focus();
   await page.keyboard.press("End");

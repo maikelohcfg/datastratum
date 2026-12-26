@@ -98,7 +98,7 @@ export function useGridDraftGuard(hasDraft: boolean, discard: () => void, guard?
     <button type="button" className="nosql-grid-button" onClick={keep}>Keep editing</button>
     <button type="button" className="nosql-grid-button" onClick={() => { setLeave(null); discard(); leave.proceed(); }}>Discard and continue</button>
   </>}>
-    <p>Continuing will clear the unsaved edits for this page.</p>
+    <p>Continuing clears the local drafts on this page. Changes already made on the server will remain.</p>
   </GridDialog>, document.body);
   return { beforeLeave, confirmation };
 }
@@ -112,4 +112,21 @@ export function PageCheckbox({ label, checked, mixed, disabled, change }: {
     const native = event.nativeEvent;
     change(native instanceof MouseEvent && native.shiftKey);
   }}/>;
+}
+
+export function VerificationNotice({ observations, error }: { observations: string[]; error: string }) {
+  const notice = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // A long review may leave the operator at its end when the receipt arrives.
+    const dialog = notice.current?.closest("dialog");
+    if (dialog) dialog.scrollTop = 0;
+  }, [observations, error]);
+  return <div ref={notice} className="nosql-verification" role="status">
+    <strong>{observations.length ? "Current data" : "Check the data before trying again"}</strong>
+    <p>{observations.length
+      ? "This is what the server returned now. The original write outcome is still unknown."
+      : "The server may have made the change. Use Verify to check the current data without repeating the write."}</p>
+    {observations.map((text, index) => <p key={index}>{text}</p>)}
+    {error && <p>{error}</p>}
+  </div>;
 }

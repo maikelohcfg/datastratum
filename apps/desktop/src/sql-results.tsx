@@ -9,7 +9,8 @@ import { ResultPageJump, ResultPageSize, RetainedLimitNotice, defaultResultPageS
 import { SqlPlan, planStatus, type SqlPlanProps } from "./sql-plan";
 import { QueryExportButton } from "./query-export";
 
-export type OutputLayout = { visible: boolean; height: number; min: number; max: number; resize: (value: number) => void };
+import { EmptyOutput, sizeOutput, type OutputLayout } from "./sql-output-layout";
+export type { OutputLayout } from "./sql-output-layout";
 
 function summary(batch: EditorBatch): EditorState {
   if (batch.cancelRequested && batch.active) return "cancelling";
@@ -154,8 +155,9 @@ export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source,
   const index = choice?.id === batch?.id ? choice?.index ?? 0 : 0;
   const selected = batch?.statements[index];
   const owner = { editorId:snapshot.editorId, sessionId };
-  return <section id={`sql-results-${id}`} className="results-panel sql-results" aria-label="SQL output" hidden={!layout.visible} style={{ height: layout.height }}>
-    <Splitter side={false} value={layout.height} min={layout.min} max={layout.max} onResize={layout.resize} controls={`sql-results-${id}`} />
+  const output = sizeOutput(layout, !batch && view !== "Plan");
+  return <section id={`sql-results-${id}`} className="results-panel sql-results" aria-label="SQL output" hidden={!layout.visible} style={{ height: output.height }}>
+    <Splitter side={false} value={output.height} min={output.min} max={layout.max} onResize={layout.resize} controls={`sql-results-${id}`} />
     <div className="output-tabs" role="tablist" aria-label="SQL output panels" onKeyDown={navigateTabs}>
       {(["Results", "Messages", "Plan"] as const).map(name => <button className="output-tab" key={name} id={`sql-output-${id}-${name}`} role="tab"
         tabIndex={view === name ? 0 : -1} aria-selected={view === name} aria-controls={`sql-output-${id}`} onClick={() => setView(name)}>
@@ -175,7 +177,7 @@ export function SqlResults({ documentId,openPlugins,snapshot, sessionId, source,
       })}</div></div>}
     <div className="sql-result-body" role="tabpanel" id={`sql-output-${id}`} aria-labelledby={`sql-output-${id}-${view}`}>
       <div className="sql-plan-host" hidden={view !== "Plan"}><SqlPlan {...plan} /></div>
-      {!selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
+      {!batch && view === "Results" ? <EmptyOutput postgres/> : !selected || !batch ? view !== "Plan" && <div className="sql-empty-output">{view === "Results" ? "No query results." : "No execution messages."}</div> : <>
         <div className="sql-stored-result" hidden={view !== "Results"}><StoredResult key={`${batch.id}-${index}`} openPlugins={openPlugins} connectionId={snapshot.connectionId} revision={snapshot.connectionRevision} owner={owner} batchId={batch.id}
           index={index} statement={selected} visible={layout.visible && view === "Results"} pageSize={pageSize} choosePageSize={setPageSize}
           source={source} bindings={bindings?.[index]} canRunExport={canRunExport} reviewExport={reviewExport}/></div>

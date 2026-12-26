@@ -56,7 +56,7 @@ class Workspace(snapshot.SnapshotSurface):
         for label, field, value in [("Profile name", "profile-name", name), ("Database host", "db-host", host),
                                     ("Database", "db-name", database), ("Database user", "db-user", role)]:
             self.field(label, field, value)
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         secret = bytearray(os.environ.pop("PGPASSWORD").encode())
         try:
             self.enter_secret(secret, persist_credential, (name, host, database, role))

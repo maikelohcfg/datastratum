@@ -74,7 +74,7 @@ class RecoverySurface(base.TransferSurface):
     def reattach(self, profile, secret):
         engine, name, host, database, role = profile
         self.edit_saved_profile(name)
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(secret, False, (name, host, database, role))
         if engine == "PostgreSQL":
             self.label("Credential available until app exit.")

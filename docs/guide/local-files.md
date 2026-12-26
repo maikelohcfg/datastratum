@@ -4,13 +4,15 @@ Local files open without a server. SQLite and DuckDB files open read-only unless
 
 ## Open or create a SQLite file
 
-In **Explorer → New connection**, choose **SQLite** and use **Choose file…** to select an existing local database. **Open database** opens it read-only by default. Choose **Read and write** before opening when you need write access. If the operating system refuses write access, select **Read only** and open the file again.
+Choose **SQLite** on Home or in **Explorer → New connection** and use **Choose file…** to select an existing local database. **Open database** opens it read-only by default. Choose **Read and write** before opening when you need write access. If the operating system refuses write access, select **Read only** and open the file again.
 
 To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
 
 Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**.
 
 ## Browse a SQLite database catalog
+
+Choose a table or view on the connected Home screen or in Explorer to open its first page. Virtual tables point to the catalog. Search the loaded names on Home and press **Enter** when one result remains.
 
 In the shared Explorer, searching a SQLite file filters the objects loaded so far. Choose **Search more objects** to read the next page. Once Explorer has read the last page, an empty search result covers the entire catalog.
 
@@ -38,7 +40,9 @@ If another connection has changed the row, inspect the comparison and choose **U
 
 ## Preview DuckDB databases and Parquet files
 
-Choose **Explorer → New connection → DuckDB**. Select **DuckDB database** or **Parquet file**, choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
+On Home choose **DuckDB** or **Parquet**. You can also use **Explorer → New connection → DuckDB** and select **DuckDB database** or **Parquet file**. Choose the local file and confirm **Open database** or **Open Parquet**. Cancelling the picker keeps the previous selection. If another process holds the database write lock, close its connection and retry the same selection.
+
+After opening a database, select a table on Home or in Explorer to browse its rows. For a Parquet file, select **Browse data** on Home. The file selection alone does not request a data page.
 
 The **Connection** receipt shows the selected file, access, DuckDB version and session. For a database, choose a base table in the main schema and select **Preview rows**. For Parquet, **Preview rows** reads the one selected file in a temporary in-memory workspace. The preview retains up to 25 rows and 128 KiB of encoded values, preserving exact BIGINTs, decimal scale, NULL and empty text. Changing tables clears the previous sample. If the file moves or is replaced, return to the picker with **Choose file again**. **Disconnect** releases the source and its preview.
 

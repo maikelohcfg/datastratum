@@ -143,6 +143,9 @@ export async function verifyAnalytics(browser,origin,watch) {
     await issueCopy("parquet");await page.getByText(/Copy limit reached/).waitFor();
     assert.equal(await button("Choose DuckDB database").count(),0);
     await set({lose:"analytics_copy"});await issueCopy("parquet");await button("Run join").waitFor();
+    await button("View dataset details for samples").click();
+    await dlg("samples").getByText(/Independent of the original file/).waitFor();
+    await button("Close",dlg("samples")).click();
     const left=page.getByRole("combobox",{name:"samples · Join column"}),right=page.getByRole("combobox",{name:"regions · Join column"});
     await left.selectOption("amount");assert(await button("Run join").isDisabled());await page.getByText("Choose join columns with the same native type.").waitFor();
     await set({manyMatches:true});await left.selectOption("id");await button("Run join").click();await button("Chart data").waitFor();

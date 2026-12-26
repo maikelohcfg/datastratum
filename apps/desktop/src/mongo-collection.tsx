@@ -1,3 +1,4 @@
+import { InspectorNavigation, useBrowserPanes } from "./browser-panes";
 import { useDocumentTabId } from "./workspace-documents";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -11,7 +12,7 @@ import type { MongoEditing } from "./mongo-edit";
 import { EditBanner, MongoEditPane } from "./mongo-edit-pane";
 import { hasNext, rowStart, useMongoRead } from "./mongo-read";
 import { SlowReadNotice, TableDataPager, type SlowRead } from "./table-data-controls";
-import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid } from "./mongo-grid";
+import { MongoGridRows, MongoInsert, MongoMutationReview, useMongoGrid, type DocumentForm, type InspectedFields } from "./mongo-grid";
 import type { GridDraftGuard } from "./nosql-grid-controls";
 import type { Target } from "./native";
 
@@ -57,7 +58,17 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
   filterField: (field: string, valueEjson?: string) => void; setSort: (next: MongoGridSort | null) => void; appliedField?: string;
   draftGuard: GridDraftGuard; appliedUpdate?: { index: number; reviewId: string };
 }) {
-  const [selected, setSelected] = useState(0), [detail, setDetail] = useState(false);
+  const grid = docs.every(doc => Array.isArray(doc.cells));
+  const [selected, setSelected] = useState(0);
+  const [detail, setDetail] = useState<boolean | "wide">(grid ? false : "wide");
+  const [form, setForm] = useState<DocumentForm | null>(null);
+  const [lookup, setLookup] = useState<{ row: number; term: string } | null>(null);
+  const [inspection, setInspection] = useState<InspectedFields>();
+  const extra = inspection?.row === selected ? inspection : undefined;
+  const [inline, setInline] = useState(false);
+  const panes = useBrowserPanes(edit.state.mode !== "browse" || detail, "Document list width");
+  // Opening a review from the list should return to the document it concerns.
+  useLayoutEffect(() => { if (edit.state.mode !== "browse") setDetail(true); }, [edit.state.mode]);
   const list = useRef<HTMLDivElement>(null);
   const restoreList = useRef(false);
   const listFocus = (i: number) => list.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[i]?.focus();
@@ -71,17 +82,24 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
   const back = () => {
     if (!detail) { listFocus(selected); return; }
     restoreList.current = true;
-    setDetail(false);
+    setLookup(null); setDetail(false);
   };
-  function open(index: number, keyboard = false) {
+  function open(index: number, keyboard = false, term?: string) {
     if (busy) return;
-    const enter = keyboard || matchMedia("(max-width: 800px)").matches;
+    const enter = keyboard || grid || panes.width < 840;
     const move = () => {
-      setSelected(index); setDetail(enter);
+      setLookup(term ? {row:index, term} : null);
+      setSelected(index); setDetail(enter || "wide");
+      list.current?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView({block:"nearest",inline:"nearest"});
       if (!enter) listFocus(index);
-      else if (detail && index === selected) document.getElementById("detail")?.focus();
+      else if (detail && index === selected) list.current?.closest(".mg-browser")?.querySelector<HTMLElement>(".mg-detail")?.focus();
     };
     if (index !== selected) edit.beforeLeave(move); else move();
+  }
+  function selectCell(index: number, focus?: () => void) {
+    if (busy) return;
+    if (index === selected) focus?.();
+    else edit.beforeLeave(() => { setSelected(index); focus?.(); });
   }
   function keys(event: KeyboardEvent<HTMLDivElement>) {
     if (busy || !(event.target instanceof HTMLButtonElement) || event.target.getAttribute("role") !== "option") return;
@@ -95,26 +113,33 @@ function Documents({ page, docs, before, busy, onStale, edit, target, collection
       default: return;
     }
     event.preventDefault();
-    if (i !== selected) edit.beforeLeave(() => { setSelected(i); setDetail(false); listFocus(i); });
+    if (i !== selected) edit.beforeLeave(() => { setSelected(i); listFocus(i); });
   }
   const rowButton = (doc: MongoDocumentSummary, i: number) => <button key={i} type="button" role="option" className="mg-doc-row"
     aria-selected={selected === i} disabled={busy} tabIndex={selected === i ? 0 : -1}
     aria-label={"Document " + (before + i + 1) + ", _id " + doc.id} title={doc.identity ?? doc.id}
     onClick={() => open(i)}><span className="mg-doc-symbol"><Icon name="file" /></span>
-    <span className="mg-doc-lines"><strong>{doc.id}</strong><small>{doc.preview}</small></span></button>;
-  return <div className="mg-browser" data-view={detail || edit.state.mode !== "browse" ? "detail" : "list"}>
-    <section className="mg-master" aria-label="Document list">
-      <header><h2>Documents</h2><span><MongoIcon name="sort" />{sort?.field ?? "_id"} {sort?.descending ? "descending" : "ascending"}</span></header>
-      <div className="mg-list-scroll"><div id="page-list" role="listbox" aria-label="Page documents"
+    <span className="mg-doc-lines"><strong>{grid && doc.id.length > 17 ? doc.id.slice(0, 7) + "…" + doc.id.slice(-9) : doc.id}</strong>
+      {!grid && <small>{doc.preview}</small>}</span></button>;
+  return <div className="mg-browser" {...panes.container}>
+    <section className="mg-master" id={panes.id} aria-label="Document list">
+      {!grid && <header><h2>Documents</h2><span><MongoIcon name="sort" />{sort?.field ?? "_id"} {sort?.descending ? "descending" : "ascending"}</span></header>}
+      <div className={grid ? "mg-grid-host" : "mg-list-scroll"} id="page-list" role="listbox" aria-label="Page documents"
         aria-describedby="mg-doc-keys" onKeyDown={keys} ref={list}>
-        {docs.every(doc => Array.isArray(doc.cells)) ? <MongoGridRows docs={docs} before={before} busy={busy}
-          visible={visible} writable={writable} pageId={page.pageId} layoutSource={connectedGridSource(target, collection)}
-          rowButton={rowButton} inspect={row => open(row, true)} stage={stage} findIdentity={findIdentity}
+        {grid ? <MongoGridRows docs={docs} before={before} busy={busy}
+          visible={visible} writable={writable && !edit.state.capture && !edit.state.review} pageId={page.pageId} layoutSource={connectedGridSource(target, collection)}
+          rowButton={rowButton} inspect={(row, term) => open(row, true, term)} stage={stage} findIdentity={findIdentity}
+          current={selected} extra={extra} selectCell={selectCell} form={form} setForm={setForm} setInline={setInline} showGrid={back}
           draftGuard={draftGuard} appliedUpdate={appliedUpdate}
           filterField={filterField} sort={sort} setSort={setSort} appliedField={appliedField}/> : docs.map(rowButton)}
-      </div></div>
+      </div>
     </section>
-    <MongoInspector key={selected} page={page} index={selected} onBack={back} enterDetails={detail} onStale={() => { if (!busy) onStale(); }}
+    {panes.splitter}
+    <MongoInspector key={selected} page={page} index={selected} onBack={back} enterDetails={detail === true}
+      navigation={<InspectorNavigation unit="document" position={selected} count={docs.length}
+        disabled={busy || inline} back={back} move={position => open(position, true)}/>}
+      inspected={grid ? setInspection : undefined} lookup={lookup?.row === selected ? lookup : null}
+      editCell={grid && writable && !busy && !inline ? field => setForm({ row: selected, field, extra }) : undefined} onStale={() => { if (!busy) onStale(); }}
       edit={edit} target={target} collection={collection} fresh={fresh} permission={permission}/>
     <span id="mg-doc-keys" className="mg-sr">Use Up, Down, Home and End to select a document on this page. Enter opens its fields. Escape returns to the list.</span>
   </div>;
@@ -230,25 +255,29 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
     goToKey={{ label: "_id", go: text => step({ key: text }) }} navigationProblem={sizeProblem || problem}>{statusLine}</TableDataPager>;
   return <section hidden={hidden} className="mg-panel" id="collection-view" role="tabpanel" aria-labelledby={documentTabId("tab-collection")}>
     <header className="mg-heading"><div className="mg-title"><span className="mg-symbol"><MongoIcon name="collection" /></span>
-      <div><h1 title={name}>{name}</h1><p>Collection</p></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
+      <div><h1 title={name}>{name}</h1></div></div><span className="mg-read-only"><Icon name={restricted ? "shield" : "edit"} />{restricted ? "Read only" : "Field editing"}</span></header>
     <div className="mg-tools">
       <button id="filter" className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "filter" }))}><MongoIcon name="filter" />Filter…</button>
       <button className="mg-button" disabled={!ready} aria-haspopup="dialog" onClick={() => edit.beforeLeave(() => setFiltering({ kind: "identity" }))}>Find _id…</button>
+      {data && <div className="mg-sort">
+      <label><span>Sort field </span><select aria-label="Sort field" ref={sortField} value={sort?.field ?? "_id"} disabled={!ready} onChange={event =>
+        changeSort({ field: event.target.value, descending: sort?.descending ?? false })}>{[...new Set(["_id", ...(sort ? [sort.field] : []), ...docs.flatMap(doc => doc.cells?.filter(cell =>
+        !cell.field.startsWith("$") && !cell.field.includes(".")).map(cell => cell.field) ?? [])])].map(field => <option key={field}>{field}</option>)}</select></label>
+      <button className="mg-button" disabled={!ready} aria-label={sort?.descending ? "Sort ascending" : "Sort descending"} onClick={() =>
+        changeSort({ field: sort?.field ?? "_id", descending: !(sort?.descending ?? false) })}>
+        <span>{sort?.descending ? "Sort ascending" : "Sort descending"}</span>
+        <span aria-hidden="true">{sort?.descending ? "↑ Asc" : "↓ Desc"}</span>
+      </button>
+    </div>}
       <button id="refresh" className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(refresh)} title="Read again from the first document"><Icon name="refresh" />Refresh</button>
       {error && (applied || sort) && <button className="mg-button" disabled={busy || hold} onClick={resetQuery}>Reset filter and sort</button>}
-      <button className="mg-button" disabled={!ready} onClick={() => edit.beforeLeave(() => setInserting(true))}>Insert document…</button>
+      <button className="mg-button mg-primary" disabled={!ready || !!docs.length && restricted || edit.denied.has(name)} onClick={() => edit.beforeLeave(() => setInserting(true))}><Icon name="plus"/>Insert document…</button>
       {grid.archive && <button className="mg-button" onClick={grid.recall}>View uncertain document write</button>}
-      {revealInExplorer && <button className="mg-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
+      {revealInExplorer && <button className="mg-button mg-reveal" aria-label="Reveal in Explorer" title="Reveal in Explorer" onClick={revealInExplorer}>
+        <Icon name="search"/><span>Reveal in Explorer</span></button>}
       <button id="open-aggregation" className="mg-button" disabled={hold || edit.busy} onClick={aggregate}><MongoIcon name="pipeline" />Aggregation…</button>
     </div>
     {grid.error && !grid.review && !inserting && <p role="alert" className="nosql-mutation-status">{grid.error}</p>}
-    {data && <div className="nosql-grid-tools">
-      <label>Sort field <select ref={sortField} value={sort?.field ?? "_id"} disabled={!ready} onChange={event =>
-        changeSort({ field: event.target.value, descending: sort?.descending ?? false })}>{[...new Set(["_id", ...(sort ? [sort.field] : []), ...docs.flatMap(doc => doc.cells?.filter(cell =>
-        !cell.field.startsWith("$") && !cell.field.includes(".")).map(cell => cell.field) ?? [])])].map(field => <option key={field}>{field}</option>)}</select></label>
-      <button className="mg-button" disabled={!ready} onClick={() =>
-        changeSort({ field: sort?.field ?? "_id", descending: !(sort?.descending ?? false) })}>{sort?.descending ? "Sort ascending" : "Sort descending"}</button>
-    </div>}
     {(applied || sort) && <div role="group" aria-label="Active filters and sorts" className="grid-query-chips">
       {applied && <GridQueryChip label={summary} description={"filter " + applied.field} disabled={!ready}
         edit={() => edit.beforeLeave(() => setFiltering({ kind: comparison?.kind === "identity" ? "identity" : "filter" }))}
@@ -258,7 +287,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
         edit={() => sortField.current?.focus()} remove={() => changeSort(null)}/>}
     </div>}
     {notice && <div className="mg-notice" role="status"><Icon name="warning" />{notice}</div>}
-    {(!docs.length || hold) && edit.state.mode === "browse" && <EditBanner edit={edit} collection={name}/>}
+    {edit.state.mode === "browse" && <EditBanner edit={edit} collection={name}/>}
     {(!docs.length || hold) && edit.state.mode !== "browse" ? <MongoEditPane edit={edit} fresh={fresh}/>
       : hold ? <MongoState title="Collection session changed" icon="session" body="Open the collection again to read from the start on the new session.">
       <button id="mg-reopen" className="mg-button mg-primary" onClick={reopen}><MongoIcon name="collection" />Reopen collection</button></MongoState>
@@ -276,7 +305,7 @@ export function MongoCollection({ target, name, hold, reopen, stale, back, edit,
           <button className="mg-button" onClick={clear}><Icon name="close" />Clear filter</button></MongoState>
       : <MongoState title="No documents on this read" icon="file" body="The collection returned an empty page." />}
     {paged ? pager : <footer className="mg-browse-foot">{statusLine}</footer>}
-    {filtering && <MongoFilter database={target.database} collection={name} applied={applied} identity={filtering.kind === "identity"}
+    {filtering && <MongoFilter docs={docs} database={target.database} collection={name} applied={applied} identity={filtering.kind === "identity"}
       preferredField={filtering.field} preferredValue={filtering.valueEjson} comparison={comparison} dismiss={() => setFiltering(null)} submit={async (value, nextComparison) => {
         const guard = draftGuard.current;
         if (guard && !await new Promise<boolean>(resolve => guard(() => resolve(true), () => resolve(false)))) return false;

@@ -29,7 +29,18 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
   const documentTabId = useDocumentTabId();
   const [docs,setDocs]=useState<Doc[]>([]),[active,select]=useState(""),[closing,setClosing]=useState("");
   const [opening,setOpening]=useState(false),[issue,setIssue]=useState(""),[palette,setPalette]=useState(false);
-  const [side,setSide]=useState(()=>!matchMedia("(max-width:760px)").matches);
+  // The standalone Explorer overlays the first columns at this width.
+  // Remember the wide layout, and only show an overlay when explicitly opened.
+  const [narrow,setNarrow]=useState(()=>matchMedia("(max-width:760px)").matches);
+  const [docked,setDocked]=useState(true),[overlay,setOverlay]=useState(false);
+  const [side,setSide]=narrow ? [overlay,setOverlay] as const : [docked,setDocked] as const;
+  useEffect(()=>{
+    if(saved) return;
+    const query=matchMedia("(max-width:760px)");
+    const resize=()=>{setNarrow(query.matches);setOverlay(false);};
+    query.addEventListener("change",resize);
+    return ()=>query.removeEventListener("change",resize);
+  },[!!saved]);
   const [launcherWorkspace,setWorkspace]=useState<string|null>(null);
   const workspace=saved?.workspace ?? launcherWorkspace;
   const presentation=useContext(WorkspacePresentation);
@@ -127,7 +138,7 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
     if(pending.current || stillCurrent?.() === false)return;
     const source=saved?.target.sessionId ?? sessionId;
     const prior=docs.find(doc=>doc.kind==="data" && doc.objectId===item.id && doc.opened.table.connectionId===source);
-    if(prior){movement.deactivate();setReveal(null);select(prior.id);return;}
+    if(prior){movement.deactivate();setReveal(null);setOverlay(false);select(prior.id);return;}
     pending.current=true;setOpening(true);setIssue("");
     try{
       if(saved && !workspace) throw "The SQL Server workspace is unavailable.";
@@ -136,7 +147,7 @@ export default function SqlServerWorkbench({saved,editorRisk}: {saved?: {workspa
       if(!id || opened.table.connectionId!==source || opened.table.schema!==item.schema || opened.table.name!==item.name ||
         opened.table.columns.length!==opened.valueTypes.length){if(id)await sqlServerGrid.close(id);throw Error("Invalid Table Data receipt.");}
       const name=catalogText(item.schema).text+"."+catalogText(item.name).text;
-      setDocs(previous=>[...previous,{kind:"data",id,name,opened,objectId:item.id}]);movement.deactivate();setReveal(null);select(id);
+      setDocs(previous=>[...previous,{kind:"data",id,name,opened,objectId:item.id}]);movement.deactivate();setReveal(null);setOverlay(false);select(id);
     }catch(e){if(live.current)setIssue(gridProblem(e,"Could not open SQL Server Table Data."));}
     finally{pending.current=false;if(live.current)setOpening(false);}
   }

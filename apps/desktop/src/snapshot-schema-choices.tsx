@@ -22,7 +22,7 @@ export function OtherSchemas({ target, select }: { target: Target; select: (sche
     }).catch(() => { if (live) setResult({ key }); });
     return () => { live = false; };
   }, [key, open]);
-  if (!open) return <li><button className="tree-item" data-tree-node onClick={() => setOpen(true)}><Icon name="folder" />Browse schemas</button></li>;
+  if (!open) return <li><button className="tree-item browse-schemas" data-tree-node onClick={() => setOpen(true)}><Icon name="folder" />Browse schemas</button></li>;
   const current = result?.key === key ? result : null;
   if (!current) return <li className="tree-note"><span role="status">Reading schemas…</span></li>;
   if (!current.page) return <li className="tree-note"><span role="status">Couldn’t read schemas.</span> <button className="text-action" onClick={() => setRetry(n => n + 1)}>Try again</button></li>;

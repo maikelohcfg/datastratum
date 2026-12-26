@@ -1080,7 +1080,7 @@ class Surface:
         self.field("Database", "db-name", os.environ["PGDATABASE"])
         self.field("Database user", "db-user", os.environ["PGUSER"])
         progress("Filled the new profile through the WebView accessibility tree")
-        self.action("Open native entry")
+        self.action("Enter password…")
         self.enter_secret(secret, device=collection is not None)
         if collection:
             secret[:] = bytes(len(secret))
@@ -1115,7 +1115,7 @@ class Surface:
             progress("Reconnected after process restart using the saved device credential without re-entering a password")
         else:
             self.label("No credential attached to this target.")
-            self.action("Open native entry")
+            self.action("Enter password…")
             self.enter_secret(secret, device=False)
             secret[:] = bytes(len(secret))
             self.label("Credential status updated")

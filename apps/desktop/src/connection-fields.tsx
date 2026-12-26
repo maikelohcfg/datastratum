@@ -10,7 +10,7 @@ import { engineLabels, environmentLabels, initialDatabase, legacyPostgresLogin, 
 export type SettingsTab = "profile" | "trust";
 export type FieldIssue = { id: string; tab: SettingsTab; message: string };
 
-function standaloneHost(input: string) {
+export function standaloneHost(input: string) {
   if (!input || input.length > 253) return false;
   if (input.includes(":")) {
     const bare = input.startsWith("[") && input.endsWith("]") ? input.slice(1,-1) : input;
@@ -27,9 +27,9 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   const port = (value: number) => Number.isInteger(value) && value >= 1 && value <= 65535;
   const host = (value: string) => !!value.trim() && value === value.trim() && !/[\s/@\\?#]/.test(value);
   const cleanText = (text: string) => text.length > 0 && text.trim() === text && !/[\u0000-\u001f\u007f-\u009f]/.test(text);
-  if (!fields.name.trim() || (fields.key || fields.mysql || fields.sqlserver) && !cleanText(fields.name)) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
   if (fields.key || fields.mysql || fields.sqlserver ? !standaloneHost(fields.host) : !host(fields.host)) return { tab: "profile", id: "db-host", message: "Enter one database hostname or IP address." };
   if (!port(fields.port)) return { tab: "profile", id: "db-port", message: "Enter a database port from 1 to 65535." };
+  if (!fields.name.trim() || (fields.key || fields.mysql || fields.sqlserver) && !cleanText(fields.name)) return { tab: "profile", id: "profile-name", message: "Enter a profile name." };
   const needsUser = fields.authentication !== "none" || !(fields.mongo || fields.key);
   if (fields.key) {
     if (fields.database && (!/^(?:0|[1-9]\d{0,9})$/.test(fields.database) || fields.database.length === 10 && fields.database > "2147483647")) {
@@ -63,9 +63,9 @@ export function validateFields(fields: ProfileFields): FieldIssue | undefined {
   }
 }
 
-function Field({ label, id, value, change, disabled, readOnly, invalidField, placeholder, maxLength, reject, host, mono = true, digits, help, required = true }: {
+function Field({ label, id, value, change, disabled, readOnly, invalidField, placeholder, maxLength, reject, host, endpoint, mono = true, digits, help, required = true }: {
   label: string; id: string; value: string | number; change: (value: string) => void; disabled: boolean;
-  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; mono?: boolean; readOnly?: boolean; invalidField?: string; digits?: boolean; help?: string; required?: boolean;
+  placeholder?: string; maxLength?: number; reject: () => void; host?: boolean; endpoint?: (host: string, port: number) => void; mono?: boolean; readOnly?: boolean; invalidField?: string; digits?: boolean; help?: string; required?: boolean;
 }) {
   const numeric = typeof value === "number";
   function unsupported(text: string) {
@@ -76,7 +76,15 @@ function Field({ label, id, value, change, disabled, readOnly, invalidField, pla
     type={numeric ? "number" : "text"} value={numeric && value === 0 ? "" : value} min={numeric ? 1 : undefined}
     max={numeric ? 65535 : undefined} step={numeric ? 1 : undefined} maxLength={maxLength} required={required} autoComplete="off"
     spellCheck={false} placeholder={placeholder} onPaste={event => {
-      if (unsupported(event.clipboardData.getData("text/plain"))) { event.preventDefault(); reject(); }
+      const text = event.clipboardData.getData("text/plain");
+      if (unsupported(text)) { event.preventDefault(); reject(); return; }
+      if (endpoint && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === String(value).length) {
+        const pair = /^(\[[\da-f:.]+\]|[^:]+):(\d{1,5})$/i.exec(text);
+        if (pair && standaloneHost(pair[1]) && Number(pair[2]) > 0 && Number(pair[2]) <= 65535) {
+          event.preventDefault();
+          endpoint(pair[1], Number(pair[2]));
+        }
+      }
     }} onChange={event => { if (unsupported(event.target.value)) reject(); else change(event.target.value); }} /></label>;
 }
 
@@ -99,18 +107,9 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
   const direct = !!(fields.key || fields.mongo || fields.mysql || fields.sqlserver);
   const sameAuthDatabase = fields.mongo?.authDatabase == null;
   return <>
-    <div className="section-title"><h2>Profile details</h2></div>
-    <div className="fields identity-fields">
-      <Field {...entry} label="Profile name" id="profile-name" value={fields.name} change={name => change({ ...fields, name })}
-        maxLength={70} placeholder={fields.key ? "Commerce cache" : fields.mysql ? "Commerce reporting" : "e.g. Commerce staging"} mono={false} />
-      <label>Environment<select aria-label="Environment" value={fields.environment} disabled={locked}
-        onChange={event => change({ ...fields, environment: event.target.value as ProfileFields["environment"] })}>
-        {Object.entries(environmentLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
-    </div>
-    <div className="section-title ruled"><h2>{fields.key ? "Standalone endpoint" : fields.mongo ? "MongoDB endpoint" : "Database endpoint"}</h2></div>
     <div className="fields endpoint-fields">
       <Field {...entry} label="Database host" id="db-host" value={fields.host} change={host => change({ ...fields, host })}
-        host maxLength={253} placeholder={fields.key ? "cache.example.test" : fields.mongo ? "mongo.example.test" : fields.mysql ? "reports.example.test" : "db.example.test"} />
+        host endpoint={(host, port) => change({ ...fields, host, port })} maxLength={253} placeholder={fields.key ? "cache.example.test" : fields.mongo ? "mongo.example.test" : fields.mysql ? "reports.example.test" : "db.example.test"} />
       <Field {...entry} label="Port" id="db-port" value={fields.port} change={value => change({ ...fields, port: Number(value) })} />
     </div>
     <div className="fields account-fields">
@@ -134,18 +133,18 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
       : "Test and Connect request SELECT for the specified database." : fields.mysql ? "Leave the database blank to connect without selecting one."
       : "Leave the database blank to connect to " + (fields.mongo ? "admin." : fields.sqlserver ? "master." : "postgres.")}</p>
     {legacyPostgres && <p className="caption">Uses the attached password when available. PostgreSQL may allow this account without a password.</p>}
-    {needsUser && <div className="fields">
-      <Field {...entry} label={fields.key ? "ACL user" : fields.sqlserver ? "SQL login" : "Database user"} id="db-user" value={fields.username}
-        change={username => change({ ...fields, username })} placeholder={fields.key ? "default" : fields.mysql ? "report_reader" : fields.mongo ? "Database user" : fields.sqlserver ? "Login name" : "Role name"} />
-    </div>}
+    <div className="fields login-fields">
+      {needsUser && <Field {...entry} label={fields.key ? "ACL user" : fields.sqlserver ? "SQL login" : "Database user"} id="db-user" value={fields.username}
+        change={username => change({ ...fields, username })} placeholder={fields.key ? "ACL username" : fields.mysql ? "report_reader" : fields.mongo ? "Database user" : fields.sqlserver ? "Login name" : "Role name"} />}
+      {transport}
+    </div>
     {fields.mongo && usesPassword && <div className="auth-row">
       <Field {...entry} label="Authentication database" id="auth-db" value={fields.mongo.authDatabase ?? initialDatabase(fields)}
         readOnly={sameAuthDatabase} change={authDatabase => change({ ...fields, mongo: { ...fields.mongo!, authDatabase } })} />
       <label className="same-database"><input type="checkbox" id="same-auth" disabled={locked} checked={sameAuthDatabase}
         onChange={event => change({ ...fields, mongo: { ...fields.mongo!, authDatabase: event.target.checked ? null : initialDatabase(fields) } })} />Same as database</label>
     </div>}
-    {transport}
-    {usesPassword && <div className="section-title ruled"><h2>{direct ? "Credential" : "Database credential"}</h2></div>}
+
     {usesPassword && (direct ? <DirectCredentialCard attached={attached} previous={previousCredential} pending={credentialPending}
       kind={fields.key ? "key" : fields.mysql ? "mysql" : fields.sqlserver ? "sqlserver" : "mongo"} session={session || sessionOverride} locked={locked || unconfirmed} open={credential} /> : <>
     <div className="credential-card"><span className="credential-icon"><Icon name="key" /></span>
@@ -153,7 +152,7 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
         <p className="caption">{unconfirmed ? "Credential update awaiting confirmation." : sessionOverride ? "The temporary credential expires at app exit."
           : missing ? "Choose a storage option in native entry." : !attached ? "No credential attached to this target."
           : credentialPending ? "Credential ready for this target." : session ? "Credential available until app exit." : "Credential stored on this device."}</p></div>
-      <button className="btn small" disabled={locked || unconfirmed} onClick={credential}>Open native entry<Icon name="external" /></button>
+      <button className="btn small" disabled={locked || unconfirmed} onClick={credential}>Enter password…<Icon name="external" /></button>
     </div>
     <button className="text-button storage-options" aria-expanded={storageOpen} aria-controls="storage-box" onClick={toggleStorage}>
       Storage options<Icon name="chevron" /></button>
@@ -165,6 +164,13 @@ export function ProfilePanel({ fields, change, locked, invalidField, reject, vau
       </select><p className="caption">{session ? "The credential is cleared when DataStratum exits. Profile settings stay on this device."
         : missing ? "The system keychain is unavailable. You can explicitly choose session-only storage."
           : "The operating system stores the credential on this device."}</p></div>}</>)}
+    <div className="fields identity-fields">
+      <Field {...entry} label="Profile name" id="profile-name" value={fields.name} change={name => change({ ...fields, name })}
+        maxLength={70} placeholder={fields.key ? "Commerce cache" : fields.mysql ? "Commerce reporting" : "e.g. Commerce staging"} mono={false} />
+      <label>Environment<select aria-label="Environment" value={fields.environment} disabled={locked}
+        onChange={event => change({ ...fields, environment: event.target.value as ProfileFields["environment"] })}>
+        {Object.entries(environmentLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
+    </div>
   </>;
 }
 
@@ -245,7 +251,7 @@ export function ConnectionPath({ fields, active, activeTarget, anotherRevision, 
         <code>{fields.ssh.host || "Enter bastion host"}</code><small>{check?.status === "changed_host_key" ? "Host key mismatch"
           : pinned ? "Pinned SSH host key" : "Host key trust required"}</small></div></li>}
       <li><span className="route-point end"><Icon name={fields.key ? "stack" : fields.mongo ? "collection" : "database"} /></span><div><strong>{engineLabels[profileEngine(fields)]}</strong>
-        <code>{fields.host ? address + ":" + (fields.port || "…") : "Enter database host"}</code><small>{route} · {transport}</small></div></li>
+        <code>{fields.host ? <>{address}<wbr/><span className="route-port">:{fields.port || "…"}</span></> : "Enter database host"}</code><small>{route} · {transport}</small></div></li>
     </ol>
     {fields.mongo && <dl className="mongo-target-summary">
       <dt>Database</dt><dd><bdi>{database}</bdi></dd>

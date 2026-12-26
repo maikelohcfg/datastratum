@@ -126,6 +126,8 @@ For example, ask “Check whether my database sessions are waiting on locks. Tel
 
 ## Review, revoke and recover
 
+When **Database grants** lists more than five grants, type an assistant, connection or database name to filter that list. The heading still shows the full count. **Escape** clears the search. This only changes what you see on the dashboard. Review the full scope in **Manage** before changing access.
+
 The AI button shows activity and the number of waiting decisions. For an **Ask first** request, check the assistant, database, environment and exact action. **Allow once** covers that request. **Allow for session** also permits later calls to the same tool on the same grant, including different arguments or SQL. Comparing schemas uses the exact pair of grants. Denying a request keeps the rest of the grant intact.
 
 Under **Manage**, **Allowed for this session** shows temporary tool approvals and the databases they cover. **Pause assistant access** clears those approvals, stops new work and withdraws pending results. Resume restores access that is still valid. Expiry keeps running while paused. Check **Recent activity** for decisions. You can pause an assistant with access remembered until revoked even while it is disconnected. Pausing cannot retract results already delivered or undo a query already run.

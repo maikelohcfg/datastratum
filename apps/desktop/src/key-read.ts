@@ -1,5 +1,5 @@
 import { invoke } from "./native";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { KeyBrowserError, KeyGridQuery, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
 import { keyFamily, signalReady, type Target } from "./native";
 import { boundedBytes } from "./key-bytes";
@@ -45,7 +45,11 @@ function validInspection(r: KeyInspection, page: KeyScanPage, index: number) {
   return r && r.sessionId === page.sessionId && r.generation === page.generation && r.pageId === page.pageId && r.index === index && validKeyEvidence(r);
 }
 
-type Scan = { phase: "ready" | "loading" | "page" | "error"; batch: number; page?: KeyScanPage; error?: KeyBrowserError };
+export const keySearchBatches = 20;
+// Bound time between reads too. An in-flight command has its own native timeout.
+const keySearchMs = 2_000;
+type Scan = { phase: "ready" | "loading" | "page" | "error"; batch: number; page?: KeyScanPage; error?: KeyBrowserError;
+  search?: { checked: number; stopping: boolean } };
 type Detail = { index: number; reading: boolean; evidence?: KeyInspection; error?: KeyBrowserError };
 const initial: Scan = { phase: "ready", batch: 0 };
 export function useKeyRead(target: Target, adopt: (next: Target) => void) {
@@ -54,7 +58,7 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
   const [endedCode, setEndedCode] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [query, setQuery] = useState<KeyGridQuery>({ pattern: null, exact: null });
-  const scanOp = useRef<object | null>(null), readOp = useRef<object | null>(null), openOp = useRef<object | null>(null);
+  const scanOp = useRef<{ stop: boolean } | null>(null), readOp = useRef<object | null>(null), openOp = useRef<object | null>(null);
   const ended = closed || owner.sessionId !== target.sessionId || !sameKeySource(owner, target);
   // The owning workbench can be replaced while the WebView is waiting for a native reply.
   useLayoutEffect(() => {
@@ -71,22 +75,47 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     if (error.kind === "session_ended") { setClosed(true); setEndedCode(error.code); setScan(initial); }
     else setScan({ phase: "error", batch: 0, error });
   }
+  const stopSearch = useCallback(() => {
+    const op = scanOp.current;
+    if (!op || op.stop) return;
+    op.stop = true;
+    setScan(s => s.phase === "loading" && s.search ? { ...s, search: { ...s.search, stopping: true } } : s);
+  }, []);
+  useLayoutEffect(() => {
+    window.addEventListener("blur", stopSearch);
+    return () => window.removeEventListener("blur", stopSearch);
+  }, [stopSearch]);
   async function request(next: boolean, override?: KeyGridQuery) {
     if (ended || scanOp.current || next && scan.page?.end !== "more") return;
-    const previous = next ? scan.page : null, batch = previous ? previous.batch + 1 : 1, op = {};
-    const requested = override ?? query;
+    let previous = next ? scan.page : null;
+    const op = { stop: false }, requested = override ?? query;
+    const searching = requested.pattern != null && requested.exact == null;
+    const deadline = performance.now() + keySearchMs;
     if (!next && override) setQuery(override);
-    scanOp.current = op; readOp.current = null; setDetail(null); setScan({ phase: "loading", batch });
+    scanOp.current = op; readOp.current = null; setDetail(null);
     try {
       let generation: number;
       try { generation = previous?.generation ?? nextGeneration(owner.sessionId); }
       catch { throw { kind: "session_ended", message: "Open a new session to start another scan.", code: null }; }
       const args = { sessionId: owner.sessionId, generation };
-      const p = previous ? await invoke<KeyScanPage>("key_scan_next", { ...args, pageId: previous.pageId })
-        : await invoke<KeyScanPage>("key_scan_start", requested.pattern != null || requested.exact != null ? { ...args, query: requested } : args);
-      if (scanOp.current !== op) return;
-      if (!validPage(p, owner.sessionId, generation, batch, previous)) throw { kind: "read", code: null, message: "The native reply does not match the requested key scan." };
-      setScan({ phase: "page", page: p, batch }); scanOp.current = null;
+      // A filtered SCAN can return many empty pages before the first match.
+      // Preserve the native page and index of every returned key. Never merge pages.
+      for (let checked = 1; ; checked++) {
+        const batch: number = previous ? previous.batch + 1 : 1;
+        const search = searching ? { checked, stopping: false } : undefined;
+        setScan({ phase: "loading", batch, search });
+        const p: KeyScanPage = previous ? await invoke<KeyScanPage>("key_scan_next", { ...args, pageId: previous.pageId })
+          : await invoke<KeyScanPage>("key_scan_start", requested.pattern != null || requested.exact != null ? { ...args, query: requested } : args);
+        if (scanOp.current !== op) return;
+        if (!validPage(p, owner.sessionId, generation, batch, previous)) throw { kind: "read", code: null, message: "The native reply does not match the requested key scan." };
+        if (!search || p.keys.length || p.end !== "more" || checked >= keySearchBatches ||
+          op.stop || document.hidden || performance.now() >= deadline) {
+          setScan({ phase: "page", page: p, batch, search });
+          scanOp.current = null;
+          return;
+        }
+        previous = p;
+      }
     } catch (e) { if (scanOp.current === op) stop(keyFault(e)); }
   }
   async function inspect(index: number) {
@@ -121,6 +150,6 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
   }
   function endSession(code: string | null = null) { stop({ kind:"session_ended", code, message:"The key session ended." }); }
-  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request, query };
+  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request, query, stopSearch };
 }
 export type KeyRead = ReturnType<typeof useKeyRead>;

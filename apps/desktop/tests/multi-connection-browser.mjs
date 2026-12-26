@@ -14,6 +14,10 @@ export function multiHost() {
   const saved = new Map(window.hostSavedFixture ? [["archive", profile("archive", "Archive", "archive")],
     ["prod", { ...profile("prod", "Orders prod", "orders"), fields: { ...profile("prod", "Orders prod", "orders").fields, environment: "production" } }],
     ["credential", { ...profile("credential", "Credential required", "protected"), credentialAttached: false }]] : []);
+  if (window.hostManyProfiles) for (let i=0; i<12; i++) {
+    const id = "staging-" + i;
+    saved.set(id,profile(id,"Staging " + i,id));
+  }
   if (window.hostTransferMariaDb) {
     const connection = profile("quality", "Shop-local", "");
     connection.fields.mysql = { engine: "mariadb" };
@@ -95,6 +99,7 @@ export function multiHost() {
       }
       return snapshot;
     }
+    if (cmd === "data_movement_setups_list") return [];
     if (cmd === "data_movement_objects") {
       const target = host.spaces.get(args.endpoint.workspaceId)?.current.target;
       if (!target || !target.database || target.sessionId !== args.endpoint.sessionId) throw "The movement database is no longer open.";
@@ -406,6 +411,37 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await page.close();
   }
 
+  const savedHome = await browser.newPage({viewport: {width: 760, height: 500}});
+  watch(savedHome);
+  try {
+    await savedHome.addInitScript({ content: "window.hostBlankFixture = window.hostSavedFixture = window.hostManyProfiles = true; (" + multiHost.toString() + ")();" });
+    await savedHome.goto(origin);
+    const log = () => savedHome.evaluate(() => window.host.calls.map(call => call.cmd));
+    const search = savedHome.getByRole("searchbox",{name:"Find a saved connection"});
+    await search.fill("production");
+    const archive = savedHome.getByRole("button",{name:"Connect Archive",exact:true});
+    assert.equal(await archive.count(),0);
+    await savedHome.getByRole("button",{name:"Connect Orders prod",exact:true}).waitFor();
+    await search.fill("archive");
+    assert(!(await log()).includes("profile_connect"));
+    await archive.click();
+    const results = savedHome.getByRole("region",{name:"Connected Home"});
+    await results.getByRole("button",{name:"Open data for items",exact:true}).waitFor();
+    assert.equal((await log()).filter(cmd => cmd === "schema_objects").length, 1);
+    assert(!(await log()).includes("table_open"), "connecting must not read row data");
+    const find = results.getByRole("searchbox");
+    await find.fill("absent");
+    await find.press("Enter");
+    assert(!(await log()).includes("table_open"));
+    await find.fill("ite");
+    await find.press("Enter");
+    await savedHome.waitForFunction(() => window.host.calls.some(call => call.cmd === "table_page"));
+    assert.equal((await log()).filter(cmd => cmd === "table_open").length, 1);
+    assert.equal((await log()).filter(cmd => cmd === "table_page").length, 1);
+  } finally {
+    await savedHome.close();
+  }
+
   const blank = await browser.newPage();
   watch(blank);
   let releaseSqlite;
@@ -419,6 +455,9 @@ export async function verifyMultiConnection(browser, origin, watch) {
     await blank.goto(origin);
     await blank.getByRole("region", { name: "Home", exact: true }).getByRole("heading", { name: "Set up your first connection" }).waitFor();
     assert.equal(await blank.getByRole("region", { name: "Output" }).count(), 0);
+    for (const engine of ["PostgreSQL","MySQL","MariaDB","SQL Server","MongoDB","Redis","Valkey"]) {
+      assert(await blank.getByRole("button",{name:"Set up " + engine,exact:true}).isVisible());
+    }
     assert.equal(await blank.evaluate(() => window.host.calls.filter(c => c.cmd === "sqlite_sample_open").length), 0);
     await blank.getByRole("button", { name: "Create a connection", exact: true }).click();
     const sheet = blank.getByRole("dialog", { name: "New connection" });
@@ -518,11 +557,11 @@ export async function verifyMultiConnection(browser, origin, watch) {
       return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
     }), "the first Tab reveals the workspace shortcut");
     await sample.keyboard.press("Enter");
-    assert.ok(await button("Try a sample database").evaluate(el => el === document.activeElement));
+    assert.ok(await button("Set up PostgreSQL").evaluate(el => el === document.activeElement));
     assert.ok(!await sample.evaluate(() => window.host.calls.some(c => c.cmd === "sqlite_sample_open")),
       "the shortcut only moves focus");
-    await button("Open a file").click();
-    await button("SQLite").click();
+    await sample.getByRole("group", { name: "Open a local file" }).waitFor();
+    await button("SQLite file").click();
     await sample.getByRole("dialog", { name: "Open database file" }).waitFor();
     await sample.keyboard.press("Escape");
     await button("Try a sample database").click();

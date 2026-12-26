@@ -38,7 +38,22 @@
 .nosql-cell-editor > div { display: flex; flex-wrap: wrap; gap: 4px; }
 .nosql-cell-editor button { font-size: 11px; min-height: 26px; padding: 3px 5px; }
 .nosql-record-row:has(.hash-cell-editor) { flex-wrap: wrap; }
-.hash-cell-editor { grid-template-columns: minmax(0, 1fr) auto; align-items: center; flex: 0 0 100%; padding: 3px 7px 6px; }
-.hash-cell-editor > input { min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); font: 12px var(--mono); }
-.mongo-insert-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 6px; }
+.hash-cell-editor { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; flex: 0 0 100%; padding: 3px 7px 6px; }
+.hash-cell-editor > textarea { resize: vertical; line-height: 1.45; min-height: 29px; }
+.hash-cell-editor > :is(textarea, select) { min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); color: var(--ink); font: 12px var(--mono); }
+.mongo-insert-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(98px,.67fr) minmax(0,1.4fr) auto; align-items: start; gap: 6px; }
+.mongo-insert-row :is(input,select,textarea) { min-height: 31px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); padding: 6px 7px; background: var(--paper); font: 12px var(--mono); }
+.mongo-insert-row textarea { resize: vertical; }
+.mongo-insert-row small { grid-column: 1 / -1; color: var(--dark-rose-text, #8b3945); }
+.nosql-grid-dialog:has(.mongo-insert-row, .nosql-review-items) > footer { position: sticky; bottom: 0; background: var(--paper); }
+.nosql-grid-dialog:has(.mongo-insert-row, .nosql-review-items) { scroll-padding-bottom: 70px; }
+@media (max-width: 500px) {
+  .mongo-insert-row { grid-template-columns: minmax(0,1fr) auto; }
+}
 .mongo-insert-row > * { min-width: 0; }
+
+.nosql-grid-dialog-body:has(> .nosql-review-items) { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.nosql-verification {
+  display: grid; gap: 4px; padding: 10px 12px; border-radius: 4px;
+  color: var(--dark-amber-text, #714701); background: var(--dark-amber-surface, #fff5df);
+}

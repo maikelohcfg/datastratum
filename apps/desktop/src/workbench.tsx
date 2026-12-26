@@ -143,7 +143,7 @@ function SessionStatus({ context, editor, pendingEditor, data, builder, history,
         <span className="status-host" title="Server address">{target.host.includes(":") ? `[${target.host}]` : target.host}:{target.port}</span>
         <span className="status-engine" title="Database engine">{target.engine}</span>
       </>}
-      {pendingEditor ? <span className="status-field session-status"><Icon name="code"/>Unsent editor · No database session</span> : history || drafts || snapshot ? <span className="status-field session-status"><Icon name="laptop" />{snapshot || (drafts ? "This device" : "Local history")}</span> :
+      {pendingEditor ? <span className="status-field session-status"><Icon name="code"/>Query ready · Opens a session on Run</span> : history || drafts || snapshot ? <span className="status-field session-status"><Icon name="laptop" />{snapshot || (drafts ? "This device" : "Local history")}</span> :
       <span className="status-field session-status"><Icon name="session" />
         {target ? <><span>{importing ? "Import target" : builder ? "Builder draft" : data?.table ? "Data session" : editor ? "Editor session" : "Session"}</span><span className="session-id" title={sessionId}>{sessionId}</span></>
           : <span>{context.state === "disconnected" || context.state === "profile_closed" ? "No active session" : "Session unknown"}</span>}
@@ -155,7 +155,7 @@ function SessionStatus({ context, editor, pendingEditor, data, builder, history,
   );
 }
 
-function EmptyWorkspace({ context }: { context: SessionContext }) {
+function EmptyWorkspace({ context, retry }: { context: SessionContext; retry: () => void }) {
   const detail = {
     connected: "Select an object in Explorer to inspect its metadata.",
     disconnected: "Database objects appear here when a session is connected.",
@@ -166,12 +166,16 @@ function EmptyWorkspace({ context }: { context: SessionContext }) {
     sqlite_closed: "SQLite file session closed.",
     profile_closed: context.state === "profile_closed" ? closedProfileMessage(context.changed) : "",
     loading: "Reading the current session…",
-    unavailable: "The workbench could not read its session.",
+    unavailable: "Check the connection and try again. Your saved connections are in Explorer.",
   }[context.state];
   return (
     <div className="empty-workspace">
       <span className="empty-icon"><Icon name="workspace" /></span>
-      <h2>No object open</h2><p>{detail}</p>
+      <h2>{context.state === "unavailable" ? "Session unavailable" : context.state === "loading" ? "Opening workspace" : "No object open"}</h2>
+      <p>{detail}</p>
+      {context.state === "unavailable" && <button className="command-button session-retry" type="button" onClick={retry}>
+        <Icon name="refresh" /> Check session again
+      </button>}
     </div>
   );
 }
@@ -819,7 +823,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
       case "object": if (!target) return false; data.inspect(action.object, false, action.schema); break;
       case "schema": if (!target) return false; showSchema(action.schema); break;
       case "new-table": if (!target) return false; newTable(action.schema); break;
-      case "database": if (!target) return false; showDatabase(false); break;
+      case "database": case "backup": if (!target) return false; showDatabase(action.kind === "backup"); break;
       case "diagram": if (!target) return false; openLiveDiagram(); break;
       case "diagram-object": if (!target) return false;
         setDiagramFocus({ object: action.object, request: ++diagramRequest.current });
@@ -1138,7 +1142,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
               {context.state === "profile_closed" && <p className="session-notice" role="status">{closedProfileMessage(context.changed)}</p>}
               {shared?.home ?? <ProfilesHome profiles={profiles} create={profiles.available ? () => profiles.open(null) : undefined}
                 openWorkspace={profiles.available ? () => showWorkspace(true) : undefined}/>}
-            </> : <EmptyWorkspace context={context}/>}
+            </> : <EmptyWorkspace context={context} retry={refresh}/>}
         </div>
         {utilities.map(key=><div key={key} className="workspace-dock" id={key+"-panel"} role="tabpanel" aria-labelledby={documentTabId(key+"-tab")} hidden={!utilityActive || activeName!==key}>
           <Suspense fallback={<p className="side-note">Loading…</p>}>{key==="export-plugins" ? <ExportPlugins active={utilityActive && activeName===key}/> :
@@ -1287,7 +1291,7 @@ export function Workbench({ portable,acceptTarget,context, refresh, checkCurrent
         {queryTabs.map(tab => <Suspense key={tab.id} fallback={activeQuery === tab.id ? <p className="side-note" role="status">Opening SQL editor…</p> : null}>
           <SqlWorkspace openPlugins={()=>openUtility("export-plugins")} handoffId={queryHandoff.request?.open.editor.editorId===tab.id ? queryHandoff.request.id : undefined}
             handoffUnknown={!!tab.handoffUnknown} checkHandoff={()=>void checkHandoff(tab)} confirmHandoff={queryHandoff.confirm} initial={tab.initial} initialSql={tab.initialSql} preserveSource={tab.preserveSource} storage={tab.storage} name={tab.name} target={tab.target} closing={tab.closing} checkClosure={() => void checkClosure(tab)} available={!!target} checkConnection={refresh} visible={activeQuery === tab.id} catalog={target ? latest : null}
-            layout={{ visible: layout.resultsOpen, height: resultsHeight, min: resultsMin, max: resultsMax,
+            layout={{ visible: layout.resultsOpen, preferred: layout.resultsHeight, height: resultsHeight, min: resultsMin, max: resultsMax,
               resize: resultsHeight => setLayout(prev => ({ ...prev, resultsHeight })) }} revealResults={revealResults} update={updateQuery} verify={() => void newQuery(true)} />
         </Suspense>)}</div>
         {showJobDock && <Suspense fallback={<p role="status">Opening export activity…</p>}><ExportDock store={jobs} canRetry={p => target?.sessionId === p.args.sessionId && objectTabs.some(t => t.table?.tabId === p.args.tabId)}/></Suspense>}

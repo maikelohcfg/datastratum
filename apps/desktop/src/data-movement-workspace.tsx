@@ -213,7 +213,8 @@ export default function DataMovementWorkspace({ mode, initialSource, close, repo
     : !!source && !!destination && !destination.writeBlocker && (migration || canReviewTables));
   let nextAction = "";
   if (!resume && !receipt && routes.length) {
-    if (!source || !destination) nextAction = "Choose the connection to read from and the connection to write to.";
+    if (!source) nextAction = "Choose the source connection and database to read from.";
+    else if (!destination) nextAction = "Choose the destination connection and database to write to.";
     else if (destination.writeBlocker) nextAction = "Choose a destination that allows writes.";
     else if (!migration && !destinationMatches) nextAction = "Choose a destination that supports the source data model.";
     else if (!sources.length) nextAction = migration ? "Add a source object to migrate." : `Select the source ${kind}s to include.`;

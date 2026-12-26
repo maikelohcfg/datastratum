@@ -44,7 +44,7 @@ class HashBrowser(saved.Profile):
         self.label("Device credential attached")
         self.connect_browser()
         self.profile_id, self.lease = saved.check_discovery()
-        self.press("Start scan")
+        self.press("Browse keys")
         self.select(data.field_label(data.KEY))
         self.shown("type-reply", "TYPE → hash")
         scan = [r for r in saved.receipts() if r[5] == "key_scan"]

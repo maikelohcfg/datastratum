@@ -70,7 +70,7 @@ class Editor(saved.Profile):
         self.field("Authentication database", "auth-db", saved.AUTH)
         digest = hashlib.sha256(ca.read_bytes()).hexdigest()
         self.chooser(ca, digest)
-        self.key_action("Open native entry")
+        self.key_action("Enter password…")
         self.enter_secret(secret, True, ("MongoDB", PROFILE, "127.0.0.1:27017", saved.DATABASE, saved.AUTH, WRITER, digest))
         self.command("Save profile")
         self.label("Profile saved on this device")
@@ -80,6 +80,7 @@ class Editor(saved.Profile):
         self.command("Connect")
         self.open_collection_catalog(name)
         self.command("Open activity collection")
+        self.command("Document 1, _id 000000000000000000000001")
         self.command("Select field wide")
 
     def number(self, value):
