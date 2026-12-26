@@ -166,7 +166,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         const selected = page.objects.find(row => row.name === object.name);
         if (selected && selected.kind !== "virtual") {
           setLookupNote("");
-          await tables.openExplorer({ ...selected, pageId: page.pageId, schemaVersion: page.schemaVersion });
+          await tables.open({ ...selected, pageId: page.pageId, schemaVersion: page.schemaVersion });
           return;
         }
         if (!page.hasNext || selected) {
@@ -202,7 +202,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
     if (action.kind === "sqlite-object") {
       if (action.sessionId !== receipt.sessionId) return true;
       if (!confirmed) return !!retired;
-      void tables.openExplorer(action.selection);
+      void tables.open(action.selection);
       return true;
     }
     if (action.kind === "query" && canOpen) { newQuery(); return true; }
@@ -214,7 +214,7 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
       let page = await catalogObjects(receipt.sessionId, null, "first", scope);
       while (action.available()) {
         const current = page.objects.find(item => item.name === object.name && item.kind === object.kind);
-        if (current) { await tables.openExplorer({ ...current, pageId: page.pageId, schemaVersion: page.schemaVersion }, action.available); return; }
+        if (current) { await tables.open({ ...current, pageId: page.pageId, schemaVersion: page.schemaVersion }, action.available); return; }
         if (!page.hasNext) break;
         page = await catalogObjects(receipt.sessionId, page, "next", scope);
       }
@@ -308,10 +308,9 @@ export function SqliteWorkbench({ receipt, retired, confirmed, profiles, accept,
         openReceipt={()=>visit("connection")} checkCurrent={checkCurrent} setVersion={setVersion} newQuery={newQuery} canOpen={!!canOpen}
         openData={(selection,stillCurrent)=>{
           if(window.matchMedia("(max-width:960px)").matches)setSide(false);
-          if (stillCurrent) void tables.openExplorer(selection,stillCurrent);
-          else void tables.open(selection);
+          void tables.open(selection,stillCurrent);
         }}
-        canBrowse={confirmed && !pending && !tables.busy} selectionChanged={tables.selectionChanged}/>}
+        canBrowse={confirmed && !pending && !tables.busy}/>}
       {diagramOpen && <div className="live-diagram-panel" role="tabpanel" id="sqlite-diagram" aria-labelledby={documentTabId("sqlite-diagram-tab")} hidden={panel !== "diagram"}>
         <Suspense fallback={<p role="status">Opening database diagram…</p>}><LiveDiagramWorkspace serverSearch visible={panel === "diagram"}
           focusObject={diagramFocus} layoutSource={receipt.path ? { filePath: receipt.path } : undefined}

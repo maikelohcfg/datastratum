@@ -2,7 +2,7 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import type {SqliteGridCommand,SqliteTableDirection,SqliteTableResolution,SqliteTableSnapshot,TableEditRequest} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {Icon} from "./icons";
-import {sqliteSessionChecks,useOnScreen} from "./native";
+import {onSqliteSessionCheck,useOnScreen} from "./native";
 import {sqliteDiagnostic} from "./sqlite-editor-native";
 import {SqliteTableGrid} from "./sqlite-table-grid";
 import {cellText,checkedData,isDraftRow,rowIdentity,sameCell,sqliteTable,tableError} from "./sqlite-table-native";
@@ -87,11 +87,11 @@ export default function SqliteTableWorkspace({initial,fileName,filePath,revealIn
   }
   useLayoutEffect(()=>{
     activation.current++;setSheet(null);setGridDialog(null);
-    if(shown && available){setConfirmed(false);check();}
-    else setConfirmed(false);
-    sqliteSessionChecks.addEventListener("check",check);
-    return ()=>{sqliteSessionChecks.removeEventListener("check",check);};
-  },[shown,available]);
+    setConfirmed(false);
+    if(!shown || !available)return;
+    void check();
+    return onSqliteSessionCheck(initial.sessionId,check);
+  },[shown,available,initial.sessionId]);
   function editReason(p:Position) {
     const record=s.rows[p.row],value=record?.values[p.column];
     if(!readable || !record)return "Rows unavailable.";

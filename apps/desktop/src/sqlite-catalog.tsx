@@ -2,9 +2,9 @@ import { useDocumentTabId, useLocalFileName } from "./workspace-documents";
 import { useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { SqliteCatalogColumns, SqliteCatalogDirection, SqliteCatalogObject, SqliteCatalogObjects } from "../../../packages/contracts/src/index";
 import { catalogText } from "./catalog-identifier";
-import { sqliteSessionChecks } from "./native";
+import { onSqliteSessionCheck, useOnScreen } from "./native";
 import { Icon } from "./icons";
-import { catalogColumns, catalogIssue, catalogObjects, columnKinds, objectKinds, validateCatalog } from "./sqlite-catalog-native";
+import { catalogColumns, catalogIssue, catalogObjects, columnKinds, objectKinds, reportSqliteSchema, validateCatalog } from "./sqlite-catalog-native";
 import type {TableSelection} from "./sqlite-table-native";
 import type { FileReceipt } from "./sqlite-file-native";
 import "./sqlite-catalog.css";
@@ -93,16 +93,20 @@ function CatalogRows({ rows, selected, selectedButton, inspect, open }: {
   </div>;
 }
 
-export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen, openData, selectionChanged, canBrowse }: {
+export function SqliteCatalog({ receipt, visible: selectedTab, confirmed, retired, openReceipt, checkCurrent, setVersion, newQuery, canOpen, openData, canBrowse }: {
   receipt:FileReceipt; visible:boolean; confirmed:boolean; retired:boolean; openReceipt:()=>void; checkCurrent:()=>void; setVersion:(version:number|null)=>void; newQuery:()=>void; canOpen:boolean;
-  openData:(selection:TableSelection, stillCurrent?:()=>boolean)=>void;selectionChanged:(selection:TableSelection|null)=>void;canBrowse:boolean;
+  openData:(selection:TableSelection, stillCurrent:()=>boolean)=>void;canBrowse:boolean;
 }) {
+  const visible = useOnScreen() && selectedTab;
   const documentTabId = useDocumentTabId();
   const fileName = useLocalFileName(receipt.name);
   const [page, setPage] = useState<Page>(empty);
   const [search,setSearch] = useState("");
   const [compactDetail,setCompactDetail] = useState(false);
   const generation = useRef(0);
+  // Passive validation changes the read generation, but an unchanged page
+  // still belongs to the same visit until the user leaves this catalog.
+  const visit = useRef(0);
   const [checking,setChecking] = useState(false);
   const validating = useRef<number | null>(null);
   const validationQueue = useRef(Promise.resolve());
@@ -128,6 +132,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
     track.current = {...empty,issue};
     setPage(track.current); setChecking(false); setVersion(null); setCompactDetail(false);
     if (origin !== undefined) focusHeading(ticket,"objects",origin);
+    if (issue.kind === "changed" || issue.kind === "stale") reportSqliteSchema(receipt.sessionId, null);
     if (issue.kind === "closed") checkCurrent();
   }
   // Passive status checks share the file session's existing visible-window poll.
@@ -185,7 +190,11 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
       const snapshot = source;
       while (ticket === generation.current) {
         for (const item of source.objects) inventory.push({source,item});
-        if (!source.hasNext) { finishRead(ticket,{...empty,snapshot,inventory},"objects",origin); return; }
+        if (!source.hasNext) {
+          reportSqliteSchema(receipt.sessionId, snapshot.schemaVersion);
+          finishRead(ticket,{...empty,snapshot,inventory},"objects",origin);
+          return;
+        }
         source = await catalogObjects(receipt.sessionId,source,"next");
       }
     } catch (reason) { fail(ticket,reason,origin); }
@@ -210,29 +219,28 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
       if (!confirmed || track.current.pending) {
         track.current = empty; setPage(empty); setChecking(false); setVersion(null); setCompactDetail(false);
       }
-    } else if (track.current.snapshot) void verifyCached();
+      return;
+    }
+    if (track.current.snapshot) void verifyCached();
     else if (!track.current.issue) void readObjects();
-    sqliteSessionChecks.addEventListener("check",verifyCached);
+    const stop = onSqliteSessionCheck(receipt.sessionId, verifyCached);
     return () => {
       generation.current++;
-      sqliteSessionChecks.removeEventListener("check",verifyCached);
+      visit.current++;
+      stop();
     };
   }, [visible, confirmed, receipt.sessionId]);
   const {snapshot,inventory,columns,issue} = page;
   const selected = page.selected?.item;
   const term = search.trim().toLowerCase();
   const rows = useMemo(()=>term ? inventory.filter(({item})=>item.name.toLowerCase().includes(term)) : inventory,[term,inventory]);
-  const source = page.selected?.source;
   const ready = visible && confirmed && !checking && !page.pending && !issue;
   function openListed({ source, item }: ObjectEntry) {
     if (!ready || !canBrowse || item.kind === "virtual") return;
-    const ticket = generation.current;
+    const openedFrom = visit.current;
     openData({ pageId:source.pageId, objectId:item.objectId, schemaVersion:source.schemaVersion, name:item.name, kind:item.kind },
-      () => ticket === generation.current && track.current === page);
+      () => openedFrom === visit.current && track.current === page);
   }
-  const selection=ready && source && selected && columns && selected.kind!=="virtual" ?
-    {pageId:source.pageId,objectId:selected.objectId,schemaVersion:source.schemaVersion,name:selected.name,kind:selected.kind}:null;
-  useLayoutEffect(()=>{selectionChanged(selection);return ()=>selectionChanged(null);},[selectionChanged,visible,confirmed,checking,page]);
   const ended = retired || issue?.kind === "closed";
   const problem = !confirmed || issue;
   const heading = ended ? "File session ended" : !confirmed ? "File session unconfirmed" : issue?.title;
@@ -246,7 +254,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
     {checking && <p className="sc-note" role="status">Checking catalog…</p>}
     <div className="sc-body" ref={contents} hidden={checking} data-detail={compactDetail && !problem}>
       <section className="sc-objects" aria-labelledby="sc-objects-heading"><header><h2 id="sc-objects-heading" ref={objectsHeading} tabIndex={-1}>Objects</h2>
-        {snapshot && !problem && <small>{term ? `${rows.length} of ${inventory.length} objects` : `${inventory.length} objects`}</small>}</header>
+        {snapshot && !problem && <small>{term && `${rows.length} of `}{inventory.length} {inventory.length === 1 ? "object" : "objects"}</small>}</header>
         {snapshot && !problem && <label className="sc-search"><Icon name="search"/><input type="search" aria-label="Search tables and views" placeholder="Search tables and views"
           value={search} onChange={event=>setSearch(event.target.value)}/></label>}
         {problem ? <div className="sc-issue" role="alert"><Icon name="info"/><h3>{heading}</h3><p>{message}</p>
@@ -265,7 +273,7 @@ export function SqliteCatalog({ receipt, visible, confirmed, retired, openReceip
           {!problem && !page.pending && <p>Choose a table or view to inspect its columns.</p>}</div> :
          <><small className="sc-schema">main</small><div className="sc-detail-title"><span className="sc-glyph"><Icon name={selected.kind === "view" ? "view" : "table"}/></span>
             <h2 tabIndex={-1} ref={detailHeading} aria-label={catalogText(selected.name).label}><bdi>{catalogText(selected.name).text}</bdi></h2>
-            <button className="sc-button sc-open-data" disabled={!selection || !canBrowse} onClick={()=>{if(selection)openData(selection);}}><Icon name="table"/>Browse data</button></div>
+            <button className="sc-button sc-open-data" disabled={!ready || !canBrowse || selected.kind==="virtual"} onClick={()=>{if(page.selected)openListed(page.selected);}}><Icon name="table"/>Browse data</button></div>
           {selected.kind==="virtual" && <p className="sc-footnote">Virtual tables are catalog-only.</p>}
           <dl className="sc-facts"><div><dt>Kind</dt><dd>{objectKinds[selected.kind]}</dd></div>
             {selected.kind === "table" && <><div><dt>STRICT</dt><dd>{selected.strict ? "Yes" : "No"}</dd></div><div><dt>WITHOUT ROWID</dt><dd>{selected.withoutRowid ? "Yes" : "No"}</dd></div></>}</dl>

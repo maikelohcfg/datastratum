@@ -216,11 +216,40 @@ export function multiHost() {
         space.current = { state: "disconnected" };
         if (host.cleanupFailure) throw { kind: "unavailable", message: "The temporary sample file could not be removed safely." };
         return structuredClone(space.current);
-      case "sqlite_catalog_objects":
-        return { sessionId: session, pageId: "inventory-" + session, schemaVersion: 1, offset: 0, hasNext: false,
-          objects: ["customers", "order_items", "orders", "products"].map(name => ({ name, kind: "table", objectId: session + "-" + name })) };
+      case "sqlite_catalog_objects": {
+        const pageId = "inventory-" + session + "-" + ++host.serial, schemaVersion = space.schemaVersion ?? 1;
+        space[args.explorer ? "explorer" : "catalog"] = { pageId, schemaVersion };
+        return { sessionId: session, pageId, schemaVersion, offset: 0, hasNext: false,
+          objects: ["customers", "order_items", space.renamed ?? "orders", "products"].map(name => ({
+            name, kind: "table", objectId: pageId + "-" + name, strict: false, withoutRowid: false, columnCount: 1,
+          })) };
+      }
+      case "sqlite_catalog_columns":
+        if (args.pageId !== space.catalog?.pageId || args.objectId !== args.pageId + "-orders") throw "Wrong table";
+        return { sessionId: session, pageId: args.pageId, columnsPageId: "columns-" + session, objectId: args.objectId,
+          schemaVersion: space.schemaVersion ?? 1, offset: 0, hasNext: false, hasPrevious: false,
+          columns: [{ cid: 0, name: "id", declaredType: "INTEGER", notNull: true, pkPosition: 1, kind: "ordinary" }] };
+      case "sqlite_catalog_validate": {
+        if (args.pageId !== space.catalog?.pageId) throw { kind: "stale", message: "Page expired" };
+        const changed = space.catalog.schemaVersion !== (space.schemaVersion ?? 1);
+        // The native host retires both inventories before returning the error.
+        if (changed) { delete space.catalog; delete space.explorer; }
+        if (host.holdCatalog === key) {
+          host.holdCatalog = null;
+          await new Promise(resolve => { host.releaseCatalog = resolve; });
+        }
+        if (changed) throw { kind: "changed", message: "Reload objects" };
+        return space.schemaVersion ?? 1;
+      }
       case "sqlite_table_open": {
-        if (args.pageId !== "inventory-" + session || args.objectId !== session + "-orders") throw "Wrong grant";
+        if (args.requestId === space.releasedRequest) throw { kind: "closed", message: "Tab already closed" };
+        if (![space.catalog?.pageId, space.explorer?.pageId].includes(args.pageId) || args.objectId !== args.pageId + "-orders")
+          throw "Wrong grant";
+        if (host.holdOpen === key) {
+          host.holdOpen = null;
+          await new Promise(resolve => { host.releaseOpen = resolve; });
+        }
+        if (space.data?.requestId === args.requestId) return structuredClone(space.data);
         const order = (id, customer, status, date) => ({ rowId: "row-" + id, readOnlyReason: null,
           values: [{ kind: "int64", value: id }, { kind: "int64", value: customer },
             { kind: "text", value: status }, { kind: "text", value: date }] });
@@ -233,6 +262,7 @@ export function multiHost() {
           keyColumns: [0], rows: space.rows, batch: { changes: [], version: 0 }, canDelete: true,
           query: { filters: [], order: [], limit: 25 }, batchReview: null, batchReceipt: null, batchVerification: null,
           hasNext: false, hasPrevious: false, limited: false, draft: null, receipt: null, readOnlyReason: null, readError: null };
+        if (host.loseOpen) { host.loseOpen = false; throw "Lost opening reply"; }
         return structuredClone(space.data);
       }
       case "sqlite_table_grid": {
@@ -244,7 +274,15 @@ export function multiHost() {
         return structuredClone(space.data);
       }
       case "sqlite_table_status": return structuredClone(space.data);
-      case "sqlite_table_close": delete space.data; return;
+      case "sqlite_table_close":
+        if (args.dataId !== space.data.dataId) throw "Wrong tab";
+        space.releasedRequest = space.data.requestId;
+        delete space.data;
+        if (host.releaseWarning) {
+          host.releaseWarning = false;
+          throw { kind: "released", message: "Tab released with warning" };
+        }
+        return;
       case "sqlite_file_admit": {
         const grant = grants.get(args.selectionId);
         if (!grant || grant.key !== key) throw { kind: "stale", message: "Choose the file again." };
@@ -259,6 +297,179 @@ export function multiHost() {
       default: throw "Not available in this synthetic host: " + cmd;
     }
   } };
+}
+
+// Same basename, different directories. Both file sessions need a health check,
+// but only the foreground document should ask for its catalog or grid again.
+async function verifySqliteChecks(files) {
+  const branch = name => files.locator("#window-explorer > ul > li").filter({
+    has: files.getByRole("button", { name: "Close " + name + "/orders.db", exact: true }),
+  });
+  const catalog = name => branch(name).getByRole("button", { name: "Database catalog", exact: true });
+  const inspect = files.getByRole("button", { name: "Inspect table orders", exact: true });
+  const checks = () => files.evaluate(() => window.host.calls.slice(window.host.startChecks)
+    .filter(c => c.cmd === "sqlite_catalog_validate" || c.cmd === "sqlite_table_status")
+    .map(c => [c.cmd, c.key, c.args.sessionId]));
+  const focus = () => files.evaluate(() => {
+    window.host.startChecks = window.host.calls.length;
+    window.dispatchEvent(new Event("focus"));
+  });
+  const [dev, prod] = await files.evaluate(() => [...window.host.spaces].filter(([, s]) => s.current.state === "sqlite")
+    .map(([key, s]) => [key, s.current.receipt.sessionId]));
+  assert.notEqual(dev[1], prod[1]);
+  await catalog("development").click();
+  await inspect.waitFor();
+  await catalog("production").click();
+  await inspect.waitFor();
+  const startBrowse = async () => {
+    await inspect.click();
+    await files.evaluate(key => { window.host.holdOpen = key; delete window.host.releaseOpen; }, prod[0]);
+    await files.getByRole("button", { name: "Browse data", exact: true }).click();
+    await files.waitForFunction(() => typeof window.host.releaseOpen === "function");
+  };
+  // A pending detail action must not take over a new search after leaving and returning.
+  await startBrowse();
+  await catalog("development").click();
+  await inspect.waitFor();
+  await catalog("production").click();
+  const search = files.getByRole("searchbox", { name: "Search tables and views", exact: true });
+  await search.fill("cust");
+  await files.evaluate(() => {
+    window.host.startChecks = window.host.calls.length;
+    window.host.releaseWarning = true;
+    window.host.releaseOpen();
+  });
+  await files.waitForFunction(() => window.host.calls.slice(window.host.startChecks).some(c =>
+    c.cmd === "sqlite_table_close" || c.cmd === "sqlite_table_status"));
+  const late = await files.evaluate(() => window.host.calls.slice(window.host.startChecks)
+    .filter(c => c.cmd.startsWith("sqlite_table_")).map(c => [c.cmd, c.key, c.args.sessionId]));
+  assert.deepEqual(late, [["sqlite_table_close", ...prod]], "retire only the late tab and leave the search alone");
+  assert.ok(await search.evaluate(n => document.activeElement === n && n.value === "cust"));
+  await files.getByText("Tab released with warning", { exact: true }).waitFor();
+  await search.clear();
+  await inspect.waitFor();
+
+  const tree = branch("development");
+  const filter = tree.getByRole("searchbox", { name: "Search Explorer tables and views" });
+  await filter.fill("orders");
+  await files.evaluate(([hidden, visible]) => {
+    window.host.spaces.get(hidden).schemaVersion = 2;
+    window.host.spaces.get(hidden).renamed = "orders_revised";
+    window.host.holdCatalog = visible;
+  }, [dev[0], prod[0]]);
+  await focus();
+  await files.locator(".connection-pane:not([hidden])").getByText("Checking catalog…", { exact: true }).waitFor();
+  await files.waitForFunction(() => typeof window.host.releaseCatalog === "function");
+  assert.deepEqual(await checks(), [["sqlite_catalog_validate", ...prod]], "only validate the visible file");
+  await files.evaluate(() => window.host.releaseCatalog());
+  await inspect.waitFor();
+  assert.deepEqual(await checks(), [["sqlite_catalog_validate", ...prod]]);
+  const health = await files.evaluate(() => window.host.calls.slice(window.host.startChecks)
+    .filter(c => c.cmd === "workbench_context").map(c => c.key));
+  assert.deepEqual(health.sort(), [dev[0], prod[0]].sort());
+
+  await catalog("development").click();
+  await files.getByRole("alert").getByText("Schema changed").waitFor();
+  assert.equal(await inspect.count(), 0, "a stale catalog must stay hidden");
+  assert.deepEqual(await checks(), [["sqlite_catalog_validate", ...prod], ["sqlite_catalog_validate", ...dev]]);
+  await files.getByRole("button", { name: "Reload objects" }).click();
+  await files.getByRole("button", { name: "Inspect table orders_revised" }).waitFor();
+  await tree.getByRole("button", { name: "orders_revised", exact: true }).waitFor();
+  assert.equal(await tree.getByRole("button", { name: "orders", exact: true }).count(), 0);
+  assert.equal(await filter.inputValue(), "orders");
+  const refreshes = await files.evaluate(() => window.host.calls.slice(window.host.startChecks)
+    .filter(c => c.cmd === "sqlite_catalog_objects" && c.args.explorer).map(c => c.key));
+  assert.deepEqual(refreshes, [dev[0]], "renew only the affected Explorer inventory");
+  // A manual refresh may be the first indication of another schema change.
+  await files.evaluate(key => {
+    const space = window.host.spaces.get(key);
+    space.schemaVersion = 3;
+    space.renamed = "orders_final";
+  }, dev[0]);
+  await files.getByRole("button", { name: "Refresh catalog" }).click();
+  await files.getByRole("button", { name: "Inspect table orders_final" }).waitFor();
+  await tree.getByRole("button", { name: "orders_final", exact: true }).waitFor();
+  assert.equal(await filter.inputValue(), "orders");
+
+  // A changed reply can arrive after switching away. The next visit receives
+  // stale for this retired page, and must repair Explorer without a manual reload.
+  await files.evaluate(key => {
+    const space = window.host.spaces.get(key);
+    space.schemaVersion = 4;
+    space.renamed = "orders_current";
+    window.host.holdCatalog = key;
+    delete window.host.releaseCatalog;
+  }, dev[0]);
+  await focus();
+  await files.waitForFunction(() => typeof window.host.releaseCatalog === "function");
+  await catalog("production").click();
+  await inspect.waitFor();
+  await files.evaluate(() => window.host.releaseCatalog());
+  await catalog("development").click();
+  await files.getByRole("alert").getByText("Catalog page expired").waitFor();
+  await tree.getByRole("button", { name: "orders_current", exact: true }).waitFor({ timeout: 2400 });
+  assert.equal(await tree.getByRole("button", { name: "orders_final", exact: true }).count(), 0);
+
+  await catalog("production").click();
+  await inspect.click();
+  await files.evaluate(() => { window.host.loseOpen = true; });
+  await files.getByRole("button", { name: "Browse data", exact: true }).click();
+  await files.getByText("Lost opening reply", { exact: true }).waitFor();
+
+  // Returning focus to an unchanged catalog is not a new visit. Keep the open.
+  await startBrowse();
+  const requests = await files.evaluate(() => window.host.calls.filter(c => c.cmd === "sqlite_table_open").map(c => c.args.requestId));
+  assert.equal(requests.length, 3);
+  assert.notEqual(requests[0], requests[1], "a released tab must never reuse its opening request");
+  assert.equal(requests[1], requests[2], "recover a lost opening reply by the same ID");
+  await files.evaluate(key => {
+    window.host.holdCatalog = key;
+    delete window.host.releaseCatalog;
+  }, prod[0]);
+  await focus();
+  await files.waitForFunction(() => typeof window.host.releaseCatalog === "function");
+  await files.locator(".connection-pane:not([hidden])").getByText("Checking catalog…", { exact: true }).waitFor();
+  await files.evaluate(() => window.host.releaseCatalog());
+  await inspect.waitFor();
+  assert.deepEqual(await checks(), [["sqlite_catalog_validate", ...prod]]);
+  await files.evaluate(() => window.host.releaseOpen());
+  await files.waitForFunction(() => window.host.calls.slice(window.host.startChecks)
+    .some(c => c.cmd === "sqlite_table_close" || c.cmd === "sqlite_table_status"));
+  assert.deepEqual(await checks(), [["sqlite_catalog_validate", ...prod], ["sqlite_table_status", ...prod]],
+    "a successful passive check must not lose the pending open");
+  const cell = files.getByRole("gridcell", { name: /^status, row 1, Shipped/ });
+  await cell.waitFor();
+  await focus();
+  await files.waitForFunction(() => window.host.calls.slice(window.host.startChecks).some(c => c.cmd === "sqlite_table_status"));
+  await cell.waitFor();
+  assert.deepEqual(await checks(), [["sqlite_table_status", ...prod]]);
+
+  // Renewing grants for the same name must not replay a previous Reveal.
+  await files.getByRole("button", { name: "Reveal in Explorer", exact: true }).click();
+  const revealed = branch("production").getByRole("button", { name: "orders", exact: true });
+  await files.waitForFunction(node => node === document.activeElement, await revealed.elementHandle());
+  await catalog("production").click();
+  await inspect.waitFor();
+  await files.evaluate(key => { window.host.spaces.get(key).schemaVersion = 2; }, prod[0]);
+  const refresh = files.getByRole("button", { name: "Refresh catalog", exact: true });
+  await refresh.focus();
+  await focus();
+  await files.getByRole("alert").getByText("Schema changed").waitFor();
+  await files.waitForFunction(() => window.host.calls.slice(window.host.startChecks)
+    .some(c => c.cmd === "sqlite_catalog_objects" && c.args.explorer));
+  await revealed.waitFor();
+  await files.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await refresh.evaluate(node => node === document.activeElement), "renewal preserves keyboard focus");
+
+  // Even a one-field change to a fresh receipt with the same session ID
+  // must reach the screen. Only identical health replies can be reused.
+  await branch("production").getByRole("button", { name: "Connection details", exact: true }).click();
+  const receipt = files.getByRole("region", { name: "SQLite connection receipt" });
+  await receipt.getByText("8,192 bytes", { exact: true }).waitFor();
+  await files.evaluate(key => { window.host.spaces.get(key).current.receipt.sizeBytes = "16384"; }, prod[0]);
+  await focus();
+  await receipt.getByText("16,384 bytes", { exact: true }).waitFor();
+  assert.deepEqual(await checks(), [], "checking the receipt leaves hidden catalogs and tables idle");
 }
 
 export async function verifyMultiConnection(browser, origin, watch) {
@@ -532,6 +743,7 @@ export async function verifyMultiConnection(browser, origin, watch) {
       await tab(name).click();
       await run(name).waitFor();
     }
+    await verifySqliteChecks(files);
     await button("Close development/orders.db").click();
     await files.getByRole("dialog", { name: "Disconnect development/orders.db?" }).waitFor();
     await button("Keep editing").click();
