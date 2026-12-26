@@ -1,9 +1,9 @@
 import { useDocumentTabId, useLocalFileName } from "./workspace-documents";
-import {useEffect, useLayoutEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
 import type {DuckdbDataCommand, DuckdbDataDirection, DuckdbDataPage, DuckdbSourceReceipt, TableEditRequest, Value} from "../../../packages/contracts/src/index";
 import {catalogText} from "./catalog-identifier";
 import {sourceProblem} from "./duckdb-source-native";
-import {gridValueKind,useGridSelection} from "./grid-edit-controls";
+import {gridValueKind,indexGridRows,useGridSelection} from "./grid-edit-controls";
 import {BestEffortPaging,useGridQuery} from "./grid-query-form";
 import {readTablePageSize,rememberTablePageSize,useGridColumnOrder} from "./grid-column-order";
 import {Icon} from "./icons";
@@ -87,12 +87,15 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   const columnsOrder=useGridColumnOrder(gridSource,
     columns.map(column=>column.name),!shown || !!inline,keyColumns);
   const point={row:Math.min(position.row,Math.max(0,rows.length-1)),column:Math.min(position.column,columns.length-1)};
-  const keys=rows.map((row,index)=>keyColumns.length ? JSON.stringify(keyColumns.map(i=>row[i])) : page.page+"-"+index);
+  const {keys,stagedRows}=useMemo(()=>{
+    const index=indexGridRows(rows,batch.changes,row=>keyColumns.length ? JSON.stringify(keyColumns.map(i=>row[i])) : null);
+    return {keys:index.keys.map((key,i)=>key ?? page.page+"-"+i),stagedRows:index.staged};
+  },[rows,keyColumns,batch.changes,page.page]);
   const unknown=batchReceipt?.state==="commit_unknown",conflict=batchReceipt?.state==="conflict";
   const awaitingReceipt=!!submitted && !batchReceipt && page.batchReview?.id===submitted;
   const isOpen = available && !uncertain && !unknown;
   const canWrite=isOpen && page.canWrite && !pending && !conflict && !awaitingReceipt;
-  const selectedRows=keys.flatMap((key,i)=>selection.selected.has(key)?[i]:[]);
+  const selectedRows=useMemo(()=>keys.flatMap((key,i)=>selection.selected.has(key)?[i]:[]),[keys,selection.selected]);
   const editingColumns=columns.map(c=>({name:c.name,declaredType:c.nativeType,editable:c.updatable,nullable:c.nullable,
     hasDefault:c.hasDefault,insertable:c.insertable}));
   const fileName=useLocalFileName(receipt.name);
@@ -164,9 +167,6 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
   const slow:SlowRead|null=reading && clock-reading.startedAt>=slowAfter ? {startedAt:reading.startedAt,label:reading.label,
     keepWaiting:()=>setSlowAfter(Date.now()-reading.startedAt+DUCKDB_READ_BUDGET_MS),cancel:()=>cancelRead(reading.token)} : null;
   const display=(row:number,column:number,full=false)=>sqlValueText(rows[row][column],full,false);
-  function captured(row:number) {
-    return batch.changes.find(change=>change.original && JSON.stringify(keyColumns.map(i=>change.original![i]))===keys[row]);
-  }
   function canEdit(p:Position) {
     return canWrite && !batch.changes.length && !!rows[p.row] && !!columns[p.column]?.updatable;
   }
@@ -329,19 +329,23 @@ export function DuckdbTableData({initial, receipt, name, schema, visible, availa
       canSave={canSave} busy={pending} error={problem}
       onSave={saveCell} onCancel={()=>{if(!busy.current)focus(inline.point);}}/>}
     {isOpen ? <TableRowGrid columns={columns.map(c=>({name:catalogText(c.name).text,declaration:c.nativeType,key:keyColumns.includes(c.number)}))}
-      rowKeys={keys} label={(r,c)=>catalogText(columns[c].name).label+", row "+(r+1)+", "+columns[c].nativeType+" · "+display(r,c)}
+      rowKeys={keys} label={(r,c)=>{
+        const change=stagedRows[r],field=change?.fields.find(f=>f.column===c);
+        return catalogText(columns[c].name).label+", row "+(r+1)+", "+columns[c].nativeType+" · "+display(r,c)+
+          (change?.action==="delete" ? ", staged for deletion" : field ? ", staged "+textLabel(field.value) : "");
+      }}
       rowName={r=>keyColumns.length ? keyColumns.map(i=>columns[i].name+" = "+display(r,i)).join(" · ") : "Row "+(r+1)}
-      display={(r,c,full)=>{const change=captured(r), field=change?.fields.find(f=>f.column===c);
+      display={(r,c,full)=>{const change=stagedRows[r], field=change?.fields.find(f=>f.column===c);
         return field?<><del>{display(r,c,full)}</del><ins>{textLabel(field.value,full)}</ins></>:change?.action==="delete"?<del>{display(r,c,full)}</del>:display(r,c,full);}}
       position={point} select={setPosition} canEdit={page.canWrite?canEdit:undefined} editing={inline?.point}
       inspect={p=>{if(!inline){setPosition(p);setModal("inspect");}}} edit={edit} page={turn}
       interactions={{order:columnsOrder, query:gridQuery, revision:page.version, active:shown && !pending && !inline,
         copy:({row,column})=>{
-          const edit=captured(row)?.fields.find(field=>field.column===column);
+          const edit=stagedRows[row]?.fields.find(field=>field.column===column);
           return edit ? edit.value ?? "SQL NULL" : postgresInput(rows[row][column]) ?? "SQL NULL";
         },
         cellActions:({row,column})=>gridQuery.filterCell(column,rows[row][column]),
-        rowActions:row=>canWrite && !inline && captured(row)?.action!=="delete" ? [{
+        rowActions:row=>canWrite && !inline && stagedRows[row]?.action!=="delete" ? [{
           label:"Stage row deletion",run:()=>stage([{kind:"delete",rowId:page.rowIds[row]}],selection.clear),
         }] : []}}
       selection={page.canWrite ? {keys:selection.selected,rowKey:r=>keys[r],toggle:(key,range)=>selection.toggle(key,keys,range),togglePage:()=>selection.togglePage(keys)} : undefined}/>

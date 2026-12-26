@@ -151,6 +151,21 @@ export function gridEditKey(event: KeyboardEvent, {cancel, accept}: {
   if (!tab || applied !== false) event.preventDefault();
 }
 
+// Associate displayed rows with staged changes once per native snapshot.
+// Never match inserts or keyless rows using a display index or two nulls.
+export function indexGridRows<Row, Change extends {original: Row | null}>(
+  rows: readonly Row[], changes: readonly Change[] | undefined, identity: (row: Row) => string | null,
+) {
+  const byKey = new Map<string, Change>();
+  for (const change of changes ?? []) {
+    if (!change.original) continue;
+    const key = identity(change.original);
+    if (key !== null && !byKey.has(key)) byKey.set(key, change);
+  }
+  const keys = rows.map(identity);
+  return { keys, staged:keys.map(key => key === null ? undefined : byKey.get(key)) };
+}
+
 export function useGridSelection() {
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string | null>(null);

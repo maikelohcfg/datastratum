@@ -1,8 +1,8 @@
 import { invoke } from "./native";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { KeyBrowserError, KeyGridQuery, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
+import type { KeyBrowserError, KeyEditObservation, KeyGridQuery, KeyInspection, KeyScanPage } from "../../../packages/contracts/src/index";
 import { keyFamily, signalReady, type Target } from "./native";
-import { boundedBytes } from "./key-bytes";
+import { boundedBytes, sameBytes } from "./key-bytes";
 export function sameKeySource(a: Target, b: Target) {
   return a.connectionId === b.connectionId && a.connectionRevision === b.connectionRevision && a.host === b.host
     && a.port === b.port && a.database === b.database && a.keyUsername === b.keyUsername
@@ -134,6 +134,20 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
       else setDetail({ index, reading: false, error });
     } finally { if (readOp.current === op) readOp.current = null; }
   }
+  function restoreString(row: KeyInspection, fresh: KeyEditObservation) {
+    const page = scan.page;
+    if (ended || scanOp.current || readOp.current || !page || detail?.evidence !== row
+      || !validInspection(row, page, detail.index) || fresh.sessionId !== page.sessionId || !page.keys[detail.index]
+      || !sameBytes(page.keys[detail.index], fresh.key) || !fresh.captureId || row.editDenied) return false;
+    // Retain only the row identity. The replacement value, expiry and next
+    // edit capture all come from the user's explicit, server-checked refresh.
+    const { keyType, ttl, value } = fresh;
+    setDetail({ index:detail.index, reading:false, evidence:{
+      sessionId:page.sessionId, pageId:page.pageId, generation:page.generation, index:detail.index,
+      keyType, ttl, value, captureId:fresh.captureId, editDenied:false,
+    } });
+    return true;
+  }
   async function reopen() {
     if (!ended || openOp.current) return;
     const op = {}; openOp.current = op; setOpening(true); setOpenError("");
@@ -150,6 +164,6 @@ export function useKeyRead(target: Target, adopt: (next: Target) => void) {
     finally { if (openOp.current === op) { setOpening(false); openOp.current = null; } }
   }
   function endSession(code: string | null = null) { stop({ kind:"session_ended", code, message:"The key session ended." }); }
-  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, request, query, stopSearch };
+  return { owner, ended, endedCode, opening, openError, reopen, endSession, scan: ended ? initial : scan, detail: ended ? null : detail, inspect, restoreString, request, query, stopSearch };
 }
 export type KeyRead = ReturnType<typeof useKeyRead>;

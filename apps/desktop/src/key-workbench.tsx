@@ -4,7 +4,7 @@ import { mergeCommands, useLocalNavigation } from "./workbench-navigation";
 import { useWindowWork } from "./window-work";
 import { networkObject } from "./explorer-identity";
 import {CommandButton,shortcutAria,shortcutText,useWorkbenchShortcuts} from "./workbench-shortcuts";
-import { lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import type { KeyGridQuery, LiveDiagram } from "../../../packages/contracts/src/index";
 import { SideHeading } from "./catalog";
 import { DocumentTabs, useActiveExplorerObject, useExplorerAction, useRevealExplorerObject, useWorkspaceElements, WorkspacePresentation, useDocumentTabId } from "./workspace-documents";
@@ -28,6 +28,40 @@ import { compareKeyBytes, emptyKeyQuery, keyIdentity, KeyGridEntry, KeyGridToolb
 import "./key-workbench.css";
 
 const LiveDiagramWorkspace = lazy(() => import("./live-diagram-workspace"));
+
+type RowEvents = {
+  open: ReturnType<typeof useGridActions<number>>["open"];
+  focus: (index: number) => void;
+  toggle: (index: number, extend: boolean) => void;
+  inspect: (index: number) => void;
+  edit: (index: number) => void;
+};
+
+// A value edit must not redraw every key. Only the touched rows change
+// during keyboard navigation, selection and disclosure.
+const KeyRow = memo(function KeyRow({ index, full, label, length, wrap, checked, selected, tabIndex, disabled, events }: {
+  index: number; full: string; label: string; length: number; wrap: boolean; checked: boolean;
+  selected: boolean; tabIndex: number; disabled: boolean; events: RefObject<RowEvents>;
+}) {
+  return <div className="nosql-record-row" data-selected={checked}
+    onContextMenu={event => events.current.open(event, index)}
+    onKeyDown={event => { if (isMenuKey(event)) events.current.open(event, index); }}>
+    <span className="nosql-row-checkbox"><PageCheckbox label={"Select key " + full} checked={checked}
+      disabled={disabled} change={extend => events.current.toggle(index, extend)}/></span>
+    <button role="option" className="kb-row" data-key-index={index} tabIndex={tabIndex} aria-selected={selected}
+      title={full} aria-label={full + ", " + byteCount(length)} onFocus={() => events.current.focus(index)}
+      onClick={() => events.current.inspect(index)} onDoubleClick={() => events.current.edit(index)}
+      onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); events.current.edit(index); } }}>
+      <span><Icon name="key"/><code>{!wrap && label.length > 30
+        ? <><span className="kb-key-head"><KeyName label={label.slice(0, -16)} empty={false}/></span><span className="kb-key-tail"><KeyName label={label.slice(-16)} empty={false}/></span></>
+        : <KeyName label={label} empty={!length}/>}</code></span><small>{length}</small>
+    </button>
+    <button type="button" className="kb-row-edit" title="Edit a string or browse hash fields (F2). Other types open for inspection."
+      aria-label={"Edit value for key " + full} tabIndex={tabIndex} disabled={disabled}
+      onClick={() => events.current.edit(index)}><Icon name="edit"/><span>Edit</span></button>
+    <GridMore label={"Actions for key " + full} disabled={disabled} open={event => events.current.open(event, index)}/>
+  </div>;
+});
 
 const stops = {
   entry_limit: "The reply exceeded 256 key entries.", key_limit: "The next key exceeded the 4 KiB key limit.", byte_limit: "The next key exceeded the 128 KiB batch budget.",
@@ -104,7 +138,9 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   const heading = useRef<HTMLHeadingElement>(null);
   const previousEdit = useRef(change?.phase);
   const state = listState(read), page = scan.page;
-  const labels = useMemo(() => page?.keys.map(escapedKey) ?? [], [page]);
+  const { labels, identities } = useMemo(() => ({
+    labels:page?.keys.map(escapedKey) ?? [], identities:page?.keys.map(keyIdentity) ?? [],
+  }), [page]);
   const grid = useKeyGrid(owner.sessionId, recovery), selection = useGridSelection();
   const [queryDialog, setQueryDialog] = useState<"pattern" | "exact" | null>(null), [sorted, setSorted] = useState(false);
   const [inserting, setInserting] = useState(false);
@@ -121,13 +157,25 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
   }, [page, sorted]);
   const canGroup = groups.some(g => g.prefix);
   const groupedView = grouped && canGroup;
-  const sections = groupedView ? groups : [{prefix:"", indices:flat}];
-  const order = groupedView ? sections.flatMap(g => folded.has(g.prefix) ? [] : g.indices) : flat;
+  const { sections, order, ids, positions } = useMemo(() => {
+    const sections = groupedView ? groups : [{prefix:"", indices:flat}];
+    const order = groupedView ? sections.flatMap(g => folded.has(g.prefix) ? [] : g.indices) : flat;
+    // SCAN may return duplicate keys. Select each byte identity once and keep
+    // its original native index, even in a sorted, partially collapsed list.
+    const positions = new Map<string, number>();
+    for (const i of order) if (!positions.has(identities[i])) positions.set(identities[i], i);
+    return { sections, order, ids:[...positions.keys()], positions };
+  }, [groupedView, groups, folded, flat, identities]);
   const tabStop = order.includes(focused) ? focused : order[0];
-  const ids = [...new Set(order.map(index => keyIdentity(gridKeys[index])))];
   const gridDisabled = ended || scan.phase === "loading" || grid.busy || !!grid.review || !!change;
   const keysActive = keyDocument && !hashActive && !diagramActive && (!shared || shared.active);
   const rowActions = useGridActions<number>(!gridDisabled && keysActive, page?.pageId);
+  // Retain the latest committed handlers so a cached row never acts on an
+  // earlier page or skips the current draft guard.
+  const handlers: RowEvents = { open:rowActions.open, focus:setFocused, inspect, edit:startRowEdit,
+    toggle:(index, extend) => selection.toggle(identities[index], ids, extend) };
+  const rowEvents = useRef(handlers);
+  useLayoutEffect(() => { rowEvents.current = handlers; });
   useLayoutEffect(() => {
     if (!keysActive) { read.stopSearch(); masterFocus.current = false; }
   }, [keysActive, read.stopSearch]);
@@ -221,7 +269,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
       editIndex.current = null;
       if (!change && detail?.reading && detail.index === i) { setShowDetail(true); return; }
     }
-    if (!again && change?.source.pageId === page.pageId && change.source.index === i) { setShowDetail(true); return; }
+    if (!again && change?.source.row?.pageId === page.pageId && change.source.row.index === i) { setShowDetail(true); return; }
     editing.beforeLeave(() => {
       setFocused(i); setShowDetail(true);
       options.current?.querySelector<HTMLElement>('[data-key-index="' + i + '"]')?.scrollIntoView({ block:"nearest" });
@@ -308,7 +356,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     if (action.kind === "key-object") {
       if (hasHash && hashIdentity?.name === action.name) showTab(true);
       else {
-        const index = page?.keys.findIndex(key => keyIdentity(key) === action.name) ?? -1;
+        const index = identities.indexOf(action.name);
         showTab(false);
         if (index >= 0) inspect(index);
       }
@@ -350,7 +398,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
         <div><h1 id="key-workbench-title" ref={heading} tabIndex={-1}>Key browser</h1></div></div><div className="kb-heading-actions">
           <button className="kb-button kb-primary" disabled={gridDisabled} onClick={() => setInserting(true)}><Icon name="plus"/>Add string key…</button>
           <button className="kb-button nosql-delete" disabled={gridDisabled || !selection.selected.size || selection.selected.size > 24}
-            onClick={() => remove(ids.filter(id => selection.selected.has(id)).map(id => gridKeys.findIndex(key => keyIdentity(key) === id)))}>
+            onClick={() => remove(ids.filter(id => selection.selected.has(id)).map(id => positions.get(id)!))}>
             <Icon name="trash"/>Delete selected{selection.selected.size ? " (" + selection.selected.size + ")" : ""}</button>
           {ready ? <button id="kb-next" className="kb-button kb-primary" disabled={grid.busy || !!grid.review} onClick={() => askScan(false)}>
             Start scan<Icon name="arrowRight"/></button> :
@@ -380,7 +428,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
           <div className="kb-list-scroll"><div id="key-list" ref={options} data-wrap={wrap} role={groupedView ? "group" : "listbox"} aria-label="Returned keys" aria-describedby="kb-keys-help" onKeyDown={arrows}>
             {page && sections.map(({ prefix, indices }) => {
               const collapsed = groupedView && folded.has(prefix);
-              const checked = !!prefix && indices.some(i => selection.selected.has(keyIdentity(gridKeys[i])));
+              const checked = !!prefix && indices.some(i => selection.selected.has(identities[i]));
               return <div key={prefix}>
                 {prefix && <button className="kb-prefix-row" aria-expanded={!collapsed} disabled={gridDisabled || checked}
                   title={checked ? "Clear the checked keys before collapsing this group" : prefix}
@@ -393,29 +441,12 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
                 </button>}
                 {groupedView && !prefix && <div className="kb-prefix-row">Other keys <small>{indices.length} in batch</small></div>}
                 {!collapsed && <div role={groupedView ? "listbox" : undefined} aria-label={groupedView ? prefix || "Other keys" : undefined}>
-                  {indices.map(index => {
-                  const full = labels[index], id = keyIdentity(page.keys[index]);
-                  const label = wrap ? full : full.slice(prefix.length);
-                  return <div className="nosql-record-row" key={index} data-selected={selection.selected.has(id)}
-                    onContextMenu={event => rowActions.open(event, index)}
-                    onKeyDown={event => { if (isMenuKey(event)) rowActions.open(event, index); }}>
-                    <span className="nosql-row-checkbox"><PageCheckbox label={"Select key " + full} checked={selection.selected.has(id)}
-                      disabled={gridDisabled} change={extend => selection.toggle(id, ids, extend)}/></span>
-                    <button role="option" className="kb-row" data-key-index={index} tabIndex={tabStop === index ? 0 : -1}
-                      aria-selected={change ? change.source.pageId === page.pageId && change.source.index === index : detail?.index === index}
-                      title={full} aria-label={full + ", " + byteCount(page.keys[index].length)} onFocus={() => setFocused(index)} onClick={() => inspect(index)}
-                      onDoubleClick={() => startRowEdit(index)} onKeyDown={event => { if (event.key === "F2") { event.preventDefault(); startRowEdit(index); } }}>
-                      <span><Icon name="key"/><code>{!wrap && label.length > 30
-                        ? <><span className="kb-key-head"><KeyName label={label.slice(0, -16)} empty={false}/></span><span className="kb-key-tail"><KeyName label={label.slice(-16)} empty={false}/></span></>
-                        : <KeyName label={label} empty={!page.keys[index].length}/>}</code></span><small>{page.keys[index].length}</small>
-                    </button>
-                    <button type="button" className="kb-row-edit" title="Edit a string or browse hash fields (F2). Other types open for inspection."
-                      aria-label={"Edit value for key " + full} tabIndex={tabStop === index ? 0 : -1} disabled={gridDisabled}
-                      onClick={() => startRowEdit(index)}><Icon name="edit"/><span>Edit</span></button>
-                    <GridMore label={"Actions for key " + full} disabled={gridDisabled}
-                      open={event => rowActions.open(event, index)}/>
-                  </div>;
-                })}</div>}
+                  {indices.map(index => <KeyRow key={index} index={index} full={labels[index]} length={page.keys[index].length}
+                    wrap={wrap} label={wrap ? labels[index] : labels[index].slice(prefix.length)}
+                    checked={selection.selected.has(identities[index])} disabled={gridDisabled}
+                    tabIndex={tabStop === index ? 0 : -1} events={rowEvents}
+                    selected={change ? change.source.row?.pageId === page.pageId && change.source.row.index === index : detail?.index === index}/>)}
+                </div>}
               </div>;
             })}</div>
             {state.title && <KeyState title={state.title} body={state.body} icon={state.icon} warning={state.warning}>{ready && !owner.environmentLaunched &&
@@ -449,7 +480,7 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     {inserting && <KeyGridEntry close={() => setInserting(false)} busy={grid.busy} error={grid.error}
       submit={(key, value) => grid.stage({ change: { kind: "insert_string", key, value } })}/>}
     {rowActions.render(index => {
-      const key = gridKeys[index], id = keyIdentity(key);
+      const key = gridKeys[index], id = identities[index];
       return [
         { label: "Inspect key", run: () => inspect(index) },
         { label: "Find this exact key", run: () => askScan(false, { pattern: null, exact: key }) },

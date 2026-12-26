@@ -124,7 +124,14 @@ export function browserHost(config) {
       const doc=rows[args.index], fields=Object.entries(doc).map(describe).map(c=>({name:c.field,nativeType:c.nativeType}));
       return {pageId,index:args.index,fieldOffset:args.fieldOffset,fieldCount:fields.length,fields:fields.slice(args.fieldOffset,args.fieldOffset+100),canonicalExtendedJson:JSON.stringify(doc)};
     }
-    if (command === "mongo_edit_field") return {field:args.field, captureId:null,original:null, databaseUser:"ds_fixture",readOnly:data.readOnly};
+    if (command === "mongo_edit_field") {
+      const readOnly = data.readOnly;
+      if (data.pauseAccess && args.field === "_id") {
+        data.pauseAccess = false;
+        await new Promise(resolve => { data.releaseAccess = resolve; });
+      }
+      return {field:args.field, captureId:null,original:null, databaseUser:"ds_fixture",readOnly};
+    }
     if ((command === "key_scan_start" && args.query?.pattern || command === "key_scan_next") && data.sparse) {
       const s = data.sparse;
       if (command === "key_scan_start") {

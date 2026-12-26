@@ -80,7 +80,7 @@ If the document grid reports **Outcome unknown**, choose **Verify current docume
 For a guarded edit to an Int64 field, use the document inspector.
 
 1. Open a collection, choose a document with an ObjectId, and select an existing top-level Int64 field in **Fields**. Choose **Edit field…** and enter the signed integer in decimal digits. The editor shows the full value, including digits beyond JavaScript’s safe integer range.
-2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value. After a successful change, **Reload document** returns you to the grid. Choose **Inspect document** to open the inspector again. To change several fields at once, use the pencil beside the document ID.
+2. Choose **Stage change**, then **Review change**. Check the connection, database user, collection, document ID and exact old and new values. **Apply change** updates that field only if MongoDB still finds the same document and the field retains its original BSON type and value. Choose **Reload document** after a successful change. When the new page confirms the same ObjectId, the inspector looks for the exact field name. In 0.1.1, choose **Inspect document** after reloading. To change several fields at once, use the pencil beside the document ID.
 3. If another writer changed the field, compare the observed and proposed values. **Reload and edit** reads the document again and keeps the proposed text for another explicit review. A known read-only grant or a confirmed MongoDB denial makes the collection read-only for that session.
 4. If MongoDB’s acknowledgement is uncertain, choose **Verify on fresh session**. The workbench independently reads the same field. Finding the proposed value tells you what is stored at verification time. The original attempt retains its unknown outcome.
 
@@ -126,7 +126,7 @@ The workbench requests `SCAN`, `TYPE`, `PTTL` and `GETRANGE` under the connected
 
 *Here the pickup time for `shop:shipping:next-pickup` changes from `Monday, 08:30` to `Monday, 09:30`. **Review change…** takes you to the comparison before anything is written. This browser example uses fictional keys.*
 
-**After saving.** Choose **Back to keys** to return to the list. You can then check the row and choose **Delete selected**, or open the key and choose **Delete key…**. **Inspect again** on the receipt shows the saved value and offers another edit.
+**After saving.** Choose **Inspect again** to read the current bytes and expiry. When the same session returns a complete editable string for the same key, you can edit it again or choose **Delete key…**. In 0.1.1, choose **Back to keys** and reopen the key to delete it. To remove several keys, return to the list, check the rows and choose **Delete selected**.
 
 **When Edit opens the inspector.** A string needs a complete value of up to 4,096 bytes and no known write restriction. A hash opens its fields. Inspect other types or incomplete values to see what the server returned.
 

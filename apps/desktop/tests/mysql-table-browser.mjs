@@ -203,6 +203,7 @@ function tableHost() {
       if(op!=="status") s.version++;
     }
     const reply=structuredClone(result);
+    if(f.reverseReview && op==="review"){reply.rows.reverse();f.reverseReview=false;}
     if(f.corrupt===op){reply.dataId="another-tab";reply.objectName="another-table";f.corrupt=null;}
     if(f.hold===op){f.hold=null;await new Promise(resolve=>{f.release=()=>{f.release=null;resolve();};});}
     if(f.drop===op){f.drop=null;throw "The native reply was lost.";}
@@ -512,6 +513,8 @@ async function gridBatch(browser,origin,watch,family) {
     await page.getByRole("checkbox",{name:"Select current page",exact:true}).check();
     await button("Delete selected (2)").click();
     await button("Stage deletion").click();
+    await page.getByRole("gridcell",{name:"id, row 1, 1, staged for deletion",exact:true}).waitFor();
+    await page.getByRole("gridcell",{name:"id, row 2, 2, staged for deletion",exact:true}).waitFor();
     await button("Review changes").click();
     const review=page.getByRole("dialog",{name:"Review staged changes"});
     await review.getByRole("button",{name:"Save 2 rows"}).waitFor();
@@ -521,15 +524,21 @@ async function gridBatch(browser,origin,watch,family) {
 
     await cell("notes",2).dblclick();
     await text.fill("retain the verified capture");
-    await page.evaluate(()=>window.mysqlData.hold="review");
+    await page.evaluate(()=>Object.assign(window.mysqlData,{hold:"review",reverseReview:true}));
     await button("Save cell").click();
     await page.waitForFunction(()=>typeof window.mysqlData.release==="function");
     await page.getByRole("tab",{name:"Connection",exact:true}).click();
     await page.evaluate(()=>window.mysqlData.release());
     await dataTab.click();
     await button("Review changes").waitFor();
+    // The review returned the rows in a different order. Only the same typed key carries the edit.
+    await page.getByRole("gridcell",{name:"id, row 1, 2",exact:true}).waitFor();
+    assert.match(await cell("notes",1).getAttribute("aria-label"),/, staged retain the verified capture$/);
+    assert.doesNotMatch(await cell("notes",2).getAttribute("aria-label"),/, staged /);
     assert.equal(await count("apply"),2);
     await button("Discard change").click();
+    await firstKey.waitFor();
+    assert.equal(await page.locator('[role="gridcell"][aria-label*=", staged "]').count(),0);
 
     const beforeInsert=await count("apply");
     const insert=page.getByRole("dialog",{name:"Insert row",exact:true});

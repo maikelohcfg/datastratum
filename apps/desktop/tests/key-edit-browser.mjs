@@ -190,6 +190,13 @@ async function outcomes(browser,origin,watch) {
     const previous=(await calls("key_edit_apply")).length; assert.equal(previous,cases.length+1); await set({status:"applied",replyLost:true,observation:"current"});
     await button("Apply change").click(); await wait("String change applied"); assert.equal((await calls("key_edit_apply")).length,previous+1);
     assert.deepEqual((await calls("key_edit_status")).at(-1),(await calls("key_edit_apply")).at(-1));
+    const reads = (await calls("key_inspect")).length;
+    await button("Inspect again").click();
+    await button("Delete key…").waitFor();
+    assert.ok(await button("Next key").isEnabled());
+    assert.equal(await row(0).getAttribute("aria-selected"), "true");
+    assert.equal((await calls("key_inspect")).length, reads);
+    assert.equal((await calls("key_edit_apply")).length, previous + 1);
     await set({current:original,replyLost:false}); await reviewed();
     await page.evaluate(()=>window.stringEdits.replaceSession()); await wait("Editing session ended"); assert.equal(await button("Apply change").count(),0);
     await button("Reinspect in new session").click(); await button("Use fresh read for new edit").click(); await wait("Edit string value");

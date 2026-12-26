@@ -138,6 +138,9 @@ async function documents(page) {
     });
   }
   const jump = page.getByLabel("Jump to column");
+  assert.equal((await calls(page,"mongo_inspect")).length, 0, "the grid opens without expanding a document");
+  const accessChecks = (await calls(page,"mongo_edit_field")).length;
+  assert.equal(accessChecks,1,"one access check per open page");
   await jump.fill("er"); await jump.press("Enter");
   const layout = dialog(page,"Grid layout");
   await layout.waitFor();
@@ -152,8 +155,11 @@ async function documents(page) {
     await page.keyboard.press(key);
     await page.waitForFunction(name => document.activeElement?.getAttribute("aria-label")?.startsWith("Document " + name + " "), expected);
   }
+  assert.equal((await calls(page,"mongo_inspect")).length, 0, "arrow navigation reads only the page preview");
+  assert.equal((await calls(page,"mongo_edit_field")).length, accessChecks, "moving the grid cursor takes no field captures");
   await page.keyboard.press("Enter");
   await page.getByRole("region",{name:"Document details"}).getByText(/421811$/).first().waitFor();
+  assert.deepEqual((await calls(page,"mongo_inspect")).map(args => args.index),[1]);
   await page.keyboard.press("Escape");
   await page.getByRole("region",{name:"Document details"}).waitFor({state:"hidden"});
   await button(page,"Edit document…").click();
@@ -230,9 +236,23 @@ async function documents(page) {
   await grid.locator(".mg-not-loaded").first().waitFor();
   await grid.getByRole("button",{name:/^Document 1 status/}).press("ArrowDown");
   assert.ok(await grid.getByRole("button",{name:/^Document 3 status/}).evaluate(el=>el===document.activeElement));
+  // An immediate inspection can read BSON, but must not race the access
+  // check for the same native capture slot. A superseded reply is ignored.
+  await page.evaluate(()=>{ window.shopBrowser.pauseAccess=true; });
+  await button(page,"Refresh").click();
+  await page.waitForFunction(()=>!!window.shopBrowser.releaseAccess);
+  const preceding = (await calls(page,"mongo_edit_field")).length;
+  await button(page,"Inspect document").click();
+  await button(page,"Select field status").click();
+  assert.equal((await calls(page,"mongo_edit_field")).length,preceding);
+  assert.ok(await button(page,"Edit field…").isDisabled());
+  await button(page,"Back to documents").click();
   await page.evaluate(()=>{ window.shopBrowser.readOnly=true; });
   await button(page,"Refresh").click();
   await page.getByText("Read only",{exact:true}).waitFor();
+  await page.evaluate(()=>window.shopBrowser.releaseAccess());
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await page.getByText("Read only",{exact:true}).isVisible());
   assert.ok(await button(page,"Edit document…").isDisabled());
   assert.ok(await button(page,"Insert document…").isDisabled());
 }
@@ -411,7 +431,45 @@ async function sharedWindow(browser,origin,watch,engine) {
   } finally { await page.close(); }
 }
 
+async function layoutDuringEdit(browser, origin, watch) {
+  const context = await browser.newContext({viewport:{width:1280,height:768}});
+  try {
+    await context.addInitScript(browserHost, "MongoDB");
+    const editor = await context.newPage(), other = await context.newPage();
+    for (const page of [editor,other]) {
+      watch(page);
+      await page.goto(origin);
+      await button(page,"Open orders collection").click();
+      await page.getByText("Field editing",{exact:true}).waitFor();
+    }
+    const status = editor.getByRole("grid",{name:"Document fields"}).getByRole("columnheader",{name:/status/});
+    await status.waitFor();
+    await editor.getByRole("button",{name:/^Document 1 status /}).press("F2");
+    const cell = editor.getByLabel("status String",{exact:true});
+    await cell.fill("");
+    await cell.pressSequentially("en route");
+    await editor.evaluate(() => window.addEventListener("storage", event => {
+      if (event.key?.startsWith("datastratum.grid-layout.")) window.shopBrowser.layoutChanged = true;
+    }));
+    await button(other,"Grid layout…").click();
+    await dialog(other,"Grid layout").getByRole("checkbox",{name:"status",exact:true}).uncheck();
+    await editor.waitForFunction(() => window.shopBrowser.layoutChanged);
+    await editor.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await cell.isVisible(),"a layout change in another window must not hide the active editor");
+    assert.equal(await cell.inputValue(),"en route");
+    await cell.press("Control+Enter");
+    await dialog(editor,"Review document change").waitFor();
+    assert.deepEqual((await calls(editor,"mongo_grid_stage")).at(-1).change,
+      {kind:"update",index:0,fields:[{field:"status",valueEjson:'"en route"'}]});
+    await button(editor,"Cancel review").click();
+    await status.waitFor({state:"hidden"});
+    assert.ok(await button(editor,"Save Document 1").isEnabled());
+    assert.equal((await calls(editor,"mongo_grid_apply")).length,0);
+  } finally { await context.close(); }
+}
+
 export async function verifyBrowserUx(browser,origin,watch) {
+  await layoutDuringEdit(browser,origin,watch);
   for (const engine of ["Redis 7.4.12","Valkey 8.1.3","MongoDB"]) {
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     watch(page);
@@ -520,5 +578,21 @@ async function firstEdit(browser, origin, watch, engine) {
     await button(page,"Apply change").click();
     await page.getByText("String change applied",{exact:true}).waitFor();
     assert.equal((await calls(page,"key_edit_apply")).length,1);
+    await button(page,"Inspect again").click();
+    const value = page.getByRole("textbox",{name:"String value",exact:true});
+    await value.waitFor();
+    assert.equal(await value.inputValue(), engine.startsWith("Redis") ? "  martes ☕\n" : "New value");
+    assert.ok(await button(page,"Next key").isEnabled());
+    await button(page,"Delete key…").click();
+    const deletion = dialog(page,"Review key deletion");
+    await deletion.waitFor();
+    assert.deepEqual((await calls(page,"key_grid_stage")).at(-1).change.indices, [engine.startsWith("Redis") ? 3 : 0]);
+    await button(deletion,"Cancel review").click();
+    assert.equal((await calls(page,"key_grid_apply")).length,0);
+    assert.equal((await calls(page,"key_edit_apply")).length,1);
+    assert.equal((await calls(page,"key_edit_refresh")).length,1);
+    assert.equal((await calls(page,"key_inspect")).length,1,"reuse the verified refresh, without a second read");
+    await button(page,"Back to keys").click();
+    assert.ok(await button(page,"Add string key…").isEnabled());
   } finally { await page.close(); }
 }

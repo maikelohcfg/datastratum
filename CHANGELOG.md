@@ -6,6 +6,10 @@ This file records user-visible changes, newest first.
 
 ## Unreleased
 
+After a successful Redis or Valkey string edit, **Inspect again** returns to the refreshed key with its usual actions. In MongoDB, **Reload document** takes you back to the edited Int64 field when the fresh read confirms the same ObjectId.
+
+Moving through the MongoDB grid skips full document reads while details are closed. Typing in large key lists and SQL grids does less work per keystroke. A layout change in another window now waits for your open cell editor to close. DuckDB announces staged values and deletions to screen readers.
+
 The Microsoft Store packager now exposes only the workbench in Start. Its execution alias targets the MCP companion. The [CLI](apps/cli/README.md#using-the-microsoft-store-package) stays in the installation folder. The first Store submission uses this manifest with the unchanged 0.1.1 Windows binaries.
 
 ## 0.1.1 — 2026-12-26

@@ -123,9 +123,9 @@ function fieldPageHint(values: Map<string,string>, inspection: MongoInspection) 
   };
 }
 
-export function MongoInspector({ verifyFirst, page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
-  verifyFirst: boolean;
-  lookup?: { term: string } | null;
+export function MongoInspector({ verifyFirst, checkingAccess, page, index, onBack, navigation, onStale, enterDetails, edit, target, collection, fresh, permission, editCell, inspected, lookup }: {
+  verifyFirst: boolean; checkingAccess: boolean;
+  lookup?: { term: string; restore?: boolean } | null;
   navigation: ReactNode;
   inspected?: (value: InspectedFields | undefined) => void;
   editCell?: (field: string) => void;
@@ -133,7 +133,7 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
   edit: MongoEditing; target: Target; collection: string; fresh: (id?: string) => void; permission: (readOnly: boolean) => void;
 }) {
   const [offset, setOffset] = useState(0);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(lookup?.restore ? lookup.term : "");
   const [representation, setRepresentation] = useState<"fields" | "json">("fields");
   const [inspection, setInspection] = useState<MongoInspection | null>(null);
   const [error, setError] = useState<MongoDesktopError | null>(null);
@@ -204,27 +204,34 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
     inspected?.(extra ?? (unavailable ? {row:index, cells:[], fieldCount:0, offset, unavailable:true} : undefined));
     return () => inspected?.(undefined);
   }, [extra, inspected, index, offset, error, inspection]);
-  const fields = valid ? inspection.fields.filter(f => f.name.toLowerCase().includes(search.toLowerCase())) : undefined;
+  const exact = lookup?.restore && lookup.term === search;
+  const fields = valid ? inspection.fields.filter(f => exact ? f.name === search : f.name.toLowerCase().includes(search.toLowerCase())) : undefined;
   const elsewhere = fields?.length ? undefined : extra?.pageFor?.(search);
   useEffect(() => {
     if (!lookup || !enterDetails || !valid || handledLookup.current === lookup) return;
     handledLookup.current = lookup;
     setRepresentation("fields"); setSearch(lookup.term); setSelection(null);
-    const next = extra?.pageFor?.(lookup.term);
+    const next = !lookup.restore || values?.has(lookup.term) ? extra?.pageFor?.(lookup.term) : undefined;
     if (next !== undefined) setOffset(next);
     setFocusSearch(true);
-  }, [lookup, enterDetails, valid, extra]);
+  }, [lookup, enterDetails, valid, extra, values]);
   useLayoutEffect(() => {
     if (!focusSearch || !valid || representation !== "fields") return;
     setFocusSearch(false);
-    if (lookup && enterDetails) searchInput.current?.focus();
+    if (!lookup || !enterDetails) return;
+    if (lookup.restore) {
+      if (document.activeElement === region.current)
+        (region.current?.querySelector<HTMLButtonElement>(".me-select[aria-pressed=true]") ?? searchInput.current)?.focus();
+    } else searchInput.current?.focus();
   }, [focusSearch, valid, representation, lookup, enterDetails]);
   const selected = fields?.find(f => f.name === selection) ?? fields?.find(f => f.nativeType === "Int64" && f.name !== "_id")
     ?? fields?.find(f => summary && summary.cells?.some(c => c.field === f.name && editableCell(c))) ?? fields?.[0];
   const field = selected?.name, type = selected?.nativeType, blocked = verifyFirst || edit.denied.has(collection), occupied = !!(edit.state.capture || edit.state.review);
   const current = permit?.name === field && permit?.pageId === page.pageId ? permit : null;
   useEffect(() => {
-    if (field === undefined || occupied || blocked || representation !== "fields") return;
+    // The page permission check and a field selection share a native capture
+    // slot. Wait for the former before requesting a capture for this editor.
+    if (checkingAccess || (inspected && !enterDetails) || field === undefined || occupied || blocked || representation !== "fields") return;
     let here = true;
     setPermit(null);
     invoke<MongoEditField>("mongo_edit_field", { sessionId: page.sessionId, generation: page.generation, pageId: page.pageId, index, field }).then(result => {
@@ -242,7 +249,7 @@ export function MongoInspector({ verifyFirst, page, index, onBack, navigation, o
       else setPermit({ name: field, pageId: page.pageId, result: null, reason: "A guarded edit is unavailable for this field." });
     });
     return () => { here = false; };
-  }, [field, type, occupied, blocked, representation, page.sessionId, page.pageId, page.generation, index, idType, fullId, values, permission]);
+  }, [checkingAccess, field, type, occupied, blocked, representation, page.sessionId, page.pageId, page.generation, index, idType, fullId, values, permission, inspected, enterDetails]);
   const mode = edit.state.mode, lastMode = useRef(mode);
   useLayoutEffect(() => {
     if (mode === "browse" && lastMode.current !== "browse") {

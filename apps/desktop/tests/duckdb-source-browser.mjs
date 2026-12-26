@@ -385,9 +385,13 @@ export async function verifyDuckdbWritableData(browser,origin,watch) {
     const conflict=page.getByRole("dialog",{name:"Compare conflicting row",exact:true});
     const compared=conflict.getByRole("row").filter({has:page.getByRole("rowheader",{name:"exact_integer",exact:true})});
     assert.match(await compared.innerText(),/^exact_integer\s+9223372036854775806\s+7\s+42$/);
+    const pending=page.locator('[role="gridcell"][aria-label*=", staged "]');
+    assert.deepEqual(await pending.evaluateAll(cells=>cells.map(c=>c.getAttribute("aria-label"))),
+      ["exact_integer, row 1, BIGINT · 9223372036854775806, staged 42"]);
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,2);
     await conflict.getByRole("button",{name:"Discard conflicting change",exact:true}).click();
     await conflict.waitFor({state:"hidden"});
+    await pending.waitFor({state:"detached"});
     assert.equal((await page.evaluate(()=>window.writeCalls)).filter(c=>c.kind==="apply").length,2);
     console.log("DuckDB opt-in, explicit keyboard save and exact cell value browser workflow passed");
   } finally { await page.close(); }

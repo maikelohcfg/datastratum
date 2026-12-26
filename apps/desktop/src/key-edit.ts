@@ -5,7 +5,7 @@ import { boundedBytes, replacementBytes, sameBytes, type ByteFormat } from "./ke
 import { sameKeySource, validKeyEvidence, type KeyRead } from "./key-read";
 import type { Target } from "./native";
 
-export type KeyCapture = { id: string; key: number[]; original: number[]; target: Target; pageId?: string; index?: number };
+export type KeyCapture = { id: string; key: number[]; original: number[]; target: Target; row?: KeyInspection };
 type Phase = "edit" | "staged" | "review" | "result" | "lost" | "inspected";
 type Pending = "stage" | "apply" | "verify" | "refresh";
 type Problem = { title: string; text: string };
@@ -83,7 +83,7 @@ export function useKeyEdit(target: Target, read: KeyRead, gridPending: (key: num
   }
   function start(r: KeyInspection, key: number[]) {
     if (current.current || blockReason(r,key) || !r.captureId || r.value.kind !== "bytes" || r.sessionId !== target.sessionId) return;
-    const source = { id:r.captureId,key,original:r.value.bytes,target,pageId:r.pageId,index:r.index };
+    const source = { id:r.captureId,key,original:r.value.bytes,target,row:r };
     const previous = recoverable.current;
     if (previous && sameKeySource(previous.source.target,target) && sameBytes(previous.source.key,key)) {
       recoverable.current=null; publish({phase:"edit",source,proposal:previous.proposal,input:previous.input});
@@ -224,7 +224,15 @@ export function useKeyEdit(target: Target, read: KeyRead, gridPending: (key: num
       if (!active(pending) || !sameKeySource(r.target,activeTarget.current)) return;
       if (!fresh?.sessionId || fresh.reviewId !== r.reviewId || !boundedBytes(fresh.key) || !sameBytes(fresh.key,r.key) || !validKeyEvidence(fresh)
         || !["matched","configured_only"].includes(fresh.identity) || (verify ? fresh.sessionId === route.sessionId || fresh.sessionId === r.sessionId || fresh.captureId !== null : fresh.sessionId !== route.sessionId)
-        || (fresh.captureId !== null && (!fresh.captureId || fresh.keyType.kind !== "value" || fresh.keyType.value !== "string" || fresh.value.kind !== "bytes" || fresh.value.more))) throw Error();
+        || (fresh.captureId !== null && (typeof fresh.captureId !== "string" || !fresh.captureId || retired.current.has(fresh.captureId)
+          || fresh.keyType.kind !== "value" || fresh.keyType.value !== "string" || fresh.value.kind !== "bytes" || fresh.value.more))) throw Error();
+      // Only a successful write refreshed on its original session can rejoin
+      // the scan. Independent verification and conflicts stay on the receipt.
+      if (!verify && s.receipt?.status === "applied" && sameSession(r.target, activeTarget.current)
+        && sameSession(r.target, route) && s.source.row && read.restoreString(s.source.row, fresh)) {
+        publish(null);
+        return;
+      }
       const complete = fresh.keyType.kind === "value" && (fresh.keyType.value !== "string" || fresh.value.kind === "bytes" && !fresh.value.more);
       const result: StringEdit = {...confirmed,fresh,observer:route,problem:undefined,independentlyObserved:confirmed.independentlyObserved || verify && complete,
         phase:s.receipt?.status === "applied" || s.phase === "inspected" ? "inspected" : s.phase};
@@ -252,7 +260,10 @@ export function useKeyEdit(target: Target, read: KeyRead, gridPending: (key: num
     const s = current.current, f = s?.fresh, owner = s?.observer;
     if (!s || s.busy || !f?.captureId || !owner || !sameSession(owner,target) || s.receipt?.status === "unknown" || s.receipt?.status === "denied"
       || f.value.kind !== "bytes" || f.value.more || read.ended) return;
-    const source = {id:f.captureId,key:f.key,original:f.value.bytes,target:owner};
+    // A conflict replaces the write capture. Keep the original scan row only
+    // for returning to the browser after a same-session edit succeeds.
+    const source = {id:f.captureId,key:f.key,original:f.value.bytes,target:owner,
+      row:sameSession(s.source.target, owner) ? s.source.row : undefined};
     publish({phase:"edit",source,proposal:s.phase === "inspected" ? source.original : s.proposal,returnTo:s});
   }
   return { view,confirmation,keep:() => setConfirmation(null),archives:unresolvedHere(target),recall,blockReason,remember,recoverEntry,start,typeInPlace,fullEditor,stage,review,apply,observe,useFresh,form,cancel,forget,beforeLeave };
