@@ -90,6 +90,13 @@ try {
   assert.equal(await search.getAttribute("aria-activedescendant"), await option.getAttribute("id"));
   await search.press("Escape");
   await dialog.waitFor({ state: "hidden" });
+  await desktop.waitForFunction(() => document.activeElement?.matches("#local-search button"));
+  await firstSteps.focus();
+  await desktop.keyboard.press("Control+k");
+  await search.waitFor();
+  await search.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await desktop.waitForFunction(() => document.activeElement?.textContent.trim() === "First steps");
   await openSearch.click();
   await search.fill("MongoDB aggregation");
   const match = desktop.locator(".VPLocalSearchBox a").filter({ hasText: /MongoDB aggregation/i }).first();
@@ -104,6 +111,18 @@ try {
     await zoom(page, mode);
     await size(page, "home-" + width, true);
     if (width < 768) {
+      await page.getByRole("button", { name: "Search", exact: true }).click();
+      const panel = page.getByRole("dialog", { name: "Search" });
+      const input = panel.getByRole("combobox");
+      await input.fill("Redis");
+      await panel.getByRole("option", { selected: true }).waitFor();
+      await input.press("Shift+Tab");
+      const close = panel.getByRole("button", { name: "Close search" });
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await page.keyboard.press("Enter");
+      await panel.waitFor({ state: "hidden" });
+      await page.waitForFunction(() => document.activeElement?.matches("#local-search button"));
+      assert.equal(page.url(), root, "Closing mobile search must keep the current page");
       await page.getByRole("button", { name: "mobile navigation" }).click();
       await page.locator(".VPNavScreen").getByRole("link", { name: "Guide", exact: true }).click();
       await page.waitForURL(/guide\/tasks.html$/);
