@@ -1,6 +1,7 @@
 // Exercise the deployed URL shape, including direct visits with fragments.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
+import topics from "../src/help-topics.json" with { type: "json" };
 import { fileURLToPath } from "node:url";
 import { launchTestBrowser } from "./launch-test-browser.mjs";
 import { preview } from "vite";
@@ -37,6 +38,41 @@ async function size(page, label, save = false) {
   const extra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(extra <= 1, label + " overflows by " + extra + " pixels at " + page.viewportSize().width);
   if (screenshots && save) await page.screenshot({ path: screenshots + "/" + label + ".png" });
+}
+
+// Opening two topics on one article can reuse the browser tab. Native fragment
+// navigation then positions the heading without going through the SPA router.
+async function checkBookmarks(page, entries) {
+  for (const { path } of entries) {
+    await page.goto(root + path);
+    assert.equal(page.url(), root + path);
+    const fragment = new URL(path, root).hash;
+    const selector = fragment || ".vp-doc h1";
+    await page.locator(selector).first().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForFunction(target => {
+      const heading = document.querySelector(target);
+      const box = heading.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight + 1 &&
+        heading.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }, selector).catch(error => {
+      throw new Error(`Obscured heading at ${page.viewportSize().width}px on ${path}`, { cause: error });
+    });
+  }
+}
+
+async function checkThumbnails(page, mode) {
+  await page.waitForFunction(theme => Array.from(document.querySelectorAll(".shot-thumbnail img"))
+    .every(img => img.src.endsWith("-" + theme + ".png")), mode);
+  const invalid = await page.locator(".shot-thumbnail img").evaluateAll(async photos => {
+    await Promise.all(photos.map(img => {
+      img.loading = "eager";
+      return img.decode();
+    }));
+    return photos.filter(img => img.naturalWidth !== Number(img.getAttribute("width")) ||
+      img.naturalHeight !== Number(img.getAttribute("height"))).map(img => img.src);
+  });
+  assert.deepEqual(invalid, [], "Screenshot dimensions must match their reserved space");
 }
 
 async function zoom(page, mode) {
@@ -108,6 +144,7 @@ try {
   const match = desktop.locator(".VPLocalSearchBox a").filter({ hasText: /MongoDB aggregation/i }).first();
   await match.click();
   await desktop.waitForURL(/documents-and-keys.html#run-a-mongodb-aggregation/);
+  await checkBookmarks(desktop, Object.values(topics));
   await desktop.close();
 
   const pages = sections.flatMap(([, items]) => items.map(([slug]) => slug + ".html"));
@@ -139,7 +176,11 @@ try {
       const response = await page.goto(root + path);
       assert.equal(response.status(), 200, path);
       await page.locator(".vp-doc h1").first().waitFor();
+      await checkThumbnails(page, mode);
       await size(page, path.replace("/", "-") + "-" + width, path === "engines/mongodb.html");
+    }
+    if (width === 320 || width === 960) {
+      await checkBookmarks(page, [topics.keys, topics.string, topics.editDocument, topics.aggregation]);
     }
     await page.close();
   }
