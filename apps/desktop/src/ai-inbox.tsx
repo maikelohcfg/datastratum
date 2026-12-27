@@ -275,7 +275,7 @@ export function AssistantRequestReview({ request, label, inbox, available, close
     }
   }
 
-  return <dialog className="mcp-modal ai-inbox-review" aria-labelledby={title} ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+  return <dialog data-guide="clients" className="mcp-modal ai-inbox-review" aria-labelledby={title} ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id={title}>Review assistant request</h2><p>{operation ?? "Assistant request"}{assistant ? <> · <bdi>{text(assistant)}</bdi></> : null}</p>
     {review && !retracted && <>
       <dl className="ai-inbox-facts"><div><dt>Connection</dt><dd><bdi>{text(review.scope.connectionName)}</bdi></dd></div>

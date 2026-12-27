@@ -1,3 +1,4 @@
+import type { GuideTopic } from "./context-help";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Icon } from "./icons";
 
@@ -9,6 +10,7 @@ export function TableDialog({
   close,
   compact = false,
   className = "",
+  guide,
 }: {
   title: string;
   subtitle?: string;
@@ -17,6 +19,7 @@ export function TableDialog({
   close: () => void;
   compact?: boolean;
   className?: string;
+  guide?: GuideTopic;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -32,6 +35,7 @@ export function TableDialog({
   return (
     <dialog
       ref={ref}
+      data-guide={guide}
       aria-label={title}
       className={["td-dialog", compact ? "td-compact" : "", className].filter(Boolean).join(" ")}
       onCancel={e => {

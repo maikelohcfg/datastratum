@@ -8,12 +8,24 @@
   "repository": { "type": "git", "url": "git+https://github.com/maikelohcfg/datastratum.git" },
   "packageManager": "pnpm@9.15.0",
   "engines": { "node": "24.21.0", "pnpm": "9.15.0" },
-  "pnpm": { "overrides": { "monaco-editor>dompurify": "^3.5.0" } },
+  "pnpm": {
+    "overrides": {
+      "monaco-editor>dompurify": "^3.5.0",
+      "vitepress>vite": "^6.4.6"
+    }
+  },
   "scripts": {
     "tauri": "node scripts/tauri.mjs",
     "desktop:build": "pnpm --filter @datastratum/desktop run build",
     "desktop:smoke": "node apps/desktop/scripts/native-smoke.mjs",
     "desktop:test": "pnpm --filter @datastratum/desktop run test:browser",
+    "docs:build": "node scripts/docs/prepare.mjs && vitepress build site && python3 scripts/docs/check-site.py",
+    "docs:preview": "vitepress preview site --host 127.0.0.1",
+    "docs:test": "node apps/desktop/scripts/docs-browser.mjs",
     "docs:pictures": "node apps/desktop/scripts/docs-screenshots.mjs"
+  },
+  "devDependencies": {
+    "vitepress": "1.6.4",
+    "vue": "3.5.48"
   }
 }

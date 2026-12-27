@@ -445,7 +445,7 @@ function DocumentEditor({ doc, form, inspected, existing, busy, writable, close,
     if (busy || !writable || invalid || !total && (reviewNow || !Object.keys(existing).length)) return;
     stage(edits(), reviewNow);
   }
-  return <GridDialog title="Edit document" target={"_id " + (doc.identity ?? doc.id)} busy={busy} close={close} footer={<>
+  return <GridDialog guide="editDocument" title="Edit document" target={"_id " + (doc.identity ?? doc.id)} busy={busy} close={close} footer={<>
     <button className="mg-button" disabled={busy} onClick={close}>Cancel</button>
     <button className="mg-button" disabled={busy || !writable || invalid || (!total && !Object.keys(existing).length)}
       onClick={() => prepare(false)}>
@@ -517,7 +517,7 @@ export function MongoInsert({ close, stage, busy, error }: {
     const values = fields.filter(field => field.name).map(field => ({ field: field.name, valueEjson: encode(field.text, field.type) }));
     if (await stage(values)) close();
   }
-  return <GridDialog title="Insert document" busy={busy} close={close} footer={<>
+  return <GridDialog guide="documentChanges" title="Insert document" busy={busy} close={close} footer={<>
     <button type="button" className="mg-button" disabled={busy} onClick={close}>Cancel</button>
     <button type="button" className="mg-button mg-primary" disabled={busy || issue} onClick={() => void submit()}>Review insert</button>
   </>}>
@@ -555,7 +555,7 @@ export function MongoMutationReview({ grid, refresh }: { grid: Mutations; refres
     void grid.dismiss();
     if (receipt) refresh();
   };
-  return <GridDialog title={receipt ? "Document write receipt" : deleting ? "Review document deletion" : "Review document change"}
+  return <GridDialog guide={uncertain ? "recovery" : "documentChanges"} title={receipt ? "Document write receipt" : deleting ? "Review document deletion" : "Review document change"}
     target={[review.target.environment, review.target.connectionName, review.target.database + " / " + review.collection].filter(Boolean).join(" · ")}
     busy={busy} close={close} footer={<>
       <button className="mg-button" disabled={busy} onClick={close}>{receipt ? "Close and refresh" : "Cancel review"}</button>

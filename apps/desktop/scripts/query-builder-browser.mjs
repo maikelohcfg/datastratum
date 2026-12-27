@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const firstSql = 'SELECT\n    s."id" AS "id"\nFROM "public"."orders" AS s\nLIMIT 100;';
-const finalSql = `SELECT
+export const firstSql = 'SELECT\n    s."id" AS "id"\nFROM "public"."orders" AS s\nLIMIT 100;';
+export const finalSql = `SELECT
     r."name" AS "customer",
     pg_catalog.sum(s."total") AS "gross"
 FROM "public"."orders" AS s
@@ -17,7 +17,7 @@ LIMIT 17;`;
 
 // A controlled native boundary for the renderer. PostgreSQL SQL and result-type
 // conformance are verified independently in crates/postgres/tests/query_builder.rs.
-function installFixture({ firstSql, finalSql }) {
+export function installFixture({ firstSql, finalSql }) {
   window.isTauri = true;
   const target = {
     connectionId: "profile-commerce", connectionRevision: 3, sessionId: "catalog-commerce",
@@ -227,7 +227,7 @@ async function openData(page) {
   await page.getByRole("grid", { name: "Table data" }).getByText("1042", { exact: true }).waitFor();
 }
 
-async function enterBuilder(page) {
+export async function enterBuilder(page) {
   await openData(page);
   await byButton(page, /^(Open )?(Visual )?Query builder$/i).click();
   await byButton(page, "Add column").waitFor();

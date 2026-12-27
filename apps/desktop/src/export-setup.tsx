@@ -141,7 +141,7 @@ export function ExportSetup({
   const unavailable = caps ? caps.filter(cap => cap.reason !== null && formatOrder.includes(cap.format)) : [];
   return (
     <TableDialog
-      title="Export table"
+      guide="exportTable" title="Export table"
       subtitle={target.environment + " · " + target.database + "." + table.schema + "." + table.name}
       className="export-dialog"
       close={close}

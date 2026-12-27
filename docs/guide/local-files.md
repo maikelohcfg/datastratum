@@ -6,6 +6,11 @@ Local files open without a server. Existing SQLite and DuckDB databases open rea
 
 Choose **SQLite** on Home or in **Explorer → New connection** and use **Choose file…** to select an existing local database. **Open database** opens it read-only by default. Choose **Read and write** before opening when you need write access. If the operating system refuses write access, select **Read only** and open the file again.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/sqlite-open-dark.png">
+  <img src="../images/sqlite-open-light.png" width="1280" alt="An existing SQLite file selected with Read only highlighted and Read and write available.">
+</picture>
+
 To create an empty database, choose **Create new → Choose location…**, review its path, then select **Create database**. An occupied destination requires a different name. If creation is interrupted, use **Open existing** to inspect the destination.
 
 Expand the file in Explorer and choose **Connection details** to see the selected path, effective access, SQLite runtime, file size at open and local session ID. **Disconnect** closes the file. Opening it again starts with a new system selection. If the file moves or is replaced, return to its details and choose **Choose file again**.
@@ -58,7 +63,17 @@ Use **Run statement** at the cursor, **Run selection** after selecting complete 
 
 Each statement has its own outcome, retained result and messages. Use **Inspect value** to see a cell's exact representation. **Cancel** targets the running tab. A current statement can finish before the interrupt arrives, and the batch records which later statements stayed unsent. If the selected file changes, the editor withdraws results and keeps the draft available. **Open connection receipt** returns you to file selection.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/parquet-sql-dark.png">
+  <img src="../images/parquet-sql-light.png" width="1280" alt="DuckDB query using the selected_file relation and a read-only Parquet result.">
+</picture>
+
 ## Join a DuckDB table with a Parquet file
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/analytics-dark.png">
+  <img src="../images/analytics-light.png" width="1280" alt="Local analytics showing the joined data, grouping controls and chart.">
+</picture>
 
 Choose **Tools → Join DuckDB & Parquet → New analytics workspace**. Choose a Parquet file and a DuckDB database in either order. For the database, select a base table. Review the native columns and the name for each copy, then choose **Copy dataset**. The review shows the rows and disk the source's metadata predicts and the space left in the workspace. The prediction is often several times the size the copy takes, so a copy that may not fit is only flagged; you can still start it. Every row is copied, with the count shown as it goes, into a temporary DuckDB file in DataStratum's private state folder.
 

@@ -331,7 +331,7 @@ export function ExportDetails({ store }: { store: ExportJobs }) {
     <TableDialog
       title="Export job details"
       subtitle={nameOf(job.destination) + " · " + job.id}
-      className="export-dialog"
+      guide="exports" className="export-dialog"
       close={() => store.setDetails(null)}
       footer={
         <>

@@ -24,6 +24,11 @@ Choose **Count matching rows** to get an exact total for the current filters. Yo
 
 The count describes the data when the count ran. Other sessions can change the table. Refresh and count again for an updated total.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/cell-edit-dark.png">
+  <img src="../images/cell-edit-light.png" width="1280" alt="Inline editor for order 101 showing Pending as a proposed status before Save cell.">
+</picture>
+
 ### Large tables on PostgreSQL
 
 PostgreSQL Table Data has no ceiling on how far you can browse. Every page is one bounded read, however deep it is in the table.
@@ -102,13 +107,28 @@ In the standalone SQL Server window, Explorer starts folded at 760 px wide or le
 
 Select a table in **Explorer**, then choose **Open Table Data**. Use **Filter**, **Sort** and the page controls to browse. Double-click an eligible cell to edit and save it. For inserts or deletions, use **Review changes** to inspect the exact statements before applying one transaction. Identity and generated fields remain read-only in existing rows. Before writing, SQL Server reads the row again and rolls the change back if it changed since it was displayed. The desktop then reports that a captured row changed or disappeared, without showing the current values: refresh the page and edit again.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/sql-server-table-dark.png">
+  <img src="../images/sql-server-table-light.png" width="1280" alt="Standalone SQL Server Table Data with sales.orders, native types and the Go to id field.">
+</picture>
+
 ## Explore the live database diagram
 
 Choose **Database diagram** under the connected database in Explorer or on the SQL Server workbench rail. Where full catalog search is available, **Find any table** searches accessible names as you type, including tables outside the current canvas. Choose a match to center it, highlight it and open its inspector. The finder displays a notice when results reach its limit. Switch between **Diagram** and **Catalog list** to browse the displayed objects. PostgreSQL shows user tables by default and offers **Include system tables**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/postgres-diagram-dark.png">
+  <img src="../images/postgres-diagram-light.png" width="1280" alt="PostgreSQL live database diagram with the selected table and its relationships.">
+</picture>
+
 Drag a card by its header or focus the move button and use the arrow keys. DataStratum saves placements on this device for each saved profile, database and engine, and for opened SQLite and DuckDB database files. **Reset layout** restores automatic placement. Select a connector to see its ordered foreign-key column pairs. **Show related tables** loads visible tables that reference the selected table or that it references, including tables beyond the current canvas. **Fit visible tables** adjusts the zoom for the tables already on the diagram. It only changes the view: it keeps the related view and the tables you loaded and reads nothing from the database. Choose **Refresh** to read the first tables again. **Back to catalog diagram** returns from the related tables to the previous view. **Load more tables** adds to the diagram until the display limit. **Next tables** moves to another set.
 
 For a writable relational source, expand **Edit structure** in the inspector to rename a table or add a column. Double-click a column name to rename it. Where **Add foreign key** is available, drag a source column to a referenced column or open the form and set the column pairs in order. Choose **Stage change**, then **Review SQL** and **Apply change**. The review shows the database, the native statements and whether applying them commits implicitly, as on MySQL and MariaDB. SQLite may rebuild an eligible table to add a foreign key. DuckDB offers table and column changes on files opened **Read and write**. If the acknowledgement is lost, use **Verify outcome** to inspect the database before another attempt.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/structure-dark.png">
+  <img src="../images/structure-light.png" width="1280" alt="Review schema SQL showing the proposed SQLite table rename before it is applied.">
+</picture>
 
 | Source | What the diagram shows |
 | --- | --- |
@@ -118,6 +138,11 @@ For a writable relational source, expand **Edit structure** in the inspector to 
 | Parquet | **File diagram** shows the selected file’s fields and native types in the read-only **Parquet schema** view. |
 
 ## Export a table
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/export-dark.png">
+  <img src="../images/export-light.png" width="1280" alt="Export table dialog for the orders table with format and destination choices.">
+</picture>
 
 Open a PostgreSQL table or view and choose **Export…** on its Data toolbar. Select a format and choose **Entire table** or **Rows matching current filters**. **Choose destination…** opens the system Save As dialog. Changing the format requires choosing its destination again. **Start export** reads all matching committed rows visible to the connected role. The export keeps the selected filters and order while you edit, page, or close the Data tab.
 

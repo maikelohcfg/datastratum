@@ -1,0 +1,65 @@
+name: User guide
+
+# Release draft is deliberately separate. Publishing the draft (also a
+# prerelease) builds the tagged sources. A manual main run bootstraps Pages.
+on:
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  guide:
+    name: Build and test the guide
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install the repository package manager
+        run: npm install --global pnpm@9.15.0 # zizmor: ignore[adhoc-packages] pinned to the repository package manager
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check pages, screenshots and desktop help destinations
+        env:
+          DOCS_RELEASE: ${{ github.event.release.tag_name }}
+        run: pnpm docs:build
+      - name: Test navigation, responsive layouts and search
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: pnpm docs:test
+      - name: Upload only the static guide
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site/.vitepress/dist
+
+  deploy:
+    name: Publish on GitHub Pages
+    needs: guide
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the checked artifact
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

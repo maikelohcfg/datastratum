@@ -1,3 +1,4 @@
+import { HelpButton } from "./context-help";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { WorkspaceKey } from "./native";
 import { Icon } from "./icons";
@@ -74,7 +75,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
   return <>
     <header className="sheet-head"><div className="title-icon"><Icon name="database"/></div>
       <div><small>SQLite · Local file</small><h1 id="sheet-title">{creating ? "Create database file" : "Open database file"}</h1></div>
-      <button id="close-profile" className="icon-button" disabled={pending} aria-label="Close dialog" onClick={close}><Icon name="close"/></button>
+      <HelpButton/><button id="close-profile" className="icon-button" disabled={pending} aria-label="Close dialog" onClick={close}><Icon name="close"/></button>
     </header>
     <div className="sqlite-sheet-body">
       <div className="sqlite-intent" role="group" aria-label="File operation">
@@ -100,7 +101,7 @@ export function SqliteFileSheet({ close, back, opened, occupied }: {
           })}</div>
         </fieldset>}
       {occupied && <p className="sqlite-note">Disconnect the current session before opening a database file.</p>}
-      {issue && <div className="sqlite-issue" role="alert"><strong>{issue.title}</strong><p>{issue.message}</p>
+      {issue && <div className="sqlite-issue" data-guide="fileHelp" role="alert"><strong>{issue.title}</strong><p>{issue.message}</p>
         {issue.code && <code>{issue.code}</code>}
         {issue.uncertain && <button className="text-action" onClick={() => changeIntent("open")}>Inspect with Open existing</button>}
       </div>}

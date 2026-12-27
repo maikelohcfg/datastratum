@@ -286,7 +286,7 @@ export function SqlParameters({
 
   return (
     <aside
-      className="sql-parameter-panel"
+      data-guide-panel="parameters" className="sql-parameter-panel"
       id={`sql-parameters-${documentId}`}
       ref={panel}
       aria-labelledby={heading}

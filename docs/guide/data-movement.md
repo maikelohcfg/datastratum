@@ -4,6 +4,11 @@ Transfers, imports and comparisons read from one database and, except for compar
 
 ## Transfer data or migrate schema and data
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/transfer-dark.png">
+  <img src="../images/transfer-light.png" width="1280" alt="Transfer data with distinct source and destination connections and one source table selected.">
+</picture>
+
 Choose **Data → Transfer data…** or start from a database or table in Explorer to fill in the source. For both **Source** and **Destination**, choose a **Connection**, then a **Database**. Selecting a saved connection opens it in this window if needed. You can choose two databases on the same server. The table list loads after you choose the source database.
 
 Use **More databases** to continue through a long list. If your account can access a database that the server does not list, use **Enter database name…**. The server still checks your access. Use **New connection…** to set up another profile. If a session closes, reconnect, choose the database again and review the transfer before approving it.
@@ -51,6 +56,11 @@ When a relational transfer stops at one table before any writes to that table, o
 
 ## Import a local file into PostgreSQL
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/import-dark.png">
+  <img src="../images/import-light.png" width="1280" alt="Import column mapping and typed row preview for a CSV file.">
+</picture>
+
 Open an existing PostgreSQL table’s **Data** tab and choose **Import…**. Select **CSV**, **JSON** or **Parquet**, then **Choose file…**. **Map columns** shows the source fields, eligible target columns and a typed preview. Supply every primary-key column and every required column that lacks a default. You can skip extra source fields. Import supports bigint, bounded exact numeric and text target columns. Your database role needs SELECT on the table and INSERT on the columns you map.
 
 CSV uses a UTF-8 header and comma separators. An unquoted empty field represents SQL NULL and a quoted empty field represents empty text. For JSON, use an array of row objects and encode exact numbers as strings. Parquet carries its own native types. The preview shows up to 20 rows. DataStratum reads the whole file to check every row before enabling **Review import**. If some rows cannot be appended, it shows the first one and how many there are. CSV and JSON files are read as streams, so there is no limit on file size or row count. A record can hold up to 1,600 fields and 1 MiB of text, with up to 64 KiB in one field. Parquet files are limited to 32 MiB and 100,000 rows. Choosing a file and checking it have no time limit; **Stop reading file** ends either one at the next block or row, and does not stop a verification. A read the file system holds, for example on a network share, ends only when it returns.
@@ -63,11 +73,21 @@ Closing the window that started a running append asks first, and the append keep
 
 ## Transfer PostgreSQL customers to MySQL
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/mapping-dark.png">
+  <img src="../images/mapping-light.png" width="1280" alt="PostgreSQL to MySQL column mapping with timestamp interpretation visible.">
+</picture>
+
 Open the source table from a saved PostgreSQL connection and choose **Transfer to MySQL…** in Table Data. Pick a saved MySQL connection and an existing InnoDB table. Check the seven column mappings, inspect the timestamp and select **Store UTC calendar values** if that is how the destination should represent the instant. **Review transfer…** shows the exact source, destination, row count and transaction limits. Confirm the named destination to begin.
 
 **Stop after current chunk** pauses once MySQL has finished the active transaction. Reopen **Transfer to MySQL…** from the source table to find saved receipts. Check the checkpoint before resuming. If a commit reply is lost, check the uncertain chunk. Quitting while a transfer runs asks first, but does not stop it: the transfer ends with DataStratum, and at the next start it shows as paused, or with one chunk to verify if a chunk was being written. The desktop verifies its actual keys and values on a fresh connection before it offers a continuation or a new attempt. **Reconcile transfer** compares all seven mapped values and checks the original destination-only rows.
 
 ## Compare PostgreSQL and MySQL customers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/differences-dark.png">
+  <img src="../images/differences-light.png" width="1280" alt="Customer comparison showing differences by key with changed field values side by side.">
+</picture>
 
 This comparison works only for a PostgreSQL `public.customers` table and a MySQL `customers` table with the seven-field mapping below. Other tables are refused.
 
@@ -76,6 +96,11 @@ Open `public.customers` in **Table Data** from a saved PostgreSQL profile, then 
 Each database supplies its own read-only snapshot. **Differences** shows the number of equal, changed, source-only and target-only keys. Select a retained key to inspect exact field values. **Mapping & snapshots** shows how the native types were compared. A new comparison opens two fresh snapshots. Raw example values are held in memory for the open comparison.
 
 ## Create a private customer and order fixture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/private-fixture-dark.png">
+  <img src="../images/private-fixture-light.png" width="1280" alt="Preview of transformed customers before creating a separate SQLite fixture.">
+</picture>
 
 From a saved PostgreSQL connection, select the database in Explorer and choose **Create private fixture…**. Select the sample size and a device key, or create a key in the system credential vault. Choose an unused local SQLite destination, then **Preview transformed rows**. The reader needs access to `public.customers.id`, `public.orders.id` and `public.orders.customer_id`.
 

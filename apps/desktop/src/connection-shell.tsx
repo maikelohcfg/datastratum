@@ -1,3 +1,4 @@
+import { connectionTopic, showGuide } from "./context-help";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DiagramObjectRef, McpAccessScope, McpAssistantRequest, McpRequestReview, MovementMode, ProfileEngine, ProfileSummary, WorkbenchContext, WorkspaceList } from "../../../packages/contracts/src/index";
@@ -874,7 +875,7 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
       case "analytics": void utility({ kind: "analytics" }); return;
       case "formatters": void utility({ kind: "plugins" }); return;
       case "mcp": openAiIntegrations(); return;
-      case "tool-guide": setGuide(true); return;
+      case "tool-guide": requestAnimationFrame(showGuide); return;
       case "find-data": setFinding(true); return;
     }
   }
@@ -1110,19 +1111,19 @@ export function ConnectionShell({ pane, single }: { pane: (props: PaneProps) => 
           </div>
         </WorkspacePresentation.Provider>
       </WorkspaceKey.Provider>)}</AiAccessConnections.Provider>
-      {movement.isOpen && <main className="movement-main" hidden={!movementActive} inert={!movementActive}>
+      {movement.isOpen && <main data-guide="transfer" className="movement-main" hidden={!movementActive} inert={!movementActive}>
         <div className="connection-pane" id="data-movement-panel" role="tabpanel" tabIndex={-1} aria-labelledby="data-movement-tab">
           <FileLabels.Provider value={labels}>{movement.content(transferConnections)}</FileLabels.Provider>
         </div>
       </main>}
-      {!active && !movementActive && <main id="workspace-landing" className="workspace-landing" tabIndex={-1}>
+      {!active && !movementActive && <main data-guide={homeConnection?.icon === "file" ? "parquet" : connectionTopic(homeConnection?.engine)} id="workspace-landing" className="workspace-landing" tabIndex={-1}>
         {homeConnection ? <ConnectedHome connection={homeConnection} results={setHomeHost} connections={() => handleMenu("connections")}/> : profilesHome}
       </main>}
     </div>
     {assistantRequest && <AssistantRequestReview key={assistantRequest.id} request={assistantRequest} inbox={assistantInbox.inbox} available={approvalAvailable}
       close={() => reviewAssistant(null)} handoff={openApproved} refresh={assistantInbox.refresh}/>}
     {windowPalette && <CommandPalette commands={windowCommands} dismiss={() => setWindowPalette(false)}/>}
-    {profileAction && <CommandPalette title={profileAction === "connect" ? "Connect to a saved database" : profileAction === "remove-profile" ? "Remove a saved connection" : profileAction === "rename-profile" ? "Rename a connection" : "Edit a connection"}
+    {profileAction && <CommandPalette guide="connections" title={profileAction === "connect" ? "Connect to a saved database" : profileAction === "remove-profile" ? "Remove a saved connection" : profileAction === "rename-profile" ? "Rename a connection" : "Edit a connection"}
       search="Find a connection" placeholder="Name or host…" commands={profileList.list.map(profile => ({
       identity: profile.id, production: profile.fields.environment === "production",
       detail: engineLabels[profileEngine(profile.fields)] + " · " + environmentLabels[profile.fields.environment],

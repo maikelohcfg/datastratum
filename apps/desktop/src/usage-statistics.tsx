@@ -60,7 +60,7 @@ export function UsageStatisticsPrompt(){
     catch(e){setIssue(nativeMessage(e,"DataStratum could not save this choice."));}
     finally{setBusy(false);}};
   // Closing without Continue leaves it undecided: nothing is sent, and it asks again next launch.
-  return <TableDialog compact className="usage-dialog" title="Usage statistics" close={()=>setOpen(false)} footer={catalog.shown
+  return <TableDialog compact guide="privacy" className="usage-dialog" title="Usage statistics" close={()=>setOpen(false)} footer={catalog.shown
     ? <button ref={catalog.back} type="button" className="port-button" onClick={catalog.close}>Back</button> : <>
     <button ref={catalog.link} type="button" className="text-action" onClick={catalog.open}>See exactly what is sent</button>
     <button type="button" className="port-button td-primary" data-dialog-autofocus disabled={busy} onClick={()=>void decide()}>Continue</button></>}>
@@ -105,7 +105,7 @@ export function PrivacyButton(){
   const reset=()=>change("usage_statistics_reset",undefined,"DataStratum could not reset the ID.");
   return <><button type="button" className="rail-button" title="Privacy" aria-haspopup="dialog" onClick={show}>
     <Icon name="shield"/><span>Privacy</span></button>
-    {open && <TableDialog compact className="usage-dialog" title="Privacy" close={()=>setOpen(false)} footer={<>
+    {open && <TableDialog compact guide="privacy" className="usage-dialog" title="Privacy" close={()=>setOpen(false)} footer={<>
       {catalog.shown ? <button ref={catalog.back} type="button" className="port-button" onClick={catalog.close}>Back</button>
         : view?.available ? <button ref={catalog.link} type="button" className="text-action" onClick={catalog.open}>Read what DataStratum collects</button> : <span/>}
       <button type="button" className="port-button td-primary" onClick={()=>setOpen(false)}>Done</button></>}>

@@ -4,11 +4,21 @@ These workflows are available for PostgreSQL only.
 
 ## Capture a PostgreSQL schema
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/snapshots-dark.png">
+  <img src="../images/snapshots-light.png" width="1280" alt="Saved schema snapshots showing the captured databases and comparison action.">
+</picture>
+
 Select the current schema in Explorer, or choose **Browse schemas** to find a different one. Choose **Capture snapshot…**, check the database and schema, then choose **Capture snapshot**. Select a captured table to inspect its **Columns**, **Keys** or **Indexes**. The capture includes native definitions such as a composite foreign key, a descending index or a column default.
 
 **Capture again…** saves a new observation. The inspector reports whether comparable captures have the same fingerprint. Use **Saved captures** to revisit the earlier definitions and select the shortened SHA-256 value to see the full fingerprint. **Limited visibility** means the capture covers only the definitions the database role could inspect. You can reopen **Data → Saved schema snapshots** while disconnected.
 
 ### Explore a physical ER diagram
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/physical-diagram-dark.png">
+  <img src="../images/physical-diagram-light.png" width="1280" alt="Physical diagram of a saved PostgreSQL snapshot, with one relationship selected.">
+</picture>
 
 In **Saved schema snapshots**, select a capture and a table, then choose **Open physical diagram**. Follow the arrows from referencing tables to their targets. Select a foreign key to see its ordered column pairs and native definition. Select a table to see its captured columns and primary key. **Focus table** changes the neighborhood. **Relationships** lets you search and page through every recorded key touching the focused table.
 
@@ -16,11 +26,21 @@ An external reference names a visible target outside the saved tables. If the ca
 
 ## Compare two saved PostgreSQL schemas
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/comparison-dark.png">
+  <img src="../images/comparison-light.png" width="1280" alt="A comparison of two PostgreSQL captures with the migration plan action.">
+</picture>
+
 Open **Data → Saved schema snapshots**, select a capture, then choose **Compare captures…**. The selected capture is the reference. Choose a target with the same exact schema name. The captures may come from different databases, connections or roles. The comparison also works offline.
 
 Use **Show** to filter the observations. Select a column, key or index to see its definition on each side. For a table that appears on one side, open its saved columns, keys and indexes. **Uncertain** means the available permissions or definitions leave the answer open. Use **Change captures…** to pick a different pair or **Swap reference and target** to reverse the comparison.
 
 ## Review a PostgreSQL migration plan
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/migration-dark.png">
+  <img src="../images/migration-light.png" width="1280" alt="Ordered migration plan with full SQL available for review.">
+</picture>
 
 From **Schema comparison**, choose **Review migration plan**. The reference supplies the desired definitions. The target card identifies the database for the proposed SQL. Open a step to inspect its statement, prerequisites, expected effect and table lock. **Omitted** explains each difference that needs a separate decision. **View full SQL** shows the ordered transaction.
 
@@ -50,6 +70,11 @@ If a CHECK validation fails on existing rows, the run ends as **First transactio
 
 ## Create a PostgreSQL table
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/designer-dark.png">
+  <img src="../images/designer-light.png" width="1280" alt="Table designer showing the generated CREATE TABLE statement for shipments.">
+</picture>
+
 Choose **New table…** under the schema in Explorer, or run **New table…** from the command palette. Enter the table name and choose **Continue**. DataStratum checks that the name is free and that the effective role may create tables in the schema. Add the columns: each has a name, a native type with its length or precision where the type takes one, an optional default and the **Key**, **Required** and **Unique** rules. Whole-number columns can be identity columns. A default is a typed value, `NULL`, or one of `now()`, `CURRENT_DATE` and `gen_random_uuid()` where the type allows it. A `timestamp with time zone` value needs `Z` or an offset, such as `2026-12-03 09:30+01:00`. **Rename…** returns to the name and keeps the columns.
 
 **Review SQL…** shows the exact `CREATE TABLE` statement and any `COMMENT ON TABLE`, and lists any default privileges PostgreSQL will apply to the new table. Choose **Review and apply…** to confirm the connection, database, table and role. Nothing is sent before that confirmation. Afterwards, **Verify from fresh session** reads the new table on a separate connection, and **Design this table** continues in the ordinary table designer. If the table was renamed in the meantime, the receipt says where it is now. A free name is reported as proof that nothing was created only when the write ended before `COMMIT`. If the app closes during commit, choose **New table…** again and enter the same name to recover the receipt. Quitting while the table is being created asks first, but does not stop it: PostgreSQL creates it entirely or not at all, and one whose commit was under way shows as unknown at the next start, for you to verify.
@@ -62,13 +87,28 @@ After application, choose **Verify from fresh session** to read the actual colum
 
 ## Back up and restore a PostgreSQL database
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/backup-dark.png">
+  <img src="../images/backup-light.png" width="1280" alt="PostgreSQL backup showing the database, archive destination and Create archive action.">
+</picture>
+
 In Explorer, select the database under a saved PostgreSQL connection and choose **Back up database…**. The workspace shows the source, read role, estimated relation size and detected tools. Choose an unused local filename, then **Create archive**. If the catalog shows that the database is larger than a backup can verify, the backup is refused before it starts and names the limits it would exceed. When only PostgreSQL's statistics suggest it, the workspace warns, and the exact check runs before anything is dumped. The receipt records the archive size, SHA-256 and verification baseline from the same PostgreSQL snapshot.
 
 From the completed receipt, choose **Restore to another database…**, select a saved PostgreSQL target and choose **Check target**. Review the archive, database and role. Restore can execute functions and expressions supplied by the source database using the target role’s permissions. Confirm that you trust the creators of those objects, then choose the button naming the destination. Each restore requires its own decision. The selected restore role owns the new objects. **Verify restored database** compares the target through a fresh connection: definitions, row counts and a sample of up to 128 rows per table, so a changed value outside the sample is not detected. Ownership, grants, tablespaces, publications and subscriptions are not part of the archive. While a backup or restore runs, its progress shows the bytes and statements done, and **Stop backup** or **Stop restore** ends it; a stopped restore is rolled back. See [known limits](../verification/limits.md#data-exchange) for what still bounds a backup. If the app exits during commit, reopen the receipt from the recovery database and choose **Check on fresh connection**. The original transaction outcome remains visible alongside the later observation. If the receipt still holds its target, **Verify with another saved profile…** runs the same check through another connection with the original role. A standby server is refused. A copy promoted from the original cluster looks the same to this check, so choose a profile that reaches the server the restore wrote to.
 
 Closing the window that started a running backup or restore asks first, and the job keeps running after the window closes, unless that window is the last workbench window: closing the last window quits DataStratum, and the question says so. Quitting also asks first, even when no window is open; choosing **Keep running** when no window is open opens a new window. There, choosing **Back up database…** under the saved connection the job reads from or restores to lists its receipt, with **Stop backup** or **Stop restore**. Quitting anyway stops a running backup, and a restore that has not reached its commit step, as **Stop** does. A restore at its commit step is left to finish, and its outcome is shown as unknown the next time DataStratum starts, until you verify it.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/restore-dark.png">
+  <img src="../images/restore-light.png" width="1280" alt="Restore confirmation showing the separate target database and archive trust decision.">
+</picture>
+
 ## Inspect PostgreSQL administration
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/administration-dark.png">
+  <img src="../images/administration-light.png" width="1280" alt="PostgreSQL administration with the database and observed server version.">
+</picture>
 
 From a connected PostgreSQL database, choose **Administration** in Explorer or **Open administration** in the database overview. **Server** shows the native version, recovery state, database encoding and the role of the read-only observation session. **Sessions** lets you search by PID or login and inspect the reported state and wait. PostgreSQL may expose another login’s PID while withholding its details. **Privileges** reports effective access to a selected database, schema or visible table, including column privileges when table-wide access is absent.
 

@@ -6,7 +6,7 @@ async function chooseDatabase(workspace, side, label, database) {
   await workspace.getByLabel(`${side} database`, { exact: true }).selectOption(database);
 }
 
-function movementHost() {
+export function movementHost() {
   const original = window.__TAURI_INTERNALS__.invoke;
   const calls = window.movementCalls = [];
   const reviews = new Map();

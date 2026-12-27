@@ -55,6 +55,10 @@ If any platform fails, no release is created. Fix the cause on `main` and run it
 4. Publish the draft. GitHub creates the tag `v0.1.0` on the built commit at that moment. To start over instead, delete the draft and run the workflow again.
 5. After publishing, update through a pull request the places that name the latest release: the opening notice, **Install and first launch** and **Known limitations** in the README, the opening of the ROADMAP, the notice at the top of the CHANGELOG, [known limits](docs/verification/limits.md), the supported versions in SECURITY.md and the top of [release setup](docs/release-setup.md). In the CHANGELOG, move the entries under **Unreleased** that the built commit contains into a section for the version and its publication date. Say only what has been tried with the downloaded installers, and keep the unsigned-installer guidance until signing exists.
 
+### Check the published user guide
+
+After publishing a release or prerelease, check the [User guide workflow](https://github.com/maikelohcfg/datastratum/actions/workflows/pages.yml). It builds the tagged guide, checks desktop help links and deploys the static site. Open [the guide](https://maikelohcfg.github.io/datastratum/), check the version label and try a screenshot. See [publication and recovery](docs/maintaining-the-guide.md#publish-and-recover) for a failed deployment.
+
 ## 4. Microsoft Store
 
 When a Store version is given and the Store variables exist, the run produces the `microsoft-store-msix` artifact. Submit the unsigned MSIX through Partner Center. Microsoft signs Store downloads. Keep the unsigned MSIX off the GitHub release. See [submission steps](docs/release-setup.md#microsoft-store) and [0.1.1 verification](docs/verification/release-0.1.1.md).

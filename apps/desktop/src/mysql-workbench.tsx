@@ -143,7 +143,8 @@ export default function MysqlWorkbench({ target, profiles, status, checkCurrent,
     return false;
   });
   const localNav = useLocalNavigation(!shared, side, setSide, { label: target.connectionName + " / " + target.database, newSql: canOpen ? newQuery : undefined, palette: () => setPalette(true), unavailable: "Open a database to start a SQL editor." });
-  return <div ref={localNav.root} className="workbench mysql-shell" data-side={side} data-shared-explorer={!!shared}>
+  return <div ref={localNav.root} className="workbench mysql-shell"
+    data-guide={panel === "diagram" ? "diagram" : selectedQuery ? "mysqlSql" : selectedTable ? "mysqlTable" : engine ?? "mysql"} data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><strong className="wordmark">DataStratum</strong><span className="divider"/>
       <span className="workspace-name"><Icon name="workspace"/>Local workspace</span>

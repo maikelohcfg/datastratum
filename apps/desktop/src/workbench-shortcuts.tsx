@@ -1,3 +1,4 @@
+import { HelpButton } from "./context-help";
 import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import type {KeyboardEvent as ReactKey} from "react";
 import {AppearanceButton} from "./appearance";
@@ -55,6 +56,8 @@ export function useWorkbenchShortcuts(actions:Partial<Record<Command,()=>void>>)
       const key=pressed(e);if(!key)return;
       const cmd=ids.find(id=>bindings[id]===key);
       const action=cmd && current.current[cmd];if(!cmd || !action)return;
+      // A help dialog can sit above the palette. Never toggle the search underneath it.
+      if(document.querySelector("dialog.context-help[open]"))return;
       const modal=document.querySelector("dialog[open]");
       if(modal && (cmd!=="palette" || !modal.classList.contains("command-palette")))return;
       e.preventDefault();action();
@@ -96,11 +99,11 @@ export function ShortcutPreferences(){
     try{localStorage.setItem(storageKey,JSON.stringify(draft));window.dispatchEvent(new Event(changed));dismiss();}
     catch{setNotice("Could not save shortcuts to this device.");}
   };
-  return <><button type="button" className="rail-button shortcut-settings" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"
+  return <><HelpButton rail/><button type="button" className="rail-button shortcut-settings" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"
     onClick={()=>{setDraft({...bindings});setNotice("");}}><Icon name="sliders"/><span>Shortcuts</span></button>
     <AppearanceButton/><PrivacyButton/>{draft && <TableDialog compact title="Keyboard shortcuts" close={dismiss} footer={<>
       <button type="button" className="port-button" onClick={dismiss}>Cancel</button><button type="button" className="port-button td-primary" disabled={!!record} onClick={save}>Save shortcuts</button></>}>
-      <p>Customize workbench commands on this device.</p>
+      <p data-guide="navigation">F1 opens help for the current view. Customize other workbench commands on this device.</p>
       <div className="shortcut-rows">{ids.map(id=><div key={id}><span>{commands[id]}</span>
         <button type="button" aria-label={"Set shortcut for "+commands[id]} className="port-button" aria-pressed={record===id}
           onBlur={()=>setRecord(v=>v===id?null:v)} onClick={()=>{setRecord(id);setNotice("Press a shortcut. Escape cancels recording.");}}

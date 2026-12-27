@@ -7,6 +7,7 @@ The records distinguish native runs from emulated desktops and simulated command
 | Record | Contents |
 | --- | --- |
 | [Release 0.1.1](release-0.1.1.md) | Downloads, source checks, operating systems, scenario results and preview exceptions. |
+| [User guide and workbench help](user-guide.md) | Engine and task screenshots, offline instructions, browser navigation and release labels. |
 | [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |
 | [First use, editing and navigation](desktop-usability.md) | The sample shop, Save cell and unfinished-work prompts, keyboard and screen reader checks, and the latest Linux results per engine. |
 | [Known limits](limits.md) | Size bounds, unsupported cases and unverified platforms. |

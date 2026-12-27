@@ -3,7 +3,7 @@ import { multiHost } from "./multi-connection-browser.mjs";
 
 // Synthetic desktop and bridge. The host validates each proposed scope against
 // the live child workspace, which the tested UI must open through its picker.
-function accessHost() {
+export function accessHost() {
   const host = window.__TAURI_INTERNALS__;
   const invoke = host.invoke;
   const client = { id: "fixture-assistant", label: "Synthetic SQL assistant", keyFingerprint: "b".repeat(64),

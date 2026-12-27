@@ -112,6 +112,7 @@ mod table_commands;
 mod transfer_commands;
 use datastratum_desktop_native::tunnel;
 mod usage_statistics;
+mod user_guide;
 mod workbench;
 mod workbench_windows;
 mod workspaces;
@@ -297,6 +298,10 @@ fn main() {
         return;
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(code) = user_guide::helper_exit_code(&args) {
+        std::process::exit(code);
+    }
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     let smoke_test = has("--smoke-test");
     let connection = if has("--fixture") {
@@ -453,6 +458,7 @@ fn main() {
         })
         .invoke_handler(workbench_windows::authorize(tauri::generate_handler![
             shell_ready,
+            user_guide::open_user_guide,
             workbench_context,
             workspaces::workspaces_list,
             workspaces::workspace_open,

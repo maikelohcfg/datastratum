@@ -146,7 +146,7 @@ export function QueryExportDialog({request,runLabel,again=false,close,accepted}:
   }
   const closeDialog=()=>{if(!operation)close();};
   const title=run ? again ? "Run again and export" : "Run and export" : "Export loaded rows";
-  return <TableDialog title={title} subtitle={[options?.database,options?.role].filter(Boolean).join(" · ")}
+  return <TableDialog guide="exports" title={title} subtitle={[options?.database,options?.role].filter(Boolean).join(" · ")}
     className="export-dialog query-export-dialog" close={closeDialog} footer={<>
       <button onClick={closeDialog} disabled={!!operation}>Back</button>
       {uncertain ? <button onClick={()=>void check()} disabled={!!operation}>Check export status</button> :

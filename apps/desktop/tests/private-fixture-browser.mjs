@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 // Synthetic native replies exercise the compiled renderer. The native and installed
 // suites separately exercise the key vault, database permissions and file writer.
-function bridge() {
+export function bridge() {
   window.isTauri=true;
   const source={connectionId:"source",connectionRevision:3,sessionId:"owned-session",database:"postgres",schema:"public",
     connectionName:"Development",environment:"Development",engine:"PostgreSQL 16",host:"pg.invalid",port:5432,transaction:"Idle",environmentLaunched:false};

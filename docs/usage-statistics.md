@@ -4,6 +4,11 @@ Release builds of DataStratum share usage statistics so the project can see whic
 
 ## Your choice
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/privacy-dark.png">
+  <img src="images/privacy-light.png" width="1280" alt="Privacy settings with optional usage statistics turned off.">
+</picture>
+
 - **Nothing is sent until you choose.** At the first launch, and at the first launch after the update that adds usage statistics, a dialog titled **Usage statistics** asks. Its switch **Share usage statistics** starts on. Nothing is sent, queued or connected until you choose **Continue**. If you close the dialog another way, nothing is decided and it asks again at the next launch. With several windows open, it asks in one of them.
 - **Turn it off at any time.** Choose **Privacy** on the activity rail and turn off **Share usage statistics**. Off takes effect at once: the installation ID is deleted from your computer, events still waiting are discarded, a request under way is abandoned and DataStratum makes no further connection to PostHog. A request that had already been written to the connection may still reach PostHog and be stored; it holds only events recorded while sharing was on. The **Privacy** dialog also lists every event sent during the current launch, with its values.
 - **See the full list in the app.** **See exactly what is sent** in the first-launch dialog and **Read what DataStratum collects** in **Privacy** show every event, property and allowed value inside DataStratum, from the same Rust list as the table below. DataStratum never opens a browser for them.

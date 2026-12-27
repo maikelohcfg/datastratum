@@ -1,0 +1,105 @@
+// Exercise the deployed URL shape, including direct visits with fragments.
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+import { preview } from "vite";
+import { base, engines, sections } from "../../../site/pages.mjs";
+
+const server = await preview({
+  base, configFile: false, logLevel: "silent", appType: "mpa",
+  build: { outDir: fileURLToPath(new URL("../../../site/.vitepress/dist/", import.meta.url)) },
+  preview: { host: "127.0.0.1", port: 0, strictPort: true },
+});
+const origin = "http://127.0.0.1:" + server.httpServer.address().port;
+const root = origin + base;
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
+const errors = [];
+const screenshots = process.env.DOCS_TEST_OUTPUT;
+if (screenshots) await mkdir(screenshots, { recursive: true });
+
+async function open(width, height, colorScheme = "light") {
+  const page = await browser.newPage({ viewport: { width, height }, colorScheme, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8000);
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("response", r => { if (r.status() >= 400) errors.push(r.url() + " " + r.status()); });
+  await page.route("**/*", route => {
+    const url = route.request().url();
+    if (url.startsWith(root)) return route.continue();
+    errors.push("Unexpected request: " + url);
+    return route.abort();
+  });
+  return page;
+}
+
+async function size(page, label, save = false) {
+  await page.evaluate(() => document.fonts.ready);
+  const extra = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(extra <= 1, label + " overflows by " + extra + " pixels at " + page.viewportSize().width);
+  if (screenshots && save) await page.screenshot({ path: screenshots + "/" + label + ".png" });
+}
+
+async function zoom(page, mode) {
+  const image = page.locator(".shot-thumbnail img").first();
+  await image.scrollIntoViewIfNeeded();
+  await page.waitForFunction(theme => {
+    const img = document.querySelector(".shot-thumbnail img");
+    return img?.src.endsWith("-" + theme + ".png") && img.complete && img.naturalWidth > 0;
+  }, mode);
+  const button = page.locator(".shot-thumbnail").first();
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const modal = page.getByRole("dialog", { name: "Enlarged screenshot" });
+  await modal.getByRole("button", { name: "Actual size" }).click();
+  await modal.getByRole("button", { name: "Fit to window" }).click();
+  await page.keyboard.press("Escape");
+  await modal.waitFor({ state: "hidden" });
+  assert.ok(await button.evaluate(el => el === document.activeElement));
+}
+
+try {
+  const desktop = await open(1440, 960);
+  await desktop.goto(root);
+  assert.equal(await desktop.locator(".engine-groups a").count(), engines.length);
+  await size(desktop, "home", true);
+  await zoom(desktop, "light");
+  await desktop.locator(".VPSwitchAppearance:visible").first().click();
+  await zoom(desktop, "dark");
+  await desktop.getByRole("link", { name: "Find and edit a Redis key" }).click();
+  await desktop.locator("#edit-a-redis-or-valkey-string").waitFor();
+  assert.ok(desktop.url().endsWith("documents-and-keys.html#edit-a-redis-or-valkey-string"));
+  await desktop.locator("#edit-a-redis-or-valkey-string").scrollIntoViewIfNeeded();
+  await size(desktop, "redis", true);
+  await desktop.getByRole("button", { name: "Search", exact: true }).click();
+  const search = desktop.locator("#localsearch-input");
+  await search.fill("MongoDB aggregation");
+  const match = desktop.locator(".VPLocalSearchBox a").filter({ hasText: /MongoDB aggregation/i }).first();
+  await match.click();
+  await desktop.waitForURL(/documents-and-keys.html#run-a-mongodb-aggregation/);
+  await desktop.close();
+
+  const pages = sections.flatMap(([, items]) => items.map(([slug]) => slug + ".html"));
+  for (const [width, height, mode] of [[320, 640, "light"], [390, 844, "dark"], [768, 1024, "light"], [960, 640, "light"], [1100, 720, "dark"]]) {
+    const page = await open(width, height, mode);
+    await page.goto(root);
+    await zoom(page, mode);
+    await size(page, "home-" + width, true);
+    if (width < 768) {
+      await page.getByRole("button", { name: "mobile navigation" }).click();
+      await page.locator(".VPNavScreen").getByRole("link", { name: "Guide", exact: true }).click();
+      await page.waitForURL(/guide\/tasks.html$/);
+    }
+    for (const path of width === 320 ? pages : ["engines/mongodb.html", "guide/connections.html", "getting-started.html"]) {
+      const response = await page.goto(root + path);
+      assert.equal(response.status(), 200, path);
+      await page.locator(".vp-doc h1").first().waitFor();
+      await size(page, path.replace("/", "-") + "-" + width, path === "engines/mongodb.html");
+    }
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+  console.log("Guide search, deep links, zoom, both themes and 320–1440 px layouts passed.");
+} finally {
+  await browser.close();
+  await server.close();
+}

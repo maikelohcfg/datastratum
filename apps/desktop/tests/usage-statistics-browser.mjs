@@ -18,7 +18,7 @@ function documentedCatalog() {
 
 // Stands in for the host's usage statistics commands. The decision lives in sessionStorage
 // so a reload sees what the host would remember; every call is recorded.
-function usageHost(start) {
+export function usageHost(start) {
   const key = "usage-host";
   const saved = JSON.parse(sessionStorage.getItem(key) ?? "null") ?? { ...start, calls: [] };
   const save = () => sessionStorage.setItem(key, JSON.stringify(saved));

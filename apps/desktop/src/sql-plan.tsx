@@ -212,7 +212,7 @@ function PlanTree({ root }: { root: EditorPlanNode }) {
 
   return (
     <>
-      <div className="sql-plan-body" data-details={detailsOpen}>
+      <div data-guide-panel="estimate" className="sql-plan-body" data-details={detailsOpen}>
         <section className="sql-plan-tree-side" aria-label="Plan nodes">
           <div className="sql-plan-tree-actions">
             <span>

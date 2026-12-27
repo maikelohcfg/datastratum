@@ -1,0 +1,492 @@
+{
+  "connectionError": {
+    "title": "Diagnose a failed connection",
+    "path": "guide/troubleshooting.html#i-cannot-connect",
+    "steps": [
+      "Read the error code. Check the target, database and user before changing your sign-in details.",
+      "For a certificate or SSH key error, verify the hostname and trust details independently. Keep verification enabled.",
+      "Choose Test connection again after correcting the cause. A successful test closes its temporary session."
+    ]
+  },
+  "fileHelp": {
+    "title": "Recover from a local file error",
+    "path": "guide/troubleshooting.html#i-cannot-open-a-file",
+    "steps": [
+      "Check the path, file format and permissions. If the file was moved or replaced, choose it again.",
+      "For a locked database, close the other writer first. Where offered, use Read only to browse.",
+      "If file creation may have succeeded, inspect the existing file before another attempt."
+    ]
+  },
+  "appearance": {
+    "title": "Change the workbench theme",
+    "path": "guide/navigation.html#choose-a-theme",
+    "steps": [
+      "Choose Light, Dark or Use system appearance to follow this device.",
+      "Check the workbench preview and choose Done. The guide website has its own theme control."
+    ]
+  },
+  "documentChanges": {
+    "title": "Insert or delete documents",
+    "path": "guide/documents-and-keys.html#insert-or-delete-a-document",
+    "steps": [
+      "Choose Insert document and enter each field name, type and value. Leave out _id to generate an ObjectId.",
+      "To remove documents, check the rows and choose Delete selected. Verify the database, collection and every ID before applying."
+    ]
+  },
+  "activity": {
+    "title": "Check activity",
+    "path": "guide/navigation.html#check-job-progress",
+    "steps": [
+      "Open Activity to review running exports, file outcomes and transfer receipts.",
+      "Check the destination and last confirmed step before retrying an interrupted job."
+    ]
+  },
+  "parameters": {
+    "title": "SQL parameters",
+    "path": "guide/sql-editor.html#use-sql-parameters",
+    "steps": [
+      "Check the execution scope. Supply the exact value and kind for each parameter. Empty text differs from SQL NULL.",
+      "Review the statement and target. Keep editing preserves values for this session."
+    ]
+  },
+  "estimate": {
+    "title": "PostgreSQL estimated plan",
+    "path": "guide/sql-editor.html#inspect-a-postgresql-estimated-plan",
+    "steps": [
+      "Check the statement and parameters before choosing Estimate.",
+      "Expand nodes in the plan tree to compare estimated costs and rows. Estimates can differ from actual execution."
+    ]
+  },
+  "exportTable": {
+    "title": "Export a table",
+    "path": "guide/table-data.html#export-a-table",
+    "steps": [
+      "Decide between the entire table and rows matching your filters. Check the format and destination.",
+      "Start export reads matching committed rows. Check Activity for the job outcome."
+    ]
+  },
+  "schemaCompare": {
+    "title": "Compare schemas",
+    "path": "guide/postgresql-schema.html#compare-two-saved-postgresql-schemas",
+    "steps": [
+      "Compare the source and target capture times, databases and schema coverage.",
+      "Select a difference to inspect it. Review the proposed SQL before considering a migration."
+    ]
+  },
+  "migration": {
+    "title": "Review a migration plan",
+    "path": "guide/postgresql-schema.html#review-a-postgresql-migration-plan",
+    "steps": [
+      "Check the target, step order, dependencies and full SQL. Look for changes that need manual work.",
+      "Verify the target after applying. Never repeat a step while its outcome is unknown."
+    ]
+  },
+  "comparison": {
+    "title": "Compare customer data",
+    "path": "guide/data-movement.html#compare-postgresql-and-mysql-customers",
+    "steps": [
+      "Open public.customers in PostgreSQL and choose Compare with MySQL. Check the target and required fields.",
+      "Review changed keys, source-only rows and target-only rows. Each side supplies its own snapshot."
+    ]
+  },
+  "privateFixture": {
+    "title": "Create a private fixture",
+    "path": "guide/data-movement.html#create-a-private-customer-and-order-fixture",
+    "steps": [
+      "Choose the sample size and inspect transformed rows and relationships before creating the SQLite file.",
+      "Verify the selected file and review the contents before sharing any data."
+    ]
+  },
+  "home": {
+    "title": "Get started",
+    "path": "getting-started.html",
+    "steps": [
+      "Choose Try a sample database on Home, then View orders. The six orders live in a temporary SQLite database.",
+      "To open your own data, choose an engine or Open a file. Use Explorer to switch databases without moving existing tabs."
+    ]
+  },
+  "connections": {
+    "title": "Set up a connection",
+    "path": "guide/connections.html",
+    "steps": [
+      "Choose a server engine or a local file. For a server, check the environment, host, port and authentication.",
+      "Use Test connection to check access. Save and connect opens the target. Save profile lets you connect later."
+    ]
+  },
+  "postgresql": {
+    "title": "PostgreSQL",
+    "path": "engines/postgresql.html",
+    "steps": [
+      "Check the server and database, then expand a schema in Explorer. Choose a table to see its rows.",
+      "Open a SQL editor on this database to run a statement. Each editor has its own session and transaction."
+    ]
+  },
+  "mysql": {
+    "title": "MySQL",
+    "path": "engines/mysql.html",
+    "steps": [
+      "Use a MySQL profile and select a database. Check the detected server identity before opening a table.",
+      "Select a table in Explorer to see data. Use a SQL tab for queries on this database."
+    ]
+  },
+  "mariadb": {
+    "title": "MariaDB",
+    "path": "engines/mariadb.html",
+    "steps": [
+      "Choose MariaDB in connection setup. Check the database and the detected server family.",
+      "Choose a table to browse rows, or open a SQL editor on that database."
+    ]
+  },
+  "sqlserver": {
+    "title": "SQL Server",
+    "path": "engines/sql-server.html",
+    "steps": [
+      "Use a SQL login. Check the database, then expand the schema to choose a table.",
+      "Open a query on the intended database to run T-SQL. Check the session before changing data."
+    ]
+  },
+  "mongodb": {
+    "title": "MongoDB",
+    "path": "engines/mongodb.html",
+    "steps": [
+      "Check the authentication database separately from the database you want to browse.",
+      "Select a collection to open its first page. Jump to column finds a field without scrolling across the grid."
+    ]
+  },
+  "redis": {
+    "title": "Redis",
+    "path": "engines/redis.html",
+    "steps": [
+      "Check the logical database number and authentication. Choose Browse keys for the first batch.",
+      "Type part of a name into Find keys and press Enter. Press F2 on a string key to edit it."
+    ]
+  },
+  "valkey": {
+    "title": "Valkey",
+    "path": "engines/valkey.html",
+    "steps": [
+      "Select Valkey, verify the database number and choose Browse keys.",
+      "Search for a key or group prefixes. Open a hash and choose Browse fields to work with individual entries."
+    ]
+  },
+  "sqlite": {
+    "title": "SQLite",
+    "path": "engines/sqlite.html",
+    "steps": [
+      "Choose a SQLite file in the system picker. Check the path and access mode before opening it.",
+      "Select a table in Explorer. To edit a database you control, open it with Read and write access."
+    ]
+  },
+  "duckdb": {
+    "title": "DuckDB",
+    "path": "engines/duckdb.html",
+    "steps": [
+      "Open a local DuckDB database read-only to browse tables or query them.",
+      "Use Local analytics to join a copy of a table with a Parquet file."
+    ]
+  },
+  "parquet": {
+    "title": "Parquet",
+    "path": "engines/parquet.html",
+    "steps": [
+      "Choose a Parquet file, then Browse data. The original file stays read-only.",
+      "Use a query to select columns or Local analytics to join a copy to a DuckDB table."
+    ]
+  },
+  "navigation": {
+    "title": "Navigate the workbench",
+    "path": "guide/navigation.html",
+    "steps": [
+      "Use Find a command to locate actions. Explorer shows connections, SQL lists editors and Activity shows jobs.",
+      "Use Shortcuts to change the workbench bindings on this device. F1 opens help for the current view."
+    ]
+  },
+  "security": {
+    "title": "TLS and SSH",
+    "path": "guide/connections.html#choose-encryption-and-authentication",
+    "steps": [
+      "Use the hostname on the server certificate. If the server uses a private CA, check the CA with your administrator.",
+      "For an SSH route, compare the bastion fingerprint with an independent source before trusting it."
+    ]
+  },
+  "sql": {
+    "title": "Run SQL",
+    "path": "guide/sql-editor.html",
+    "steps": [
+      "Check Run on, the transaction state and the selected text. Run statement uses the cursor, Run selection uses the highlight and Run all uses the whole tab.",
+      "SQL can write immediately. If a reply is lost, verify what happened before trying again."
+    ]
+  },
+  "mysqlSql": {
+    "title": "MySQL and MariaDB SQL",
+    "path": "guide/sql-editor.html#run-sql-on-mysql-or-mariadb",
+    "steps": [
+      "Check the active database and transaction state. Place the cursor in a statement or highlight the SQL to run.",
+      "Check every result and message. Some statements can commit implicitly."
+    ]
+  },
+  "tsql": {
+    "title": "Run T-SQL",
+    "path": "guide/sql-editor.html#run-t-sql-on-sql-server",
+    "steps": [
+      "Check the database on the query tab and select the intended scope before running.",
+      "Read the messages and result sets. If you lose the session, check any pending changes before repeating work."
+    ]
+  },
+  "sqliteSql": {
+    "title": "SQLite queries",
+    "path": "guide/local-files.html#run-sql-on-a-sqlite-file",
+    "steps": [
+      "Check the file and access mode on the tab. Place the cursor on a statement and choose Run statement.",
+      "Changes in a writable file may take effect immediately. Check the transaction state before closing."
+    ]
+  },
+  "duckSql": {
+    "title": "Query local data",
+    "path": "guide/local-files.html#query-a-duckdb-table-or-parquet-file",
+    "steps": [
+      "Start from a read-only source. Check the table or file on the editor before running.",
+      "Use the generated source reference when querying a Parquet file. Inspect result limits before exporting."
+    ]
+  },
+  "tables": {
+    "title": "Browse and edit rows",
+    "path": "guide/table-data.html",
+    "steps": [
+      "Select a table in Explorer. Use a column menu to filter or sort, then check the row identity.",
+      "Double-click an editable cell or press F2. Escape cancels. Save cell writes that cell. Review any staged changes separately."
+    ]
+  },
+  "mysqlTable": {
+    "title": "MySQL and MariaDB rows",
+    "path": "guide/table-data.html#browse-and-edit-mysql-or-mariadb-table-data",
+    "steps": [
+      "Filter the table or choose a row by key. Check the column type before editing.",
+      "Double-click an editable cell or press F2. Check the original value and database before saving."
+    ]
+  },
+  "tdsTable": {
+    "title": "SQL Server rows",
+    "path": "guide/table-data.html#browse-and-edit-sql-server-table-data",
+    "steps": [
+      "Check the schema and table, then filter or sort the rows.",
+      "Edit a supported cell with F2. If the original row changed, read it again before deciding what to save."
+    ]
+  },
+  "sqliteTable": {
+    "title": "SQLite rows",
+    "path": "guide/local-files.html#browse-and-edit-sqlite-table-data",
+    "steps": [
+      "Use Filter rows to narrow the grid. Double-click an editable value or press F2. Escape cancels.",
+      "Save cell writes one edit. For staged changes, inspect the SQL and parameters in Review changes before applying."
+    ]
+  },
+  "duckTable": {
+    "title": "DuckDB and Parquet rows",
+    "path": "guide/table-data.html#large-duckdb-tables-and-parquet-files",
+    "steps": [
+      "Check the source and current page. Narrow a wide table to the columns you need.",
+      "Parquet stays read-only. For a writable DuckDB table, check staged changes before applying them."
+    ]
+  },
+  "documents": {
+    "title": "Find and edit documents",
+    "path": "guide/documents-and-keys.html#browse-a-mongodb-collection",
+    "steps": [
+      "Use Jump to column to find a field. Choose a dash to check a value outside the preview. Enter opens the selected document.",
+      "Press F2 on a supported cell or choose the pencil beside the ID to edit several fields. Review the types and target before applying."
+    ]
+  },
+  "editDocument": {
+    "title": "Edit a MongoDB document",
+    "path": "guide/documents-and-keys.html#edit-a-mongodb-document",
+    "steps": [
+      "Search the field list. The ID stays read-only. Use Next fields for another group.",
+      "Choose Review changes or press Ctrl+Enter (⌘+Enter on Mac). Check each type and value before applying once."
+    ]
+  },
+  "aggregation": {
+    "title": "MongoDB aggregation",
+    "path": "guide/documents-and-keys.html#run-a-mongodb-aggregation",
+    "steps": [
+      "Check the source collection. Add a stage and check its parameters before running the pipeline.",
+      "Review any limits on the returned documents. A partial result may omit matches."
+    ]
+  },
+  "keys": {
+    "title": "Find and edit keys",
+    "path": "guide/documents-and-keys.html#browse-redis-and-valkey-keys",
+    "steps": [
+      "Type part of a key in Find keys and press Enter. Use Search more if the cursor continues. Group prefixes separates similar names.",
+      "Double-click a string or press F2 to edit. Add string key creates a key. Check the full names and database before deleting."
+    ]
+  },
+  "string": {
+    "title": "Edit a string",
+    "path": "guide/documents-and-keys.html#edit-a-redis-or-valkey-string",
+    "steps": [
+      "Enter the new value, then choose Review change or press Ctrl+Enter (⌘+Enter on Mac).",
+      "Check the full key, bytes and database before applying once. A successful replacement keeps the expiry in effect at write time."
+    ]
+  },
+  "hash": {
+    "title": "Work with hash fields",
+    "path": "guide/documents-and-keys.html#browse-redis-or-valkey-hash-fields",
+    "steps": [
+      "Check the parent key. Search or sort the fields in this hash.",
+      "Choose the field to edit. Review the field name and bytes before applying an insert, update or deletion."
+    ]
+  },
+  "diagram": {
+    "title": "Explore a database diagram",
+    "path": "guide/table-data.html#explore-the-live-database-diagram",
+    "steps": [
+      "Choose an object to inspect its details. Select a relationship to see which columns it connects.",
+      "Check the coverage notes. A partial view can omit objects, and inferred relationships are not enforced constraints."
+    ]
+  },
+  "history": {
+    "title": "Query history",
+    "path": "guide/sql-editor.html#reopen-a-query-from-history",
+    "steps": [
+      "History is optional for each PostgreSQL connection. Check the retention setting before enabling it.",
+      "Reopen a template, fill in missing values and check its target before running."
+    ]
+  },
+  "drafts": {
+    "title": "Private drafts",
+    "path": "guide/sql-editor.html#keep-and-recover-private-sql-drafts",
+    "steps": [
+      "Private drafts keep exact SQL on this device. Leave sensitive text out of saved drafts.",
+      "Check the connection and target after reopening a draft. Review it before execution."
+    ]
+  },
+  "builder": {
+    "title": "Build a query",
+    "path": "guide/sql-editor.html#build-a-postgresql-query",
+    "steps": [
+      "Start from a PostgreSQL table. Select the columns, joins and filters.",
+      "Inspect the generated SQL and target before running the query."
+    ]
+  },
+  "schema": {
+    "title": "PostgreSQL schemas",
+    "path": "guide/postgresql-schema.html",
+    "steps": [
+      "Capture a schema before comparing it with another snapshot. Check the source, time and coverage of both snapshots.",
+      "Review the migration order and SQL before any changes. Verify the target after applying."
+    ]
+  },
+  "designer": {
+    "title": "Design a table",
+    "path": "guide/postgresql-schema.html#create-a-postgresql-table",
+    "steps": [
+      "Check the database and schema. Define the table or added column and preview the SQL.",
+      "Review the generated statement and target before applying. Verify an uncertain result before submitting again."
+    ]
+  },
+  "backup": {
+    "title": "Backup and restore",
+    "path": "guide/postgresql-schema.html#back-up-and-restore-a-postgresql-database",
+    "steps": [
+      "Check the PostgreSQL tools, source database and destination path.",
+      "Restore to a separate target you can replace. Inspect the result and verify the restored database before relying on it."
+    ]
+  },
+  "admin": {
+    "title": "PostgreSQL administration",
+    "path": "guide/postgresql-schema.html#inspect-postgresql-administration",
+    "steps": [
+      "Check the server, database and observation time. Refresh to read current activity.",
+      "Visibility depends on the database role. Missing details can mean limited access."
+    ]
+  },
+  "transfer": {
+    "title": "Transfer or migrate data",
+    "path": "guide/data-movement.html",
+    "steps": [
+      "Open source and destination in the same window. Check the direction, tables, mappings and write mode.",
+      "Review the destination and keys before starting. If a transfer stops, check each table before repeating any step."
+    ]
+  },
+  "importData": {
+    "title": "Import into PostgreSQL",
+    "path": "guide/data-movement.html#import-a-local-file-into-postgresql",
+    "steps": [
+      "Check the destination table. Choose a local file and review column mappings and typed values.",
+      "An append can add new rows. Check the outcome before trying again to avoid duplicates."
+    ]
+  },
+  "exports": {
+    "title": "Exports and activity",
+    "path": "guide/sql-editor.html#export-sql-results",
+    "steps": [
+      "Export loaded rows uses retained results. Exporting all rows can run the query again and return different data.",
+      "Check Activity for the job result. Verify the file before sharing it."
+    ]
+  },
+  "analytics": {
+    "title": "Join local files",
+    "path": "guide/local-files.html#join-a-duckdb-table-with-a-parquet-file",
+    "steps": [
+      "Choose a DuckDB table and Parquet file. Review each copy and the disk space needed.",
+      "Match equal column types, pick a group and a numeric measure, then run the join. Compare the chart with Chart data."
+    ]
+  },
+  "workspace": {
+    "title": "Portable workspaces",
+    "path": "guide/workspaces.html",
+    "steps": [
+      "Inspect the workspace files and fingerprint before trusting them. Map references to local profiles on this device.",
+      "Open a query as a draft and review it before running."
+    ]
+  },
+  "jobs": {
+    "title": "Jobs and schedules",
+    "path": "guide/workspaces.html#run-and-inspect-a-workspace-schedule",
+    "steps": [
+      "Check the schedule, timezone, connection mapping, output folder and steps before enabling a job.",
+      "Leave the desktop open for scheduled runs. Review the local history to check missed or interrupted steps."
+    ]
+  },
+  "formatters": {
+    "title": "Export formatters",
+    "path": "guide/workspaces.html#export-a-query-page-with-a-local-formatter",
+    "steps": [
+      "Check the publisher, fingerprint and requested permissions. Trusted formatters run under your account.",
+      "Check which result page the plugin will receive before choosing the output file."
+    ]
+  },
+  "assistant": {
+    "title": "Built-in assistant",
+    "path": "guide/assistant.html",
+    "steps": [
+      "Choose a provider and review the endpoint, model and context before sending anything.",
+      "Inspect suggested SQL, requests and index changes separately. Check the target before applying any change."
+    ]
+  },
+  "clients": {
+    "title": "AI integrations",
+    "path": "guide/mcp-clients.html",
+    "steps": [
+      "Check the identity of the requesting client before pairing it. Pairing is separate from granting database access.",
+      "Choose only the databases, permissions and duration you need. Review grants and revoke access when finished."
+    ]
+  },
+  "privacy": {
+    "title": "Privacy and usage statistics",
+    "path": "privacy.html",
+    "steps": [
+      "Choose whether to share usage statistics. Review or change that choice in Privacy.",
+      "Review provider and assistant permissions separately before sharing any database content."
+    ]
+  },
+  "recovery": {
+    "title": "Troubleshooting and recovery",
+    "path": "guide/troubleshooting.html",
+    "steps": [
+      "Keep the affected tab open. Check the connection, target and last confirmed result.",
+      "If a write reply is missing, use a fresh read to verify the intended change before deciding whether to retry."
+    ]
+  }
+}

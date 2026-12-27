@@ -368,7 +368,8 @@ export default function KeyWorkbench({ target, adopt, profiles: list, checkCurre
     return true;
   });
   const localNav = useLocalNavigation(!shared, side, setSide, { palette: () => setCommands(true), unavailable: "This connection uses the key browser." });
-  return <div ref={localNav.root} className="workbench kb-shell" data-side={side} data-shared-explorer={!!shared}>
+  return <div ref={localNav.root} className="workbench kb-shell"
+    data-guide={diagramActive ? "diagram" : hashActive ? "hash" : change ? "string" : "keys"} data-side={side} data-shared-explorer={!!shared}>
     {localNav.rail}
     <header className="top-bar"><span className="wordmark">DataStratum</span><span className="divider"/><span className="workspace-name"><Icon name="workspace"/>Local workspace</span>
       <div className="header-actions"><CommandButton shortcut={keys.palette} expanded={commands} open={() => setCommands(true)}/>

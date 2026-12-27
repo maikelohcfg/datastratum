@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-function bridge() {
+export function bridge() {
   window.isTauri=true;
   const source={profileId:"pg",revision:3,name:"Development",host:"PG.INVALID",port:5432,database:"postgres",schema:"public",table:"customers",role:"ds_reader",version:null};
   const mysql={profileId:"my",revision:2,name:"Reporting",host:"mysql.invalid",port:3306,database:"report",schema:"report",table:"customers",role:"ds_compare",version:null};

@@ -6,7 +6,7 @@ import {installSqlFixture} from "../scripts/sql-workspace-browser.mjs";
 import {mcpEventFixture} from "./mcp-event-fixture.mjs";
 import {closeReviewHost} from "../scripts/table-data-browser.mjs";
 
-function savedProfileHost(){
+export function savedProfileHost(){
   const previous=window.__TAURI_INTERNALS__.invoke;
   const main="sqlserver-parent",child="sqlserver-child";
   const calls=window.savedSqlServerCalls=[];
@@ -160,7 +160,7 @@ export async function verifySavedSqlserver(browser,origin,watch){
   }finally{await page.close();}
 }
 
-function host(){
+export function host(){
   const previous=window.__TAURI_INTERNALS__.invoke,sessions=new Map(),results=new Map(),jobs=new Map();
   let gridVersion=0, gridReview=null, pendingCount=null, gridShown=null;
   const fixture=window.sqlserverFixture={calls:[],mode:"",error:{kind:"server",number:2627,state:1,severity:14,line:3,transaction:{depth:1,state:-1},connectionRetired:false,mayHaveEffects:true,completedBatches:1}};

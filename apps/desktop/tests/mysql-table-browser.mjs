@@ -6,7 +6,7 @@ import { closeReviewHost } from "../scripts/table-data-browser.mjs";
 
 // Native-shaped fixtures for UI decisions. Native packet, comparison and transaction behavior
 // is exercised separately against both disposable databases.
-function tableHost() {
+export function tableHost() {
   const upstream=window.__TAURI_INTERNALS__.invoke;
   const f=window.mysqlData={calls:[],docs:{},requests:{},mode:"ok",observation:"proposed"};
   const val=(kind,value)=>({kind,value}), original="12345678901234567890.123456789012345678";

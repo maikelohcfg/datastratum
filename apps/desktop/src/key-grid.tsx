@@ -151,7 +151,7 @@ export function KeyMutationReview({ grid, refresh, reopen }: {
   const selection = count + " " + (fields ? "field" : "key") + (count === 1 ? "" : "s");
   const close = () => { void grid.dismiss(); if (receipt?.status === "applied") refresh(); };
   const title = receipt ? "Key server write receipt" : deleting ? "Review " + (fields ? "hash field" : "key") + " deletion" : "Review key server change";
-  return <GridDialog title={title} target={[review.target.environment, review.target.engine, review.target.connectionName + " / DB " + review.target.database].filter(Boolean).join(" · ")}
+  return <GridDialog guide={receipt?.status === "unknown" ? "recovery" : fields ? "hash" : "keys"} title={title} target={[review.target.environment, review.target.engine, review.target.connectionName + " / DB " + review.target.database].filter(Boolean).join(" · ")}
     busy={busy} close={close} footer={<>
       <button className="kb-button" disabled={busy} onClick={close}>{receipt ? "Close" : "Cancel review"}</button>
       {receipt?.status === "unknown" && !observations.length && <>
