@@ -2,7 +2,7 @@
 
 This page lists the one-time GitHub setup for `maikelohcfg/datastratum`, every variable and secret the workflows read, the Microsoft Store submission, and how to add signing later. The release procedure itself is in [RELEASING.md](../RELEASING.md).
 
-GitHub Actions built the [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) from `301f981d` on `main`. The tag `v0.1.1` pins that commit. The five installers each have a checksum, SPDX inventory and build attestation. [Verification results](verification/release-0.1.1.md) describe the downloaded files. The first-launch guidance below includes expected behavior on systems where the warnings have yet to be observed.
+GitHub Actions built the [0.1.3 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) from `f7469832` on `main`. The tag `v0.1.3` pins that commit. The five installers each have a checksum, SPDX inventory and build attestation. [Verification results](verification/release-0.1.3.md) describe the downloaded files. The first-launch guidance below includes expected behavior on systems where the warnings have yet to be observed. Publishing the draft also builds and publishes the [user guide](maintaining-the-guide.md#publish-and-recover) from the tag.
 
 ## Before you start
 
