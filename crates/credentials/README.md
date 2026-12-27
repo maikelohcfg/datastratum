@@ -55,6 +55,12 @@ With GNOME Keyring, D-Bus, `gdbus` and Python available in a disposable Linux ac
 cargo test --locked -p datastratum-credentials --test lifecycle isolated_secret_service_access -- --ignored --exact
 ```
 
+### Linux adapter update, December 27, 2026
+
+On Debian 12 x64 under emulation on an arm64 Mac, Rust 1.96.1, GNOME Keyring 42.1 and private D-Bus 1.14.10 sessions exercised the tests above with zbus 6.9.0 and zbus-secret-service-keyring-store 2.0.0. Native and session lifecycles passed, including locked, unlocked, missing alias and unavailable service checks. Opening against the unresponsive socket returned in 2.02 seconds.
+
+A separate compatibility check used the previous adapter from revision `59df3938` and the updated adapter in different processes against one disposable collection. Each created a binary test value that the other read, updated and removed using the original reference. The creator verified the replacement bytes and the final absence. No real accounts or desktop keyrings were used.
+
 ### Results, November 25, 2026
 
 | Environment | Observed result |

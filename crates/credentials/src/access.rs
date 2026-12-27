@@ -97,30 +97,31 @@ fn platform_accessible() -> bool {
 
 #[cfg(target_os = "linux")]
 fn platform_accessible() -> bool {
-    linux_status().unwrap_or(false)
+    zbus::block_on(linux_status()).unwrap_or(false)
 }
 
 #[cfg(target_os = "linux")]
-fn linux_status() -> zbus::Result<bool> {
-    use zbus::blocking::connection::Builder;
+async fn linux_status() -> zbus::Result<bool> {
+    use zbus::connection::Builder;
     use zbus::names::OwnedUniqueName;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue};
+    use zbus::{OwnedObjectPath, OwnedVariant};
 
-    let bus = Builder::session()?.method_timeout(BUDGET).build()?;
+    let bus = Builder::session().method_timeout(BUDGET).build().await?;
     // A unique name binds both operations to the same Secret Service provider
     // and does not activate a missing one. Avoid GetAll, which includes Items.
-    let owner = || -> zbus::Result<OwnedUniqueName> {
+    let owner = async || -> zbus::Result<OwnedUniqueName> {
         bus.call_method(
             Some("org.freedesktop.DBus"),
             "/org/freedesktop/DBus",
             Some("org.freedesktop.DBus"),
             "GetNameOwner",
             &("org.freedesktop.secrets",),
-        )?
+        )
+        .await?
         .body()
         .deserialize()
     };
-    let provider = owner()?;
+    let provider = owner().await?;
     let collection: OwnedObjectPath = bus
         .call_method(
             Some(provider.as_str()),
@@ -128,23 +129,25 @@ fn linux_status() -> zbus::Result<bool> {
             Some("org.freedesktop.Secret.Service"),
             "ReadAlias",
             &("default",),
-        )?
+        )
+        .await?
         .body()
         .deserialize()?;
     if collection.as_str() == "/" {
         return Ok(false);
     }
-    let locked: OwnedValue = bus
+    let locked: OwnedVariant = bus
         .call_method(
             Some(provider.as_str()),
             collection.as_str(),
             Some("org.freedesktop.DBus.Properties"),
             "Get",
             &("org.freedesktop.Secret.Collection", "Locked"),
-        )?
+        )
+        .await?
         .body()
         .deserialize()?;
-    Ok(!bool::try_from(locked)? && provider == owner()?)
+    Ok(!bool::try_from(locked)? && provider == owner().await?)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
