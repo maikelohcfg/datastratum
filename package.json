@@ -12,6 +12,9 @@
     "overrides": {
       "monaco-editor>dompurify": "^3.5.0",
       "vitepress>vite": "^6.4.6"
+    },
+    "patchedDependencies": {
+      "vitepress@1.6.4": "patches/vitepress@1.6.4.patch"
     }
   },
   "scripts": {

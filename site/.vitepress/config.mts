@@ -11,6 +11,7 @@ export default defineConfig({
   lang: "en-US",
   base,
   srcDir: "generated",
+  markdown: { theme: { light: "github-light-high-contrast", dark: "github-dark" } },
   head: [
     ["link", { rel: "icon", href: base + "icon.svg", type: "image/svg+xml" }],
     ["meta", { name: "referrer", content: "no-referrer" }],

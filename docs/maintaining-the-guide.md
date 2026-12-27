@@ -18,6 +18,8 @@ Open the local preview at the printed address under `/datastratum/`. The browser
 
 [The catalog](../site/pages.mjs) lists every published page in navigation order. [Preparation](../scripts/docs/prepare.mjs) stages those files into the ignored `site/generated/` directory, rewrites repository links, and copies only referenced light and dark screenshots and the product icon. Build output lives under `site/.vitepress/dist/`. Never commit either directory.
 
+The [pinned theme patch](../patches/vitepress@1.6.4.patch) keeps each sidebar group a single keyboard target and gives local search a dialog, combobox and selectable results. When upgrading VitePress, check whether upstream has fixed these roles. Verify Space, Enter, arrow keys and Escape before removing the patch.
+
 Use relative Markdown links in the sources. Keep existing paths and heading IDs working for shipped desktop links. Check [the help topic list](../apps/desktop/src/help-topics.json) when moving a section. Each topic has a public HTML path, an optional fragment and short offline instructions. Mark the view, dialog or active panel with its static topic ID. Test the entry point with `pnpm desktop:build` then `pnpm desktop:test context-help`. [ADR-029](adr/0029-user-guide.md) describes the disclosure boundary.
 
 ## Capture a user journey
