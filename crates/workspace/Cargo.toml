@@ -13,7 +13,7 @@ description = "Read and fingerprint portable DataStratum workspace files"
 caseless = "=0.2.2"
 serde.workspace = true
 serde_yaml = "=0.9.34"
-sha2 = "0.10"
+sha2 = "0.11"
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]

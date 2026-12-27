@@ -18,7 +18,7 @@ datastratum-core.workspace = true
 datastratum-results = { path = "../results" }
 datastratum-ssh = { path = "../ssh" }
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
