@@ -14,6 +14,8 @@ Activity and Background jobs now share one export history per window. Switching 
 
 On macOS, showing the pairing code no longer takes keyboard focus from the app that requested access.
 
+On Linux, DataStratum now uses the patched D-Bus library for Secret Service. Existing saved connections keep their credential references.
+
 In MongoDB, click a dash to check a field outside the grid preview. **Previous document** and **Next document** keep the field search so you can compare values. Exact lookups distinguish missing fields from similarly named ones.
 
 Selecting a different SQLite or DuckDB file resets access to **Read only**. If DuckDB denies write access, you can switch to **Read only** and try opening the same file. Keyboard focus stays on the transfer status when you stop a copy.
