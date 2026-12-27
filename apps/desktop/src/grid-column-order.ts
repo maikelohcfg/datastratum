@@ -139,10 +139,19 @@ export function useGridColumnOrder(source: string, columns: readonly string[], d
     const canvas = document.createElement("canvas").getContext("2d");
     let best = Math.max(96, columns[i].length * 8 + 56);
     if (host && canvas && heading) {
-      canvas.font = getComputedStyle(heading).font || "12px monospace";
+      const headingFont = getComputedStyle(heading).font || "12px monospace";
       for (const node of host.querySelectorAll<HTMLElement>('[data-cell$="-' + i + '"]')) {
         const text = (node.querySelector("span")?.textContent ?? "").slice(0, 160);
-        best = Math.max(best, Math.ceil(canvas.measureText(text).width) + 38);
+        const arrow = node.querySelector<HTMLElement>(":scope > .td-fk");
+        let extra = 38;
+        if (arrow) {
+          // The arrow and the cell menu must both fit beside the monospace value.
+          const style = getComputedStyle(node);
+          canvas.font = style.font || "12px monospace";
+          extra = parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd) +
+            parseFloat(style.borderInlineEndWidth) + parseFloat(style.columnGap) + arrow.offsetWidth;
+        } else canvas.font = headingFont;
+        best = Math.max(best, Math.ceil(canvas.measureText(text).width + extra));
       }
     }
     setWidth(i, best);

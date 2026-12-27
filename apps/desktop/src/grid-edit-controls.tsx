@@ -125,9 +125,10 @@ function TemporalPicker({type, label, value, disabled, icon, pick}: {
 
 export type GridEditDirection = "forward" | "backward" | "down";
 
-export function gridEditKey(event: KeyboardEvent, {cancel, accept}: {
+export function gridEditKey(event: KeyboardEvent, {cancel, accept, stageButton}: {
   cancel: () => void;
   accept: (direction: GridEditDirection) => boolean | void;
+  stageButton?: HTMLButtonElement | null;
 }) {
   if (event.defaultPrevented || event.nativeEvent.isComposing) return;
   if (event.key === "Escape") {
@@ -149,6 +150,12 @@ export function gridEditKey(event: KeyboardEvent, {cancel, accept}: {
   event.stopPropagation();
   const applied = accept(tab ? event.shiftKey ? "backward" : "forward" : "down");
   if (!tab || applied !== false) event.preventDefault();
+  // WebKit can skip the editor's buttons on Tab. Keep the failed edit open
+  // and move to Stage without invoking it. Shift+Tab still exits backwards.
+  else if (!event.shiftKey && stageButton && !stageButton.disabled) {
+    event.preventDefault();
+    stageButton.focus();
+  }
 }
 
 // Associate displayed rows with staged changes once per native snapshot.
@@ -213,6 +220,12 @@ export function GridRowCheckbox({label, checked, partial = false, disabled, togg
 }) {
   return <input type="checkbox" aria-label={label} checked={checked} disabled={disabled}
     ref={element => { if (element) element.indeterminate = partial; }}
+    onMouseDown={event => {
+      // WebKit otherwise focuses the parent grid and selects its first visible cell.
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.focus({ preventScroll: true });
+    }}
     onClick={event => {
       event.stopPropagation();
       toggle(event.shiftKey);

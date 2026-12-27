@@ -355,6 +355,9 @@ async function verifyMongoGridDrafts(browser, origin, watch) {
     await page.getByText("Enter a valid Int64 integer.", { exact: true }).waitFor();
     assert.equal(await wide.getAttribute("aria-invalid"), "true");
     assert.ok(await button("Stage").evaluate(element => element === document.activeElement));
+    assert.equal(await wide.inputValue(), "9223372036854775808");
+    assert.equal((await calls("mongo_grid_stage")).length, 0);
+    assert.equal((await calls("mongo_grid_apply")).length, 0);
     await wide.press("Shift+Tab");
     assert.ok(await wide.evaluate(element => element !== document.activeElement));
     await button("Cancel edit").press("Enter");

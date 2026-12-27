@@ -268,7 +268,19 @@ export async function verifyTableData(browser, origin, watch) {
     await assertColumnLookup(page, "total");
     assert.equal(await page.getByRole("region", { name: "Staged changes" }).count(), 0);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await grid.getByRole("separator", { name: "Resize id", exact: true }).dblclick();
     await grid.getByText("68.8100", { exact: true }).click();
+    // Hovering an unselected numeric cell reveals its menu beside the relationship arrow.
+    const relationship = grid.getByRole("button", { name: "Follow relationship from id", exact: true }).first();
+    for (const viewport of [{ width: 760, height: 500 }, { width: 1440, height: 900 }]) {
+      await page.setViewportSize(viewport);
+      await page.mouse.move(0, 0);
+      await relationship.hover();
+      assert.ok(await grid.getByText("9007199254740993", { exact: true })
+        .evaluate(value => value.scrollWidth <= value.clientWidth), "Fit leaves the full ID visible beside the relationship arrow");
+      await relationship.click({ trial: true });
+      await grid.getByRole("button", { name: "Cell actions for id, row 1", exact: true }).click({ trial: true });
+    }
     await page.keyboard.press("F2");
     const amount = page.getByRole("textbox", {name:"Value for total", exact:true});
     await amount.fill("oops");
@@ -417,7 +429,14 @@ export async function verifyTableData(browser, origin, watch) {
     assert.equal(await sizes.inputValue(), "100");
     const status = grid.getByText("open", { exact: true });
     await status.click();
-    await grid.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
+    const firstRow = grid.getByRole("checkbox", { name: "Select row 1", exact: true });
+    await firstRow.check();
+    assert.equal(await grid.locator('[role=gridcell][aria-selected=true]').getAttribute("data-cell"), "0-1");
+    assert.equal(await firstRow.evaluate(input => input === document.activeElement), true);
+    await page.keyboard.press("Space");
+    assert.equal(await firstRow.isChecked(), false);
+    await page.keyboard.press("Space");
+    assert.equal(await firstRow.isChecked(), true);
     await sizes.selectOption("1000");
     await grid.getByText("9007199254740992", { exact: true }).waitFor();
     assert.equal(await grid.locator('[role=gridcell][aria-selected=true]').getAttribute("data-cell"), "1-1");

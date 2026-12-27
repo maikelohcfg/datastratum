@@ -123,6 +123,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
   const [drafts, setDrafts] = useState<Record<number, number[]>>({});
   const [inputError, setInputError] = useState("");
   const errorId = useId(), editInput = useRef<HTMLTextAreaElement>(null);
+  const stageButton = useRef<HTMLButtonElement>(null);
   const nextEdit = useRef<number | null>(null);
   const savingDrafts = useRef<{ reviewId: string; pageId: string; values: typeof drafts } | null>(null);
   const hasDrafts = Object.keys(drafts).length > 0;
@@ -283,7 +284,11 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
       <div><h1>Hash fields</h1><p id="hash-path"><Icon name="key"/><KeyName label={escapedKey(s.entry.key)} empty={!s.entry.key.length}/></p></div></div>
       <div className="kb-heading-actions"><UncertainWrites grid={grid} label="View uncertain field write" keys/>
         {revealInExplorer && <button className="kb-button" onClick={revealInExplorer}><Icon name="search"/>Reveal in Explorer</button>}
-        <button className="kb-button" disabled={!s.source} onClick={()=>setSourceOpen(true)} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
+        <button className="kb-button" disabled={!s.source} onClick={event=>{
+          // WebKit can leave focus on the previous field when the button is clicked.
+          event.currentTarget.focus({preventScroll:true});
+          setSourceOpen(true);
+        }} aria-haspopup="dialog"><Icon name="route"/>Source</button></div></header>
     <div className="kb-body" {...panes.container}><section id={panes.id} className="kb-master" aria-labelledby="hash-list-title">
       <header className="kb-pane-heading"><div><h2 id="hash-list-title">{labels.length && !face ? "Select a field" : "Returned fields"}</h2><p id="hash-batch-label">{s.query?.exact != null ? "Exact field lookup" : sorted && p ? "Batch " + p.batch + " · Byte order in this batch" : info.batch}</p></div>
         <button id="hash-restart" className="kb-button" disabled={s.reopening || !s.source || !s.ended && (pending || initial)} onClick={()=>s.ended ? reopen() : scan(false)}>
@@ -329,7 +334,9 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
                   }
                   if (editing.format === "UTF-8") return;
                 }
-                if (!(event.target instanceof HTMLSelectElement) || event.key === "Escape") gridEditKey(event, { cancel: () => closeEditor(i), accept });
+                if (!(event.target instanceof HTMLSelectElement) || event.key === "Escape") {
+                  gridEditKey(event, { cancel: () => closeEditor(i), accept, stageButton: stageButton.current });
+                }
               }}>
               <select aria-label="Field value encoding" value={editing.format} disabled={gridDisabled || !entered?.bytes}
                 onChange={event => convert(event.target.value as ByteFormat)}>
@@ -341,7 +348,7 @@ export function HashBrowser({hash,active,draftGuard,revealInExplorer,recovery}:{
                 autoCapitalize="none" autoComplete="off" aria-invalid={!!inputError || undefined}
                 aria-describedby={inputError ? errorId : undefined} value={editing.text} autoFocus maxLength={12288}
                 spellCheck={false} readOnly={gridDisabled} onChange={event => { setInputError(""); setEditing({ ...editing, text: event.target.value }); }}/>
-              <div><button type="button" className="kb-button" disabled={gridDisabled} onClick={() => accept()}>Stage</button>
+              <div><button ref={stageButton} type="button" className="kb-button" disabled={gridDisabled} onClick={() => accept()}>Stage</button>
                 <button type="button" className="kb-button" onClick={() => closeEditor(i)}>Cancel edit</button>
                 <button type="button" className="kb-button kb-primary" disabled={gridDisabled || !entered?.bytes || (!unfinished && !hasDrafts)}
                   onClick={() => accept(undefined, true)}>Review…</button></div>
