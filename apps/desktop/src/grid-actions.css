@@ -61,6 +61,8 @@ button.grid-more:disabled { cursor: default; opacity: .5; }
 .grid-cell-actions:hover > button.grid-cell-more,
 .grid-cell-actions:focus-within > button.grid-cell-more,
 .grid-cell-actions[aria-selected="true"] > button.grid-cell-more { visibility: visible; }
+/* Reserve the menu space before hover so the relationship arrow stays under the pointer. */
+.td-grid-row .grid-cell-actions:has(> .td-fk),
 .td-grid-row .grid-cell-actions[aria-selected="true"], .td-grid-row .grid-cell-actions:focus-within,
 .mt-grid-clip .grid-cell-actions[aria-selected="true"], .mt-grid-clip .grid-cell-actions:focus-within,
 .mongo-data-grid .grid-cell-actions:focus-within { padding-inline-end: 32px; }

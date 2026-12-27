@@ -14,6 +14,8 @@ Use **Filter** and **Sort** on supported relational columns. Active filter and s
 
 To find a field in a wide table, type a name or part of a name in **Jump to column** and press Enter. If several names match, choose **Jump** or **Show and jump** in the filtered list. Focus moves to that column. Drag the edge of a header to resize it, or double-click the edge to fit. Pin or unpin important columns from the header menu.
 
+In PostgreSQL, choose the **Follow relationship** arrow beside a foreign key value to open the referenced row. If several relationships use that column, choose the one to follow. Double-click the header edge to fit long values alongside the arrow and the cell menu.
+
 Use **Grid layout** to hide fields or switch to compact rows. If you change the layout in another window while a cell editor is open, the editor keeps its layout until you finish or cancel. Hiding a field leaves it in the query, so its filters, sort and edit eligibility stay intact. When a source exceeds the engine’s read limit, choosing a smaller set of columns to load can make the result read-only.
 
 Choose **Rows per page** beside **Previous** and **Next**. The default is 100. Choose 25, 50, 100, 250, 500 or 1,000. A new page size starts a new read from page 1. MySQL and MariaDB can combine several reads into one page on keyed InnoDB tables. If the data limit is reached before the requested count, the footer shows how many rows loaded. **Next** continues after the last displayed row. A large page can take several steps to read.

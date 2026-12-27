@@ -80,6 +80,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
   const [error, setError] = useState("");
   const errorId = useId();
   const editInput = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(null);
+  const stageButton = useRef<HTMLButtonElement>(null);
   const editCell = useRef<HTMLSpanElement>(null), restoreCell = useRef<HTMLSpanElement | null>(null);
   const hasDraft = Object.values(draft).some(edits => Object.keys(edits).length > 0);
   const unfinished = !!editing?.dirty;
@@ -336,7 +337,8 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
             return <span key={field} data-cell={row + "-" + index} style={columnStyle(index)} ref={active ? editCell : undefined} className="mongo-data-cell grid-cell-actions" role="gridcell" data-dirty={dirty != null}
               onContextMenu={event => { if (!active) menu.open(event, { kind: "cell", row, field }); }}>
               {cell && (active ? <div className="nosql-cell-editor" onKeyDown={event => {
-                if (!reviewShortcut(event, () => accept(undefined, true))) gridEditKey(event, { cancel, accept });
+                if (reviewShortcut(event, () => accept(undefined, true))) return;
+                gridEditKey(event, { cancel, accept, stageButton: stageButton.current });
               }}>
                 {quotedString(cell) && <small>Quoted JSON string</small>}
                 <InlineValue cell={cell} input={editInput} buffer={buffer} disabled={busy || !writable}
@@ -345,7 +347,7 @@ export function MongoGridRows({ docs, before, busy, visible, writable, pageId, l
                     const dirty = value !== editing.initial;
                     if (dirty !== editing.dirty) setEditing({ ...editing, dirty });
                   }}/>
-                <div><button type="button" className="mg-button" disabled={busy || !writable} onClick={() => accept()}>Stage</button>
+                <div><button ref={stageButton} type="button" className="mg-button" disabled={busy || !writable} onClick={() => accept()}>Stage</button>
                   <button type="button" className="mg-button mg-primary" aria-keyshortcuts="Control+Enter Meta+Enter"
                     disabled={busy || !writable} onClick={() => accept(undefined, true)}>Review…</button>
                   <button type="button" className="mg-button" onClick={cancel}>Cancel edit</button></div>

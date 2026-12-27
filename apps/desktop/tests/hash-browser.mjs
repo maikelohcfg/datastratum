@@ -200,6 +200,7 @@ async function failures(browser,origin,watch) {
       assert.ok(await page.evaluate(()=>{const d=document.querySelector(".kh-source"),r=d.getBoundingClientRect();
         return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight && d.scrollWidth<=d.clientWidth+1;}),"Source fits "+width+"×"+height);
       await button("Close").click();assert.ok(await page.locator("#hash-declared-length").isVisible());
+      assert.ok(await button("Source").evaluate(e=>e===document.activeElement));
     }
     await page.setViewportSize({width:1440,height:900});
     for(const [mode,title] of [["wide","Value exceeds the preview limit"],["nil","No value returned · nil"],["NOPERM","Field value denied · NOPERM"],
@@ -289,6 +290,10 @@ async function editingDrafts(browser,origin,watch,engine) {
     await page.getByText("Complete each hexadecimal byte with two digits.",{exact:true}).waitFor();
     assert.equal(await bytes.getAttribute("aria-invalid"),"true");
     assert.ok(await button("Stage").evaluate(element=>element===document.activeElement));
+    assert.equal(await bytes.inputValue(),"A");
+    assert.equal(await button("Save hash fields").count(),0);
+    assert.equal((await calls("key_grid_stage")).length,0);
+    assert.equal((await calls("key_grid_apply")).length,0);
     await bytes.press("Shift+Tab");
     assert.ok(await bytes.evaluate(element=>element!==document.activeElement));
     await button("Cancel edit").press("Enter");

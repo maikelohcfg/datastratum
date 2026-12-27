@@ -2,6 +2,8 @@
 
 After connecting, choose a collection or **Browse keys** to load the first page. Review the target and the proposed changes before you apply them.
 
+If you press **Tab** on an invalid MongoDB cell or Redis or Valkey hash value, the editor keeps your input and focuses **Stage**. The change stays unstaged. Click back into the value to correct it, or press **Escape** to cancel the edit.
+
 | Task | MongoDB | Redis and Valkey |
 | --- | --- | --- |
 | Find data | [Jump to column](#browse-a-mongodb-collection) by name. | [Search keys](#browse-redis-and-valkey-keys) or choose **Group prefixes**. |
@@ -202,5 +204,7 @@ Native ACLs govern every command. The guarded edit uses `WATCH`, `TYPE`, `GETRAN
 4. Values over 4,096 bytes show the declared size. With a verified server identity, the list stays usable after the oversized value's dedicated connection closes. If the account could not establish server identity, an oversized reply closes the shared session. **Reopen key session** restores the pinned key and waits for **Start field scan**.
 
 To change a field, use the pencil in its row or press **F2**. The editor reads that field first. Readable text opens as UTF-8 and binary data opens as Hex. Choose **Review…** or press **⌘+Enter** or **Ctrl+Enter** to check the change. To prepare multiple fields, stage up to 24 and use **Save hash fields**. Check the key and field names before applying.
+
+Choose **Source** to confirm the connection, logical database and exact key bytes. Press **Escape** or choose **Close** to return to **Source**.
 
 A server must accept `HSCAN … NOVALUES` for field discovery. The account needs `HGET` to read a selected value. Both permissions are evaluated at the time of the request.
