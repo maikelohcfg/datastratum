@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { pageHost } from "../tests/page-host.mjs";
 import { verifyContextHelp } from "../tests/context-help-browser.mjs";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { launchTestBrowser } from "./launch-test-browser.mjs";
 import { preview } from "vite";
 import { verifyMigrationApply } from "../tests/migration-apply-browser.mjs";
 import { verifyMigrationPlan } from "../tests/migration-plan-browser.mjs";
@@ -363,12 +363,12 @@ async function verifyShell() {
 }
 
 try {
-  browser = withPageHost(await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN }));
+  browser = withPageHost(await launchTestBrowser());
   for (const suite of selected) {
     await suite(browser, origin, watch);
     assert.deepEqual(errors, [], "Unexpected browser errors in " + suite.name);
   }
-  console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, Chromium ${browser.version()}.`);
+  console.log(`Workbench browser checks passed on ${process.platform}/${process.arch}, ${browser.browserType().name()} ${browser.version()}.`);
 } finally {
   await browser?.close();
   await server.close();

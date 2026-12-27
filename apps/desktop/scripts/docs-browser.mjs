@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright-core";
+import { launchTestBrowser } from "./launch-test-browser.mjs";
 import { preview } from "vite";
 import { base, engines, sections } from "../../../site/pages.mjs";
 
@@ -13,7 +13,7 @@ const server = await preview({
 });
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
 const root = origin + base;
-const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
+const browser = await launchTestBrowser();
 const errors = [];
 const screenshots = process.env.DOCS_TEST_OUTPUT;
 if (screenshots) await mkdir(screenshots, { recursive: true });
@@ -126,6 +126,8 @@ try {
       await page.getByRole("button", { name: "mobile navigation" }).click();
       await page.locator(".VPNavScreen").getByRole("link", { name: "Guide", exact: true }).click();
       await page.waitForURL(/guide\/tasks.html$/);
+      // VitePress updates history before it finishes loading the page module.
+      await page.locator(".vp-doc h1#desktop-guide").waitFor();
     }
     for (const path of width === 320 ? pages : ["engines/mongodb.html", "guide/connections.html", "getting-started.html"]) {
       const response = await page.goto(root + path);
@@ -136,7 +138,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log("Guide search, deep links, zoom, both themes and 320–1440 px layouts passed.");
+  console.log(`Guide search, deep links, zoom, both themes and 320–1440 px layouts passed on ${browser.browserType().name()} ${browser.version()}.`);
 } finally {
   await browser.close();
   await server.close();

@@ -16,6 +16,8 @@ pnpm docs:preview
 
 Open the local preview at the printed address under `/datastratum/`. The browser check uses Chromium. Point `CHROME_BIN` at an installed executable or install the matching browser with `pnpm --filter @datastratum/desktop exec playwright-core install chromium --only-shell`.
 
+To repeat the guide and contextual help checks in WebKit, run `pnpm --filter @datastratum/desktop exec playwright-core install webkit`. After building the guide and desktop frontend, run `DATASTRATUM_TEST_WEBKIT=1 pnpm docs:test` and `DATASTRATUM_TEST_WEBKIT=1 pnpm desktop:test context-help` in a POSIX shell. Both use the same cases as Chromium.
+
 [The catalog](../site/pages.mjs) lists every published page in navigation order. [Preparation](../scripts/docs/prepare.mjs) stages those files into the ignored `site/generated/` directory, rewrites repository links, and copies only referenced light and dark screenshots and the product icon. Build output lives under `site/.vitepress/dist/`. Never commit either directory.
 
 The [pinned theme patch](../patches/vitepress@1.6.4.patch) keeps each sidebar group a single keyboard target and gives local search a dialog, combobox and selectable results. When upgrading VitePress, check whether upstream has fixed these roles. Verify Space, Enter, arrow keys and Escape before removing the patch.
