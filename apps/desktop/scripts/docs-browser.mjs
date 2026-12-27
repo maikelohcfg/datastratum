@@ -47,6 +47,9 @@ async function zoom(page, mode) {
     return img?.src.endsWith("-" + theme + ".png") && img.complete && img.naturalWidth > 0;
   }, mode);
   const button = page.locator(".shot-thumbnail").first();
+  const picture = await image.boundingBox();
+  const caption = await button.locator("span").boundingBox();
+  assert.ok(caption.y >= picture.y + picture.height - 1, "Keep controls clear of the screenshot");
   await button.focus();
   await page.keyboard.press("Enter");
   const modal = page.getByRole("dialog", { name: "Enlarged screenshot" });
@@ -76,6 +79,9 @@ try {
   assert.ok(desktop.url().endsWith("documents-and-keys.html#edit-a-redis-or-valkey-string"));
   await desktop.locator("#edit-a-redis-or-valkey-string").scrollIntoViewIfNeeded();
   await size(desktop, "redis", true);
+  const links = desktop.locator(".VPDocAsideOutline .outline-link");
+  assert.ok(await links.count() > 0);
+  assert.ok(await links.evaluateAll(items => items.every(a => a.scrollWidth <= a.clientWidth + 1)), "Show full task names in the outline");
   const openSearch = desktop.getByRole("button", { name: "Search", exact: true });
   await openSearch.click();
   const dialog = desktop.getByRole("dialog", { name: "Search" });

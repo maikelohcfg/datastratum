@@ -27,6 +27,9 @@
   --vp-c-divider: #40516b;
   --vp-c-gutter: #40516b;
 }
+.VPDocAsideOutline .outline-link, .VPLocalNavOutlineDropdown .outline-link {
+  white-space: normal; overflow-wrap: anywhere; line-height: 20px; padding-block: 6px;
+}
 .vp-doc { overflow-wrap: anywhere; }
 .vp-doc :is(th,td) { min-width: 7em; vertical-align: top; }
 .vp-doc h1 { text-wrap: balance; }
@@ -62,7 +65,7 @@
 .guide-end { margin-top: 32px; gap: 12px 32px; }
 .guide-shot { margin: 20px 0; }
 .shot-thumbnail {
-  position: relative; display: block; width: 100%; border: 1px solid var(--vp-c-divider);
+  display: block; width: 100%; border: 1px solid var(--vp-c-divider);
   border-radius: 9px; overflow: hidden; cursor: zoom-in; box-shadow: 0 5px 18px #14244a0c;
 }
 .shot-thumbnail img { width: 100%; height: auto; }
@@ -73,9 +76,11 @@
   .VPNavBar .VPNavBarMenuLink { padding: 0 8px; }
 }
 .shot-thumbnail span {
-  position: absolute; bottom: 8px; right: 8px; background: var(--vp-c-bg); border: 1px solid var(--vp-c-divider);
-  padding: 3px 8px; border-radius: 6px; color: var(--vp-c-brand-1);
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 10px;
+  font-size: 13px; font-weight: 550; line-height: 20px;
+  border-top: 1px solid var(--vp-c-divider); background: var(--vp-c-bg-alt); color: var(--vp-c-brand-1);
 }
+.shot-thumbnail:is(:hover, :focus-visible) span { background: var(--vp-c-brand-soft); }
 .guide-intro .guide-shot { margin: 0; min-width: 0; }
 .guide-intro .shot-thumbnail { box-shadow: 0 12px 36px #14244a1a; }
 .guide-shot dialog {

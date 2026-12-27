@@ -46,7 +46,7 @@ for (const [source, slug] of pages) {
     return "](" + destination + (part ? "#" + part : "") + ")";
   });
   md = md.replace(/<picture>[^]*?<\/picture>/g, block => {
-    const match = block.match(/<img src="(?:\.\.\/)*images\/([a-z0-9-]+)-light\.png"[^>]*alt="([^"]+)"/);
+    const match = block.match(/<img src="(?:\.\.\/)*(?:docs\/)?images\/([a-z0-9-]+)-light\.png"[^>]*alt="([^"]+)"/);
     if (!match || !block.includes("/" + match[1] + "-dark.png")) throw new Error("Invalid guide image in " + source);
     return screenshot(match[1], match[2]);
   });
