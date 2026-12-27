@@ -4,8 +4,8 @@ DataStratum is a desktop app for working with databases: browse tables, run quer
 
 [User guide](https://maikelohcfg.github.io/datastratum/) · [Choose an engine](docs/guide/README.md) · [Troubleshooting](docs/guide/troubleshooting.md)
 
-> **Technical preview · 0.1.1**
-> [Download the preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) or [try the sample shop](#five-minute-start). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. Read the [known limitations](#known-limitations) before connecting. GitHub downloads have no publisher signature.
+> **Technical preview · 0.1.3**
+> [Download the preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) or [try the sample shop](#five-minute-start). Use sample or disposable data. Interfaces, workspace files and stored settings can still change. Read the [known limitations](#known-limitations) before connecting. GitHub downloads have no publisher signature.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sample-shop-orders-dark.png">
@@ -33,7 +33,7 @@ DataStratum is for developers, database administrators and data engineers who wo
 
 ## Supported engines
 
-This table covers versions tried across previews. See the [0.1.1 test record](docs/verification/release-0.1.1.md) for the exact downloads, environments and remaining gaps.
+This table covers versions tried across previews. See the [0.1.3 test record](docs/verification/release-0.1.3.md) for the exact downloads, environments and remaining gaps.
 
 | Engine | Versions tried across previews | Main workflows |
 | --- | --- | --- |
@@ -66,16 +66,18 @@ The [architecture](docs/architecture.md) and [threat model](docs/security/threat
 
 ## Install and first launch
 
-The [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) includes the desktop app, CLI, MCP companion and DuckDB runtime. Download the installer for your system, its `.sha256` checksum and, if needed, the `.spdx.json` software inventory. Check the file [before opening it](docs/release-setup.md#what-users-see). See [tests on the published files](docs/verification/release-0.1.1.md) for coverage and [the walkthroughs](docs/verification/workbench-journeys.md) for examples. You can also [build a package](#build-the-technical-preview-locally) or [run from source](#run-the-desktop-from-source).
+The [0.1.3 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) includes the desktop app, CLI, MCP companion and DuckDB runtime. Download the installer for your system, its `.sha256` checksum and, if needed, the `.spdx.json` software inventory. Check the file [before opening it](docs/release-setup.md#what-users-see). See [tests on the published files](docs/verification/release-0.1.3.md) for coverage and [the walkthroughs](docs/verification/workbench-journeys.md) for examples. You can also [build a package](#build-the-technical-preview-locally) or [run from source](#run-the-desktop-from-source).
 
 | System | Install | First launch |
 | --- | --- | --- |
 | macOS | Use `aarch64.dmg` for Apple silicon or `x64.dmg` for Intel. Drag DataStratum to Applications. | The app is signed ad hoc and lacks notarization. Gatekeeper may block it. Only after verifying the file and deciding to trust it, use **System Settings → Privacy & Security → Open Anyway** if offered. |
-| Ubuntu 24.04 x64 | `sudo apt install ./DataStratum_0.1.1_amd64.deb` | Tested in an emulated Ubuntu 24.04.5 guest. Verify the checksum before installing. |
-| Fedora 44 x64 | `sudo dnf install ./DataStratum-0.1.1-1.x86_64.rpm` | Tested in an emulated Fedora 44 guest. Verify the checksum before installing. |
-| Windows x64 | Run `DataStratum_0.1.1_x64-setup.exe`. | SmartScreen may flag the unsigned download. Verify the file and its build attestation before deciding whether to trust it. See [Windows coverage](docs/verification/release-0.1.1.md). |
+| Ubuntu 24.04 x64 | `sudo apt install ./DataStratum_0.1.3_amd64.deb` | Tested in an emulated Ubuntu 24.04.5 guest. Verify the checksum before installing. |
+| Fedora 44 x64 | `sudo dnf install ./DataStratum-0.1.3-1.x86_64.rpm` | Tested in an emulated Fedora 44 guest. Verify the checksum before installing. |
+| Windows x64 | Run `DataStratum_0.1.3_x64-setup.exe`. | SmartScreen may flag the unsigned download. Verify the file and its build attestation before deciding whether to trust it. See [Windows coverage](docs/verification/release-0.1.3.md). |
 
 For PostgreSQL backups, install `pg_dump` and `pg_restore` with the same major version as the server. To upgrade a GitHub download, install the new package over the old one.
+
+Press **F1** or choose **Help** for steps about the current view, including while you set up a connection. The steps work offline. Choose **Open guide in browser** for screenshots and the complete walkthrough.
 
 ## Five-minute start
 
@@ -131,13 +133,13 @@ Linux installers also need GNU `readelf` from `binutils`. The build reads the ol
 
 - **GitHub downloads.** There is no publisher certificate or automatic update. Expect possible Gatekeeper and SmartScreen warnings. Verify your installer against its checksum and GitHub build attestation.
 - **Linux packages.** The DEB and RPM require glibc 2.39 or newer. Debian 12’s standard libraries are too old for these downloads.
-- **Platform checks.** Both Mac disk images ran on Apple silicon. The Intel app ran through Rosetta 2. A physical Intel Mac and a clean Gatekeeper launch remain untested. The release workflow installed the Windows download on Windows Server 2025 to make the Store package. A separate build of the same commit passed the Windows desktop checks. Windows 11 remains untested. See the [release test record](docs/verification/release-0.1.1.md).
+- **Platform checks.** Both Mac disk images ran on Apple silicon, with Rosetta 2 for the Intel build. The Linux tests used emulated x64 guests. We inspected the Windows installer and ran a separate build of the same commit on Windows Server 2025. A physical Intel Mac and a clean Windows 11 installation remain untested. See the [release test record](docs/verification/release-0.1.3.md).
 - **Depth varies by engine.** PostgreSQL has the most complete workflows. Schema comparison, migration, backup and the table designer are PostgreSQL only. Redis and Valkey work with standalone servers only.
-- **SQL Server.** The 0.1.0 checks used SQL Server 2022 in an emulated Linux container. The 0.1.1 review covered the browser interface using fixtures. Live 0.1.1 server sessions and desktop SSH routes need verification.
+- **SQL Server.** We checked connection setup and contextual help with no live server. Live 2022 and 2025 sessions on x64 and the desktop SSH route still need testing.
 - **Bounded imports and results.** A PostgreSQL import is limited to 32 MiB and 100,000 rows. Results are paged and limited by rows and bytes.
 - **AI providers.** Only Ollama and the Codex CLI were tested against the real services. OpenAI-compatible and Anthropic endpoints were tested against local test servers.
 - **Jobs run only while the desktop is open.** The command-line tool runs a job only when you start it.
-- **Performance.** Idle resident memory on Apple silicon exceeded the 150 MB goal. The DMG, DEB and RPM packages exceed 50 MB. See the [measurements](docs/verification/release-0.1.1.md).
+- **Performance.** Both DMGs and Linux packages exceed the 50 MB goal. [Earlier measurements](docs/verification/release-0.1.1.md#measurements) put idle resident memory on Apple silicon above the 150 MB goal.
 - **Accessibility checks are preliminary.** Keyboard routes were checked in Chromium, and Orca was used on Linux for the sample shop and a transfer review. Nobody who relies on assistive technology has tested it yet, and macOS VoiceOver and Windows screen readers were not tried. [Keyboard and screen reader checks](docs/verification/desktop-usability.md#keyboard-and-screen-reader-checks)
 
 [Known limits](docs/verification/limits.md) lists every measured bound. The [roadmap](ROADMAP.md) says what comes next.

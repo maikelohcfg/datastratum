@@ -1,11 +1,13 @@
 # Verification guide
 
-Start with the [0.1.1 release record](release-0.1.1.md) for the published installers. Use the individual records below for setup steps, test design and engine-specific results. Earlier candidates have separate results.
+Start with the [0.1.3 release record](release-0.1.3.md) for the published installers. Use the individual records below for setup steps, test design and engine-specific results. Earlier candidates have separate results.
 
 The records distinguish native runs from emulated desktops and simulated command responses. A pass in one of these environments only applies to the version, platform and workflow described.
 
 | Record | Contents |
 | --- | --- |
+| [Release 0.1.3](release-0.1.3.md) | Contextual help, published guide, installer checks, upgrade coverage and open limits. |
+| [Release 0.1.2](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.2) | Changes to browsing and editing, download checks and preview limits. |
 | [Release 0.1.1](release-0.1.1.md) | Downloads, source checks, operating systems, scenario results and preview exceptions. |
 | [User guide and workbench help](user-guide.md) | Engine and task screenshots, offline instructions, browser navigation and release labels. |
 | [Engine compatibility](engine-compatibility.md) | Server versions exercised and the workflows each engine supports. |

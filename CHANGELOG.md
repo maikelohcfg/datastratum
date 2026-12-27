@@ -1,20 +1,24 @@
 # Changelog
 
-> **DataStratum 0.1.x is a technical preview.** Download the [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) or [build from source](README.md#build-the-technical-preview-locally). GitHub installers lack publisher signatures, macOS notarization and automatic updates. See the [test record](docs/verification/release-0.1.1.md) and [known limitations](README.md#known-limitations).
+> **DataStratum 0.1.x is a technical preview.** Download the [0.1.3 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) or [build from source](README.md#build-the-technical-preview-locally). GitHub installers lack publisher signatures, macOS notarization and automatic updates. See the [test record](docs/verification/release-0.1.3.md) and [known limitations](README.md#known-limitations).
 
 This file records user-visible changes, newest first.
 
 ## Unreleased
 
+## 0.1.3 — 2026-12-27
+
 Use **Help** or **F1** for steps about the current view, even offline. **Open guide in browser** opens the matching page in the [illustrated user guide](https://maikelohcfg.github.io/datastratum/). The guide covers setup, every engine, editing, troubleshooting and recovery. Search runs in your browser.
+
+On Linux, DataStratum now uses the patched D-Bus library for Secret Service. Existing saved connections keep their credential references.
+
+## 0.1.2 — 2026-12-27
 
 Returning to a SQLite catalog now checks its tables before showing them. If a table was renamed elsewhere, Explorer updates too. Opening a table and switching files no longer lets a slow reply interrupt your next search.
 
 Activity and Background jobs now share one export history per window. Switching connections during an export keeps the status current. If a refresh fails after a file check or cancellation, the last confirmed result stays visible.
 
 On macOS, showing the pairing code no longer takes keyboard focus from the app that requested access.
-
-On Linux, DataStratum now uses the patched D-Bus library for Secret Service. Existing saved connections keep their credential references.
 
 In MongoDB, click a dash to check a field outside the grid preview. **Previous document** and **Next document** keep the field search so you can compare values. Exact lookups distinguish missing fields from similarly named ones.
 

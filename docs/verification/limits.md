@@ -1,13 +1,14 @@
 # Known limits
 
-These limits describe DataStratum 0.1.1. Most keep memory use and disclosure bounded. Where a result reaches a limit, check the message in the workbench before relying on it. See the [release test record](release-0.1.1.md) for the specific builds and operating systems tested.
+These limits describe DataStratum 0.1.3. Most keep memory use and disclosure bounded. Where a result reaches a limit, check the message in the workbench before relying on it. See the [release test record](release-0.1.3.md) for the specific builds and operating systems tested.
 
 ## Release and platforms
 
-- The [0.1.1 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.1) on GitHub requires manual updates. Its downloads carry no publisher certificate. Expect possible Gatekeeper and SmartScreen warnings. The macOS applications use ad hoc signatures and lack notarization.
-- The release workflow installed the Windows download on Windows Server 2025 to make the Store package. A separate build of the same commit passed the Windows desktop checks. Windows 11 remains untested. Use a clean Windows 11 x64 installation to check the credential dialog, file permissions, named pipes and MCP alias activation.
+- The [0.1.3 technical preview](https://github.com/maikelohcfg/datastratum/releases/tag/v0.1.3) on GitHub requires manual updates. Its downloads carry no publisher certificate. Expect possible Gatekeeper and SmartScreen warnings. The macOS applications use ad hoc signatures and lack notarization.
+- We checked the contents of the Windows x64 installer. A separate build of the same commit passed the Windows Server 2025 desktop checks. A clean Windows 11 install, SmartScreen prompts and the credential dialog still need a manual check on that system.
 - Both Mac disk images ran on Apple silicon. The Intel app ran through Rosetta 2. A physical Intel Mac and a clean Gatekeeper launch remain untested. The DEB and RPM require glibc 2.39 or newer. Debian 12’s standard libraries are too old for these downloads.
-- On macOS 27.3 Apple silicon the process group measured 251 MB resident and 161 MB physical footprint after first launch, then 220 MB resident and 130 MB footprint after reopening. These were single runs on the development host. The idle memory goal is about 150 MB. Windows and Intel Mac memory were not measured. The DMGs and Linux packages exceed the 50 MB target. See [0.1.1 verification](release-0.1.1.md).
+- The earlier 0.1.1 build on macOS 27.3 Apple silicon measured 251 MB resident and 161 MB physical footprint after first launch, then 220 MB resident and 130 MB footprint after reopening. These were single runs on the development host. The idle memory goal is about 150 MB. Windows and Intel Mac memory were not measured. The DMGs and Linux packages exceed the 50 MB target. See [0.1.1 verification](release-0.1.1.md).
+- Linux still uses the GTK stack with Rust `glib` 0.18.5. The [iterator advisory](https://github.com/advisories/GHSA-wrw7-89jp-8q8g) applies to this dependency. Indirect use remains unverified.
 - Accessibility testing is preliminary. Chromium tests covered keyboard navigation across color modes. Ubuntu tests used Orca 46.1 with a virtual display. See [keyboard and screen reader checks](desktop-usability.md#keyboard-and-screen-reader-checks) for the earlier Orca run and the workarounds for typing and receipts. VoiceOver, Windows screen readers and user studies remain open.
 
 ## Connections and sessions
